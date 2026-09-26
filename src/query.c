@@ -1310,6 +1310,12 @@ bool add_trail(query *q, pl_ctx c_ctx, unsigned c_var_nbr, cell *attrs)
 	tr->val_ctx = c_ctx;
 	tr->var_num = c_var_nbr;
 	tr->attrs = attrs;
+
+	// '$list_attributed'/2 reads entries back from a mark by frame index, so once one is set, keep the frame.
+
+	if (q->residue_used && !(c_var_nbr & TRAIL_FRAME_LAYOUT))
+		pin_frame(q, c_ctx);
+
 	return true;
 }
 
@@ -1634,7 +1640,7 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	if (last_match
 		&& is_tail_call(q->st.instr)
-		&& !q->no_recov
+		&& !q->no_recov && !q->no_tco
 		&& !f->heap_pinned
 		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {

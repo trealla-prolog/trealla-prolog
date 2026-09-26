@@ -332,6 +332,7 @@ static bool bif_bb_b_put_2(query *q)
 	sl_set(m->keyval, key, val);
 	prolog_unlock(q->pl);
 
+	pin_refs(q, val, num_cells, 0);
 	return true;
 }
 
