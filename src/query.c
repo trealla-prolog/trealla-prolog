@@ -1344,8 +1344,7 @@ static void rewind_slots(query *q, slot *run)
 	q->st.sp = run;
 }
 
-// Back to a frame's heap mark. Left on a later page, the mark would name a page the next allocation does not go to, and a
-// later trim to some frame's mark would take what that allocation made: trim then, which also frees those pages.
+// Back to frame f's heap mark: one in an older page frees the newer, where allocation would otherwise carry on unmarked.
 
 static void wind_heap(query *q, const frame *f)
 {
@@ -1564,14 +1563,15 @@ static bool reuse_frame(query *q, unsigned num_vars)
 	slot *to = f_cur->slots;
 	slot *from = f_new->slots;
 
-	for (unsigned i = 0; i < num_vars; i++)
-		to[i] = from[i];
+	// A move, not a copy: an old trail entry naming the index the new frame had must find no counted value left past
+	// this frame to release again. Released slots are left empty for the same reason, as trim_frame() leaves them.
 
-	// A move, not a copy: an old trail entry naming the index the new frame had must find no counted value there to
-	// release again. Released slots are left empty for the same reason, as trim_frame() leaves them.
+	const slot *to_end = to + num_vars;
 
 	for (unsigned i = 0; i < num_vars; i++) {
-		if (is_managed(&from[i].c) && (((from + i) < to) || ((from + i) >= (to + num_vars))))
+		to[i] = from[i];
+
+		if (((from + i) >= to_end) && is_managed(&from[i].c))
 			memset(from + i, 0, sizeof(slot));
 	}
 
