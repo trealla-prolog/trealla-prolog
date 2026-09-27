@@ -92,15 +92,36 @@ report, so chess's heap peak falling from 593,865 cells to 817 isn't a saving; R
 
 The `giso` parse is also faster: 0.74 s against 0.92 s on `store-pins`. Chess searches identically, and takes 3.97 s
 against 3.80 s. Its cost is its 1.28M escapes: copies where a pin was a flag. Escaping only outside choicepoints
-brought chess to +1.3% but lost `giso` most of its gain (1.2M frames), so it was dropped. A DCG loop over 100,000
-lines goes from 700,004 frames to 100,054.
+brought chess to +1.3% but lost `giso` most of its gain (1.2M frames), so it was dropped. A loop calling a DCG
+100,000 times and accumulating its results goes from 700,004 frames to 100,054, and with step 7 to 10.
+
+**Step 7: a run of vetoed tail calls copies instead.** Head unification can bind the callee's variables to a term in
+the caller's clause (`pin_query`) or to one of the caller's variables (the head rule). Either refers into the frame a
+tail call would reuse, so either vetoed the call, and a loop passing an accumulator kept a frame per iteration. Where
+the veto is all that stops it, `globalize_tail_call()` now copies what the new frame's slots refer to there out, as any
+escape does, and the frame is reused. Two things shaped it:
+
+- **The copy is a full escape.** Copying only what is in the current frame, and sharing what lies below it, lost list
+  elements: `push_frame()` routes returns past the frames of the calls before, so nothing keeps them, and
+  `drop_frames()` frees them.
+- **It waits for a run.** A copy costs more than a frame that returning soon frees. Chess vetoes 683,297 tail calls,
+  nearly all one-offs, and copying every one cost 0.8% for no fewer frames. So a frame counts the vetoed tail calls in
+  a row that led to it (`tail_vetoes`, in spare bits, so a frame stays 72 bytes), and the fifth in a row copies. Chess
+  makes no copies. Short runs are kept out of `commit_frame()`'s TCO checks altogether: letting them in cost chess
+  0.6% by itself, as the compiler stopped inlining `is_last_call()`.
+
+`tests/sundry/tco_tail_copy.pl` runs an accumulator, a difference list and terms holding unbound variables 100,000
+deep each: 8 frames at most, where each took about 100,000. Chess is unchanged (96.55G instructions against 96.59G,
+both after main's v3.12.6), and so is the `giso` parse (4,413 frames, 145 MB).
+
+A shared term still goes into a copy through a global slot. Putting it in directly saved chess 48 MB, but term walkers
+such as `is_cyclic_term()` follow a variable in an argument, not an indirect term there, and with it quads failed
+`tests/sundry/write_term_tail_name.pl`.
 
 **Still open:**
 
-- The DCG loop keeps one frame per iteration. Its tail call passes a term built in the caller's frame, which
-  `pin_query` vetoes. Copying that argument instead, as the plan's step 7 has it, would make the loop constant.
-- Attribute code gets neither escapes nor dropped frames.
-- A moved variable prints as `_G<n>`, which renamed two tests.
+- Attribute code gets neither escapes, dropped frames nor tail-call copies.
+- A moved variable prints as `_G<n>`. The two tests whose output that renamed now name their variables.
 
 ## The problem
 
