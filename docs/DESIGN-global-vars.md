@@ -47,7 +47,7 @@ per escape was measurable.
 
 **A head that fails after escaping rolls back** `g_used` and the global heap to its clause choicepoint in `match_head()`.
 
-**Two latent bugs, now exercised, were fixed on the way.**
+**Four latent bugs, now exercised, were fixed on the way.**
 
 - `reuse_frame()` moved values into the reused frame without clearing where they came from. A stale trail entry naming
   the new frame's old index then released a counted value a second time. Loading Logtalk hit this. Released and
@@ -55,6 +55,13 @@ per escape was measurable.
 - Recovery wound `hp` back without trimming. The next allocation went into a later page than the mark named, and a
   tail call's trim later freed a live continuation there. Logtalk's `threads/blackboard` and `buffer` hit this. Winding
   back across a page now trims.
+- Backtracking restored a frame's slot counts from its layout entries even for frames it was discarding. An entry from
+  an earlier call at that index gave the current one counts its slots didn't have, and the next entries indexed off the
+  slot page. Logtalk's `mcp_server` hit this. Layout entries for discarded frames are now skipped.
+- `read_term/3` unified the term last and without dereferencing it. When the term was just a variable, an option had
+  already bound it, and the unification rebound it. With `variables([a])` this is wrong on `main` too; here a
+  `variables(V)` list escaping its frame moved the variable away. Logtalk's `term_io` hit this. Regression test:
+  `tests/sundry/read_term_bare_var.pl`.
 
 **Copies are made by structure, not cell by cell.** A list in a clause keeps its full size only in its first cell;
 each later `'.'/2` on its spine says 3, however big its head. Copying a tail taken from such a list as `num_cells`
