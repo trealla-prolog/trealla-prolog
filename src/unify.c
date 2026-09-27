@@ -547,26 +547,66 @@ static cell *escape_block(escape *x, const cell *src, pl_ctx src_ctx)
 	return dst;
 }
 
-cell *globalize(query *q, cell *v, pl_ctx v_ctx)
-{
-	escape x = {.q = q, .nfew = 0};
-	cell *root = escape_block(&x, v, v_ctx);
+// Copy the terms escape_value() left to later into their global slots, and let the escape go.
 
-	while (root && x.n) {
-		const escape_item w = x.todo[--x.n];
-		cell *blk = escape_block(&x, w.src, w.src_ctx);
+static bool escape_done(escape *x, bool ok)
+{
+	query *q = x->q;
+
+	while (ok && x->n) {
+		const escape_item w = x->todo[--x->n];
+		cell *blk = escape_block(x, w.src, w.src_ctx);
 
 		if (blk)
 			make_indirect(&get_slot(q, GET_FRAME(w.g_ctx), w.g_num)->c, blk, KEPT_CTX);
 		else
-			root = NULL;
+			ok = false;
 	}
 
-	if (x.seen)
-		sl_destroy(x.seen);
+	if (x->seen)
+		sl_destroy(x->seen);
 
-	TPL_free(x.todo);
-	return root;
+	TPL_free(x->todo);
+	return ok;
+}
+
+cell *globalize(query *q, cell *v, pl_ctx v_ctx)
+{
+	escape x = {.q = q, .nfew = 0};
+	cell *root = escape_block(&x, v, v_ctx);
+	return escape_done(&x, root != NULL) ? root : NULL;
+}
+
+// A tail call is to reuse the current frame, and head unification left the new frame's slots referring into it, which
+// vetoed the call: copy out what they refer to there, as the WAM's put_unsafe_value and put_structure would have. The
+// copy is an escape like any other, as the frames below this one that no return passes through may be dropped too.
+
+bool globalize_tail_call(query *q, unsigned num_vars)
+{
+	const pl_ctx cur = q->st.cur_ctx;
+	const frame *f_new = GET_NEW_FRAME();
+	escape x = {.q = q, .nfew = 0};
+	bool ok = true;
+
+	for (unsigned i = 0; ok && (i < num_vars); i++) {
+		cell *c = &get_slot(q, f_new, i)->c;
+
+		if (is_ref(c) && (c->val_ctx == cur)) {
+			cell dst;
+
+			if ((ok = escape_var(&x, &dst, c->val_ctx, c->var_num)))
+				*c = dst;
+		} else if (is_indirect(c) && (c->val_ctx == cur)) {
+			cell *blk = escape_block(&x, c->val_ptr, c->val_ctx);
+
+			if (blk)
+				make_indirect(c, blk, KEPT_CTX);
+			else
+				ok = false;
+		}
+	}
+
+	return escape_done(&x, ok);
 }
 
 static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx)

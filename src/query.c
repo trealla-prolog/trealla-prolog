@@ -1479,7 +1479,7 @@ static const cell *skip_landings(const cell *c)
 	return c;
 }
 
-static void push_frame(query *q)
+static void push_frame(query *q, bool vetoed)
 {
 	const frame *f_cur = GET_CURR_FRAME();
 	frame *f_new = GET_NEW_FRAME();
@@ -1498,6 +1498,7 @@ static void push_frame(query *q)
 	f_new->ovf = q->slot_pages->slots;
 	f_new->tp = GET_CURR_CHOICE()->st.tp;
 	f_new->no_recov = q->no_recov;
+	f_new->tail_vetoes = vetoed ? f_cur->tail_vetoes + (f_cur->tail_vetoes < 15) : 0;
 	f_new->chgen = ++q->chgen;
 	f_new->hp = q->st.hp;
 	f_new->hp_num = q->st.hp_num;
@@ -1706,6 +1707,11 @@ static bool is_last_call(const query *q, bool *has_barrier)
 	return barrier || !c->ret_instr;
 }
 
+// A tail call head unification vetoed goes ahead once what it referred to is copied out of this frame. That costs more
+// than the frame, which returning soon frees, so it waits for a run of them: a loop.
+
+#define TAIL_COPY_AFTER 4
+
 static void commit_frame(query *q, bool head_has_vars)
 {
 	q->st.dbe->matched++;
@@ -1721,6 +1727,8 @@ static void commit_frame(query *q, bool head_has_vars)
 	bool last_match = is_det || cl->is_first_cut || !has_next_key(q)
 		|| (is_next_cut(q->st.instr) && cl->is_fact);
 	bool tco = false;
+	const bool tail = last_match && is_tail_call(q->st.instr);
+	const bool vetoed = tail && q->no_tco;
 
 #if 0
 	if (last_match) {
@@ -1742,9 +1750,8 @@ static void commit_frame(query *q, bool head_has_vars)
 	// (docs/tco-then-branch-report.md, 3), which would cost those
 	// their TCO.
 
-	if (last_match
-		&& is_tail_call(q->st.instr)
-		&& !q->no_recov && !q->no_tco
+	if (tail
+		&& !q->no_recov && (!vetoed || (!q->attrs_used && (f->tail_vetoes >= TAIL_COPY_AFTER)))
 		&& !f->heap_pinned
 		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {
@@ -1752,6 +1759,7 @@ static void commit_frame(query *q, bool head_has_vars)
 
 		tco = is_last_call(q, &barrier)
 			&& !commit_any_choices(q, barrier ? 2 : 1)
+			&& (!vetoed || globalize_tail_call(q, cl->num_vars))
 			&& !refs_trimmed_heap(q, f, cl->num_vars)
 			&& !((q->st.cp > (barrier ? 2u : 1u)) && q->attrs_used && head_trailed_new_frame(q));
 
@@ -1779,7 +1787,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	if (reused)
 		moved = reuse_frame(q, cl->num_vars);
 	else
-		push_frame(q);
+		push_frame(q, vetoed);
 
 	// Read what we still need out of cl BEFORE giving up the reference.
 	// leave_predicate() may take the refcount to zero and reclaim, and a

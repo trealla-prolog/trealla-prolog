@@ -636,6 +636,7 @@ struct frame_ {
 	pl_ctx prev;
 	bool no_recov:1;
 	bool heap_pinned:1;
+	uint8_t tail_vetoes:4;				// tail calls in a row head unification vetoed, the last of them this frame's
 };
 
 #define FRAME_PAGE_SHIFT 7
