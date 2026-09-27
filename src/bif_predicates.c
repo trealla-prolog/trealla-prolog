@@ -3866,7 +3866,7 @@ bool bif_statistics_0(query *q)
 		"heap %u\n",
 		q->total_matches, q->total_matched,
 		q->total_backtracks, q->total_retries, q->total_tcos, q->total_recovs, q->total_no_recovs,
-		q->hw_frames, q->hw_choices, q->hw_trails, q->hw_slots, q->hw_heap
+		stack_frames(q->hw_frames), q->hw_choices, q->hw_trails, q->hw_slots, q->hw_heap
 		);
 	return true;
 }
@@ -3918,7 +3918,7 @@ static bool bif_statistics_2(query *q)
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "frames") && is_var(p2)) {
 		cell tmp;
-		make_int(&tmp, q->st.fp);
+		make_int(&tmp, stack_frames(q->st.fp));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -3942,7 +3942,7 @@ static bool bif_statistics_2(query *q)
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "max_frames") && is_var(p2)) {
 		cell tmp;
-		make_int(&tmp, q->hw_frames);
+		make_int(&tmp, stack_frames(q->hw_frames));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 

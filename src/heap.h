@@ -17,6 +17,13 @@ cell *copy_term_to_tmp(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 void trim_heap(query *q);
 bool is_heap_since(const query *q, const frame *f, const cell *c);
 bool is_on_heap(const query *q, const cell *c);
+cell *alloc_gheap(query *q, unsigned num_cells);
+void trim_gheap(query *q);
+bool is_kept(const query *q, const cell *c);
+
+const void *var_key(uint64_t *buf, pl_ctx ctx, unsigned var_num);
+skiplist *var_map_create(void);
+bool var_map_app(skiplist *m, const void *k, const void *v);
 
 cell *alloc_queuen(query *q, unsigned qnum, const cell *c);
 

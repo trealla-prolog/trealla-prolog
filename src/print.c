@@ -821,6 +821,8 @@ static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 		emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
 	} else if (!running && !is_ref(c)) {
 		emit(q, C_STR(q, c));
+	} else if (slot_nbr >= GLOBAL_NAME_BASE) {
+		emit_sprintf(q, "_G%u", (unsigned)(slot_nbr - GLOBAL_NAME_BASE));
 	} else {
 		emit_sprintf(q, "_%u", (unsigned)slot_nbr);
 	}

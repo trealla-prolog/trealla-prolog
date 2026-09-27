@@ -535,7 +535,72 @@ pl_idx slot_index(const query *q, const slot *e)
 		n += a->used;
 	}
 
+	// A global variable is on no page: number it past every stack slot.
+
+	for (pl_idx k = 1, base = 0, size = GLOBAL_CHUNK_SLOTS; k <= MAX_GLOBAL_CHUNKS; k++, base += size, size *= 2) {
+		if (q->g_chunks[k] && (e >= q->g_chunks[k]) && (e < (q->g_chunks[k] + size)))
+			return GLOBAL_NAME_BASE + base + (pl_idx)(e - q->g_chunks[k]);
+	}
+
 	return n;
+}
+
+// Where global slot n lives: its chunk's frame, its slot there, and the chunk's size.
+
+static bool global_at(pl_idx n, pl_ctx *ctx, unsigned *var_num, pl_idx *size)
+{
+	pl_idx base = 0, sz = GLOBAL_CHUNK_SLOTS;
+	pl_ctx k = 1;
+
+	while (n >= (base + sz)) {
+		base += sz;
+		sz *= 2;
+
+		if (++k > MAX_GLOBAL_CHUNKS)
+			return false;
+	}
+
+	*ctx = k;
+	*var_num = n - base;
+	*size = sz;
+	return true;
+}
+
+void global_slot(pl_idx n, pl_ctx *ctx, unsigned *var_num)
+{
+	pl_idx size;
+	global_at(n, ctx, var_num, &size);
+}
+
+// A slot in the global store, for a variable that must outlive its frame: only backtracking takes it back.
+
+bool alloc_global(query *q, pl_ctx *ctx, unsigned *var_num)
+{
+	pl_idx n = q->st.g_used, size;
+	pl_ctx k;
+	unsigned off;
+
+	if (!global_at(n, &k, &off, &size))
+		return false;
+
+	if (!q->g_chunks[k]) {
+		slot *chunk = TPL_calloc(size, sizeof(slot));
+
+		if (!chunk)
+			return false;
+
+		frame *f = GET_FRAME(k);
+		f->slots = chunk;
+		f->initial_slots = f->actual_slots = size;
+		f->prev = CTX_NUL;
+		q->g_chunks[k] = chunk;
+	}
+
+	memset(q->g_chunks[k] + off, 0, sizeof(slot));
+	q->st.g_used = n + 1;
+	*ctx = k;
+	*var_num = off;
+	return true;
 }
 
 bool check_trail(query *q)
@@ -1279,6 +1344,19 @@ static void rewind_slots(query *q, slot *run)
 	q->st.sp = run;
 }
 
+// Back to a frame's heap mark. Left on a later page, the mark would name a page the next allocation does not go to, and a
+// later trim to some frame's mark would take what that allocation made: trim then, which also frees those pages.
+
+static void wind_heap(query *q, const frame *f)
+{
+	const bool other_page = q->st.hp_num != f->hp_num;
+	q->st.hp = f->hp;
+	q->st.hp_num = f->hp_num;
+
+	if (other_page)
+		trim_heap(q);
+}
+
 static void trim_frame(query *q, const frame *f)
 {
 	for (unsigned i = 0; i < f->actual_slots; i++) {
@@ -1462,8 +1540,14 @@ static bool reuse_frame(query *q, unsigned num_vars)
 	const frame *f_new = GET_NEW_FRAME();
 	frame *f_cur = GET_CURR_FRAME();
 
-	for (unsigned i = 0; i < f_cur->actual_slots; i++)
-		unshare_cell(&get_slot(q, f_cur, i)->c);
+	for (unsigned i = 0; i < f_cur->actual_slots; i++) {
+		slot *e = get_slot(q, f_cur, i);
+
+		if (is_managed(&e->c)) {
+			unshare_cell_(&e->c);
+			memset(e, 0, sizeof(slot));
+		}
+	}
 
 	f_cur->initial_slots = f_cur->actual_slots = num_vars;
 	f_cur->no_recov = false;
@@ -1473,10 +1557,18 @@ static bool reuse_frame(query *q, unsigned num_vars)
 		restart_run(q, f_cur);
 
 	slot *to = f_cur->slots;
-	const slot *from = f_new->slots;
+	slot *from = f_new->slots;
 
 	for (unsigned i = 0; i < num_vars; i++)
 		to[i] = from[i];
+
+	// A move, not a copy: an old trail entry naming the index the new frame had must find no counted value there to
+	// release again. Released slots are left empty for the same reason, as trim_frame() leaves them.
+
+	for (unsigned i = 0; i < num_vars; i++) {
+		if (is_managed(&from[i].c) && (((from + i) < to) || ((from + i) >= (to + num_vars))))
+			memset(from + i, 0, sizeof(slot));
+	}
 
 	// Head unification trailed the reference-counted values it bound in the new frame, and this frame's own entries
 	// named the values just released: point the one here and drop the other, so backtracking releases each once.
@@ -1801,6 +1893,7 @@ int retry_choice(query *q)
 			q->noretry = false;
 
 		trim_heap(q);
+		trim_gheap(q);
 
 		if (ch->succeed_on_retry) {
 			q->st.instr += ch->skip;
@@ -1811,6 +1904,7 @@ int retry_choice(query *q)
 	}
 
 	trim_heap(q);
+	trim_gheap(q);
 	return 0;
 }
 
@@ -1997,6 +2091,83 @@ static bool resume_any_choices(const query *q, const frame *f)
 	return ch->gen >= f->chgen;
 }
 
+// A frame is finished with once it returns, and so is everything made after it and every frame it was called past on the
+// way, being returned to by nothing: free the lot, down to the first one something older holds or a choicepoint may
+// resume (docs/DESIGN-global-vars.md). Frames returning into their callers never left these behind; those whose calls
+// skipped them did, and stranded everything under them. Only with slots lying together on top, as a frame below made
+// current since may have put an overflow run among them.
+
+static bool drop_frames(query *q, const frame *f)
+{
+	// Attribute hooks and residue scans hold trail positions, which dropping these frames' entries would move.
+
+	if (q->attrs_used || q->residue_used || q->undo_hi_tp)
+		return false;
+
+	for (pl_ctx i = q->st.cur_ctx + 1; i < q->st.fp; i++) {
+		if (GET_FRAME(i)->no_recov)
+			return false;
+	}
+
+	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
+	pl_ctx lo = q->st.cur_ctx;
+
+	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
+		&& !GET_FRAME(lo - 1)->no_recov)
+		lo--;
+
+	if ((lo == q->st.cur_ctx) && (q->st.fp == (q->st.cur_ctx + 1)))
+		return false;
+
+	const frame *base = GET_FRAME(lo);
+	pl_idx n = 0;
+
+	for (pl_ctx i = lo; i < q->st.fp; i++)
+		n += GET_FRAME(i)->actual_slots;
+
+	if ((base->slots < q->st.sp_page->slots) || (base->slots > q->st.sp) || ((pl_idx)(q->st.sp - base->slots) != n))
+		return false;
+
+	for (pl_ctx i = lo; i < q->st.fp; i++) {
+		const frame *g = GET_FRAME(i);
+
+		for (unsigned j = 0; j < g->actual_slots; j++) {
+			slot *e = get_slot(q, g, j);
+			unshare_cell(&e->c);
+			memset(e, 0, sizeof(slot));
+		}
+	}
+
+	// Their trail entries only ever released what their slots held, done just now, and all come after these frames'
+	// calls began and after the newest choicepoint: backtracking must not release it again into whoever takes the index.
+
+	pl_idx w = GET_FRAME(lo)->tp;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.tp > w))
+		w = GET_CURR_CHOICE()->st.tp;
+
+	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if ((tr->val_ctx >= lo) && (tr->val_ctx < q->st.fp))
+			continue;
+
+		if (w != r)
+			*get_trail(q, w) = *tr;
+
+		w++;
+	}
+
+	while (q->st.tp > w)
+		pop_trail(q);
+
+	q->total_recovs += q->st.fp - lo;
+	wind_heap(q, f);
+	q->st.sp = base->slots;
+	q->st.fp = lo;
+	return true;
+}
+
 // Resume at next goal in previous clause...
 
 static bool resume_frame(query *q)
@@ -2034,12 +2205,12 @@ static bool resume_frame(query *q)
 
 	if (q->pl->opt
 		&& !f->no_recov
-		&& (q->st.fp == (q->st.cur_ctx + 1))
 		&& !resume_any_choices(q, f)
+		&& !drop_frames(q, f)
+		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {
 		q->total_recovs++;
-		q->st.hp = f->hp;
-		q->st.hp_num = f->hp_num;
+		wind_heap(q, f);
 		trim_frame(q, f);
 	}
 
@@ -3070,6 +3241,17 @@ bool match_head(query *q)
 		}
 
 		undo_me(q);
+
+		// Terms the failed head copied out of their frames: nothing refers to them any more.
+
+		const choice *ch = GET_CURR_CHOICE();
+		q->st.g_used = ch->st.g_used;
+
+		if ((q->st.ghp != ch->st.ghp) || (q->st.ghp_num != ch->st.ghp_num)) {
+			q->st.ghp = ch->st.ghp;
+			q->st.ghp_num = ch->st.ghp_num;
+			trim_gheap(q);
+		}
 	}
 
 	leave_predicate_and_drop(q, q->st.pr, true);
@@ -3372,10 +3554,9 @@ bool execute(query *q, cell *cells, unsigned num_vars)
 	q->st.instr = cells;
 	q->is_redo = false;
 
-	// There is an initial frame (fp=0), so this
-	// to the next available frame...
+	// Frame 0 is the query's own and the global store follows it, so the stack starts past both.
 
-	q->st.fp = 1;
+	q->st.fp = FIRST_STACK_FRAME;
 
 	frame *f = GET_FRAME(0);
 
@@ -3405,6 +3586,18 @@ void query_destroy(query *q)
 
 	unregister_task(q);
 	drain_mailbox(q);
+
+	for (page *a = q->gheap_pages; a;) {
+		cell *c = a->cells;
+
+		for (pl_idx i = 0; i < a->idx; i++, c++)
+			unshare_cell(c);
+
+		page *save = a;
+		a = a->next;
+		TPL_free(save->cells);
+		TPL_free(save);
+	}
 
 	for (page *a = q->heap_pages; a;) {
 		cell *c = a->cells;
@@ -3488,6 +3681,12 @@ void query_destroy(query *q)
 		TPL_free(save);
 	}
 	free_slot_pages(q->slot_pages);
+
+	for (unsigned k = 1; k <= MAX_GLOBAL_CHUNKS; k++)
+		TPL_free(q->g_chunks[k]);
+
+	TPL_free(q->esc_buf);
+
 	for (pl_idx i = 0; i < q->frame_pages_size; i++)
 		TPL_free(q->frame_pages[i]);
 	TPL_free(q->frame_pages);
@@ -3644,7 +3843,7 @@ query *query_create_subquery(query *q, cell *instr)
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->thread_ptr = q->thread_ptr;
-	subq->st.fp = 1;
+	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
 	cell *tmp = prepare_call(subq, false, instr, q->st.cur_ctx, 1);
@@ -3690,7 +3889,7 @@ query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 	// thread object spawned it, not to the main thread's.
 
 	subq->thread_ptr = q->thread_ptr;
-	subq->st.fp = 1;
+	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 	subq->is_task = true;
 

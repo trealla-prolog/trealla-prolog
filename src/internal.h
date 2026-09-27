@@ -641,6 +641,18 @@ struct frame_ {
 #define FRAME_PAGE_SHIFT 7
 #define FRAME_PAGE_SIZE (1U << FRAME_PAGE_SHIFT)
 
+// The global store: frames 1 to MAX_GLOBAL_CHUNKS, each chunk twice the last, older than every stack frame and reclaimed
+// only by backtracking. A term escaping into an older variable moves its variables there (docs/DESIGN-global-vars.md).
+
+#define MAX_GLOBAL_CHUNKS 20
+#define GLOBAL_CHUNK_SLOTS 1024
+#define FIRST_STACK_FRAME (MAX_GLOBAL_CHUNKS + 1)
+#define GLOBAL_NAME_BASE (1U << 30)				// where a global variable's number starts when printed, as _G<n>
+#define KEPT_CTX 1							// what a copied block is paired with: permanent, and not frame 0, whose query variables it would pass for
+
+static inline bool is_permanent_ctx(pl_ctx ctx) { return ctx < FIRST_STACK_FRAME; }
+static inline pl_idx stack_frames(pl_idx fp) { return fp > MAX_GLOBAL_CHUNKS ? fp - MAX_GLOBAL_CHUNKS : fp; }	// frame 0 and the stack
+
 struct run_state_ {
 	predicate *pr;
 	uint64_t pr_dbgen;					// the generation pr was entered at, for leave_predicate()'s drains
@@ -669,6 +681,8 @@ struct run_state_ {
 	slot *sp;
 	slot_page *sp_page;
 	pl_idx fp, hp, cp, tp, hp_num, qnum;
+	pl_idx g_used;						// global store slots in use
+	pl_idx ghp, ghp_num;						// the global heap's top, where escaped terms are copied: only backtracking lowers it
 	pl_ctx cur_ctx;
 
 	// Which choicepoint owns *iter when it is a multi-hit prefetch.
@@ -996,11 +1010,15 @@ struct query_ {
 	qbuf *queues;
 	unsigned queues_alloc;
 	page *heap_pages;
+	page *gheap_pages;					// the global heap, see alloc_gheap()
+	cell *esc_buf;						// where an escaping term is built before it goes to the global heap
+	pl_idx esc_len, esc_cap;
 	trail_page *trail_pages, *trail_current;
 	trail *trail_next;
 	choice_page *choice_pages, *choice_current;
 	choice *choice_next;
 	slot_page *slot_pages;
+	slot *g_chunks[MAX_GLOBAL_CHUNKS+1];		// the global store's runs, by frame index
 	frame **frame_pages;
 	query *tasks;						// tasks we spawned, our registry of them
 	unsigned num_subtasks;				// ... and how many live below us, any depth
