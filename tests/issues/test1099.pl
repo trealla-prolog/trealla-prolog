@@ -50,7 +50,7 @@
 
 % reads more than described: reaches the sentinel
 
-?- get_char(C), get_char(_).
+?- get_char(C), get_char(_D).
    inputs("a"), C = a.
 
 % claims a peek but consumes
