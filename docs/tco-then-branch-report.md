@@ -15,7 +15,7 @@ parser.c a bit"). Re-verified against `1954a4e`.
 | 7. What a collector would free | **simulated** - 100% of frames in a recursive workload, 47% in chess; roots known |
 | 8. What a collector may move | **audited** - compact frames and slots, renumber indices, leave the heap in place |
 | 9. Whether to build it | **not now** - 7.7x memory for 3-23% time, a permanent tax, and nothing cheaper left |
-| 10. What the head rule covers for | **fix 1 built** on `store-pins` - the stores pin, the head rule only vetoes a tail call; accumulator loops run in constant frames |
+| 10. What the head rule covers for | **fix 1 built** on `store-pins`, **fix 2** on `global-vars` - escapes copied out and finished frames dropped; `giso`'s parse 530 MB to 145 MB (`docs/DESIGN-global-vars.md`) |
 | Addendum. Disjunction quadratic (#1106) | **landed** |
 
 Section 4 is the live one and was re-measured on `1954a4e`; its numbers
@@ -941,7 +941,7 @@ blackboard values as roots. That finds a missed store directly rather than
 through a wrong answer. Then run `test0338` and Logtalk's
 `examples/threads/primes`, as `docs/norecov-notes.md` warns.
 
-**Fix 2: move escaping terms out of frames.** This is the one for `giso`.
+**Fix 2: move escaping terms out of frames.** This is the one for `giso`. Now built on `global-vars`; `docs/DESIGN-global-vars.md` records how the build departed from what follows, and what it measured.
 
 The WAM never pins an environment: anything that must outlive it is built on
 the heap. Trealla shares structure instead. A term built from a clause body
