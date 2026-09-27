@@ -627,11 +627,12 @@ struct slot_ {
 
 struct frame_ {
 	cell *instr;
-	module *m;
 	uint64_t dbgen, chgen;
 	slot *slots, *ovf;					// initial and create_vars() runs, the first page's start standing in for index 0
+	uint32_t mid;						// the module, by id as an instruction holds it: a pointer would not leave room for tp
 	uint32_t hp_num, initial_slots, actual_slots;
 	pl_idx hp;
+	pl_idx tp;							// the trail's top when this frame's call began: entries naming its slots lie above
 	pl_ctx prev;
 	bool no_recov:1;
 	bool heap_pinned:1;
