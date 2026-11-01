@@ -54,9 +54,9 @@ int tpl_getline_fp(char **lineptr, size_t *n, FILE *fp)
 // Only parser.c needs this here: with no sockets nothing is ever
 // non-blocking, so a plain line read is the whole of it.
 
-int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush)
+int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str)
 {
-	(void) q;
+	(void) q; (void) str;
 
 	if (fp_flush)
 		fflush(fp_flush);
@@ -95,10 +95,12 @@ int tpl_accept(stream *str, char **addr, int *port)
 }
 
 void tpl_set_nonblocking(stream *str) { (void)str; }
+void tpl_set_read_timeout(stream *str) { (void)str; }
 
-void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, int level, const char *certfile)
+void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason)
 {
-	(void)fd; (void)hostname; (void)is_server; (void)level; (void)certfile;
+	(void)fd; (void)hostname; (void)is_server; (void)verify; (void)cafile;
+	*reason = "unavailable";
 	errno = ENOSYS;
 	return NULL;
 }
@@ -107,11 +109,6 @@ const char *tpl_servername(stream *str) { (void)str; return NULL; }
 
 size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
-	if (str->is_memory) {
-		SB_fwrite(str->sb, ptr, nbytes);
-		return nbytes;
-	}
-
 #if TPL_FREESTANDING
 	FILE *fp = str->fp_out ? str->fp_out : str->fp;
 
@@ -206,7 +203,7 @@ int tpl_close(stream *str)
 {
 	int ok = 1;
 
-	if (!str->is_memory && !str->is_popen && !str->is_string) {
+	if (!str->is_popen && !str->is_string) {
 		if ((str->fp_in == stdin) || (str->fp_in == stdout) || (str->fp_in == stderr))
 			return ok;
 
@@ -216,16 +213,9 @@ int tpl_close(stream *str)
 			fclose(str->fp_out);
 	}
 
-	if (str->is_memory || str->is_string)
+	if (str->is_string) {
 		SB_free(str->sb);
-
-	if (str->is_string)
 		ok = 0;
-
-	while (str->captures) {
-		capture *c = str->captures;
-		str->captures = c->prev;
-		TPL_free(c);
 	}
 
 	return ok;
@@ -258,6 +248,13 @@ bool tpl_host_address(const char *hostname, char *ip, size_t iplen)
 	return false;
 }
 
+unsigned tpl_host_addresses(const char *hostname, char ips[][64], unsigned max)
+{
+	(void)hostname; (void)ips; (void)max;
+	errno = ENOSYS;
+	return 0;
+}
+
 int get_local_port(int fd) { (void)fd; return unavailable(); }
 
 const char *get_local_hostname(char *hostname, size_t size)
@@ -267,9 +264,9 @@ const char *get_local_hostname(char *hostname, size_t size)
 	return NULL;
 }
 
-bool tpl_wait_fd_readable(query *q, int fd)
+bool tpl_wait_fd_readable(query *q, int fd, stream *str)
 {
-	(void)q; (void)fd;
+	(void)q; (void)fd; (void)str;
 	return true;
 }
 

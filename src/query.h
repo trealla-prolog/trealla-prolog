@@ -23,14 +23,16 @@ bool push_succeed_on_retry_with_barrier(query *q, pl_idx skip);
 bool push_succeed_on_retry(query *q, pl_idx skip);
 bool push_fail_on_retry_with_barrier(query *q);
 bool push_reset_handler(query *q);
+uint8_t open_captures(const query *q);
 bool push_catcher(query *q, enum q_retry type);
 
-bool do_retract(query *q, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
+bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src);
 query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars);
 
 bool do_yield(query *q, int msecs);
 bool do_yield_on_stream(query *q, stream *str, bool is_write);
+bool do_yield_on_read(query *q, stream *str);
 bool do_yield_now(query *q);
 void do_yield_at(query *q, unsigned int time_in_ms);
 void sched_destroy(thread *t);
@@ -74,8 +76,8 @@ void undo_me(query *q);
 int retry_choice(query *q);
 void assign_vars(parser *p, unsigned start, bool rebase);
 bool start(query *q);
-bool match_rule(query *q, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
-bool match_clause(query *q, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract);
+bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
+bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract);
 void call_attrs(query *q, cell *attrs);
 bool check_redo(query *q);
 const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256]);
@@ -85,14 +87,23 @@ bool has_expired_alarm(query *q);
 bool next_alarm_delay(query *q, unsigned *ms);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
+void check_stack_limit(query *q);
 cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
+cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras);
+bool is_control_pair(const cell *c);
 bool call_check(query *q, cell *tmp2, bool *status, bool calln);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 bool match_head(query *q);
 bool check_frame(query *q, unsigned max_vars);
 
-enum undo_item {UNDO_BBOARD, UNDO_CELLS, UNDO_RULE};
+enum undo_item {UNDO_CELLS, UNDO_RULE};
 bool undo_on_backtrack(query *q, void *v, enum undo_item type);
+bool undo_bb_on_backtrack(query *q, module *m, const char *key);
+bool undo_gvar_on_backtrack(query *q, void *t, const char *key, uint64_t id);
+void gvar_undo(void *t, const char *key, uint64_t id);
+cell *gvar_peek(query *q, const char *key);
+bool gvar_b_set(query *q, const char *key, cell *v, pl_ctx v_ctx);
+void gvars_destroy(void *t);
 bool undo_mmap_on_backtrack(query *q, void *addr, size_t len);
 void stream_unmap(void *addr, size_t len);
 bool unslice_cells(cell *c, pl_idx num_cells);
@@ -148,6 +159,9 @@ void unwind_stream(query *q, int n);
 bool throw_stream_gone(query *q, stream *str);
 void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final);
 void leave_predicate_and_drop(query *q, predicate *pr, bool is_final);
+void reclaim_predicate(query *q, predicate *pr);
+void retain_rule(prolog *pl, rule *r);
+void release_rule(prolog *pl, rule *r);
 void drop_choice(query *q);
 
 #if USE_THREADS
@@ -162,6 +176,12 @@ bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running);
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running);
 bool find_exception_handler(query *q, char *ball);
 char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running);
+char *portray_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx);
+size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str);
+bool stream_mid_line(query *q, stream *str);
+bool is_captured(query *q, stream *str);
+void free_captures(query *q);
+capture *inherit_capture(query *q);
 void clear_write_options(query *q);
 
 // The query's scratch parser, built on first use; NULL if it cannot be.
@@ -221,7 +241,7 @@ bool bif_sys_module_1(query *q);
 bool bif_sys_list_iterate_3(query *q);
 bool bif_iso_halt_0(query *q);
 
-void save_db(FILE *fp, query *q);
+void save_db(stream *str, query *q);
 char *uuid_to_buf(const uuid *u, char *buf, size_t buflen);
 bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard);
 
@@ -248,11 +268,57 @@ builtins *get_fn_ptr(void *fn);
 // leaked its timer: the '$alarm'(0, Timer) in its recovery goal was
 // killed by a spurious second timeout before it could free anything.
 
-inline static bool throw_timeout(query *q)
+bool thread_exit_cancelled(query *q);
+bool retry_after_signal(query *q);
+
+// thread_cancel/1 asked this thread to stop: a blocking wait gives up.
+
+inline static bool cancel_pending(const query *q)
+{
+	return q->thread_ptr && q->thread_ptr->cancel_requested;
+}
+
+// A thread_signal/2 is waiting: a blocking wait gives up, for the goal to be
+// tried again once the signal has run.
+
+inline static bool alert_pending(const query *q)
 {
 	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	return self && self->alerted && !q->sig_block;
+}
+
+// A blocking read or wait that came back interrupted: the thread exits if
+// cancelled, retries the goal after a signal sent it, else times out.
+
+inline static bool throw_timeout(query *q)
+{
+	if (cancel_pending(q))
+		return thread_exit_cancelled(q);
+
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+
+	if (!self->timedout && self->alerted) {
+		self->alerted = false;
+		return retry_after_signal(q);
+	}
+
 	self->timedout = 0;
+	self->timedout_by = NULL;
 	return throw_error(q, q->st.instr, q->st.cur_ctx, "time_limit_exceeded", "timed_out");
+}
+
+// The same for a read from str, which gives SWI's timeout_error if it outlasted the stream's timeout(_).
+
+inline static bool throw_read_timeout(query *q, stream *str)
+{
+	if (!str->timed_out || cancel_pending(q))
+		return throw_timeout(q);
+
+	str->timed_out = false;
+	cell tmp;
+	make_int(&tmp, str - q->pl->streams);
+	tmp.flags |= FLAG_INT_STREAM;
+	return throw_error(q, &tmp, q->st.cur_ctx, "timeout_error", "read");
 }
 
 inline static bool interrupt_pending(query *q)
@@ -262,7 +328,7 @@ inline static bool interrupt_pending(query *q)
 	if (!self->timedout && self->alarms && has_expired_alarm(q))
 		self->timedout = 1;
 
-	return g_tpl_interrupt || self->timedout;
+	return g_tpl_interrupt || (self->timedout && !q->sig_block);
 }
 
 #define CHECK_INTERRUPT() \

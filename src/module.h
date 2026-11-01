@@ -16,8 +16,15 @@ bool module_dump_term(module* m, cell *p1);
 bool save_file(module *m, const char *filename);
 module *load_file(module *m, const char *filename, bool including, bool init);
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init);
+module *reload_file(module *m, const char *filename);
 module *load_text(module *m, const char *src, const char *filename);
 bool unload_file(module *m, const char *filename);
+bool unload_for_reload(module *m, const char *filename);
+void forget_file(module *m, const char *filename);
+const char *set_known(module *m, const char *filename);
+bool is_known(const module *m, const char *filename);
+void module_load_done(parser *p);
+void module_import_new_exports(module *into, module *from);
 void set_unloaded(module *m, const char *filename);
 const char *get_loaded(const module *m, const char *filename);
 void set_parent(const module *m, const char *filename, const char *parent);
@@ -26,10 +33,15 @@ unsigned search_op(module *m, const char *name, unsigned *specifier, bool prefer
 unsigned match_op(module *m, const char *name, unsigned *specifier, unsigned arity);
 unsigned get_op(module *m, const char *name, unsigned specifier);
 bool set_op(module *m, const char *name, unsigned specifier, unsigned priority);
+void export_op(module *m, const char *name, unsigned specifier);
+void visit_ops(module *m, const char *name, void (*fn)(void*, const op_table*), void *ctx);
 predicate *find_functor(module *m, const char *name, unsigned arity);
 predicate *find_predicate(module *m, cell *c);
 predicate *search_predicate(module *m, cell *c);
 predicate *create_predicate(module *m, cell *c, bool *created);
+predicate *thread_local_shadow(predicate *pr);
+void module_clear_tables(module *m);
+void module_bury_predicates(module *m);
 bool find_goal_expansion(module *m, cell *c);
 bool find_goal_expansion_specific(module *m, cell *c);
 bool search_goal_expansion(module *m, cell *c);
@@ -45,6 +57,8 @@ void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, u
 void push_property(module *m, const char *name, unsigned arity, const char *type);
 void push_template(module *m, const char *name, unsigned arity, const builtins *ptr);
 void retract_from_db(module *m, rule *r);
+void clear_property(module *m, const char *name, unsigned arity);
+void detach_clauses(predicate *pr);
 bool do_use_module_1(module *m, cell *p);
 bool do_use_module_2(module *m, cell *p);
 extern int g_no_jit_index;
@@ -58,7 +72,6 @@ int index_cmpkey2(const void *ptr1, const void *ptr2, const void *param, void *l
 rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *find_in_db(module *m, uint64_t ref);
-rule *erase_from_db(module *m, uint64_t ref);
 void set_meta_predicate_in_db(module *m, cell *c);
 void set_discontiguous_in_db(module *m, const char *name, unsigned arity);
 void set_dynamic_in_db(module *m, const char *name, unsigned arity);
@@ -71,9 +84,19 @@ bool do_foreign_struct(module *m, cell *p);
 bool do_use_foreign_module(module *m, cell *p);
 #endif
 
+bool is_bif_overridden(module *m, cell *c);
+
 inline static builtins *get_builtin_term(module *m, cell *c, bool *found, bool *evaluable)
 {
-	return get_builtin_by_atom(m->pl, c->val_off, get_arity(c), found, evaluable);
+	builtins *b = get_builtin_by_atom(m->pl, c->val_off, get_arity(c), found, evaluable);
+
+	if (b && !b->evaluable && m->bif_overrides && is_bif_overridden(m, c)) {
+		if (found) *found = false;
+		if (evaluable) *evaluable = false;
+		return NULL;
+	}
+
+	return b;
 }
 
 // Key chains (docs/DESIGN-key-chains.md). An idx1/idx2 entry holds one chainable key's clauses, in
@@ -89,6 +112,7 @@ typedef struct keyhead_ {
 } keyhead;
 
 bool key_chainable(const cell *c);
+bool key_unorderable(const cell *c);
 
 static inline bool kval_single(const void *v) { return (uintptr_t)v & 1; }
 static inline rule *kval_rule(const void *v) { return (rule*)((uintptr_t)v & ~(uintptr_t)1); }

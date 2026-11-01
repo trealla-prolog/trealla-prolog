@@ -12,14 +12,15 @@
 
 :- module(tabling, [start_tabling/2,
 	abolish_all_tables/0, abolish_table/1, current_table/2,
-	incremental/1,
+	incremental/1, tnot/1, call_delays/2, undefined/0,
+	delays_residual_program/2, call_residual_program/2, answer_residual/2,
 	op(1150, fx, table)]).
 
 :- use_module(library(dcgs)).
 :- use_module(library(lists)).
 
 :- dynamic('$tabled'/1).
-:- dynamic('$tbl_subsumptive_spec'/4).
+:- dynamic('$tbl_moded_spec'/5).
 :- dynamic('$tbl_incremental_spec'/2).
 :- dynamic('$tbl_shared_spec'/2).
 
@@ -145,8 +146,8 @@ native_start_tabling(Wrapper, Worker) :-
 
 apply_table_specs(Wrapper, T) :-
 	functor(Wrapper, Name, Arity),
-	(  '$tbl_subsumptive_spec'(Name, Arity, Pos, Op) ->
-	   '$tbl_set_subsumptive'(T, Pos, Op)
+	(  '$tbl_moded_spec'(Name, Arity, Mask, Op, _) ->
+	   '$tbl_set_moded'(T, Mask, Op)
 	;  true
 	),
 	(  '$tbl_incremental_spec'(Name, Arity) ->
@@ -171,6 +172,8 @@ start_tabling_(active, T, Wrapper, _Worker) :-
 % If the SCC turns out to depend on an outer one (a genuine cycle across
 % the nesting) its tables are merged into the parent by '$tbl_pop_scc'
 % and the consumer suspends after all, deferring to the outer leader.
+% Inside findall/3 or with_output_to/2 that shift raises
+% existence_error(reset, _), as SWI's.
 %
 % On an exception escaping, tables created under this SCC are left
 % half-built and marked active; without a rollback a later call would
@@ -179,9 +182,9 @@ start_tabling_(active, T, Wrapper, _Worker) :-
 start_tabling_(fresh, T, Wrapper, Worker) :-
 	'$tbl_push_scc'(T),
 	catch(( '$tbl_set_status'(T, active),
-	        (  catch(reset(Worker, Ball0, Cont), _, ('$tbl_note_exception', fail)),
+	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
 	           delim_(Cont, Ball0, T, Wrapper),
-	           fail
+	           !
 	        ;  true
 	        ),
 	        completion
@@ -195,30 +198,63 @@ run_scc_(true, T, Wrapper) :-
 run_scc_(false, T, Wrapper) :-
 	'$tbl_get_answer'(T, Wrapper).
 
-% One producer step. A completed worker records an answer
-% ('$tbl_add_answer' FAILS on duplicates, driving the loop); a shifted
-% worker records a dependency on the table it suspended on. dep/4 packs
+% One producer step. A completed worker records an answer and a shifted
+% worker a dependency on the table it suspended on, and both FAIL for
+% the producer to go on - except an answer that settles a ground call:
+% the step succeeds and the producer is cut, its other clauses unrun.
+% That is early completion, how SWI and XSB stop on p29, whose rest
+% would never end. dep/4 packs
 % SourceCall, continuation and target wrapper in ONE term so they keep
-% sharing variables through the image copy.
+% sharing variables through the image copy. A tnot/1 that has to wait
+% shifts neg_call/1 instead, a negative suspension resumed only at the
+% fixpoint (item 6) but kept in the same shape.
 %
 % Exceptions raised by a worker fail that producer branch, as in the
 % reference (Desouter) library. Eg. a worker calling setof/3 with its
 % output argument bound to a non-list: Trealla's ISO-strict setof
 % throws where lenient systems fail, and tabling must not surface a
-% difference.
+% difference. tnot/1's own errors are the exception, and so are a moded
+% argument bound at call, a suspension from inside findall/3 or
+% with_output_to/2, and a refused update to an incremental predicate a
+% table being computed has called: failing the branch would turn a
+% misuse into a wrong answer, as SWI does not.
 
 delim(T, Wrapper, Worker) :-
-	catch(reset(Worker, Ball, Cont), _, ('$tbl_note_exception', fail)),
-	delim_(Cont, Ball, T, Wrapper).
+	catch(reset(Worker, Ball, Cont), E, worker_error(E)),
+	delim_(Cont, Ball, T, Wrapper),
+	!.
+
+worker_error(E) :-
+	(  misuse_error(E) ->
+	   throw(E)
+	;  '$tbl_note_exception',
+	   fail
+	).
+
+misuse_error(E) :-
+	(  subsumes_term(error(permission_error(tnot, _, _), tnot/1), E)
+	;  subsumes_term(error(instantiation_error, tnot/1), E)
+	;  subsumes_term(error(type_error(callable, _), tnot/1), E)
+	;  subsumes_term(error(existence_error(reset, _), shift/1), E)
+	;  subsumes_term(error(permission_error(update, variant, _), _), E)
+	;  subsumes_term(error(uninstantiation_error(_), _/_), E),
+	   E = error(_, Name/Arity),
+	   '$tbl_moded_spec'(Name, Arity, _, _, _)
+	), !.
 
 delim_(none, _, T, Wrapper) :-
 	'$tbl_add_answer'(T, Wrapper).
-delim_(cont(C), Ball, T, Wrapper) :-
-	Ball = call_info(_, SrcT),
-	'$tbl_add_suspension'(SrcT, dep(Ball, C, Wrapper, T)).
+delim_(cont(C), call_info(Answer, SrcT), T, Wrapper) :-
+	'$tbl_add_suspension'(SrcT, dep(call_info(Answer, SrcT), C, Wrapper, T)).
+delim_(cont(C), neg_call(SrcT), T, Wrapper) :-
+	'$tbl_add_neg_suspension'(SrcT, dep(call_info(_, SrcT), C, Wrapper, T)).
 
 % Run to fixpoint: drain tables until no work remains, then complete
-% every table created under this leader.
+% every table created under this leader. With no other work left, the
+% tnot/1 calls still waiting come off the worklist as one more batch
+% (item 6): each resumes with the negation in its delay list, which can
+% give conditional answers and so more work. Simplification and answer
+% completion settle them at completion.
 
 completion :-
 	(  '$tbl_pop_worklist'(T) ->
@@ -244,6 +280,302 @@ completion :-
 	   ;  '$tbl_mark_all_complete'
 	   )
 	).
+
+% --- tnot/1: tabled negation, well-founded semantics ---
+%
+% DESIGN-tabling-phase2.md item 6, stages A to C. Goal's table is
+% completed first if it can be, then negated: existentially when Goal
+% is not ground, as in SWI. An unconditional answer makes tnot/1 fail
+% and no answer at all makes it succeed. A table that cannot complete
+% first is in a loop through this negation, so the caller suspends on
+% it and the leader delays the negation at its fixpoint: the answers it
+% leads to are conditional until simplification and answer completion
+% decide them, and those they cannot decide are undefined. A complete
+% table holding only such answers delays the negation the same way.
+%
+% Every shift/1 below is in final-call position along the whole path
+% from tnot/1, as the driver's are, and the paths that may shift branch
+% by clause rather than by if-then-else.
+
+tnot(Goal) :-
+	tnot_goal(Goal, G),
+	functor(G, Name, Arity),
+	functor(Test, Name, Arity),
+	(  '$tabled'(Test) ->
+	   true
+	;  tnot_culprit(Goal, Name/Arity, PI),
+	   throw(error(permission_error(tnot, non_tabled_procedure, PI), tnot/1))
+	),
+	current_prolog_flag(tabling, Flag),
+	tnot_(Flag, G, Name).
+
+tnot_goal(Goal, _) :-
+	var(Goal), !,
+	throw(error(instantiation_error, tnot/1)).
+tnot_goal(M:Goal, G) :- !,
+	(  var(M) ->
+	   throw(error(instantiation_error, tnot/1))
+	;  tnot_goal(Goal, G)
+	).
+tnot_goal(Goal, Goal) :-
+	callable(Goal), !.
+tnot_goal(Goal, _) :-
+	throw(error(type_error(callable, Goal), tnot/1)).
+
+tnot_culprit(M:_, PI, M:PI) :-
+	M \== user, !.
+tnot_culprit(_, PI, PI).
+
+tnot_(false, G, _) :-
+	\+ G.
+tnot_(true, G, Name) :-
+	'$tbl_variant_table'(G, T, S),
+	tnot_status_(S, T, G, Name).
+
+tnot_status_(complete, T, _, _) :-
+	'$tbl_answer_state'(T, A),
+	tnot_complete_(A, T).
+tnot_status_(active, T, _, _) :-
+	'$tbl_answer_state'(T, A),
+	tnot_incomplete_(A, T).
+% A copy of start_tabling_(fresh, ...) that negates where that one
+% answers: kept apart so the positive path gains no frame per level.
+tnot_status_(fresh, T, G, Name) :-
+	(  '$tbl_has_specs' ->
+	   apply_table_specs(G, T)
+	;  true
+	),
+	G =.. [_|Args],
+	atom_concat(Name, ' tabled', WrapName),
+	Worker =.. [WrapName|Args],
+	'$tbl_push_scc'(T),
+	catch(( '$tbl_set_status'(T, active),
+	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
+	           delim_(Cont, Ball0, T, G),
+	           !
+	        ;  true
+	        ),
+	        completion
+	      ), Ball,
+	      ( '$tbl_reset_incomplete', '$tbl_pop_scc'(_), throw(Ball) )),
+	'$tbl_pop_scc'(Escaped),
+	'$tbl_answer_state'(T, A),
+	tnot_fresh_(Escaped, A, T).
+
+tnot_fresh_(false, A, T) :-
+	tnot_complete_(A, T).
+tnot_fresh_(true, A, T) :-
+	tnot_incomplete_(A, T).
+
+tnot_complete_(none, _).
+tnot_complete_(conditional, T) :-
+	'$tbl_delay_neg'(T).
+
+tnot_incomplete_(none, T) :-
+	shift(neg_call(T)).
+tnot_incomplete_(conditional, T) :-
+	shift(neg_call(T)).
+
+% call_delays(:Goal, -Delays) - Goal, with Delays the conjunction of
+% literals its answer is conditional on, the latest first: true when it
+% is unconditional, as in SWI. Delays still undecided once their tables
+% are complete are undefined.
+
+call_delays(Goal, Delays) :-
+	(  nb_current('$tbl_delays', D0) -> true ; D0 = [] ),
+	b_setval('$tbl_delays', []),
+	call(Goal),
+	b_getval('$tbl_delays', D),
+	append(D, D0, D1),
+	b_setval('$tbl_delays', D1),
+	delays_goals(D, Delays).
+
+delays_goals([], true).
+delays_goals([E|Es], Delays) :-
+	'$tbl_delem_goal'(E, G),
+	delays_goals_(Es, G, Delays).
+
+delays_goals_([], G, G).
+delays_goals_([E|Es], G0, Delays) :-
+	'$tbl_delem_goal'(E, G),
+	delays_goals_(Es, (G, G0), Delays).
+
+% --- the residual program (item 6 stage D), as in SWI's library(wfs) ---
+%
+% delays_residual_program(+Delays, -Program): Program lists, as
+% Head :- Body, each undefined answer Delays depends on, directly or
+% through the answers its own delays name. Body is the answer's delay
+% lists, disjoined. Answers that hold outright do not appear, nor does
+% undefined/0's own clause.
+
+delays_residual_program(Delays, Program) :-
+	delays_elems(Delays, Es, []),
+	residual_program(Es, [], _, Program, []).
+
+% call_residual_program(:Goal, -Program): Goal, with the residual program
+% of its delays.
+
+call_residual_program(Goal, Program) :-
+	call_delays(Goal, Delays),
+	delays_residual_program(Delays, Program).
+
+% answer_residual(:Goal, -Residual): an answer already in a table of Goal,
+% with Residual its delays, true if it holds outright. Tables are read,
+% never created, and the caller's answer stays unconditional.
+
+answer_residual(Goal0, Residual) :-
+	(  nonvar(Goal0), Goal0 = _:Goal -> true ; Goal = Goal0 ),
+	(  callable(Goal) -> true
+	;  var(Goal) -> throw(error(instantiation_error, answer_residual/2))
+	;  throw(error(type_error(callable, Goal0), answer_residual/2))
+	),
+	functor(Goal, Name, Arity),
+	functor(Test, Name, Arity),
+	(  '$tabled'(Test) -> true
+	;  throw(error(permission_error(answer_residual, non_tabled_procedure, Goal0), answer_residual/2))
+	),
+	'$tbl_handles'(Hs0),
+	reverse(Hs0, Hs),
+	member(T, Hs),
+	'$tbl_variant'(T, Goal),
+	(  nb_current('$tbl_delays', D0) -> true ; D0 = [] ),
+	b_setval('$tbl_delays', []),
+	'$tbl_get_answer'(T, Goal),
+	b_getval('$tbl_delays', D),
+	b_setval('$tbl_delays', D0),
+	(  D = [E] -> answer_body(E, Residual) ; Residual = true ).
+
+delays_elems(G) -->
+	{ var(G), throw(error(instantiation_error, delays_residual_program/2)) }.
+delays_elems(_:G) --> !,
+	delays_elems(G).
+delays_elems((A, B)) --> !,
+	delays_elems(A),
+	delays_elems(B).
+delays_elems((A ; B)) --> !,
+	delays_elems(A),
+	delays_elems(B).
+delays_elems(true) --> !.
+delays_elems(G) -->
+	(  { catch('$tbl_goal_delem'(G, E), _, fail) } -> [E] ; [] ).
+
+% Each answer once: a negation stands for its table's undefined answers.
+
+residual_program([], Done, Done) --> [].
+residual_program([E|Es], Done0, Done) -->
+	(  { memberchk(E, Done0) } ->
+	   { Done1 = Done0 }
+	;  { E = neg(_) } ->
+	   { '$tbl_delem_answers'(E, As) },
+	   residual_program(As, [E|Done0], Done1)
+	;  residual_clause(E, [E|Done0], Done1)
+	),
+	residual_program(Es, Done1, Done).
+
+% Once per head too, as in SWI: the same answer can be reached through
+% tables of different calls.
+
+residual_clause(E, Done0, Done) -->
+	{ '$tbl_delem_goal'(E, Head),
+	  answer_delays(E, 0, DLs) },
+	(  { DLs == [] ; Head == undefined ; member(h(H), Done0), H =@= Head } ->
+	   { Done = Done0 }
+	;  { dls_body(DLs, Body),
+	     dls_elems(DLs, Es) },
+	   [(Head :- Body)],
+	   residual_program(Es, [h(Head)|Done0], Done)
+	).
+
+answer_delays(E, N, DLs) :-
+	(  '$tbl_answer_delays'(E, N, DL) ->
+	   DLs = [DL|DLs1],
+	   N1 is N + 1,
+	   answer_delays(E, N1, DLs1)
+	;  DLs = []
+	).
+
+% The elements in the order the body shows them.
+
+dls_elems([], []).
+dls_elems([DL|DLs], Es) :-
+	reverse(DL, Es1),
+	dls_elems(DLs, Es2),
+	append(Es1, Es2, Es).
+
+answer_body(E, Body) :-
+	answer_delays(E, 0, DLs),
+	(  DLs == [] -> Body = true ; dls_body(DLs, Body) ).
+
+dls_body([DL], Body) :- !,
+	delays_goals(DL, Body).
+dls_body([DL|DLs], (Body ; Bodies)) :-
+	delays_goals(DL, Body),
+	dls_body(DLs, Bodies).
+
+% The toplevel's side, by way of '$tbl_dump_delays'/1: an undefined
+% answer's residual program before its bindings, and its delays after
+% them in place of true, or just undefined if the flag
+% toplevel_list_wfs_residual_program is false. Clauses are laid out as
+% SWI lays them out.
+
+dump_delays_(program) :-
+	(  current_prolog_flag(toplevel_list_wfs_residual_program, true),
+	   nb_current('$tbl_delays', Es),
+	   residual_program(Es, [], _, Program, []),
+	   Program \== [] ->
+	   write('% WFS residual program'), nl,
+	   list_residual(Program)
+	;  true
+	).
+dump_delays_(goal) :-
+	(  current_prolog_flag(toplevel_list_wfs_residual_program, true),
+	   nb_current('$tbl_delays', Es) ->
+	   delays_goals(Es, G),
+	   residual_goal(G)
+	;  write(undefined)
+	).
+
+list_residual([]).
+list_residual([(Head :- Body)|Cs]) :-
+	\+ \+ ( numbervars(Head-Body, 0, _),
+	        write('    '), residual_goal(Head), write(' :-'), nl,
+	        write('        '), residual_body(Body, 8), write('.'), nl
+	      ),
+	list_residual(Cs).
+
+% Body from the cursor, its later lines at Indent.
+
+residual_body((A, B), I) :- !,
+	residual_body(A, I), write(','), nl,
+	tab(I), residual_body(B, I).
+residual_body((A ; B), I) :- !,
+	I4 is I + 4,
+	write('(   '), residual_body(A, I4),
+	residual_disj(B, I, I4), nl,
+	tab(I), write(')').
+residual_body(G, _) :-
+	residual_goal(G).
+
+residual_disj((A ; B), I, I4) :- !,
+	nl, tab(I), write(';   '), residual_body(A, I4),
+	residual_disj(B, I, I4).
+residual_disj(A, I, I4) :-
+	nl, tab(I), write(';   '), residual_body(A, I4).
+
+residual_goal(G) :-
+	write_term(G, [quoted(true), numbervars(true)]).
+
+% undefined/0, as in SWI and XSB: a tabled atom that is neither true nor
+% false. Tabled by hand, since this library's own clauses load before
+% its term_expansion does.
+
+'$tabled'(undefined).
+
+undefined :-
+	start_tabling(undefined, 'undefined tabled').
+
+'undefined tabled' :-
+	tnot(undefined).
 
 % --- (:- table f/N) directive + clause renaming ---
 
@@ -315,7 +647,8 @@ comma_list_(A, [A]).
 table_option(incremental, Name, Arity) :- !,
 	(  '$tbl_incremental_spec'(Name, Arity) -> true
 	;  assertz(tabling:'$tbl_incremental_spec'(Name, Arity)),
-	   '$tbl_specs_declared'
+	   '$tbl_specs_declared',
+	   '$tbl_incremental_declared'
 	).
 table_option(shared, Name, Arity) :- !,
 	(  '$tbl_shared_spec'(Name, Arity) -> true
@@ -350,12 +683,17 @@ table_spec_name_arity(Spec, _, _) :-
 % than being silently misread as a mode spec for a predicate
 % confusingly named '/'.
 %
-% Exactly one argument may be `min` or `max` (aggregated); every other
-% argument, `_` by convention, is part of the dedup KEY. Recommended by
-% the design doc as the first cut: monotone, so the fixpoint argument
-% stays simple - a general user-supplied lattice is not attempted.
-% Zero markers (eg. path(_,_,_), pure documentation of arity) degrades
-% to plain tabling, matching SWI's leniency.
+% The modes are SWI's. An argument written `_`, `index` or `+` is part
+% of the dedup KEY; the others are moded, and a new answer for a key
+% joins the stored one in each: `first` (or `-`) keeps the stored
+% value, `last` takes the new one, `min` and `max` compare in standard
+% order, `sum` adds, lattice(PI) calls PI(Old, New, Joined) and po(PI)
+% keeps the old value if PI(Old, New) holds. Anything else is a
+% domain_error, where it used to be taken as part of the key. No moded
+% argument (eg. path(_,_,_), pure documentation of arity) is plain
+% tabling, matching SWI's leniency. A moded argument must be unbound
+% when called, as in SWI: bound, it would make a table of its own and
+% answer as if that value were the best.
 
 wrappers(Spec) -->
 	{ compound(Spec),
@@ -364,34 +702,139 @@ wrappers(Spec) -->
 	  \+ (Name == (//), Arity == 2),
 	  \+ (Name == (as), Arity == 2),
 	  !,
-	  functor(Test, Name, Arity),
-	  ( '$tabled'(Test) -> true
-	  ; Spec =.. [Name|SpecArgs],
-	    agg_positions(SpecArgs, 1, AggPositions),
-	    ( AggPositions = [] ->
-	         true
-	    ; AggPositions = [Pos-Op] ->
-	         % Keyed on the ORIGINAL Name/Arity, not the renamed
-	         % 'Name tabled' wrapper: start_tabling(Head, WrappedHead)
-	         % passes the user-facing Head as Wrapper and the renamed
-	         % goal as Worker - the other way round from what those
-	         % variable names might suggest - and apply_subsumption_spec
-	         % below looks it up by functor(Wrapper, ...).
-	         assertz(tabling:'$tbl_subsumptive_spec'(Name, Arity, Pos, Op)),
-	         '$tbl_specs_declared'
-	    ; throw(error(domain_error(table_mode_spec, Spec), (table)/1))
-	    )
-	  ) },
-	wrappers(Name/Arity).
+	  functor(Test, Name, Arity) },
+	(  { '$tabled'(Test) } ->
+	   []
+	;  { Spec =.. [Name|SpecArgs],
+	     table_modes(SpecArgs, 1, Modes) },
+	   (  { Modes == [] } ->
+	      wrappers(Name/Arity)
+	   ;  { moded_spec(Name, Arity, Modes) },
+	      moded_wrapper(Name, Arity, Modes)
+	   )
+	).
 
-agg_positions([], _, []).
-agg_positions([A|As], I, Positions) :-
+table_modes([], _, []).
+table_modes([A|As], I, Modes) :-
 	I1 is I + 1,
-	(  A == min -> Positions = [I-min|Rest]
-	;  A == max -> Positions = [I-max|Rest]
-	;  Positions = Rest
+	(  index_mode(A) ->
+	   Modes = Rest
+	;  table_mode(A, M) ->
+	   Modes = [I-M|Rest]
+	;  throw(error(domain_error(tabled_mode, A), (table)/1))
 	),
-	agg_positions(As, I1, Rest).
+	table_modes(As, I1, Rest).
+
+index_mode(A) :- var(A), !.
+index_mode(index).
+index_mode(+).
+
+table_mode(M, _) :- var(M), !, fail.
+table_mode(first, first).
+table_mode(-, first).
+table_mode(last, last).
+table_mode(min, min).
+table_mode(max, max).
+table_mode(sum, sum).
+table_mode(lattice(PI), lattice(G)) :- mode_pred(PI, 3, lattice_arity, G).
+table_mode(po(PI), po(G)) :- mode_pred(PI, 2, po_arity, G).
+
+% The predicate a lattice/1 or po/1 mode names, as Module:Name: given as
+% Name, Name/Arity, a head of that arity, or any of these qualified. A
+% wrong arity is SWI's domain_error.
+
+mode_pred(PI, _, _, _) :- var(PI), !, fail.
+mode_pred(M:PI, N, Kind, M:Name) :- !, atom(M), mode_pred(PI, N, Kind, _:Name).
+mode_pred(PI, N, Kind, M:Name) :-
+	(  atom(PI) -> Name = PI
+	;  PI = Name/N0 -> atom(Name), integer(N0)
+	;  compound(PI), functor(PI, Name, N0)
+	),
+	(  var(N0) -> true
+	;  N0 == N -> true
+	;  throw(error(domain_error(Kind, N0), (table)/1))
+	),
+	(  prolog_load_context(module, M) -> true ; M = user ).
+
+% Mask has a bit per moded argument. C does a single first, last, min or
+% max itself and leaves the rest to '$tbl_moded_join'.
+
+moded_spec(Name, Arity, Modes) :-
+	mode_mask(Modes, 0, Mask),
+	(  Modes = [_-M], memberchk(M, [first, last, min, max]) -> Op = M ; Op = join ),
+	assertz(tabling:'$tbl_moded_spec'(Name, Arity, Mask, Op, Modes)),
+	'$tbl_specs_declared'.
+
+mode_mask([], Mask, Mask).
+mode_mask([P-_|Modes], Mask0, Mask) :-
+	(  P > 62 -> throw(error(representation_error(moded_argument_position), (table)/1)) ; true ),
+	Mask1 is Mask0 \/ (1 << (P - 1)),
+	mode_mask(Modes, Mask1, Mask).
+
+% Plain tabling's wrapper, which first checks the moded arguments are
+% unbound. See wrappers(Name/Arity) above for why the marker comes last.
+
+moded_wrapper(Name, Arity, Modes) -->
+	{ functor(Head, Name, Arity),
+	  atom_concat(Name, ' tabled', WrapName),
+	  Head =.. [Name|Args],
+	  WrappedHead =.. [WrapName|Args],
+	  findall(P, member(P-_, Modes), Ps),
+	  moded_args(Ps, Head, Vs),
+	  vars_test(Vs, Test) },
+	[ (Head :- (Test -> true ; tabling:moded_unbound(Vs, Name/Arity)), tabling:start_tabling(Head, WrappedHead)),
+	  tabling:'$tabled'(Head) ].
+
+moded_args([], _, []).
+moded_args([P|Ps], Head, [V|Vs]) :-
+	arg(P, Head, V),
+	moded_args(Ps, Head, Vs).
+
+% The check inline, as SWI has it: var/1 is all a correct call pays.
+
+vars_test([V], var(V)) :- !.
+vars_test([V|Vs], (var(V), Test)) :-
+	vars_test(Vs, Test).
+
+moded_unbound([], _).
+moded_unbound([V|Vs], PI) :-
+	(  var(V) -> moded_unbound(Vs, PI)
+	;  throw(error(uninstantiation_error(V), PI))
+	).
+
+% '$tbl_moded_join'(+Handle, +New, +Old): continued from '$tbl_add_answer'
+% when New arrives for a key that already holds Old in a table whose
+% modes C does not join itself. Replaces Old if the join differs from
+% it, and fails either way, as '$tbl_add_answer' does: a moded call is
+% never ground, so its producer always goes on.
+
+'$tbl_moded_join'(T, New, Old) :-
+	functor(New, Name, Arity),
+	'$tbl_moded_spec'(Name, Arity, _, _, Modes),
+	New =.. [F|Args],
+	join_args(Args, 1, Modes, Old, Joined0),
+	Joined =.. [F|Joined0],
+	Joined \== Old,
+	'$tbl_moded_replace'(T, Joined),
+	fail.
+
+join_args([], _, _, _, []).
+join_args([A|As], I, Modes, Old, [J|Js]) :-
+	(  memberchk(I-M, Modes) ->
+	   arg(I, Old, O),
+	   mode_join(M, O, A, J)
+	;  J = A
+	),
+	I1 is I + 1,
+	join_args(As, I1, Modes, Old, Js).
+
+mode_join(first, O, _, O).
+mode_join(last, _, N, N).
+mode_join(min, O, N, J) :- ( O @< N -> J = O ; J = N ).
+mode_join(max, O, N, J) :- ( O @> N -> J = O ; J = N ).
+mode_join(sum, O, N, J) :- J is O + N.
+mode_join(lattice(G), O, N, J) :- call(G, O, N, J), !.
+mode_join(po(G), O, N, J) :- ( call(G, O, N) -> J = O ; J = N ).
 
 % Active from here on - keep these clauses LAST.
 

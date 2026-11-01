@@ -21,6 +21,7 @@
 #if USE_OPENSSL
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
 static int g_ctx_use_cnt = 0;
 static SSL_CTX *g_ctx = NULL;
 #if OPENSSL_VERSION_NUMBER > 0x10100000L
@@ -30,6 +31,16 @@ static SSL_CTX *g_ctx = NULL;
 #warning "TLS is not available, falling back to SSL23 (deprecated)"
 #define TLS_SERVER_METHOD_FUNC SSLv23_server_method
 #define TLS_CLIENT_METHOD_FUNC SSLv23_client_method
+#endif
+
+// Before 1.0.2 OpenSSL can't check a certificate names the host, so
+// verify(true) is refused there rather than half done.
+
+#if OPENSSL_VERSION_NUMBER >= 0x10002000L
+#define TLS_CHECKS_HOST 1
+#else
+#define TLS_CHECKS_HOST 0
+#define SSL_is_server(s) ((s)->server)
 #endif
 #endif
 
@@ -339,23 +350,40 @@ int tpl_accept(stream *str, char **addr, int *port)
 {
 #if !defined(_WIN32) && !defined(__wasi__)
 	NET_CHECK_METAL();
-	struct sockaddr_in sa = {0};
-	socklen_t len = sizeof(sa);
-	int fd = accept(fileno(str->fp_in), (struct sockaddr*)&sa, &len);
+	struct sockaddr_storage ss = {0};
+	socklen_t len = sizeof(ss);
+	int fd = accept(fileno(str->fp_in), (struct sockaddr*)&ss, &len);
 
 	// FIX 9: any accept() failure leaves fd == -1; bail before touching it so
 	// setsockopt() is never called on an invalid descriptor.
 	if (fd == -1)
 		return -1;
 
-	if (addr) {
-		char buf[INET_ADDRSTRLEN];
-		inet_ntop(AF_INET, &sa.sin_addr, buf, sizeof(buf));
-		*addr = TPL_strdup(buf);
+	// A dual-stack listener is IPv6: give its IPv4 peers, which arrive as
+	// ::ffff:a.b.c.d, in their plain IPv4 form.
+
+	char buf[INET6_ADDRSTRLEN] = "";
+	unsigned peer_port = 0;
+
+	if (ss.ss_family == AF_INET6) {
+		const struct sockaddr_in6 *sa6 = (const struct sockaddr_in6*)&ss;
+		peer_port = ntohs(sa6->sin6_port);
+
+		if (IN6_IS_ADDR_V4MAPPED(&sa6->sin6_addr))
+			inet_ntop(AF_INET, &sa6->sin6_addr.s6_addr[12], buf, sizeof(buf));
+		else
+			inet_ntop(AF_INET6, &sa6->sin6_addr, buf, sizeof(buf));
+	} else if (ss.ss_family == AF_INET) {
+		const struct sockaddr_in *sa = (const struct sockaddr_in*)&ss;
+		peer_port = ntohs(sa->sin_port);
+		inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf));
 	}
 
+	if (addr)
+		*addr = TPL_strdup(buf);
+
 	if (port)
-		*port = ntohs(sa.sin_port);
+		*port = peer_port;
 
 	struct linger l;
 	l.l_onoff = 0;
@@ -391,61 +419,142 @@ static void tpl_set_blocking(stream *str)
 #endif
 }
 
-void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, int level, const char *certfile)
+// A TLS socket stays blocking under SSL_read(), so its timeout(_) is the
+// kernel's receive timeout rather than tpl_wait_fd()'s deadline. There a
+// zero means none, so a timeout of 0 becomes the shortest it can say.
+
+void tpl_set_read_timeout(stream *str)
 {
+#if USE_OPENSSL && !defined(__wasi__)
+	if (!str->ssl || !str->fp_in)
+		return;
+
+	int ms = str->timeout_ms;
+#if defined(_WIN32)
+	DWORD tv = ms < 0 ? 0 : ms ? (DWORD)ms : 1;
+	setsockopt((SOCKET)fileno(str->fp_in), SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+#else
+	struct timeval tv = { 0, 0 };
+
+	if (ms > 0) {
+		tv.tv_sec = ms / 1000;
+		tv.tv_usec = (ms % 1000) * 1000;
+	} else if (!ms)
+		tv.tv_usec = 1;
+
+	setsockopt(fileno(str->fp_in), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+#else
+	(void)str;
+#endif
+}
+
 #if USE_OPENSSL
-	if (!g_ctx_use_cnt++) {
-		SSL_load_error_strings();
-		g_ctx = SSL_CTX_new(is_server?TLS_SERVER_METHOD_FUNC():TLS_CLIENT_METHOD_FUNC());
-		//SSL_CTX_set_cipher_list(g_ctx, DEFAULT_CIPHERS);
+// A client gets its own context, so verification settings never leak into
+// the server's shared one, and the SSL keeps it alive until SSL_free().
+
+static SSL *client_ssl(int fd, const char *hostname, bool verify, const char *cafile, const char **reason)
+{
+	if (verify && !TLS_CHECKS_HOST) {
+		*reason = "unavailable";
+		return NULL;
 	}
 
-	SSL *ssl = SSL_new(g_ctx);
-	SSL_set_ssl_method(ssl, is_server?TLS_SERVER_METHOD_FUNC():TLS_CLIENT_METHOD_FUNC());
-	//SSL_set_mode(ssl, SSL_MODE_AUTO_RETRY);
-	//SSL_set_verify(ssl, SSL_VERIFY_NONE, 0);
+	SSL_CTX *ctx = SSL_CTX_new(TLS_CLIENT_METHOD_FUNC());
 
-	if (!is_server && certfile) {
-		if (!SSL_CTX_use_certificate_file(g_ctx, certfile, SSL_FILETYPE_PEM)) {
-			printf("SSL load certificate failed\n");
-			ERR_print_errors_fp(stderr);
-			close(fd);
-			SSL_free(ssl);
+	if (!ctx) {
+		*reason = "handshake_failed";
+		return NULL;
+	}
+
+	if (verify) {
+		if (cafile ? !SSL_CTX_load_verify_locations(ctx, cafile, NULL) : !SSL_CTX_set_default_verify_paths(ctx)) {
+			SSL_CTX_free(ctx);
+			ERR_clear_error();
+			*reason = "cacert_load_failed";
 			return NULL;
 		}
 
-		SSL_CTX_set_default_verify_paths(g_ctx);
-
-		if (level > 0)
-			SSL_set_verify(ssl, SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT, 0);
+		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
 	}
+
+	SSL *ssl = SSL_new(ctx);
+	SSL_CTX_free(ctx);
+
+	if (!ssl) {
+		*reason = "handshake_failed";
+		return NULL;
+	}
+
+	// A numeric host is checked against the certificate's IP addresses and,
+	// per RFC 6066, never sent as SNI.
+
+	ASN1_OCTET_STRING *ip = a2i_IPADDRESS(hostname);	// OpenSSL's parser, so no socket headers
+	bool is_ip = ip != NULL;
+	ASN1_OCTET_STRING_free(ip);
+
+#if TLS_CHECKS_HOST
+	if (verify) {
+		if (is_ip)
+			X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), hostname);
+		else
+			X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), hostname, 0);
+	}
+#endif
+
+	if (!is_ip)
+		SSL_set_tlsext_host_name(ssl, hostname);
 
 	SSL_set_fd(ssl, fd);
 
-	if (is_server) {
-		if (SSL_accept(ssl) == -1) {
-			fprintf(stderr, "SSL_accept failed\n");
-			ERR_print_errors_fp(stderr);
-			SSL_free(ssl);
-			return NULL;
-		}
-	} else {
-		SSL_set_tlsext_host_name(ssl, hostname);
-
-		if (SSL_connect(ssl) <= 0) {
-			fprintf(stderr, "SSL_connect failed\n");
-			ERR_print_errors_fp(stderr);
-			SSL_free(ssl);
-			return NULL;
-		}
+	if (SSL_connect(ssl) <= 0) {
+		long v = SSL_get_verify_result(ssl);
+		*reason = v != X509_V_OK ? "certificate_verify_failed" : "handshake_failed";
+#if TLS_CHECKS_HOST
+		*reason = v == X509_V_ERR_HOSTNAME_MISMATCH ? "hostname_mismatch"
+			: v == X509_V_ERR_IP_ADDRESS_MISMATCH ? "ip_address_mismatch"
+			: *reason;
+#endif
+		SSL_free(ssl);
+		ERR_clear_error();
+		return NULL;
 	}
+
+	return ssl;
+}
+#endif
+
+void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason)
+{
+	*reason = NULL;
+
+#if USE_OPENSSL
+	if (!is_server)
+		return client_ssl(fd, hostname, verify, cafile, reason);
+
+	if (!g_ctx_use_cnt++) {
+		SSL_load_error_strings();
+		g_ctx = SSL_CTX_new(TLS_SERVER_METHOD_FUNC());
+	}
+
+	SSL *ssl = SSL_new(g_ctx);
+	SSL_set_fd(ssl, fd);
+
+	if (SSL_accept(ssl) == -1) {
+		fprintf(stderr, "SSL_accept failed\n");
+		ERR_print_errors_fp(stderr);
+		SSL_free(ssl);
+		return NULL;
+	}
+
 	return ssl;
 #else
 	(void) fd;
 	(void) hostname;
 	(void) is_server;
-	(void) level;
-	(void) certfile;
+	(void) verify;
+	(void) cafile;
+	*reason = "unavailable";
 	return NULL;
 #endif
 }
@@ -471,18 +580,42 @@ size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 	}
 #endif
 
-	if (str->is_memory) {
-		SB_fwrite(str->sb, ptr, nbytes);
-		return nbytes;
-	} else {
-		size_t len = fwrite(ptr, 1, nbytes, str->fp_out?str->fp_out:str->fp);
+	size_t len = fwrite(ptr, 1, nbytes, str->fp_out?str->fp_out:str->fp);
 
-		if (str->is_pipe)
-			fflush(str->fp_out);
+	if (str->is_pipe)
+		fflush(str->fp_out);
 
-		return len;
-	}
+	return len;
 }
+
+#if USE_OPENSSL
+// An SSL_read() that the receive timeout above cut short reports as a
+// timed-out wait does: errno = EINTR, with str->timed_out marked.
+
+static void ssl_check_timeout(stream *str, int rlen)
+{
+	if (str->timeout_ms < 0)
+		return;
+
+	int err = SSL_get_error((SSL*)str->sslptr, rlen);
+
+	if ((err != SSL_ERROR_WANT_READ) && (err != SSL_ERROR_SYSCALL))
+		return;
+
+#if defined(_WIN32)
+	int wsa = WSAGetLastError();
+
+	if ((wsa != WSAETIMEDOUT) && (wsa != WSAEWOULDBLOCK))
+		return;
+#else
+	if ((errno != EAGAIN) && (errno != EWOULDBLOCK))
+		return;
+#endif
+
+	str->timed_out = true;
+	errno = EINTR;
+}
+#endif
 
 int tpl_getc(stream *str)
 {
@@ -490,6 +623,7 @@ int tpl_getc(stream *str)
 		return string_getc(str);
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
+	str->timed_out = false;
 #if USE_OPENSSL
 	if (str->ssl) {
 		size_t len = 1;
@@ -510,6 +644,8 @@ int tpl_getc(stream *str)
 		// FIX 6: 0 == clean shutdown, <0 == error; either way return EOF rather
 		// than an uninitialised byte.
 		if (rlen <= 0) {
+			ssl_check_timeout(str, rlen);
+
 			if (errno == EINTR)
 				clearerr(str->fp_in);
 
@@ -539,6 +675,7 @@ size_t tpl_read(void *ptr, size_t len, stream *str)
 		return string_read(ptr, len, str);
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
+	str->timed_out = false;
 #if USE_OPENSSL
 	if (str->ssl) {
 		char *dst = ptr;
@@ -554,9 +691,14 @@ size_t tpl_read(void *ptr, size_t len, stream *str)
 
 		int ok = SSL_read((SSL*)str->sslptr, ptr, len);
 
+		if (ok <= 0)
+			ssl_check_timeout(str, ok);
+
+		// Nothing read, not EOF, which as a size_t would be a huge length.
+
 		if (errno == EINTR) {
 			clearerr(str->fp_in);
-			return EOF;
+			return 0;
 		}
 
 		return ok < 0 ? 0 : (size_t)ok;			// avoid returning a huge size_t on error
@@ -566,11 +708,11 @@ size_t tpl_read(void *ptr, size_t len, stream *str)
 	if (str->is_socket && str->fp_out)
 		fflush(str->fp_out);
 
-	int ok = fread(ptr, 1, len, str->fp_in);
+	size_t ok = fread(ptr, 1, len, str->fp_in);
 
 	if (errno == EINTR) {
 		clearerr(str->fp_in);
-		ok = EOF;
+		ok = 0;
 	}
 
 	return ok;
@@ -642,30 +784,74 @@ int tpl_getline_fp(char **lineptr, size_t *n, FILE *fp)
 // uninterruptible blocking read/write (real SIGALRM used to do this via
 // EINTR - see DESIGN-GUSTTO.md). Sets errno = EINTR and returns false on
 // timeout/interrupt; true means the fd is ready for the direction asked.
+// A read also gives up once str's timeout(_), if it has one, runs out,
+// and marks str->timed_out for throw_read_timeout() to report.
+
+// The next slice, cut short by an alarm or the deadline; false when the deadline has passed.
+
+static bool next_wait_ms(query *q, uint64_t deadline, int *wait_ms)
+{
+	unsigned ms;
+	*wait_ms = next_alarm_delay(q, &ms) ? (int)ms : 250;
+
+	if (*wait_ms > 250)
+		*wait_ms = 250;
+
+	if (!deadline)
+		return true;
+
+	uint64_t now = monotonic_time_in_usec();
+
+	if (now >= deadline)
+		return false;
+
+	uint64_t left_ms = (deadline - now + 999) / 1000;
+
+	if (left_ms < (uint64_t)*wait_ms)
+		*wait_ms = (int)left_ms;
+
+	return true;
+}
+
+static uint64_t read_deadline(stream *str)
+{
+	if (!str)
+		return 0;
+
+	str->timed_out = false;
+
+	if (str->timeout_ms < 0)
+		return 0;
+
+	return monotonic_time_in_usec() + (uint64_t)str->timeout_ms * 1000;
+}
 
 #if defined(_WIN32)
 // select() rather than WSAPoll(): the fd here came from fileno() on a
 // stream fdopen()'d over a socket the way the rest of this file already
 // treats Windows sockets (see tpl_connect()/tpl_server()), and select()
 // needs no extra header beyond winsock2.h, already included above.
-static bool tpl_wait_fd(query *q, int fd, bool for_write)
+static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 {
 	if (fd < 0)
 		return true;
 
 	SOCKET sock = (SOCKET)fd;
+	uint64_t deadline = read_deadline(str);
 
 	for (;;) {
-		if (interrupt_pending(q)) {
+		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
 			errno = EINTR;
 			return false;
 		}
 
-		unsigned ms;
-		int wait_ms = next_alarm_delay(q, &ms) ? (int)ms : 250;
+		int wait_ms;
 
-		if (wait_ms > 250)
-			wait_ms = 250;
+		if (!next_wait_ms(q, deadline, &wait_ms)) {
+			str->timed_out = true;
+			errno = EINTR;
+			return false;
+		}
 
 		fd_set fds;
 		FD_ZERO(&fds);
@@ -684,40 +870,47 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write)
 	}
 }
 
-bool tpl_wait_fd_readable(query *q, int fd) { return tpl_wait_fd(q, fd, false); }
-bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true); }
+bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str); }
+bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true, NULL); }
 #elif !defined(__wasi__)
-static bool tpl_wait_fd(query *q, int fd, bool for_write)
+static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 {
 	if (fd < 0)
 		return true;
 
+	uint64_t deadline = read_deadline(str);
+
 	for (;;) {
-		if (interrupt_pending(q)) {
+		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
 			errno = EINTR;
 			return false;
 		}
 
-		unsigned ms;
-		int wait_ms = next_alarm_delay(q, &ms) ? (int)ms : 250;
+		int wait_ms;
 
-		if (wait_ms > 250)
-			wait_ms = 250;
+		if (!next_wait_ms(q, deadline, &wait_ms)) {
+			str->timed_out = true;
+			errno = EINTR;
+			return false;
+		}
 
 		struct pollfd pfd = { .fd = fd, .events = for_write ? POLLOUT : POLLIN };
 		int n = poll(&pfd, 1, wait_ms);
+
+		if ((n < 0) && (errno == EINTR))
+			continue;		// a signal: round again, where an alert or interrupt is seen
 
 		if (n != 0)
 			return true;	// ready, or poll() itself errored - let the real call report it
 	}
 }
 
-bool tpl_wait_fd_readable(query *q, int fd) { return tpl_wait_fd(q, fd, false); }
-bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true); }
+bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str); }
+bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true, NULL); }
 #else
-bool tpl_wait_fd_readable(query *q, int fd)
+bool tpl_wait_fd_readable(query *q, int fd, stream *str)
 {
-	(void) q; (void) fd;
+	(void) q; (void) fd; (void) str;
 	return true;
 }
 
@@ -728,12 +921,80 @@ bool tpl_wait_fd_writable(query *q, int fd)
 }
 #endif
 
+// A task's line from its socket. Its scheduler, not this, waits for more
+// (see do_yield_on_read()), so a line cut short by EAGAIN is kept on the
+// stream rather than passed off as whole, and taken up again when the
+// task comes back to the read. The stream's error stays set for the
+// caller to yield on. An interrupted read reports failure, as ever.
+
+static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
+{
+	FILE *fp = str->fp_in;
+	size_t pos = str->line_part_len;
+
+	if (!*lineptr || (*n < pos + 128)) {
+		char *ptr = TPL_realloc(*lineptr, pos + 128);
+		ENSURE(ptr);
+		*lineptr = ptr;
+		*n = pos + 128;
+	}
+
+	if (pos)
+		memcpy(*lineptr, str->line_part, pos);
+
+	TPL_free(str->line_part);
+	str->line_part = NULL;
+	str->line_part_len = 0;
+
+	for (;;) {
+		errno = 0;
+		int ch = fgetc(fp);
+
+		if (ch == EOF) {
+			if (errno == EINTR) {
+				clearerr(fp);
+				return EOF;
+			}
+
+			if (pos && ferror(fp) && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
+				str->line_part = TPL_malloc(pos);
+				ENSURE(str->line_part);
+				memcpy(str->line_part, *lineptr, pos);
+				str->line_part_len = pos;
+				return EOF;
+			}
+
+			break;
+		}
+
+		if ((pos + 1) >= *n) {
+			size_t new_size = *n + (*n >> 1);
+			char *ptr = TPL_realloc(*lineptr, new_size);
+			ENSURE(ptr);
+			*lineptr = ptr;
+			*n = new_size;
+		}
+
+		(*lineptr)[pos++] = (char)ch;
+
+		if (ch == '\n')
+			break;
+	}
+
+	if (!pos)
+		return EOF;
+
+	(*lineptr)[pos] = '\0';
+	return (int)pos;
+}
+
 int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 {
 	if (str->is_string)
 		return string_getline(lineptr, n, str);
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
+	str->timed_out = false;
 #if USE_OPENSSL
 	if (str->ssl) {
 		if (!*lineptr) {
@@ -752,6 +1013,8 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 				int rlen = SSL_read((SSL*)str->sslptr, str->srcbuf, MAX_STREAM_BUFLEN - 1);
 
 				if (rlen <= 0) {
+					ssl_check_timeout(str, rlen);
+
 					if (errno == EINTR)
 						return EOF;
 
@@ -791,11 +1054,10 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 	if (str->is_socket && str->fp_out)
 		fflush(str->fp_out);
 
-	// A task's own scheduler already retries via do_yield_on_stream() when
-	// its (already non-blocking, see bif_net.c) socket comes back EAGAIN -
-	// same as always, unchanged here, EINTR included: an interrupted read
-	// reports failure rather than passing off a half-read line as whole.
-	if (q->is_task || !str->is_socket) {
+	if (q->is_task && str->is_socket)
+		return tpl_getline_task(lineptr, n, str);
+
+	if (!str->is_socket) {
 		int ok = tpl_getline_fp(lineptr, n, str->fp_in);
 
 		if (errno == EINTR) {
@@ -813,7 +1075,7 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 	// so only a genuine EAGAIN waits (alarm/interrupt-aware, via
 	// tpl_wait_fd_readable()) rather than either corrupting the read or
 	// blocking the OS thread the way a blocking-mode fd's getc() would.
-	return tpl_getline_nb(lineptr, n, q, str->fp_in, str->fp_out);
+	return tpl_getline_nb(lineptr, n, q, str->fp_in, str->fp_out, str);
 }
 
 // The EAGAIN-aware line read above, over a plain FILE* so the tokenizer
@@ -822,8 +1084,9 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 // (parser.c) rather than from here, and that path must not mistake a
 // mid-line EAGAIN for end of line either. fp_flush is the write side to
 // push before each read attempt, as tpl_getc() does, or NULL for none.
+// str, if any, is the stream whose timeout(_) bounds each wait.
 
-int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush)
+int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str)
 {
 	if (!*lineptr) {
 		*lineptr = TPL_malloc(*n = 128);
@@ -878,7 +1141,7 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 
 		clearerr(fp);
 
-		if (!tpl_wait_fd_readable(q, fileno(fp)))
+		if (!tpl_wait_fd_readable(q, fileno(fp), str))
 			return -1;	// errno == EINTR, set by tpl_wait_fd_readable()
 	}
 
@@ -893,10 +1156,12 @@ int tpl_close(stream *str)
 {
 #if USE_OPENSSL
 	if (str->ssl) {
+		// Only server-side streams hold a count on the shared server context.
+		bool is_client = str->sslptr && !SSL_is_server((SSL*)str->sslptr);
 		SSL_shutdown((SSL*)str->sslptr);
 		SSL_free((SSL*)str->sslptr);
 
-		if (!--g_ctx_use_cnt) {
+		if (!is_client && !--g_ctx_use_cnt) {
 			SSL_CTX_free(g_ctx);
 			g_ctx = NULL;
 		}
@@ -905,7 +1170,7 @@ int tpl_close(stream *str)
 
 	int ok = 1;
 
-	if (!str->is_memory && !str->is_popen && !str->is_string) {
+	if (!str->is_popen && !str->is_string) {
 		if (str->is_socket) {
 			// A non-blocking socket's fflush() can return early with
 			// whatever write_all() (bif_streams.c) left buffered in
@@ -915,6 +1180,7 @@ int tpl_close(stream *str)
 			// was ever actually drained to the kernel. This fd is going
 			// away regardless, so there is no cost to blocking here
 			// instead of dropping the tail of the stream.
+			str->is_closing = true;
 			tpl_set_blocking(str);
 			fflush(str->fp_out);
 #if !defined(_WIN32) && !defined(__wasi__)
@@ -929,19 +1195,9 @@ int tpl_close(stream *str)
 			fclose(str->fp_out);
 	}
 
-	if (str->is_memory || str->is_string)
+	if (str->is_string) {
 		SB_free(str->sb);
-
-	if (str->is_string)
 		ok = 0;
-
-	// A stream closed part-way through a with_output_to/2 still owns
-	// the marks of the captures that were running on it.
-
-	while (str->captures) {
-		capture *c = str->captures;
-		str->captures = c->prev;
-		TPL_free(c);
 	}
 
 	return ok;
@@ -1127,6 +1383,45 @@ bool tpl_host_address(const char *hostname, char *ip, size_t iplen)
 	return ok;
 #else
 	return false;
+#endif
+}
+
+// Every address the resolver gives for hostname, as numeric strings and each
+// once, so a caller can vet them all before connecting to one of them.
+
+unsigned tpl_host_addresses(const char *hostname, char ips[][64], unsigned max)
+{
+#if !defined(_WIN32) && !defined(__wasi__)
+	struct addrinfo hints, *result;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+
+	if (getaddrinfo(hostname, NULL, &hints, &result) != 0)
+		return 0;
+
+	unsigned n = 0;
+
+	for (struct addrinfo *rp = result; rp && (n < max); rp = rp->ai_next) {
+		if (getnameinfo(rp->ai_addr, rp->ai_addrlen, ips[n], 64, NULL, 0, NI_NUMERICHOST))
+			continue;
+
+		bool seen = false;
+
+		for (unsigned i = 0; (i < n) && !seen; i++)
+			seen = !strcmp(ips[i], ips[n]);
+
+		if (!seen)
+			n++;
+	}
+
+	freeaddrinfo(result);
+	return n;
+#else
+	(void) hostname;
+	(void) ips;
+	(void) max;
+	return 0;
 #endif
 }
 

@@ -370,8 +370,21 @@ static cell *make_a_cell(parser *p)
 	return ret;
 }
 
+// A number token's bigint or rational that no cell took: an error came first, or recovery skipped the token
+
+void release_token_value(parser *p)
+{
+	if (!p->v_owned)
+		return;
+
+	unshare_cell(&p->v);
+	p->v.flags = 0;
+	p->v_owned = false;
+}
+
 void parser_reset(parser *p)
 {
+	release_token_value(p);
 	p->was_consing = p->was_string = p->was_partial = p->did_getline = false;
 	p->already_loaded_error = p->do_read_term = p->internal = p->one_shot = false;
 	p->start_term = p->end_of_term = p->end_of_file = p->is_directive  = false;
@@ -396,6 +409,7 @@ static void vartab_free(parser *p);
 void parser_destroy(parser *p)
 {
 	if (!p) return;
+	release_token_value(p);
 	SB_free(p->token);
 	TPL_free(p->save_line);
 
@@ -407,6 +421,7 @@ void parser_destroy(parser *p)
 	p->save_line = NULL;
 	p->cl = NULL;
 	vartab_free(p);
+	TPL_free(p->frames);
 	TPL_free(p);
 }
 
@@ -417,6 +432,13 @@ void parser_destroy(parser *p)
 
 parser *parser_create(module *m)
 {
+	return parser_create_sized(m, INITIAL_NBR_CELLS);
+}
+
+// Room for a term of num_cells and the end assign_vars() adds, which make_room() wants a spare cell past.
+
+parser *parser_create_sized(module *m, pl_idx num_cells)
+{
 	parser *p = TPL_calloc(1, sizeof(parser));
 
 	if (!p)
@@ -424,7 +446,7 @@ parser *parser_create(module *m)
 
 	p->pl = m->pl;
 	p->m = m;
-	pl_idx num_cells = INITIAL_NBR_CELLS;
+	num_cells += 2;
 	p->cl = TPL_calloc(1, sizeof(clause)+(sizeof(cell)*num_cells));
 
 	if (!p->cl) {
@@ -483,9 +505,19 @@ static const char *last_dir_sep(const char *s)
 	return last;
 }
 
-// A name that already carries a directory is taken as given; a bare one
-// - or an explicitly upward one - is taken relative to the file doing
-// the consulting.
+static bool is_absolute_path(const char *s)
+{
+#ifdef _WIN32
+	if (isalpha((unsigned char)s[0]) && (s[1] == ':'))
+		return true;
+#endif
+
+	return is_dir_sep(*s) || (*s == '~');
+}
+
+// A relative name - bare, ./, ../ or with directories - is taken
+// relative to the file doing the consulting, as SWI and Scryer do. Like
+// SWI, a name found only relative to the working directory still loads.
 //
 // basefile is whatever realpath() handed back, and on Windows that is
 // backslash-separated. Scanning for '/' alone found no separator there
@@ -496,31 +528,29 @@ static const char *last_dir_sep(const char *s)
 
 char *relative_to(const char *basefile, const char *relfile)
 {
-	char *tmpbuf = TPL_malloc(strlen(basefile) + strlen(relfile) + 256);
+	const char *sep = basefile ? last_dir_sep(basefile) : NULL;
+	char *tmpbuf = TPL_malloc((sep ? strlen(basefile) : 0) + strlen(relfile) + 1);
 	ENSURE(tmpbuf);
 	char *ptr = tmpbuf;
-	bool upward = !strncmp(relfile, "../", 3);
 
-#ifdef _WIN32
-	upward = upward || !strncmp(relfile, "..\\", 3);
-#endif
-
-	if (upward || !last_dir_sep(relfile)) {
-		strcpy(tmpbuf, basefile);
-		const char *sep = last_dir_sep(tmpbuf);
-
+	if (sep && !is_absolute_path(relfile)) {
 		// Keep the separator the base was written with, so a Windows
 		// path stays a Windows path.
 
-		ptr = sep ? tmpbuf + (sep - tmpbuf) + 1 : tmpbuf;
-		*ptr = '\0';
+		size_t dirlen = (sep - basefile) + 1;
+		memcpy(tmpbuf, basefile, dirlen);
+		ptr = tmpbuf + dirlen;
 	}
 
 	strcpy(ptr, relfile);
+
+	if ((ptr != tmpbuf) && !source_exists(tmpbuf) && source_exists(relfile))
+		strcpy(tmpbuf, relfile);
+
 	return tmpbuf;
 }
 
-static void do_op(parser *p, cell *c, bool make_public)
+static void do_op(parser *p, cell *c, bool make_public, bool exported)
 {
 	cell *p1 = c + 1, *p2 = c + 2, *p3 = c + 3;
 
@@ -593,6 +623,9 @@ static void do_op(parser *p, cell *c, bool make_public)
 				continue;
 			}
 
+			if (exported)
+				export_op(p->m, name, specifier);
+
 			if (make_public) {
 				if (!set_op(p->pl->user_m, name, specifier, get_smallint(p1))) {
 					if (!p->do_read_term)
@@ -637,6 +670,9 @@ static void do_op(parser *p, cell *c, bool make_public)
 			TPL_free(name);
 			return;
 		}
+
+		if (exported)
+			export_op(p->m, name, specifier);
 
 		if (make_public) {
 			if (!set_op(p->pl->user_m, name, specifier, get_smallint(p1))) {
@@ -1350,16 +1386,16 @@ static bool is_declaration_name(const char *name)
 
 static bool is_declaration(parser *p, cell *c)
 {
-	if (!is_interned(c))
-		return false;
-
-	if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+	while (is_interned(c) && (c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
 		cell *lhs = c + 1;
-		cell *rhs = lhs + lhs->num_cells;
-		return is_declaration(p, lhs) && is_declaration(p, rhs);
+
+		if (!is_declaration(p, lhs))
+			return false;
+
+		c = lhs + lhs->num_cells;
 	}
 
-	return is_declaration_name(C_STR(p, c));
+	return is_interned(c) && is_declaration_name(C_STR(p, c));
 }
 
 // Does this directive (or any conjunct of it) declare an
@@ -1368,16 +1404,16 @@ static bool is_declaration(parser *p, cell *c)
 
 static bool has_initialization(parser *p, cell *c)
 {
-	if (!is_interned(c))
-		return false;
-
-	if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+	while (is_interned(c) && (c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
 		cell *lhs = c + 1;
-		cell *rhs = lhs + lhs->num_cells;
-		return has_initialization(p, lhs) || has_initialization(p, rhs);
+
+		if (has_initialization(p, lhs))
+			return true;
+
+		c = lhs + lhs->num_cells;
 	}
 
-	return !strcmp(C_STR(p, c), "initialization") && (get_arity(c) == 1);
+	return is_interned(c) && !strcmp(C_STR(p, c), "initialization") && (get_arity(c) == 1);
 }
 
 static bool directive_term(parser *p, cell *c);
@@ -1434,15 +1470,20 @@ static bool directive_term(parser *p, cell *c)
 	module *m = p->m;
 	const char *dirname = C_STR(p, c);
 
+	// Every conjunct is then a declaration, so the chain is walked in a loop, checked once
+
 	if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)
 		&& is_declaration(p, c) && !has_initialization(p, c)) {
-		cell *lhs = c + 1;
-		cell *rhs = lhs + lhs->num_cells;
+		while ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+			cell *lhs = c + 1;
 
-		if (!directive_term(p, lhs) || p->error)
-			return false;
+			if (!directive_term(p, lhs) || p->error)
+				return false;
 
-		return directive_term(p, rhs);
+			c = lhs + lhs->num_cells;
+		}
+
+		return directive_term(p, c);
 	}
 
 	// run_init lives on the module, and a load whose file has no module
@@ -1522,7 +1563,32 @@ static bool directive_term(parser *p, cell *c)
 		query q = (query){0};
 		q.pl = p->pl;
 		q.st.m = p->m;
-		char *dst = print_term_to_strbuf(&q, p1, p1_ctx, 0);
+		q.depth_limit = g_max_depth;
+		char *dst;
+
+		// Argument by argument, so an operator name doesn't print infix.
+
+		if (get_arity(p1)) {
+			SB_alloc(sb, 256);
+			SB_strcat(sb, C_STR(p, p1));
+			SB_strcat(sb, "(");
+			cell *arg = p1 + 1;
+
+			for (unsigned i = 0; i < get_arity(p1); i++, arg += arg->num_cells) {
+				char *s = print_term_to_strbuf(&q, arg, p1_ctx, 0);
+				ENSURE(s);
+				if (i) SB_strcat(sb, ",");
+				SB_strcat(sb, s);
+				TPL_free(s);
+			}
+
+			SB_strcat(sb, ")");
+			dst = TPL_strdup(SB_cstr(sb));
+			SB_free(sb);
+		} else
+			dst = print_term_to_strbuf(&q, p1, p1_ctx, 0);
+
+		ENSURE(dst);
 		builtins *ptr = TPL_calloc(1, sizeof(builtins));
 		ENSURE(ptr);
 		ptr->name = TPL_strdup(C_STR(p, p1));
@@ -1563,7 +1629,7 @@ static bool directive_term(parser *p, cell *c)
 		if (!is_atom(p1)) return true;
 		unsigned save_line_nbr = p->line_num;
 		const char *name = C_STR(p, p1);
-		char *filename = relative_to(p->m->filename, name);
+		char *filename = relative_to(loading_base(p->m), name);
 
 		if (!load_file(p->m, filename, true, false)) {
 			if (!p->do_read_term)
@@ -1586,7 +1652,7 @@ static bool directive_term(parser *p, cell *c)
 		if (!is_atom(p1)) return true;
 		unsigned save_line_nbr = p->line_num;
 		const char *name = C_STR(p, p1);
-		char *filename = relative_to(p->m->filename, name);
+		char *filename = relative_to(loading_base(p->m), name);
 
 		if (!load_file(p->m, filename, false, false)) {
 			if (!p->do_read_term)
@@ -1641,6 +1707,7 @@ static bool directive_term(parser *p, cell *c)
 		}
 
 		tmp_m = module_create(p->pl, name);
+		if (tmp_m) tmp_m->from_file = true;
 		if (!tmp_m) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: module creation failed: %s, %s:%d\n", name, get_loaded(p->m, p->m->filename), p->line_num);
@@ -1721,16 +1788,24 @@ static bool directive_term(parser *p, cell *c)
 		} else
 			name = C_STR(p, p1);
 
-		if (!p->m->make) {
-			module *tmp_m;
+		// The file being loaded, not an included one, for the module's clauses to be from
 
-			if ((tmp_m = find_module(p->pl, name)) != NULL) {
-				p->already_loaded_error = true;
-				p->m = tmp_m;
-				return true;
-			}
+		const char *file = p->m->filename;
+		module *tmp_m = find_module(p->pl, name);
 
+		// Its own file read again, by make/0 or consult/1 (not an import, #1176), and not from within itself
+
+		bool reload = p->is_reconsult && tmp_m && !tmp_m->reading_file && is_known(tmp_m, file);
+
+		if (reload) {
+			unload_for_reload(tmp_m, file);		// what the old copy put there, not what was asserted since
+		} else if (tmp_m) {
+			p->already_loaded_error = true;
+			p->m = tmp_m;
+			return true;
+		} else {
 			tmp_m = module_create(p->pl, name);
+			if (tmp_m) tmp_m->from_file = true;
 
 			if (!tmp_m) {
 				if (!p->do_read_term)
@@ -1742,9 +1817,14 @@ static bool directive_term(parser *p, cell *c)
 
 			if (tmp_m != p->m)
 				module_add_use(p->m, tmp_m);
-
-			p->m = tmp_m;
 		}
+
+		// Its file while being read, so its clauses are from it, and its name again after
+
+		module_load_done(p);
+		tmp_m->filename = set_known(tmp_m, file);
+		tmp_m->reading_file = p->switched_module = true;
+		p->m = tmp_m;
 
 		if (get_arity(c) == 1)
 			return true;
@@ -1782,9 +1862,8 @@ static bool directive_term(parser *p, cell *c)
 
 					pr->is_public = true;
 				} else if (!strcmp(C_STR(p, head), "op") && (get_arity(head) == 3)) {
-					// Keep exported operators in their declaring module. Importers
-					// find them through search_op() after use_module/1.
-					do_op(p, head, false);
+					// Kept in the declaring module, marked so that importers see it.
+					do_op(p, head, false, true);
 				} else {
 					if (!p->do_read_term)
 						fprintf(stderr, "Error: predicate export failed, '%s' in %s:%d\n", C_STR(p, head), get_loaded(p->m, p->m->filename), p->line_num);
@@ -1796,6 +1875,9 @@ static bool directive_term(parser *p, cell *c)
 
 			p2 = PROLOG_LIST_TAIL(p2);
 		}
+
+		if (reload && (save_m != tmp_m))
+			module_import_new_exports(save_m, tmp_m);
 
 		return true;
 	}
@@ -1913,7 +1995,7 @@ static bool directive_term(parser *p, cell *c)
 	}
 
 	if (!strcmp(dirname, "op") && (get_arity(c) == 3)) {
-		do_op(p, c, false);
+		do_op(p, c, false, false);
 		return true;
 	}
 
@@ -2161,53 +2243,46 @@ static bool directive_term(parser *p, cell *c)
 
 static bool starts_with_cut(const cell *c)
 {
-	if (!is_interned(c))
-		return false;
+	while (is_interned(c) && (get_arity(c) == 2) && (c->val_off == g_conjunction_s))
+		c = c + 1;
 
-	if (c->val_off == g_cut_s)
-		return true;
-
-	if ((get_arity(c) == 2) && (c->val_off == g_conjunction_s))
-		return starts_with_cut(c + 1);
-
-	return false;
+	return is_interned(c) && (c->val_off == g_cut_s);
 }
 
 static void mark_next_cut(cell *c)
 {
-	if (!is_interned(c) || !get_arity(c))
-		return;
+	// Each construct's last argument is looped rather than recursed, so a long conjunction can't exhaust the C stack
 
-	cell *arg1 = c + 1;
-	cell *arg2 = arg1 + arg1->num_cells;
+	for (;;) {
+		if (!is_interned(c) || !get_arity(c))
+			return;
 
-	if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
-		if (starts_with_cut(arg2))
-			arg1->flags |= FLAG_INTERNED_NEXT_CUT;
+		cell *arg1 = c + 1;
+		cell *arg2 = arg1 + arg1->num_cells;
 
-		mark_next_cut(arg1);
-		mark_next_cut(arg2);
-		return;
-	}
+		if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+			if (starts_with_cut(arg2))
+				arg1->flags |= FLAG_INTERNED_NEXT_CUT;
 
-	if ((c->val_off == g_disjunction_s) && (get_arity(c) == 2)) {
-		mark_next_cut(arg1);
-		mark_next_cut(arg2);
-		return;
-	}
+			mark_next_cut(arg1);
+			c = arg2;
+			continue;
+		}
 
-	if (((c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))
-		&& (get_arity(c) == 2)) {
-		mark_next_cut(arg1);
-		mark_next_cut(arg2);
-		return;
-	}
+		if (((c->val_off == g_disjunction_s) || (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))
+			&& (get_arity(c) == 2)) {
+			mark_next_cut(arg1);
+			c = arg2;
+			continue;
+		}
 
-	if ((c->val_off == g_if_s) && (get_arity(c) == 3)) {
-		cell *arg3 = arg2 + arg2->num_cells;
-		mark_next_cut(arg1);
-		mark_next_cut(arg2);
-		mark_next_cut(arg3);
+		if ((c->val_off == g_if_s) && (get_arity(c) == 3)) {
+			mark_next_cut(arg1);
+			mark_next_cut(arg2);
+			c = arg2 + arg2->num_cells;
+			continue;
+		}
+
 		return;
 	}
 }
@@ -2467,6 +2542,29 @@ static unsigned get_in_body(parser *p, const char *name)
 	return 0;
 }
 
+// A ref's val_off is its context, not a name, so give it a real one: goal_expansion_() prints and reparses the var by name (#1175).
+// The atoms are cached per instance, as new_atom() takes the global symtab lock and assert is hot.
+
+static bool rebase_var(parser *p, cell *c, bool in_body)
+{
+	char tmpbuf[20];
+	snprintf(tmpbuf, sizeof(tmpbuf), "___V%u", c->var_num);
+	pl_idx *cache = c->var_num < MAX_VARS ? &p->pl->rebase_names[c->var_num] : NULL;
+	pl_idx off = cache ? __atomic_load_n(cache, __ATOMIC_ACQUIRE) : 0;
+
+	if (!off && ((off = new_atom(p->pl, tmpbuf)) != ERR_IDX) && cache)
+		__atomic_store_n(cache, off, __ATOMIC_RELEASE);
+
+	if (off == ERR_IDX) {
+		p->error = true;
+		return false;
+	}
+
+	c->var_num = get_varno(p, tmpbuf, in_body, c->var_num);
+	c->val_off = off;
+	return true;
+}
+
 void assign_vars(parser *p, unsigned start, bool rebase)
 {
 	if (!p || p->error)
@@ -2500,9 +2598,8 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 			continue;
 
 		if (rebase) {
-			char tmpbuf[20];
-			snprintf(tmpbuf, sizeof(tmpbuf), "___V%u", c->var_num);
-			c->var_num = get_varno(p, tmpbuf, in_body, c->var_num);
+			if (!rebase_var(p, c, in_body))
+				return;
 		} else
 			c->var_num = get_varno(p, C_STR(p, c), in_body, c->var_num);
 
@@ -2536,9 +2633,8 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 			continue;
 
 		if (rebase) {
-			char tmpbuf[20];
-			snprintf(tmpbuf, sizeof(tmpbuf), "___V%u", c->var_num);
-			c->var_num = get_varno(p, tmpbuf, in_body, c->var_num);
+			if (!rebase_var(p, c, in_body))
+				return;
 		} else
 			c->var_num = get_varno(p, C_STR(p, c), in_body, c->var_num);
 
@@ -2582,6 +2678,11 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 		c->flags &= ~FLAG_VAR_REF;
 
 		if (was_ref) {
+			// It may carry an anonymous mark from functor/3 and the like, which only holds while it occurs once.
+
+			if (!rebase || (c->var_num >= p->vartab.alloc) || (p->vartab.v[c->var_num].used != 1))
+				c->flags &= ~(FLAG_VAR_ANON | FLAG_VAR_VOID);
+
 			c->flags |= FLAG_VAR_GLOBAL;
 			continue;
 		}
@@ -3003,6 +3104,25 @@ static bool analyze(parser *p, pl_idx start_idx, bool last_op)
 	return !p->error;
 }
 
+// An argument, element or bracketed term has to reduce to one term, as a whole clause does
+
+static bool analyze_one(parser *p, pl_idx start_idx, bool last_op)
+{
+	if (!analyze(p, start_idx, last_op))
+		return false;
+
+	if ((start_idx < p->cl->cidx) && (p->cl->cells[start_idx].num_cells < (p->cl->cidx - start_idx))) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error_desc = "operator_expected";
+		p->error = true;
+		return false;
+	}
+
+	return true;
+}
+
 static bool term_expansion(parser *p);
 
 static bool term_expansion(parser *p)
@@ -3074,7 +3194,7 @@ static bool term_expansion(parser *p)
 
 	//fprintf(stderr, "+++ term_expansion %s/%u ==> ", C_STR(p, h), get_arity(h));
 
-	strcat(src, ".");
+	strcat(src, "\n.");				// not glued on: the expansion may end in a symbol char, as the atom - does
 	parser *p2 = parser_create(p->m);
 	check_error(p2);
 	p2->srcptr = src;
@@ -3165,9 +3285,10 @@ static cell *goal_expansion_(parser *p, cell *goal);
 // goal_expansion() and term_to_body_conversion() call each other: an
 // expansion's output is re-walked as a body, and any goal in it is
 // expanded again. A goal that reintroduces itself therefore recurses
-// through BOTH functions, so the guard has to be nesting depth held on the
-// prolog instance - each expansion runs in a NEW parser, so a counter
-// on the parser resets every round too.
+// through BOTH functions, so the guard has to be nesting depth held
+// outside the parser - each expansion runs in a NEW parser, so a counter
+// on the parser resets every round too. It is per thread: expansion
+// nests only on the C stack, and one thread's depth is no limit on another's.
 //
 // Issue #900: goal_expansion(p(B), B) :- b((m,p(_))). The expansion
 // changes the goal every time, so a fixpoint check alone never fires;
@@ -3180,12 +3301,13 @@ static cell *goal_expansion_(parser *p, cell *goal);
 
 #define MAX_GOAL_EXPANSIONS 64
 
+static pl_thread_local unsigned s_goal_expansions;
+static pl_thread_local bool s_in_goal_expansion;	// running a goal_expansion/2 hook, whose own clauses are not expanded
+
 static cell *goal_expansion(parser *p, cell *goal)
 {
-	if (p->pl->goal_expansions >= MAX_GOAL_EXPANSIONS) {
+	if (s_goal_expansions >= MAX_GOAL_EXPANSIONS) {
 		if (!p->error) {
-			fprintf(stderr, "Error: goal_expansion/2 did not terminate, %s:%d\n",
-				get_loaded(p->m, p->m->filename), p->line_num);
 			p->error_desc = "goal_expansion_limit";
 			p->error = true;
 		}
@@ -3193,10 +3315,30 @@ static cell *goal_expansion(parser *p, cell *goal)
 		return goal;
 	}
 
-	p->pl->goal_expansions++;
+	s_goal_expansions++;
 	cell *ret = goal_expansion_(p, goal);
-	p->pl->goal_expansions--;
+	s_goal_expansions--;
 	return ret;
+}
+
+// Reported once, by the parser that consulted or read the clause: an expansion's own sub-parsers stay quiet, and assert raises it instead.
+
+static void report_expansion_error(parser *p)
+{
+	if (p->reuse || p->do_read_term)
+		return;
+
+	const char *desc = p->error_desc;
+	const char *filename = get_loaded(p->m, p->m->filename);
+
+	if (desc && !strcmp(desc, "goal_expansion_limit"))
+		fprintf(stderr, "Error: goal_expansion/2 did not terminate, %s:%d\n", filename, p->line_num);
+	else if (desc && !strcmp(desc, "instantiation_error"))
+		fprintf(stderr, "Error: instantiation error, goal_expansion/2, %s:%d\n", filename, p->line_num);
+	else if (!desc || !strcmp(desc, "memory"))
+		fprintf(stderr, "Error: out of memory, goal_expansion/2, %s:%d\n", filename, p->line_num);
+
+	// Anything else is a syntax error the sub-parser has already reported.
 }
 
 static cell *goal_expansion_(parser *p, cell *goal)
@@ -3210,6 +3352,8 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	if (goal->val_off == g_cut_s)
 		return goal;
 
+	// Builtins are not expanded, unlike SWI and Scryer: library(format)'s format/2,3 rules and the get_attr/put_attr ones in clpz, clpb and atts must stay dormant.
+
 	if (get_builtin_term(p->m, goal, NULL, NULL) /*|| is_op(goal)*/)
 		return goal;
 
@@ -3222,7 +3366,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	//if (search_predicate(p->m, goal))
 	//	return goal;
 
-	if (p->pl->in_goal_expansion) {
+	if (s_in_goal_expansion) {
 		//printf("??? goal_expansion %s/%u\n", C_STR(p, goal), get_arity(goal));
 		return goal;
 	}
@@ -3252,6 +3396,13 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	q->max_depth = -1;
 	char *dst = print_canonical_to_strbuf(q, goal, 0, 0);
 	q->varnames = false;
+
+	if (!dst) {
+		query_destroy(q);
+		p->error = true;
+		return goal;
+	}
+
 	SB(s);
 	SB_sprintf(s, "goal_expansion((%s),_TermOut), !.", dst);
 	TPL_free(dst);
@@ -3264,20 +3415,29 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	// vartab from the main parser... IS THIS TRUE?
 
 	//printf("+++ goal_expansion %s/%u\n", C_STR(p, goal), get_arity(goal));
-	p->pl->in_goal_expansion = true;
 	const unsigned num_vars_before = p->cl->num_vars;
 	parser *p2 = parser_create(exp_m);
-	check_error(p2, query_destroy(q));
+
+	if (!p2 || !vartab_copy(p2, p)) {
+		parser_destroy(p2);
+		query_destroy(q);
+		p->error = true;
+		SB_free(s);
+		return goal;
+	}
+
 	q->top = p2;
 	p2->cl->num_vars = p->cl->num_vars;
-	if (!vartab_copy(p2, p)) { p->error = true; }
 	p2->reuse = true;
 	p2->line_num = p->line_num;
 	p2->skip = true;
 	p2->srcptr = SB_cstr(s);
+	s_in_goal_expansion = true;
 	tokenize(p2, false, false);
 
 	if (p2->error) {
+		s_in_goal_expansion = false;
+		p->error_desc = p2->error_desc;
 		parser_destroy(p2);
 		query_destroy(q);
 		p->error = true;
@@ -3288,7 +3448,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	process_clause(p2->m, p2->cl);
 	execute(q, p2->cl->cells, p2->cl->num_vars);
 	SB_free(s);
-	p->pl->in_goal_expansion = false;
+	s_in_goal_expansion = false;
 
 	if (q->retry != QUERY_OK) {
 		parser_destroy(p2);
@@ -3322,8 +3482,10 @@ static cell *goal_expansion_(parser *p, cell *goal)
 
 		slot *e = get_slot(q, f, i);
 
-		if (is_empty(&e->c))
+		if (is_empty(&e->c)) {
+			p->error_desc = "instantiation_error";	// the hook left its output unbound
 			continue;
+		}
 
 		cell *c = deref(q, &e->c, e->c.val_ctx);
 
@@ -3333,7 +3495,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 		q->max_depth = -1;
 		src = print_canonical_to_strbuf(q, c, q->latest_ctx, 1);
 		q->varnames = false;
-		strcat(src, ".");
+		if (src) strcat(src, "\n.");		// see the term_expansion above
 		break;
 	}
 
@@ -3353,14 +3515,12 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	tokenize(p2, false, false);
 
 	if (is_var(p2->cl->cells)) {
-		if (!p2->do_read_term)
-			fprintf(stderr, "Error: instantiation error, goal_expansion/2, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
 		p2->error_desc = "instantiation_error";
 		p2->error = true;
 	}
 
 	if (p2->error) {
+		p->error_desc = p2->error_desc;
 		parser_destroy(p2);
 		query_destroy(q);
 		p->error = true;
@@ -3443,10 +3603,8 @@ static void expand_meta_predicate(parser *p, predicate *pr, cell *goal)
 	for (cell *k = goal+1, *m = pr->meta_args+1; arity--; k += k->num_cells, m += m->num_cells) {
 		cell tmpbuf[2];
 
-		if (is_interned(k) && ((k->val_off == g_call_s) || (k->val_off == g_once_s) || (k->val_off == g_ignore_s)))
-			continue;
-		else if ((get_arity(k) == 2) && (k->val_off == g_colon_s) && is_atom(FIRST_ARG(k)))
-			continue;
+		if ((get_arity(k) == 2) && (k->val_off == g_colon_s))
+			continue;		// already qualified, whatever M is, as in SWI and Scryer
 		else if (!is_interned(k) || is_iso_list(k))
 			continue;
 		else if (is_interned(m) && (m->val_off == g_colon_s)) {
@@ -3536,6 +3694,12 @@ static cell *term_to_body_conversion(parser *p, cell *c)
 {
 	//printf("*** term_to_body_conversion %s/%u, p->is_command=%d\n", C_STR(p, c), get_arity(c), p->is_command);
 
+	// The right-hand chain of control constructs is walked in a loop, so a long conjunction can't exhaust the C stack
+
+	pl_idx top_idx = c - p->cl->cells;
+	unsigned chain = 0;
+
+next:;
 	pl_idx c_idx = c - p->cl->cells;
 	bool is_head = c_idx == 0;
 
@@ -3579,18 +3743,9 @@ static cell *term_to_body_conversion(parser *p, cell *c)
 				lhs = p->cl->cells + lhs_idx;
 				rhs = p->cl->cells + rhs_idx;
 			} else {
-				pl_idx lhs_idx = lhs - p->cl->cells;
-				set_arity(rhs, get_arity(rhs) + extra);
-				rhs = goal_expansion(p, rhs);
-				rhs = term_to_body_conversion(p, rhs);
-				set_arity(rhs, get_arity(rhs) - extra);
-
-				// Both calls above can grow, and hence move, the
-				// clause. Re-derive the pointers into it; rhs is
-				// already the freshly returned one...
-
-				lhs = p->cl->cells + lhs_idx;
-				c = p->cl->cells + c_idx;
+				c = goal_expansion(p, rhs);
+				chain++;
+				goto next;
 			}
 
 			c->num_cells = 1 + lhs->num_cells + rhs->num_cells;
@@ -3694,6 +3849,22 @@ static cell *term_to_body_conversion(parser *p, cell *c)
 	}
 
 	c_idx = c - p->cl->cells;
+
+	// Everything on the chain ends where its last right-hand side does
+
+	if (chain) {
+		pl_idx end = c_idx + c->num_cells;
+		c = p->cl->cells + top_idx;
+
+		while (chain--) {
+			c->num_cells = end - (c - p->cl->cells);
+			cell *lhs = c + 1;
+			c = lhs + lhs->num_cells;
+		}
+
+		return p->cl->cells + top_idx;
+	}
+
 	return p->cl->cells + c_idx;
 }
 
@@ -3703,27 +3874,26 @@ void term_to_body(parser *p)
 	p->cl->cells->num_cells = p->cl->cidx - 1;	// Drops TAG_END
 }
 
+// The right-hand chain in a loop, the left recursed into, so a long
+// conjunction doesn't run out of C stack.
+
 cell *check_body_callable(cell *c)
 {
-	if ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))) {
-		if ((c->val_off == g_conjunction_s)
-			|| (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s)
-			|| (c->val_off == g_soft_cut_s)
-			|| (c->val_off == g_neck_s)) {
-			cell *lhs = c + 1;
-			cell *tmp;
+	while ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))) {
+		if ((c->val_off != g_conjunction_s)
+			&& (c->val_off != g_disjunction_s)
+			&& (c->val_off != g_if_then_s)
+			&& (c->val_off != g_soft_cut_s)
+			&& (c->val_off != g_neck_s))
+			return NULL;
 
-			if ((tmp = check_body_callable(lhs)) != NULL)
-				return tmp;
+		cell *lhs = c + 1;
+		cell *tmp;
 
-			cell *rhs = lhs + lhs->num_cells;
+		if ((tmp = check_body_callable(lhs)) != NULL)
+			return tmp;
 
-			if ((tmp = check_body_callable(rhs)) != NULL)
-				return tmp;
-		}
-
-		return NULL;
+		c = lhs + lhs->num_cells;
 	}
 
 	return !is_callable(c) && !is_var(c) ? c : NULL;
@@ -3830,7 +4000,9 @@ static int get_escape(parser *p, const char **_src, bool *error, bool number)
 	int ch = (unsigned char)*src++;
 	const char *ptr = strchr(g_anti_escapes, ch);
 
-	if (ptr && ((ch != 's') || !p->flags.strict_iso))
+	// \s, \e and \d are extensions, so strict ISO refuses them
+
+	if (ptr && (!p->flags.strict_iso || ((ch != 's') && (ch != 'e') && (ch != 'd'))))
 		ch = g_escapes[ptr-g_anti_escapes];
 	else if ((isdigit(ch) || (ch == 'x')
 		|| (((ch == 'u') || (ch == 'U')) && (p->flags.json || !p->flags.strict_iso))
@@ -3988,8 +4160,11 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		return false;
 	}
 
+	// Unless '' is an operator, when 0'' is 0 and then ''
+
 	if ((s[0] == '0') && (s[1] == '\'') && (s[2] == '\'')
-		&& (isspace((unsigned char)s[3]) || (s[3] == '.') || (s[3] == ',') || (s[3] == ';') || !s[3])) {
+		&& (isspace((unsigned char)s[3]) || (s[3] == '.') || (s[3] == ',') || (s[3] == ';') || !s[3])
+		&& !search_op(p->m, "", NULL, false)) {
 		if (!p->do_read_term)
 			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -4090,7 +4265,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		} else if ((*s == '\'') && s[1] == '\'') {
 			s++;
 			v = *s++;
-		} else if ((*s == '\'') && p->flags.strict_iso && search_op(p->m, "", NULL, false)) {
+		} else if (*s == '\'') {	// 0'' before anything but a quote is no character literal (#766, #798)
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -4132,11 +4307,12 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
 			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
 			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
 		} else {
 			set_smallint(&p->v, neg ? -val : val);
-			mp_int_clear(&v2);
 		}
 
+		mp_int_clear(&v2);
 		p->v.tag = TAG_INT;
 		*srcptr = s;
 		return true;
@@ -4154,11 +4330,12 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
 			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
 			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
 		} else {
 			set_smallint(&p->v, neg ? -val : val);
-			mp_int_clear(&v2);
 		}
 
+		mp_int_clear(&v2);
 		p->v.tag = TAG_INT;
 		*srcptr = s;
 		return true;
@@ -4176,11 +4353,12 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
 			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
 			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
 		} else {
 			set_smallint(&p->v, neg ? -val : val);
-			mp_int_clear(&v2);
 		}
 
+		mp_int_clear(&v2);
 		p->v.tag = TAG_INT;
 		*srcptr = s;
 		return true;
@@ -4206,6 +4384,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			p->error_desc = neg ? "min_float" : "max_float";
 			p->error_type = "representation_error";
 			p->error = true;
+			mp_int_clear(&v2);
 			return false;
 		}
 
@@ -4230,6 +4409,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			p->error_desc = neg ? "min_float" : "max_float";
 			p->error_type = "representation_error";
 			p->error = true;
+			mp_int_clear(&v2);
 			return false;
 		}
 
@@ -4242,20 +4422,61 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		return true;
 	}
 
-	if (mp_int_to_int(&v2, &val) == MP_RANGE) {
+	// SWI's 1r3 rational syntax, read reduced, so 4r2 is the integer 2
+
+	bigint *rat = NULL;
+
+	if (!p->flags.strict_iso && (*s == 'r') && isdigit((unsigned char)s[1])) {
+		s++;
+		rat = TPL_malloc(sizeof(bigint));
+		ENSURE(rat);
+		mp_rat_init(&rat->irat);
+		read_integer(p, &rat->irat.den, 10, &s);
+
+		if (p->error || !mp_int_compare_zero(&rat->irat.den)) {
+			if (!p->error && !p->do_read_term)
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+			mp_rat_clear(&rat->irat);
+			TPL_free(rat);
+			mp_int_clear(&v2);
+			p->error_desc = "number";
+			p->error = true;
+			return false;
+		}
+
+		mp_int_copy(&v2, &rat->irat.num);
+		mp_rat_reduce(&rat->irat);
+
+		if (!mp_int_compare_value(&rat->irat.den, 1)) {
+			mp_int_copy(&rat->irat.num, &v2);
+			mp_rat_clear(&rat->irat);
+			TPL_free(rat);
+			rat = NULL;
+		}
+	}
+
+	if (rat) {
+		rat->refcnt = 1;
+		if (neg) rat->irat.num.sign = MP_NEG;
+		p->v.val_bigint = rat;
+		p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
+	} else if (mp_int_to_int(&v2, &val) == MP_RANGE) {
 		p->v.val_bigint = TPL_malloc(sizeof(bigint));
 		ENSURE(p->v.val_bigint);
 		p->v.val_bigint->refcnt = 1;
 		mp_int_init_copy(&p->v.val_bigint->ival, &v2);
 		if (neg) p->v.val_bigint->ival.sign = MP_NEG;
 		p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
 	} else {
 		set_smallint(&p->v, neg ? -val : val);
 	}
 
 	mp_int_clear(&v2);
 	int ch;
-	p->v.tag = TAG_INT;
+	p->v.tag = rat ? TAG_RATIONAL : TAG_INT;
 
 	if ((s[-1] == '.') || isspace((unsigned char)s[-1]))
 		s--;
@@ -4272,6 +4493,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		if (!p->do_read_term)
 			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
+		release_token_value(p);			// no cell will take the bigint now
 		p->error_desc = "unexpected_char";
 		p->error = true;
 		return false;
@@ -4285,29 +4507,24 @@ inline static bool is_matching_pair(int ch, int next_ch, int lh, int rh)
 	return (ch == lh) && (next_ch == rh);
 }
 
-// Same as getline(), but for a socket-backed parser waits in short,
-// alarm-aware poll() slices first - see tpl_wait_fd_readable() - and
-// then reads the line with tpl_getline_nb() rather than
-// tpl_getline_fp(): a socket fd is non-blocking now, and getc()'s EOF on
-// EAGAIN is indistinguishable there from a real end of file, so the
-// plain version silently returns a half-arrived line as though it were
-// whole. Everything past a term's first line is read here, so a term
-// whose closing ".\n" lands in a later packet than its body used to be
-// truncated into a syntax error - see the linda library's tests.
+// Same as getline(), but for a socket-backed parser reads the line with
+// tpl_getline_nb() rather than tpl_getline_fp(): a socket fd is
+// non-blocking now, and getc()'s EOF on EAGAIN is indistinguishable
+// there from a real end of file, so the plain version silently returns a
+// half-arrived line as though it were whole. Everything past a term's
+// first line is read here, so a term whose closing ".\n" lands in a
+// later packet than its body used to be truncated into a syntax error -
+// see the linda library's tests. tpl_getline_nb() waits only on EAGAIN,
+// in alarm-aware poll() slices - see tpl_wait_fd_readable(); polling the
+// fd before reading would miss a line already in the FILE's buffer.
 
 static ssize_t getline_interruptible(parser *p)
 {
 	if (p->strm)
 		return tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
 
-	if (p->is_socket && p->q) {
-		if (!tpl_wait_fd_readable(p->q, fileno(p->fp))) {
-			errno = EINTR;
-			return -1;
-		}
-
-		return tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL);
-	}
+	if (p->is_socket && p->q)
+		return tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
 
 	return tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
 }
@@ -4521,9 +4738,6 @@ static bool check_space_before_function(parser *p, int ch, const char *src)
 
 static bool contains_null(const char *src, size_t len)
 {
-	if (!*src)
-		return false;
-
 	for (size_t i = 0; i < len; i++) {
 		if (!*src++)
 			return true;
@@ -4548,6 +4762,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	const char *src = p->srcptr;
 
 	SB_init(p->token);
+	release_token_value(p);
 	p->v.tag = TAG_INTERNED;
 	p->v.flags = 0;
 	p->v.num_cells = 1;
@@ -4645,6 +4860,18 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	p->last_neg = false;
 
 	// Quoted...
+
+	// A back quoted string is no term in ISO, so strict ISO refuses it
+
+	if ((*src == '`') && p->flags.strict_iso) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: syntax error, back quoted string, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error_desc = "back_quoted_string";
+		p->error = true;
+		p->srcptr = (char*)src + 1;
+		return false;
+	}
 
 	if ((*src == '"') || (*src == '`') || (*src == '\'')) {
 		p->quote_char = *src++;
@@ -5123,6 +5350,14 @@ bool expand_term(parser *p, cell *c)
 
 				process_clause(p2->m, p2->cl);
 				term_to_body(p2);
+
+				if (p2->error) {
+					report_expansion_error(p2);
+					p->error = true;
+					parser_destroy(p2);
+					return false;
+				}
+
 				c2 = p2->cl->cells;
 			}
 
@@ -5152,16 +5387,160 @@ bool expand_term(parser *p, cell *c)
 	return true;
 }
 
-unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
-{
-	pl_idx arg_idx = p->cl->cidx, save_idx = 0;
-	bool last_op = true, is_func = false, last_num = false;
-	bool last_bar = false, last_prefix = false, last_postfix = false;
-	int entered = p->entered;
-	unsigned arity = 1;
-	p->depth++;
+// What tokenize_() carries from token to token, stacked while a nested term is read
 
-	while (get_token(p, last_op, last_postfix)) {
+typedef struct {
+	pl_idx arg_idx, save_idx;
+	unsigned arity;
+	int entered;
+	bool is_arg_processing, is_consing, last_prefix, last_postfix, prev_operator, this_operator;
+} tok_state;
+
+typedef struct tok_frame_ tok_frame;
+
+struct tok_frame_ {
+	tok_state st;
+	char kind;							// '(' grouping, 'f' arguments, '[' list, '{' braces
+	bool was_consing;
+};
+
+static tok_state tok_start(parser *p, int entered, bool is_arg_processing, bool is_consing)
+{
+	return (tok_state){.arg_idx = p->cl->cidx, .arity = 1, .entered = entered,
+		.is_arg_processing = is_arg_processing, .is_consing = is_consing};
+}
+
+static bool push_parse_frame(parser *p, const tok_frame *f)
+{
+	if (p->frames_cnt == p->frames_max) {
+		unsigned max = p->frames_max ? p->frames_max * 2 : 16;
+		tok_frame *frames = TPL_realloc(p->frames, sizeof(tok_frame) * max);
+
+		if (!frames) {
+			p->error = true;
+			return false;
+		}
+
+		p->frames = frames;
+		p->frames_max = max;
+	}
+
+	p->frames[p->frames_cnt++] = *f;
+	return true;
+}
+
+// Set a functor's arity and size once its args are read
+
+static bool finish_functor(parser *p, pl_idx save_idx, unsigned tmp_arity)
+{
+	// Under empty_args, f() reads as '()'(f), as SWI and XSB spell a zero-argument call
+
+	if ((tmp_arity == 1) && p->flags.empty_args && p->last_empty_arglist) {
+		cell *arg = make_a_cell(p);
+
+		if (!arg)
+			return false;
+
+		cell *c = p->cl->cells + save_idx;	// may have moved
+		*arg = *c;
+		arg->num_cells = 1;
+		arg->priority = 0;
+		SET_OP(arg, 0);
+		set_arity(arg, 0);
+		c->tag = TAG_INTERNED;
+		c->flags = 0;
+		c->priority = 0;
+		SET_OP(c, 0);
+		c->val_off = new_atom(p->pl, "()");
+		tmp_arity = 1;
+	}
+
+	cell *c = p->cl->cells + save_idx;
+
+	if (is_cstring(c)) {
+		pl_idx off = new_atom(p->pl, C_STR(p, c));
+
+		if (off == ERR_IDX) {
+			p->error = true;
+			return false;
+		}
+
+		unshare_cell(c);
+		c->tag = TAG_INTERNED;
+		c->flags = 0;
+		c->match = NULL;
+		c->val_off = off;
+	}
+
+	set_arity(c, tmp_arity);
+	c->num_cells = p->cl->cidx - save_idx;
+	return true;
+}
+
+// What a list does on closing whether or not there was an error
+
+static void close_frame(parser *p, const tok_frame *f)
+{
+	if (f->kind != '[')
+		return;
+
+	if (!p->was_consing)
+		make_interned(p, g_nil_s);
+
+	p->start_term = p->last_close = false;
+	p->was_consing = f->was_consing;
+}
+
+static bool finish_frame(parser *p, const tok_frame *f, unsigned tmp_arity)
+{
+	if (f->kind == 'f')
+		return finish_functor(p, f->st.save_idx, tmp_arity);
+
+	if (f->kind == '(')
+		return true;
+
+	cell *c = p->cl->cells + f->st.save_idx;
+	c->num_cells = p->cl->cidx - f->st.save_idx;
+
+	if (f->kind == '{')
+		return true;
+
+	fix_list(c);
+
+	// Each element has to reduce to one term, or what is left over is taken for the tail
+
+	const cell *tail = c;
+
+	while (is_iso_list(tail))
+		tail = tail + 1 + (tail + 1)->num_cells;
+
+	if ((tail + tail->num_cells) != (p->cl->cells + p->cl->cidx)) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error_desc = "operator_expected";
+		p->error = true;
+		return false;
+	}
+
+	return true;
+}
+
+static unsigned tokenize_(parser *p, bool is_arg_processing, bool is_consing, unsigned base)
+{
+	tok_state st = tok_start(p, p->entered, is_arg_processing, is_consing);
+	bool last_op = true, is_func = false, last_num = false, last_bar = false;
+	bool closed = false;
+
+next_token:
+	while (get_token(p, last_op, st.last_postfix)) {
+		st.prev_operator = st.this_operator;
+		st.this_operator = false;
+
+		// Functional notation needs the ( straight after the name, so look before any layout or comment is skipped
+
+		const bool paren_next = p->srcptr && (*p->srcptr == '(');
+
 		if (p->error && !p->do_read_term)
 			break;
 
@@ -5178,7 +5557,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			SB_cstr(p->token), ch, p->line_num, p->is_symbol, p->quote_char, p->v.tag, p->is_op, last_op, p->is_string);
 #endif
 
-		if (!p->quote_char
+		if (!p->quote_char && !p->is_quoted	// a quoted '.' is never the end token, operator or not
 			&& !SB_strcmp(p->token, ".")
 			&& (*p->srcptr != ',')
 			&& (*p->srcptr != '(')
@@ -5187,7 +5566,6 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			&& (*p->srcptr != '}')
 			&& !isalnum((unsigned char)*p->srcptr)
 			&& (*p->srcptr != '_')
-			&& ((*p->srcptr != ' ') || !p->is_op)
 			) {
 
 			// The character after the end token has to be looked at to
@@ -5297,6 +5675,11 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				if (!p->one_shot /*|| p->is_command*/)
 					term_to_body(p);
 
+				if (p->error) {
+					report_expansion_error(p);
+					return 0;
+				}
+
 				if (p->is_consulting && !p->skip) {
 					term_expansion(p);
 					cell *p1 = p->cl->cells;
@@ -5372,132 +5755,51 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			break;
 		}
 
+		// Stack the enclosing state rather than recurse, so nesting depth is bounded by memory
+
+		char kind = 0;
+
 		if (!p->quote_char && !SB_strcmp(p->token, "[")) {
-			save_idx = p->cl->cidx;
+			st.save_idx = p->cl->cidx;
 			cell *c = make_interned(p, g_dot_s);
 
 			if (!c)
 				break;
 
 			set_arity(c, 2);
-			p->start_term = true;
 			p->nesting_brackets++;
-			bool was_consing = p->was_consing;
-			p->was_consing = false;
-			p->entered = '[';
-			tokenize(p, true, true);
-
-			if (!p->was_consing)
-				make_interned(p, g_nil_s);
-
-			p->start_term = p->last_close = false;
-			p->was_consing = was_consing;
-			last_bar = last_op = false;
-
-			if (p->error)
-				break;
-
-			c = p->cl->cells + save_idx;
-			c->num_cells = p->cl->cidx - save_idx;
-			fix_list(c);
-			last_num = false;
-			continue;
-		}
-
-		if (!p->quote_char && !SB_strcmp(p->token, "{")) {
-			save_idx = p->cl->cidx;
+			kind = '[';
+		} else if (!p->quote_char && !SB_strcmp(p->token, "{")) {
+			st.save_idx = p->cl->cidx;
 			cell *c = make_interned(p, g_braces_s);
 
 			if (!c)
 				break;
 
 			set_arity(c, 1);
-			p->start_term = true;
 			p->nesting_braces++;
-			p->entered = '{';
-			tokenize(p, false, false);
-			last_bar = false;
-
-			if (p->error)
-				break;
-
-			c = p->cl->cells+save_idx;
-			c->num_cells = p->cl->cidx - save_idx;
-			p->start_term = p->last_close = false;
-			last_op = false;
-			last_num = false;
-			continue;
-		}
-
-		if (!p->quote_char && !SB_strcmp(p->token, "(")) {
-			p->start_term = true;
+			kind = '{';
+		} else if (!p->quote_char && !SB_strcmp(p->token, "(")) {
 			p->nesting_parens++;
-			p->entered = '(';
-			unsigned tmp_arity = tokenize(p, is_func, false);
-			last_bar = false;
+			kind = is_func ? 'f' : '(';
+		}
 
-			if (p->error)
+		if (kind) {
+			if (!push_parse_frame(p, &(tok_frame){.st = st, .kind = kind, .was_consing = p->was_consing}))
 				break;
 
-			if (is_func) {
-				// f() is how both SWI and XSB spell a zero-argument
-				// call, and the Janus interface is written in it
-				// throughout. ISO has no such term and Trealla has no
-				// way to represent one - functor(X, f, 0) is the atom f
-				// - so under the empty_args flag it reads as '()'(f):
-				// an ordinary compound, distinct from the atom, that
-				// every other part of the system already understands.
-				// The functor is not a possible identifier, so nothing
-				// can collide with it.
+			if (kind == '[')
+				p->was_consing = false;
 
-				if ((tmp_arity == 1) && p->flags.empty_args && p->last_empty_arglist) {
-					cell *arg = make_a_cell(p);
-
-					if (!arg)
-						break;
-
-					cell *c = p->cl->cells + save_idx;	// may have moved
-					*arg = *c;
-					arg->num_cells = 1;
-					arg->priority = 0;
-					SET_OP(arg, 0);
-					set_arity(arg, 0);
-					c->tag = TAG_INTERNED;
-					c->flags = 0;
-					c->priority = 0;
-					SET_OP(c, 0);
-					c->val_off = new_atom(p->pl, "()");
-					tmp_arity = 1;
-				}
-
-				cell *c = p->cl->cells + save_idx;
-
-				if (is_cstring(c)) {
-					pl_idx off = new_atom(p->pl, C_STR(p, c));
-
-					if (off == ERR_IDX) {
-						p->error = true;
-						break;
-					}
-
-					unshare_cell(c);
-					c->tag = TAG_INTERNED;
-					c->flags = 0;
-					c->match = NULL;
-					c->val_off = off;
-				}
-
-				set_arity(c, tmp_arity);
-				c->num_cells = p->cl->cidx - save_idx;
-			}
-
-			is_func = last_op = false;
-			last_num = false;
-			p->start_term = p->last_close = false;
+			p->start_term = true;
+			p->entered = (kind == 'f') ? '(' : kind;
+			st = tok_start(p, p->entered, (kind == 'f') || (kind == '['), kind == '[');
+			last_op = true;
+			is_func = last_num = last_bar = false;
 			continue;
 		}
 
-		if (!p->quote_char && !is_arg_processing && !is_consing && last_op && !last_postfix && !SB_strcmp(p->token, ",")) {
+		if (!p->quote_char && !st.is_arg_processing && !st.is_consing && last_op && !st.last_postfix && !SB_strcmp(p->token, ",")) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, quotes needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5506,7 +5808,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			break;
 		}
 
-		if (!p->quote_char && is_arg_processing && !is_consing && p->is_op /*&& last_op*/
+		if (!p->quote_char && st.is_arg_processing && !st.is_consing && p->is_op /*&& last_op*/
 			&& SB_strcmp(p->token, "|")
  			&& SB_strcmp(p->token, ",")
  			) {
@@ -5522,8 +5824,8 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			}
 		}
 
-		if (!p->quote_char && is_consing && !SB_strcmp(p->token, ",")) {
-			if ((arg_idx == p->cl->cidx) || !p->cl->cidx) {
+		if (!p->quote_char && st.is_consing && !SB_strcmp(p->token, ",")) {
+			if ((st.arg_idx == p->cl->cidx) || !p->cl->cidx) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5541,7 +5843,9 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			if (p->was_consing || last_op) {
+			// A postfix operator completes its operand, so a comma may follow it
+
+			if (p->was_consing || (last_op && !st.last_postfix)) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5563,11 +5867,11 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		}
 
 		if (!p->quote_char &&
-			((is_arg_processing && !SB_strcmp(p->token, ",")) ||
-			(is_consing && !p->was_consing && !p->start_term
+			((st.is_arg_processing && !SB_strcmp(p->token, ",")) ||
+			(st.is_consing && !p->was_consing && !p->start_term
 				&& (!SB_strcmp(p->token, ",") || !SB_strcmp(p->token, "|")))
 			)) {
-			if ((arg_idx == p->cl->cidx) || !p->cl->cidx) {
+			if ((st.arg_idx == p->cl->cidx) || !p->cl->cidx) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5576,8 +5880,10 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			analyze(p, arg_idx, last_op);
-			arg_idx = p->cl->cidx;
+			if (!(st.is_consing ? analyze(p, st.arg_idx, last_op) : analyze_one(p, st.arg_idx, last_op)))
+				break;
+
+			st.arg_idx = p->cl->cidx;
 
 			if (*p->srcptr == ',') {
 				if (!p->do_read_term)
@@ -5588,12 +5894,12 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			if (is_arg_processing)
-				arity++;
+			if (st.is_arg_processing)
+				st.arity++;
 
-			if (is_consing && !SB_strcmp(p->token, "|")) {
+			if (st.is_consing && !SB_strcmp(p->token, "|")) {
 				p->was_consing = last_bar = true;
-				//is_consing = false;
+				//st.is_consing = false;
 			}
 
 			p->last_close = false;
@@ -5602,7 +5908,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			continue;
 		}
 
-		if (!p->is_quoted /*&& is_consing*/ && (p->start_term || last_op) && !SB_strcmp(p->token, "|")) {
+		if (!p->is_quoted /*&& st.is_consing*/ && (p->start_term || last_op) && !SB_strcmp(p->token, "|")) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5611,7 +5917,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			break;
 		}
 
-		if (!p->is_quoted && p->was_consing && is_consing && !SB_strcmp(p->token, "|")) {
+		if (!p->is_quoted && p->was_consing && st.is_consing && !SB_strcmp(p->token, "|")) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5633,7 +5939,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		// allowed for a functor, and only for a functor. Bare () stays a
 		// syntax error, as do [] spelled this way and {}.
 
-		bool empty_arglist = is_arg_processing && p->flags.empty_args
+		bool empty_arglist = st.is_arg_processing && p->flags.empty_args
 			&& !p->quote_char && !SB_strcmp(p->token, ")");
 
 		if (!p->quote_char && p->start_term && !empty_arglist &&
@@ -5647,7 +5953,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		}
 
 		if (!p->quote_char && !SB_strcmp(p->token, ")")) {
-			if ((arg_idx == p->cl->cidx) && !empty_arglist) {
+			if ((st.arg_idx == p->cl->cidx) && !empty_arglist) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5656,7 +5962,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			if (entered != '(') {
+			if (st.entered != '(') {
 				if (!p->do_read_term)
 					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5666,14 +5972,15 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			}
 
 			p->last_close = true;
-			p->last_empty_arglist = (arg_idx == p->cl->cidx);
+			p->last_empty_arglist = (st.arg_idx == p->cl->cidx);
 			p->nesting_parens--;
-			analyze(p, arg_idx, last_op=false);
-			return arity;
+			analyze_one(p, st.arg_idx, last_op=false);
+			closed = true;
+			break;
 		}
 
 		if (!p->quote_char && !SB_strcmp(p->token, "]")) {
-			if (arg_idx == p->cl->cidx) {
+			if (st.arg_idx == p->cl->cidx) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5682,7 +5989,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			if (entered != '[') {
+			if (st.entered != '[') {
 				if (!p->do_read_term)
 					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5693,12 +6000,13 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 
 			p->last_close = true;
 			p->nesting_brackets--;
-			analyze(p, arg_idx, last_op=false);
-			return arity;
+			analyze(p, st.arg_idx, last_op=false);
+			closed = true;
+			break;
 		}
 
 		if (!p->quote_char && !SB_strcmp(p->token, "}")) {
-			if (arg_idx == p->cl->cidx) {
+			if (st.arg_idx == p->cl->cidx) {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5707,7 +6015,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				break;
 			}
 
-			if (entered != '{') {
+			if (st.entered != '{') {
 				if (!p->do_read_term)
 					fprintf(stderr, "Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5718,13 +6026,14 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 
 			p->last_close = true;
 			p->nesting_braces--;
-			analyze(p, arg_idx, last_op=false);
-			return arity;
+			analyze_one(p, st.arg_idx, last_op=false);
+			closed = true;
+			break;
 		}
 
 		p->last_close = false;
 
-		if (p->is_var && (*p->srcptr == '(')) {
+		if (p->is_var && paren_next) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, var as functor, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5762,7 +6071,20 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			}
 #endif
 
-			priority = search_op(p->m, SB_cstr(p->token), &specifier, last_op);
+			// A postfix operator completes an operand, so what follows it is read as infix where it can be
+
+			priority = search_op(p->m, SB_cstr(p->token), &specifier, last_op && !st.last_postfix);
+		}
+
+		const int op_priority = priority;
+
+		// A - before a numeral negates it, whether or not - is a prefix operator
+
+		bool neg_numeral = false;
+
+		if (p->last_neg && !p->is_string && !SB_strcmp(p->token, "-")) {
+			char *s = eat_space(p);
+			neg_numeral = s && isdigit((unsigned char)*s);
 		}
 
 		if (!SB_strcmp(p->token, "!") &&
@@ -5789,7 +6111,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 
 			int nextch = *s;
 
-			if (IS_PREFIX(specifier) && p->is_symbol && last_prefix)
+			if (IS_PREFIX(specifier) && p->is_symbol && st.last_prefix)
 				;
 			else if ((nextch == ',')
 				|| (nextch == ';')
@@ -5798,35 +6120,51 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 				|| (nextch == ']')
 				|| (nextch == '}')
 			) {
-				if ((SB_strcmp(p->token, "-") && SB_strcmp(p->token, "+")) || is_consing) {
+				if ((SB_strcmp(p->token, "-") && SB_strcmp(p->token, "+")) || st.is_consing) {
 					specifier = 0;
 					priority = 0;
 				}
 			}
 		}
 
-		if (priority && IS_POSTFIX(specifier) && is_arg_processing && last_op && !last_postfix) {
+		if (priority && IS_POSTFIX(specifier) && st.is_arg_processing && last_op && !st.last_postfix) {
 			specifier = 0;
 			priority = 0;
 		}
 
-		if (priority && IS_INFIX(specifier) && last_op && !last_postfix) {
+		if (priority && IS_INFIX(specifier) && last_op && !st.last_postfix) {
 			specifier = 0;
 			priority = 0;
 		}
 
 		// Operators in canonical form..
 
-		if (last_op && priority && (*p->srcptr == '(')) {
+		if (last_op && priority && paren_next) {
 			p->v.tag = TAG_INTERNED;
 			specifier = 0;
 			priority = 0;
 			p->quote_char = 0;
 		}
 
-		is_func = last_op && is_interned(&p->v) && !specifier && !last_num && (*p->srcptr == '(');
+		is_func = last_op && is_interned(&p->v) && !specifier && !last_num && paren_next;
 
-		if (!is_func && last_op && (is_arg_processing && priority >= 1200) && !p->is_quoted) {
+		// Under strict_iso an operator taken as an atom, quoted or not, must stand alone, as an argument or between brackets
+
+		if (p->flags.strict_iso && op_priority && !priority && !is_func && !p->is_string && !neg_numeral) {
+			char *s = eat_space(p);
+			int nextch = s ? *s : 0;
+
+			if (st.prev_operator || ((nextch != ',') && (nextch != ')') && (nextch != ']') && (nextch != '|') && (nextch != '}'))) {
+				if (!p->do_read_term)
+					fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+
+				p->error_desc = "parens_needed";
+				p->error = true;
+				break;
+			}
+		}
+
+		if (!is_func && last_op && (st.is_arg_processing && priority >= 1200) && !p->is_quoted) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5847,10 +6185,10 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		if (is_func) {
 			p->is_op = false;
 			specifier = 0;
-			save_idx = p->cl->cidx;
+			st.save_idx = p->cl->cidx;
 		}
 
-		if (!p->is_op && !is_func && last_op && last_postfix && 0) {
+		if (!p->is_op && !is_func && last_op && st.last_postfix && 0) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, near '%s', operator expected postfix '%s', %s:%d\n", SB_cstr(p->token), p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5859,7 +6197,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			break;
 		}
 
-		if (is_consing && IS_INFIX(specifier) && (priority >= 1000)) {
+		if (st.is_consing && IS_INFIX(specifier) && (priority >= 1000)) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, near '%s', expected, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5877,9 +6215,10 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			break;
 		}
 
-		last_op = SB_strcmp(p->token, ")") && priority;
-		last_postfix = IS_POSTFIX(specifier);
-		last_prefix = last_op && IS_PREFIX(specifier);
+		last_op = (SB_strcmp(p->token, ")") && priority) || neg_numeral;
+		st.last_postfix = IS_POSTFIX(specifier);
+		st.last_prefix = last_op && IS_PREFIX(specifier);
+		st.this_operator = priority;
 
 		p->start_term = false;
 		cell *c = make_a_cell(p);
@@ -5895,8 +6234,9 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		bool found = false;
 		last_num = is_number(c);
 
-		if (is_bigint(&p->v)) {
+		if (is_bigint(&p->v) || is_rational(&p->v)) {
 			c->val_bigint = p->v.val_bigint;
+			p->v_owned = false;				// the cell has it now: v is only a view of it
 		} else if (is_smallint(&p->v)) {
 			set_smallint(c, get_smallint(&p->v));
 		} else if (p->v.tag == TAG_FLOAT) {
@@ -5905,7 +6245,8 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 			feclearexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
 #endif
 		} else if (!p->is_string
-			&& (!p->is_quoted || is_func || p->is_op || p->is_var || p->is_consulting
+			&& (!p->is_quoted || is_func || p->is_op || p->is_var
+			|| (p->is_consulting && !contains_null(SB_cstr(p->token), SB_strlen(p->token))) // interning stops at a NUL
 			|| (get_builtin(p->pl, SB_cstr(p->token), SB_strlen(p->token), 0, &found, NULL), found)
 			|| !SB_strcmp(p->token, "[]"))
 			) {
@@ -5949,8 +6290,40 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 		last_bar = false;
 	}
 
-	p->depth--;
+	// Pop back to the enclosing term, or on an error unwind them all
+
+	while (p->frames_cnt > base) {
+		const tok_frame f = p->frames[--p->frames_cnt];
+		unsigned tmp_arity = closed ? st.arity : !p->error;
+		st = f.st;
+		is_func = last_op = last_num = last_bar = closed = false;
+		close_frame(p, &f);
+
+		if (!p->error && finish_frame(p, &f, tmp_arity)) {
+			p->start_term = p->last_close = false;
+			goto next_token;
+		}
+	}
+
+	if (closed)
+		return st.arity;
+
 	return !p->error ? 1 : 0;
+}
+
+unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
+{
+	unsigned base = p->frames_cnt;
+	unsigned arity = tokenize_(p, is_arg_processing, is_consing, base);
+
+	// An early return leaves frames behind, only ever on an error
+
+	while (p->frames_cnt > base) {
+		close_frame(p, &p->frames[--p->frames_cnt]);
+		arity = 0;
+	}
+
+	return arity;
 }
 
 bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned int yield_time_in_ms)
@@ -6028,6 +6401,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		if (subq) {
 			*subq = q;
 			q->owns_top = true;
+			q->out_of = NULL;			// it outlives whatever is running now
 		}
 
 		if (yield_time_in_ms > 0)

@@ -268,6 +268,13 @@ bool any_attributed(query *q)
 	return false;
 }
 
+// As in undo_me(), a frame given up since, or reused smaller, has no such slot: get_slot() would read another's.
+
+static bool slot_gone(query *q, pl_ctx ctx, unsigned var_num)
+{
+	return (ctx >= q->st.fp) || (var_num >= GET_FRAME(ctx)->actual_slots);
+}
+
 static bool bif_sys_list_attributed_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
@@ -275,10 +282,18 @@ static bool bif_sys_list_attributed_2(query *q)
 	CHECKED(init_tmp_heap(q));
 	pl_idx mark = get_smalluint(p1);
 
+	// This mark's entries are read now; later ones are undone before a retry reads them again, and that retry restores the depth.
+
+	if (q->residue_depth)
+		q->residue_depth--;
+
 	for (unsigned j = mark; j < q->st.tp; j++) {
 		const trail *tr = get_trail(q, j);
 
 		if (is_frame_layout(tr))
+			continue;
+
+		if (slot_gone(q, tr->val_ctx, tr->var_num))
 			continue;
 
 		const frame *f = GET_FRAME(tr->val_ctx);
@@ -302,11 +317,14 @@ static bool bif_sys_list_attributed_2(query *q)
 		collect_vars(q, c->val_attrs, c_ctx);
 
 		for (unsigned k = 0; k < q->tab_idx; k++) {
+			if (slot_gone(q, q->tabs[k].ctx, q->tabs[k].var_num))
+				continue;
+
 			const frame *f = GET_FRAME(q->tabs[k].ctx);
 			slot *e = get_slot(q, f, q->tabs[k].var_num);
 			cell *c = deref(q, &e->c, e->c.val_ctx);
 
-			if (!c->val_attrs)
+			if (!is_empty(c) || !c->val_attrs)
 				continue;
 
 			//if (!q->tabs[k].ctx)
@@ -462,9 +480,10 @@ static bool bif_sys_redo_trail_1(query * q)
 		if (is_frame_layout(tr))
 			continue;
 
-		const frame *f = GET_FRAME(tr->val_ctx);
+		frame *f = GET_FRAME(tr->val_ctx);
 		slot *e = get_slot(q, f, tr->var_num);
 		e->c = save->e[j].c;
+		if (is_managed(&e->c)) note_managed_slot(q, f, tr->val_ctx);
 
 		// Close the bracket '$undo_trail'/2 opened: the binding is back,
 		// so the occurs marks it set have done their job (issue #1127).
@@ -481,7 +500,12 @@ static bool bif_sys_mark_start_1(query * q)
 	GET_FIRST_ARG(p1,var);
 	cell mark;
 	make_uint(&mark, q->st.tp);
-	q->residue_used = true;
+
+	if (q->residue_depth == UINT8_MAX)
+		q->residue_sticky = true;
+	else
+		q->residue_depth++;
+
 	unify(q, p1, p1_ctx, &mark, q->st.cur_ctx);
 	return true;
 }

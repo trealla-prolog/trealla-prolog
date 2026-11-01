@@ -110,6 +110,14 @@ static bool key_eq(query *q, const cell *a, const cell *b)
 	}
 }
 
+// Fold a whole digit in, since a 64-bit digit cast to unsigned loses its top half
+
+static unsigned digit_hash(mp_digit d)
+{
+	uint64_t u = d;
+	return (unsigned)(u ^ (u >> 32));
+}
+
 // Hash consistent with key_eq: atomish keys (interned atoms and plain
 // cstrings) hash their TEXT so both representations collide correctly.
 
@@ -139,7 +147,7 @@ static unsigned key_hash(query *q, const cell *c)
 			unsigned h = 0x811c9dc5u;
 
 			for (mp_size i = 0; i < MP_USED(z); i++)
-				h = (h ^ (unsigned)MP_DIGITS(z)[i]) * 16777619u;
+				h = (h ^ digit_hash(MP_DIGITS(z)[i])) * 16777619u;
 
 			return h;
 		}
@@ -154,10 +162,10 @@ static unsigned key_hash(query *q, const cell *c)
 		unsigned h = 0x811c9dc5u;
 
 		for (mp_size i = 0; i < MP_USED(&r->num); i++)
-			h = (h ^ (unsigned)MP_DIGITS(&r->num)[i]) * 16777619u;
+			h = (h ^ digit_hash(MP_DIGITS(&r->num)[i])) * 16777619u;
 
 		for (mp_size i = 0; i < MP_USED(&r->den); i++)
-			h = (h ^ (unsigned)MP_DIGITS(&r->den)[i]) * 16777619u;
+			h = (h ^ digit_hash(MP_DIGITS(&r->den)[i])) * 16777619u;
 
 		return h;
 	}
@@ -257,17 +265,17 @@ typedef struct {
 	unsigned max_size, size;
 	bool restrained;
 
-	// Answer subsumption (item 2): skip_arg is the 1-based position of
-	// the aggregated argument in the OUTERMOST functor, 0 = none. Its
+	// Answer subsumption (item 2): skip_mask has bit i set for each
+	// moded argument i+1 of the OUTERMOST functor, 0 = none. Their
 	// cells are never walked, so the trie encodes only the "key"
 	// arguments - two answers agreeing on those collide regardless of
-	// what they carry at skip_arg. at_top marks "still processing the
-	// outermost functor's direct arguments"; it is cleared the moment
-	// that functor's own key step is taken, so skip_arg can never
-	// apply inside a nested subterm (a mode spec only ever names a
-	// top-level argument).
+	// what they carry in the moded ones. at_top marks "still processing
+	// the outermost functor's direct arguments"; it is cleared the moment
+	// that functor's own key step is taken, so skip_mask can never apply
+	// inside a nested subterm (a mode spec only ever names a top-level
+	// argument).
 
-	unsigned skip_arg;
+	uint64_t skip_mask;
 	bool at_top;
 } twalk;
 
@@ -278,6 +286,11 @@ static void twalk_init(twalk *w, query *q, tnode **root, bool create)
 	w->root = root;
 	w->create = create;
 	w->at_top = true;
+}
+
+static bool twalk_skips(const twalk *w, unsigned i)
+{
+	return (i < 64) && ((w->skip_mask >> i) & 1);
 }
 
 static void twalk_done(twalk *w)
@@ -452,7 +465,7 @@ static bool trie_walk(twalk *w, cell *c, pl_ctx ctx)
 		const unsigned last = get_arity(c) - 1;	// arity >= 1, checked above
 
 		for (unsigned i = 0; i < last; i++) {
-			if (!(top && ((i+1) == w->skip_arg))) {
+			if (!(top && twalk_skips(w, i))) {
 				if (!trie_walk(w, arg, ctx))
 					return false;
 			}
@@ -460,8 +473,8 @@ static bool trie_walk(twalk *w, cell *c, pl_ctx ctx)
 			arg += arg->num_cells;
 		}
 
-		if (top && ((last+1) == w->skip_arg))
-			return true;		// last argument is the skipped one
+		if (top && twalk_skips(w, last))
+			return true;		// last argument is a skipped one
 
 		c = arg;				// last argument: loop, don't recurse
 		continue;
@@ -487,17 +500,18 @@ static bool trie_walk(twalk *w, cell *c, pl_ctx ctx)
 
 static void trie_free(tnode *n);
 
-static tnode *trie_insert_(query *q, tnode **root, cell *c, pl_ctx ctx, bool *existed, bool *attvar, unsigned max_size, bool *restrained, unsigned skip_arg)
+static tnode *trie_insert_(query *q, tnode **root, cell *c, pl_ctx ctx, bool *existed, bool *attvar, unsigned max_size, bool *restrained, uint64_t skip_mask, unsigned *num_vars)
 {
 	twalk w;
 	twalk_init(&w, q, root, true);
 	w.max_size = max_size;
-	w.skip_arg = skip_arg;
+	w.skip_mask = skip_mask;
 	bool ok = trie_walk(&w, c, ctx);
 	tnode *leaf = w.node;
 	bool fresh = w.created_any;
 	if (attvar) *attvar = w.attvar;
 	if (restrained) *restrained = w.restrained;
+	if (num_vars) *num_vars = w.num_vars;
 	twalk_done(&w);
 
 	if (!ok || !leaf) {
@@ -578,6 +592,34 @@ static void trie_free(tnode *n)
 // scheduling, like the library's worklists but without the attvars).
 
 enum { TBL_FRESH=0, TBL_ACTIVE=1, TBL_COMPLETE=2 };
+enum { TBL_AGG_MIN, TBL_AGG_MAX, TBL_AGG_FIRST, TBL_AGG_LAST, TBL_AGG_JOIN };
+
+// Item 6 stage B: a literal an answer is conditional on. Like item 3's
+// table edges it holds a handle value, validated on use, not a pointer.
+// aid names an answer by its index in that table's cond[]; TBL_NEG
+// means tnot of the table's call instead.
+
+#define TBL_NEG (~0u)
+
+typedef struct {
+	uint64_t th;
+	unsigned aid;
+} tbl_delem;
+
+typedef struct tbl_dlist_ {
+	struct tbl_dlist_ *next;
+	unsigned n;
+	tbl_delem e[];
+} tbl_dlist;
+
+static void tbl_dlists_free(tbl_dlist *dl)
+{
+	while (dl) {
+		tbl_dlist *next = dl->next;
+		TPL_free(dl);
+		dl = next;
+	}
+}
 
 typedef struct tbl_ans_ {
 	// Item 5: exactly one of these carries the answer. image is a full
@@ -604,10 +646,25 @@ typedef struct tbl_ans_ {
 	bool is_new;
 	bool in_update_queue;
 	struct tbl_ans_ *update_next;
+
+	// Item 6 stage B. dl: the alternative delay lists the answer holds
+	// under, NULL once it is unconditional. aid: its index in the
+	// table's cond[]. dead: simplified away; unlinked at completion and
+	// kept, through cond[], only so delay elements naming it resolve.
+
+	tbl_dlist *dl;
+	unsigned aid;
+	bool dead;
 } tbl_ans;
+
+// A suspended consumer. delays is the delay list it suspended with (NULL
+// when empty), restored when it resumes; target is the table a negative
+// suspension waits on.
 
 typedef struct tbl_susp_ {
 	cell *image;
+	cell *delays;
+	uint64_t target;
 	struct tbl_susp_ *next;
 } tbl_susp;
 
@@ -627,17 +684,24 @@ typedef struct table_ {
 	int status;
 	bool in_wl;
 	unsigned scc;			// owning SCC id (0 = none yet)
+	unsigned dep_stamp;		// id of the last SCC to record an edge here
+	unsigned walk_stamp;		// last dependency walk to visit it
 	unsigned n_answers;		// count for max_answers_for_subgoal
+	bool ground;			// the call has no variables, so one answer settles it
 
 	// Answer subsumption (item 2): ":- table path(_,_,min)". agg_pos is
-	// the 1-based position of the aggregated argument, 0 = not
-	// subsumptive (the common case - every field below is unused then).
-	// agg_max: false = min, true = max, both over standard order.
+	// the 1-based position of the first moded argument, 0 = not moded
+	// (the common case - every field below is unused then), and
+	// agg_mask has a bit for every moded argument. agg_op says how a
+	// new answer for a key joins the stored one: min and max over
+	// standard order, first and last, all on a single argument and in
+	// C, or join, by '$tbl_moded_join' in Prolog for the rest.
 	// update_head/tail: answers whose VALUE changed in place since the
 	// last drain, queued for re-pairing - see tbl_ans_.
 
 	unsigned agg_pos;
-	bool agg_max;
+	uint64_t agg_mask;
+	uint8_t agg_op;
 	tbl_ans *update_head, *update_tail;
 
 	// Identity of the call this table answers, so abolish_table/1 can
@@ -649,18 +713,22 @@ typedef struct table_ {
 	tnode *leaf;
 	unsigned slot;			// index into tbl_state.slots (handle identity)
 
-	// Incremental tabling (item 3). deps is this table's dependency
-	// set, flushed here from its SCC on completion; completed_at is the
-	// pl->dbgen the table completed at. Validation is a PULL done by
-	// the owning thread at lookup, never a push from the asserting
-	// thread: tables are per-thread but the database is shared, so
-	// invalidating from the writer's side would mean touching another
-	// thread's tables.
+	// Incremental tabling (item 3). depset is this table's dependency
+	// set, handed over by its SCC on completion and shared with every
+	// other incremental table that SCC completed; completed_at is the
+	// pl->dbgen the table completed at, verified_at the latest it was
+	// shown valid at, and stale set once something it depends on is
+	// found changed. Validation is a PULL done by the owning thread at
+	// lookup, never a push from the asserting thread: tables are
+	// per-thread but the database is shared, so invalidating from the
+	// writer's side would mean touching another thread's tables.
 
-	struct tbl_dep_ *deps;
-	uint64_t completed_at;
+	struct tbl_depset_ *depset;
+	uint64_t completed_at, verified_at;
 	bool is_incremental;
-	bool deps_incomplete;		// see tscc: recompute rather than trust
+	bool stale;
+	bool enumerated;		// an answer enumeration left a choicepoint since it completed
+	bool is_retired;		// see tbl_retire()
 
 	// Shared completed tables (item 4). wants_shared is the ":- table
 	// p/1 as shared" declaration; is_shared means ownership has
@@ -676,6 +744,16 @@ typedef struct table_ {
 	// that declared "as shared", so a normal table pays nothing.
 
 	cell *key_image;
+
+	// Item 6 stage B: conditional answers by aid, so a delay element can
+	// name one; live answers counted each way, for tnot/1; negative
+	// suspensions, resumed with a delay at the SCC's fixpoint.
+
+	tbl_ans **cond;
+	unsigned n_cond, cond_cap;
+	unsigned n_uncond, n_condlive;
+	tbl_susp *first_neg, *last_neg;
+	unsigned settle_ix;		// its index while its SCC settles
 
 	struct table_ *wl_next, *all_next, *fresh_next;
 } table;
@@ -711,6 +789,7 @@ typedef struct tbl_dep_ {
 	module *m;
 	pl_idx functor;
 	unsigned arity;
+	bool called;			// a call, not only retract/1 or clause/2
 
 	// table edge
 	uint64_t handle;
@@ -718,7 +797,7 @@ typedef struct tbl_dep_ {
 
 typedef struct {
 	unsigned id;
-	table *fresh_head;		// tables owned by this SCC
+	table *fresh_head, *fresh_tail;	// tables owned by this SCC
 	unsigned dep_min;		// smallest outer SCC id depended on (0 = none)
 
 	// Dependencies collected while THIS SCC is the one being completed.
@@ -727,9 +806,22 @@ typedef struct {
 	// and its push/pop bracket is the only one in the driver that is
 	// safe against backtracking (see DESIGN-tabling-phase2.md item 3).
 	// Flushed onto every table in fresh_head at mark_all_complete.
+	//
+	// Table edges are appended unchecked and spliced whole into the
+	// parent on a merge: re-adding them through a dedup scan made a deep
+	// chain of escaping SCCs cubic. Predicate edges are few - one per
+	// incremental dynamic predicate called - so they stay distinct.
 
-	tbl_dep *deps;
+	tbl_dep *deps, *deps_tail;	// table edges
+	tbl_dep *pdeps;			// predicate edges
 	bool deps_incomplete;		// a dep was lost to OOM; refuse to validate
+
+	// Item 6 stage B: the negative suspensions being delayed this round,
+	// and the delay list of whoever called the leader, set aside while
+	// its own workers run and restored when the SCC is popped.
+
+	tbl_susp *negs;
+	cell *caller_delays;
 } tscc;
 
 // Released slot indices, so allocating a slot is O(1) rather than a scan of every slot.
@@ -750,9 +842,14 @@ typedef struct {
 typedef struct {
 	tscc *scc;
 	unsigned scc_depth, scc_max, scc_next_id;
+	unsigned walks;			// dependency walks, for walk_stamp
+	table *retired;			// via all_next, see tbl_retire()
+	query **readers;		// see tbl_note_reader()
+	unsigned nreaders, readers_cap;
 
-	// Bumped by abolish; enumerations carry the generation they started
-	// in and stop cleanly if the tables were pulled out from under them.
+	// Bumped by abolish; the worklist enumerations carry the generation
+	// they started in and stop cleanly if the tables were pulled out from
+	// under them. Answer enumerations keep their tables (tbl_abolish()).
 	// int64_t (not uint64_t) to match q->st.v2, where they stash it.
 
 	int64_t generation;
@@ -767,6 +864,12 @@ typedef struct {
 	// answers, so its tables must NOT be cached as complete.
 
 	bool saw_exception;
+
+	// Item 6 stage B: set once this thread has delayed a literal. Until
+	// then no derivation can be conditional, so the delay list is never
+	// read and a program without tnot/1 pays only this test.
+
+	bool wfs;
 
 	tnode *variants;
 	table *all_tables, *wl_head, *fresh_head;
@@ -919,21 +1022,44 @@ static void tbl_deps_free(tbl_dep *d)
 	}
 }
 
-// Dep sets are small (a table consults a handful of predicates), so a
-// linear dedup scan beats any index here.
+// One completed SCC's dependencies, shared by the incremental tables it
+// completed: a copy each made an SCC of n tables and n edges quadratic.
+// incomplete: a dep was lost to OOM, so recompute rather than trust.
+
+typedef struct tbl_depset_ {
+	unsigned refcnt;
+	bool incomplete;
+	tbl_dep *list;
+} tbl_depset;
+
+// What a table holds when its SCC's set could not be allocated: never
+// valid, so it recomputes.
+
+static tbl_depset s_depset_lost = { .refcnt = 1, .incomplete = true };
+
+static void tbl_depset_release(tbl_depset *ds)
+{
+	if (ds && (ds != &s_depset_lost) && !--ds->refcnt) {
+		tbl_deps_free(ds->list);
+		TPL_free(ds);
+	}
+}
+
+// Record a dependency of the SCC being completed. A predicate edge is
+// checked against the few already there; a table edge is not - the
+// caller's stamp keeps one SCC from recording a table twice, and a
+// repeat across a merge costs only a duplicate.
 
 static void tbl_scc_add_dep(tscc *top, const tbl_dep *want)
 {
-	for (tbl_dep *d = top->deps; d; d = d->next) {
-		if (d->is_table != want->is_table)
-			continue;
-
-		if (want->is_table) {
-			if (d->handle == want->handle)
+	if (!want->is_table) {
+		for (tbl_dep *d = top->pdeps; d; d = d->next) {
+			if ((d->m == want->m) && (d->functor == want->functor)
+				&& (d->arity == want->arity)) {
+				d->called |= want->called;
 				return;
-		} else if ((d->m == want->m) && (d->functor == want->functor)
-			&& (d->arity == want->arity))
-			return;
+			}
+		}
 	}
 
 	tbl_dep *d = TPL_calloc(1, sizeof(tbl_dep));
@@ -948,8 +1074,28 @@ static void tbl_scc_add_dep(tscc *top, const tbl_dep *want)
 	}
 
 	*d = *want;
+
+	if (!want->is_table) {
+		d->next = top->pdeps;
+		top->pdeps = d;
+		return;
+	}
+
 	d->next = top->deps;
 	top->deps = d;
+
+	if (!top->deps_tail)
+		top->deps_tail = d;
+}
+
+// Does t belong to the SCC being completed? SCC ids grow with depth and
+// a merged SCC's tables keep their id, so the current SCC owns every
+// active table whose id is at least its own; a merge need not re-tag.
+
+static bool tbl_in_top_scc(const tbl_state *s, const table *t)
+{
+	return s->scc_depth && (t->status == TBL_ACTIVE)
+		&& (t->scc >= s->scc[s->scc_depth-1].id);
 }
 
 // Called from enter_predicate() when pr->is_incremental. Attribution is
@@ -957,21 +1103,23 @@ static void tbl_scc_add_dep(tscc *top, const tbl_dep *want)
 // continuation too - measured at 1157 checks / 0 mismatches, see the
 // design doc.
 
-void tbl_note_predicate_dep(query *q, predicate *pr)
+void tbl_note_predicate_dep(query *q, predicate *pr, bool called)
 {
 	tbl_state *s = tbl_peek(q);
 
-	if (!s || !s->scc_depth)
+	if (!s || !s->scc_depth || !q->pl->tbl_incremental)
 		return;
 
 	tbl_dep want = {0};
 	want.m = pr->m;
 	want.functor = pr->key.val_off;
 	want.arity = get_arity(&pr->key);
+	want.called = called;
 	tbl_scc_add_dep(&s->scc[s->scc_depth-1], &want);
 }
 
-static pl_idx s_fresh, s_active, s_complete, s_min, s_max;
+static pl_idx s_fresh, s_active, s_complete, s_min, s_max, s_first, s_last, s_join, s_moded_join;
+static pl_idx s_neg, s_pos, s_none, s_conditional, s_unconditional, s_tnot, s_undefined, s_negations;
 
 static void tbl_intern_atoms(query *q)
 {
@@ -981,6 +1129,18 @@ static void tbl_intern_atoms(query *q)
 		s_complete = new_atom(q->pl, "complete");
 		s_min = new_atom(q->pl, "min");
 		s_max = new_atom(q->pl, "max");
+		s_first = new_atom(q->pl, "first");
+		s_last = new_atom(q->pl, "last");
+		s_join = new_atom(q->pl, "join");
+		s_moded_join = new_atom(q->pl, "$tbl_moded_join");
+		s_neg = new_atom(q->pl, "neg");
+		s_pos = new_atom(q->pl, "pos");
+		s_none = new_atom(q->pl, "none");
+		s_conditional = new_atom(q->pl, "conditional");
+		s_unconditional = new_atom(q->pl, "unconditional");
+		s_tnot = new_atom(q->pl, "tnot");
+		s_undefined = new_atom(q->pl, "undefined");
+		s_negations = new_atom(q->pl, "negations");
 	}
 }
 
@@ -1099,6 +1259,48 @@ static void tbl_image_free(cell *c)
 	TPL_free(c);
 }
 
+static void tbl_susps_free(tbl_susp *sp)
+{
+	while (sp) {
+		tbl_susp *next = sp->next;
+		tbl_image_free(sp->image);
+		tbl_image_free(sp->delays);
+		TPL_free(sp);
+		sp = next;
+	}
+}
+
+// Free a table's answers: first the dead ones, which simplification
+// unlinked and only cond[] still holds, then the linked ones - cond[]
+// names those too, so it must not be read after.
+
+static void tbl_answers_free(table *t)
+{
+	for (unsigned i = 0; i < t->n_cond; i++) {
+		tbl_ans *a = t->cond[i];
+
+		if (a->dead) {
+			tbl_image_free(a->image);
+			tbl_dlists_free(a->dl);
+			TPL_free(a);
+		}
+	}
+
+	for (tbl_ans *a = t->first_ans; a; ) {
+		tbl_ans *next = a->next;
+		tbl_image_free(a->image);
+		tbl_dlists_free(a->dl);
+		TPL_free(a);
+		a = next;
+	}
+
+	TPL_free(t->cond);
+	t->cond = NULL;
+	t->n_cond = t->cond_cap = 0;
+	t->n_uncond = t->n_condlive = 0;
+	t->first_ans = t->last_ans = NULL;
+}
+
 static void tbl_free_pending(table *t)
 {
 	tbl_pair *p = t->pending;
@@ -1124,26 +1326,14 @@ static void tbl_enqueue(tbl_state *s, table *t)
 
 static void tbl_destroy(table *t)
 {
-	tbl_deps_free(t->deps);		// item 3
-	t->deps = NULL;
+	tbl_depset_release(t->depset);	// item 3
+	t->depset = NULL;
 	tbl_image_free(t->key_image);	// item 4
 	t->key_image = NULL;
 	trie_free(t->answers);
-
-	for (tbl_ans *a = t->first_ans; a; ) {
-		tbl_ans *next = a->next;
-		tbl_image_free(a->image);
-		TPL_free(a);
-		a = next;
-	}
-
-	for (tbl_susp *s = t->first_susp; s; ) {
-		tbl_susp *next = s->next;
-		tbl_image_free(s->image);
-		TPL_free(s);
-		s = next;
-	}
-
+	tbl_answers_free(t);
+	tbl_susps_free(t->first_susp);
+	tbl_susps_free(t->first_neg);
 	tbl_free_pending(t);
 	TPL_free(t);
 }
@@ -1326,6 +1516,604 @@ static table *tbl_handle_(tbl_state *s, tbl_shared *sh, cell *c)
 
 #define tbl_handle(s, c) tbl_handle_((s), tbl_shared_peek(q), (c))
 
+// --- Item 6 stage B: delay lists ---
+//
+// A derivation's delay list is the b_setval/2 variable '$tbl_delays': a
+// list of neg(TableHandle) and pos(TableHandle, Aid). b_setval makes it
+// follow backtracking, which every path through the driver relies on.
+// It is our own ground term, stored contiguously, so it is walked by
+// layout rather than dereferenced.
+
+static const char *tbl_delays_key = "$tbl_delays";
+
+// The current delay list, or NULL when it is empty - always, until this
+// thread has delayed something.
+
+static cell *tbl_delays_now(query *q, const tbl_state *s)
+{
+	if (!s->wfs)
+		return NULL;
+
+	cell *d = gvar_peek(q, tbl_delays_key);
+	return (d && !is_nil(d)) ? d : NULL;
+}
+
+static bool tbl_delems_add(tbl_delem **e, unsigned *n, unsigned *cap, tbl_delem d)
+{
+	for (unsigned i = 0; i < *n; i++) {
+		if (((*e)[i].th == d.th) && ((*e)[i].aid == d.aid))
+			return true;
+	}
+
+	if (*n == *cap) {
+		unsigned ncap = *cap ? *cap * 2 : 8;
+		tbl_delem *tmp = TPL_realloc(*e, sizeof(tbl_delem) * ncap);
+
+		if (!tmp)
+			return false;
+
+		*e = tmp;
+		*cap = ncap;
+	}
+
+	(*e)[(*n)++] = d;
+	return true;
+}
+
+static bool tbl_delems_decode(const cell *l, tbl_delem **e, unsigned *n, unsigned *cap)
+{
+	while (l && is_iso_list(l)) {
+		const cell *h = l + 1;
+		tbl_delem d;
+		d.th = h[1].val_uint;
+		d.aid = (get_arity(h) == 2) ? (unsigned)h[2].val_uint : TBL_NEG;
+
+		if (!tbl_delems_add(e, n, cap, d))
+			return false;
+
+		l = h + h->num_cells;
+	}
+
+	return true;
+}
+
+// Set the delay list to base (a stored list, or NULL) plus extra (or
+// NULL), backtrackably.
+
+// A delay element as call_delays/2's list holds it: neg(T) or pos(T, A).
+
+static void tbl_make_delem(cell *tmp, const tbl_delem *d)
+{
+	bool neg = d->aid == TBL_NEG;
+	make_struct(tmp, neg ? s_neg : s_pos, neg ? 1 : 2, neg ? 1 : 2);
+	make_uint(tmp+1, d->th);
+	tmp[1].flags |= FLAG_INT_TABLE;
+
+	if (!neg)
+		make_uint(tmp+2, d->aid);
+}
+
+static bool tbl_delays_build(query *q, const cell *base, const tbl_delem *extra)
+{
+	tbl_intern_atoms(q);
+	tbl_delem *e = NULL;
+	unsigned n = 0, cap = 0;
+
+	if ((base && !tbl_delems_decode(base, &e, &n, &cap))
+		|| (extra && !tbl_delems_add(&e, &n, &cap, *extra))) {
+		TPL_free(e);
+		return false;
+	}
+
+	cell nil, *l = &nil;
+	make_atom(&nil, g_nil_s);
+
+	for (unsigned i = 0; i < n; i++) {
+		cell tmp[3];
+		tbl_make_delem(tmp, &e[i]);
+
+		if (!(i ? append_list(q, tmp) : allocate_list(q, tmp))) {
+			TPL_free(e);
+			return false;
+		}
+	}
+
+	TPL_free(e);
+
+	if (n && !(l = end_list(q)))
+		return false;
+
+	return gvar_b_set(q, tbl_delays_key, l, q->st.cur_ctx);
+}
+
+// A suspension: its dependency image, and the delay list it resumes with.
+
+static tbl_susp *tbl_susp_new(query *q, const tbl_state *s, cell *dep, pl_ctx dep_ctx)
+{
+	tbl_susp *sp = TPL_calloc(1, sizeof(tbl_susp));
+
+	if (!sp)
+		return NULL;
+
+	sp->image = tbl_image(q, dep, dep_ctx);
+	const cell *d = tbl_delays_now(q, s);
+
+	if (d && (sp->delays = TPL_malloc(sizeof(cell) * d->num_cells)))
+		dup_cells(sp->delays, d, d->num_cells);
+
+	if (!sp->image || (d && !sp->delays)) {
+		tbl_image_free(sp->image);
+		TPL_free(sp->delays);
+		TPL_free(sp);
+		return NULL;
+	}
+
+	return sp;
+}
+
+static bool tbl_dlist_same(const tbl_dlist *a, const tbl_delem *e, unsigned n)
+{
+	if (a->n != n)
+		return false;
+
+	for (unsigned i = 0; i < n; i++) {
+		unsigned j = 0;
+
+		while ((j < n) && ((a->e[j].th != e[i].th) || (a->e[j].aid != e[i].aid)))
+			j++;
+
+		if (j == n)
+			return false;
+	}
+
+	return true;
+}
+
+static tbl_dlist *tbl_dlist_new(const tbl_delem *e, unsigned n)
+{
+	tbl_dlist *dl = TPL_malloc(sizeof(tbl_dlist) + sizeof(tbl_delem) * n);
+
+	if (!dl)
+		return NULL;
+
+	dl->next = NULL;
+	dl->n = n;
+	memcpy(dl->e, e, sizeof(tbl_delem) * n);
+	return dl;
+}
+
+// Truth of a delay element now: 1 true, 0 false, -1 not yet known. Only
+// asked at the fixpoint of the SCC completing, whose answer sets are
+// then final but for simplification: every table a delay names is in
+// that SCC or already complete, or the SCC would have escaped.
+
+static int tbl_delem_value(query *q, tbl_state *s, const tbl_delem *d)
+{
+	table *t = tbl_handle_from_value(s, d->th);
+
+	if (!t)
+		return -1;
+
+	if (d->aid == TBL_NEG) {
+		if (t->n_uncond)
+			return 0;
+
+		return t->n_condlive ? -1 : 1;
+	}
+
+	if (d->aid >= t->n_cond)
+		return -1;
+
+	const tbl_ans *a = t->cond[d->aid];
+
+	if (a->dead)
+		return 0;
+
+	return a->dl ? -1 : 1;
+}
+
+// Simplification and answer completion (item 6 stages B and C), at the
+// SCC's fixpoint and before anything is marked complete:
+// '$tbl_get_answer' trusts a complete table never to change.
+//
+// Each element of a conditional answer's delay lists is classified once.
+// One already decided settles at once: false kills its list, true drops
+// out of it. One on a conditional answer of this SCC, or on tnot/1 of one
+// of its tables still in doubt, is watched and counted pending in its
+// list, as are those in doubt for good in a table already complete.
+// Deciding an answer or a negation then visits the lists watching it:
+// false kills a list, and an answer left with none is false; true counts
+// a list down, and an answer whose list reaches zero is true. This is
+// linear, where rescanning until nothing changed was quadratic in the
+// length of a chain.
+//
+// Answer completion then finds what only a positive loop holds up. An
+// answer is supported if one of its lists has every positive element on
+// a supported answer or on one outside the SCC; a negation in doubt
+// withdraws no support. The unsupported are false, which propagates as
+// above, and support is counted again until none lacks it. What is still
+// undecided is undefined.
+
+enum { TBL_UNDEC, TBL_TRUE, TBL_FALSE };
+
+typedef struct {
+	query *q;
+	tbl_state *s;
+	table **tabs;			// the SCC's tables with conditional answers
+	unsigned m, n;			// how many, and their answers
+	unsigned *base;			// answer index of each table's cond[0]
+	unsigned *ctab;			// table of each answer
+	unsigned *dfirst;		// first list of each answer
+	unsigned *nlive;		// lists not killed, per answer
+	unsigned *ast, *tst;		// truth of each answer, and of tnot/1 of each table
+	unsigned *sup, *sq;
+	tbl_dlist **dls;
+	unsigned *down;			// answer of each list
+	unsigned *pend;			// elements in doubt, per list; ~0u once killed
+	unsigned *acnt;			// positive elements on answers not yet supported
+	unsigned *wstart, *w;		// lists watching answer x, or tnot/1 of table x-n
+	unsigned *queue, qh, qt;
+} tbl_settle;
+
+// Carve n unsigneds off a block allocated whole.
+
+static unsigned *tbl_carve(unsigned **p, size_t n)
+{
+	unsigned *r = *p;
+	*p += n;
+	return r;
+}
+
+static tbl_ans *tbl_settle_ans(const tbl_settle *st, unsigned c)
+{
+	unsigned j = st->ctab[c];
+	return st->tabs[j]->cond[c - st->base[j]];
+}
+
+// An element's truth if settled, else TBL_UNDEC with *watch the answer,
+// or n plus the table, it waits on: ~0u when it waits for good.
+
+static int tbl_settle_elem(const tbl_settle *st, const tbl_delem *d, unsigned *watch)
+{
+	query *q = st->q;
+	table *t = tbl_handle_from_value(st->s, d->th);
+	unsigned j = t ? t->settle_ix : 0;
+	*watch = ~0u;
+
+	if (!t || (j >= st->m) || (st->tabs[j] != t)) {
+		int v = tbl_delem_value(q, st->s, d);
+		return v < 0 ? TBL_UNDEC : v ? TBL_TRUE : TBL_FALSE;
+	}
+
+	if (d->aid == TBL_NEG) {
+		if (st->tst[j] == TBL_UNDEC)
+			*watch = st->n + j;
+
+		return st->tst[j];
+	}
+
+	if (d->aid >= t->n_cond)
+		return TBL_UNDEC;
+
+	unsigned c = st->base[j] + d->aid;
+
+	if (st->ast[c] == TBL_UNDEC)
+		*watch = c;
+
+	return st->ast[c];
+}
+
+static void tbl_settle_decide(tbl_settle *st, unsigned c, int v)
+{
+	unsigned j = st->ctab[c];
+	table *t = st->tabs[j];
+	st->ast[c] = v;
+	st->queue[st->qt++] = c;
+	t->n_condlive--;
+
+	if (v == TBL_TRUE)
+		t->n_uncond++;
+
+	if ((st->tst[j] == TBL_UNDEC) && (t->n_uncond || !t->n_condlive)) {
+		st->tst[j] = t->n_uncond ? TBL_FALSE : TBL_TRUE;
+		st->queue[st->qt++] = st->n + j;
+	}
+}
+
+static void tbl_settle_drain(tbl_settle *st)
+{
+	while (st->qh < st->qt) {
+		unsigned x = st->queue[st->qh++];
+		int v = x < st->n ? st->ast[x] : st->tst[x - st->n];
+
+		for (unsigned k = st->wstart[x]; k < st->wstart[x+1]; k++) {
+			unsigned d = st->w[k], c = st->down[d];
+
+			if ((st->pend[d] == ~0u) || (st->ast[c] != TBL_UNDEC))
+				continue;
+
+			if (v == TBL_TRUE) {
+				if (!--st->pend[d])
+					tbl_settle_decide(st, c, TBL_TRUE);
+			} else {
+				st->pend[d] = ~0u;
+
+				if (!--st->nlive[c])
+					tbl_settle_decide(st, c, TBL_FALSE);
+			}
+		}
+	}
+}
+
+// Answer completion: decide the unsupported false, saying if there were any.
+
+static bool tbl_settle_support(tbl_settle *st)
+{
+	unsigned qh = 0, qt = 0;
+
+	for (unsigned c = 0; c < st->n; c++) {
+		st->sup[c] = false;
+
+		if (st->ast[c] != TBL_UNDEC)
+			continue;
+
+		for (unsigned d = st->dfirst[c]; d < st->dfirst[c+1]; d++) {
+			if (st->pend[d] == ~0u)
+				continue;
+
+			const tbl_dlist *dl = st->dls[d];
+			unsigned n = 0, watch;
+
+			for (unsigned k = 0; k < dl->n; k++) {
+				if ((tbl_settle_elem(st, &dl->e[k], &watch) == TBL_UNDEC) && (watch < st->n))
+					n++;
+			}
+
+			st->acnt[d] = n;
+
+			if (!n && !st->sup[c]) {
+				st->sup[c] = true;
+				st->sq[qt++] = c;
+			}
+		}
+	}
+
+	while (qh < qt) {
+		unsigned x = st->sq[qh++];
+
+		for (unsigned k = st->wstart[x]; k < st->wstart[x+1]; k++) {
+			unsigned d = st->w[k], c = st->down[d];
+
+			if ((st->pend[d] == ~0u) || (st->ast[c] != TBL_UNDEC) || st->sup[c])
+				continue;
+
+			if (!--st->acnt[d]) {
+				st->sup[c] = true;
+				st->sq[qt++] = c;
+			}
+		}
+	}
+
+	bool found = false;
+
+	for (unsigned c = 0; c < st->n; c++) {
+		if ((st->ast[c] == TBL_UNDEC) && !st->sup[c]) {
+			tbl_settle_decide(st, c, TBL_FALSE);
+			found = true;
+		}
+	}
+
+	return found;
+}
+
+static bool tbl_settle_answers(query *q, tbl_state *s, tscc *top)
+{
+	tbl_settle st = { .q = q, .s = s };
+
+	for (table *t = top->fresh_head; t; t = t->fresh_next) {
+		if (t->n_cond) {
+			st.m++;
+			st.n += t->n_cond;
+		}
+	}
+
+	if (!st.n)
+		return true;
+
+	size_t nm = (size_t)st.n + st.m;
+
+	if (!(st.tabs = TPL_calloc(1, sizeof(table*) * st.m + sizeof(unsigned) * (6 * (size_t)st.n + 2 * st.m + 2 * nm + 2))))
+		return false;
+
+	unsigned *p = (unsigned*)(st.tabs + st.m);
+	st.base = tbl_carve(&p, st.m);
+	st.tst = tbl_carve(&p, st.m);
+	st.ctab = tbl_carve(&p, st.n);
+	st.nlive = tbl_carve(&p, st.n);
+	st.ast = tbl_carve(&p, st.n);
+	st.sup = tbl_carve(&p, st.n);
+	st.sq = tbl_carve(&p, st.n);
+	st.dfirst = tbl_carve(&p, st.n + 1);
+	st.wstart = tbl_carve(&p, nm + 1);
+	st.queue = tbl_carve(&p, nm);
+
+	unsigned j = 0, c = 0, d = 0;
+
+	for (table *t = top->fresh_head; t; t = t->fresh_next) {
+		if (!t->n_cond)
+			continue;
+
+		t->settle_ix = j;
+		st.tabs[j] = t;
+		st.base[j] = c;
+		st.tst[j] = t->n_uncond ? TBL_FALSE : t->n_condlive ? TBL_UNDEC : TBL_TRUE;
+
+		for (unsigned i = 0; i < t->n_cond; i++, c++) {
+			const tbl_ans *a = t->cond[i];
+			st.ctab[c] = j;
+			st.ast[c] = a->dead ? TBL_FALSE : a->dl ? TBL_UNDEC : TBL_TRUE;
+		}
+
+		j++;
+	}
+
+	// Count the lists, and the watchers of each answer and negation.
+
+	for (c = 0; c < st.n; c++) {
+		st.dfirst[c] = d;
+
+		if (st.ast[c] != TBL_UNDEC)
+			continue;
+
+		for (const tbl_dlist *dl = tbl_settle_ans(&st, c)->dl; dl; dl = dl->next, d++) {
+			for (unsigned k = 0; k < dl->n; k++) {
+				unsigned watch;
+
+				if ((tbl_settle_elem(&st, &dl->e[k], &watch) == TBL_UNDEC) && (watch != ~0u))
+					st.wstart[watch+1]++;
+			}
+		}
+	}
+
+	st.dfirst[st.n] = d;
+
+	for (unsigned x = 0; x < nm; x++)
+		st.wstart[x+1] += st.wstart[x];
+
+	if (!(st.dls = TPL_malloc(sizeof(tbl_dlist*) * d + sizeof(unsigned) * (3 * (size_t)d + st.wstart[nm]) + 1))) {
+		TPL_free(st.tabs);
+		return false;
+	}
+
+	p = (unsigned*)(st.dls + d);
+	st.down = tbl_carve(&p, d);
+	st.pend = tbl_carve(&p, d);
+	st.acnt = tbl_carve(&p, d);
+	st.w = tbl_carve(&p, st.wstart[nm]);
+
+	for (c = d = 0; c < st.n; c++) {
+		if (st.ast[c] != TBL_UNDEC)
+			continue;
+
+		for (tbl_dlist *dl = tbl_settle_ans(&st, c)->dl; dl; dl = dl->next, d++) {
+			bool killed = false;
+			unsigned pend = 0;
+
+			for (unsigned k = 0; k < dl->n; k++) {
+				unsigned watch;
+				int v = tbl_settle_elem(&st, &dl->e[k], &watch);
+
+				if (v == TBL_FALSE)
+					killed = true;
+				else if (v == TBL_UNDEC) {
+					pend++;
+
+					if (watch != ~0u)
+						st.w[st.wstart[watch]++] = d;
+				}
+			}
+
+			st.dls[d] = dl;
+			st.down[d] = c;
+			st.pend[d] = killed ? ~0u : pend;
+
+			if (!killed)
+				st.nlive[c]++;
+		}
+	}
+
+	for (unsigned x = nm; x; x--)
+		st.wstart[x] = st.wstart[x-1];
+
+	st.wstart[0] = 0;
+
+	for (c = 0; c < st.n; c++) {
+		if (st.ast[c] != TBL_UNDEC)
+			continue;
+
+		if (!st.nlive[c]) {
+			tbl_settle_decide(&st, c, TBL_FALSE);
+			continue;
+		}
+
+		for (d = st.dfirst[c]; d < st.dfirst[c+1]; d++) {
+			if (!st.pend[d]) {
+				tbl_settle_decide(&st, c, TBL_TRUE);
+				break;
+			}
+		}
+	}
+
+	tbl_settle_drain(&st);
+
+	while (tbl_settle_support(&st))
+		tbl_settle_drain(&st);
+
+	// Write the outcome back: decided answers lose their lists, and the
+	// undefined keep only the lists and elements still in doubt.
+
+	for (c = 0; c < st.n; c++) {
+		tbl_ans *a = tbl_settle_ans(&st, c);
+
+		if ((st.ast[c] != TBL_UNDEC) && a->dl) {
+			tbl_dlists_free(a->dl);
+			a->dl = NULL;
+			a->dead = st.ast[c] == TBL_FALSE;
+		}
+	}
+
+	for (c = 0; c < st.n; c++) {
+		if (st.ast[c] != TBL_UNDEC)
+			continue;
+
+		tbl_dlist **pp = &tbl_settle_ans(&st, c)->dl;
+
+		for (d = st.dfirst[c]; d < st.dfirst[c+1]; d++) {
+			tbl_dlist *dl = st.dls[d];
+
+			if (st.pend[d] == ~0u) {
+				TPL_free(dl);
+				continue;
+			}
+
+			unsigned k2 = 0;
+
+			for (unsigned k = 0; k < dl->n; k++) {
+				if (tbl_delem_value(q, s, &dl->e[k]) < 0)
+					dl->e[k2++] = dl->e[k];
+			}
+
+			dl->n = k2;
+			*pp = dl;
+			pp = &dl->next;
+		}
+
+		*pp = NULL;
+	}
+
+	// Unlink the dead; cond[] keeps them until the table is freed.
+
+	for (j = 0; j < st.m; j++) {
+		table *t = st.tabs[j];
+		tbl_ans **pp = &t->first_ans;
+		t->last_ans = NULL;
+
+		while (*pp) {
+			if ((*pp)->dead) {
+				*pp = (*pp)->next;
+				continue;
+			}
+
+			t->last_ans = *pp;
+			pp = &(*pp)->next;
+		}
+	}
+
+	TPL_free(st.tabs);
+	TPL_free(st.dls);
+	return true;
+}
+
 // Does this term image contain variables? Imported answers that are
 // ground need no frame protection (see tbl_pin_answer_frame below), and
 // ground answers are the common case, so this keeps the fast path free.
@@ -1403,7 +2191,7 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 
 	bool existed = false, attvar = false, restrained = false;
 	tnode *leaf = trie_insert_(q, &sh->variants, key, q->st.cur_ctx,
-		&existed, &attvar, 0, &restrained, 0);
+		&existed, &attvar, 0, &restrained, 0, NULL);
 
 	if (!leaf || leaf->value) {
 		release_lock(&sh->guard);
@@ -1485,33 +2273,55 @@ static void tbl_drop_answers(table *t)
 {
 	trie_free(t->answers);
 	t->answers = NULL;
-
-	for (tbl_ans *a = t->first_ans; a; ) {
-		tbl_ans *next = a->next;
-		tbl_image_free(a->image);
-		TPL_free(a);
-		a = next;
-	}
-
-	t->first_ans = t->last_ans = t->unproc_ans = NULL;
+	tbl_answers_free(t);
+	t->unproc_ans = NULL;
 	t->update_head = t->update_tail = NULL;
 	t->n_answers = 0;
 	tbl_free_pending(t);
 }
 
-static bool tbl_deps_changed(query *q, tbl_state *s, table *t, unsigned depth)
+// A table tbl_deps_changed() has reached, the next of its dependencies to look at, and the table that reached it.
+
+typedef struct {
+	table *t;
+	const tbl_dep *next;
+	unsigned parent;
+} tbl_walk;
+
+// Has anything t depends on changed since it completed? Each table is walked once, without a depth cap, as the visited
+// stamp ends a cycle. A change marks every table on the path to it stale, so a recomputation from the top down doesn't
+// walk the chain again for each table; no change marks every table walked as verified at this generation.
+
+static bool tbl_deps_changed(query *q, tbl_state *s, table *t)
 {
-	if (t->deps_incomplete)
-		return true;
+	const uint64_t gen = (uint64_t)q->pl->dbgen;
+	unsigned n = 1, cap = 16, cur = 0;
+	tbl_walk *w = TPL_malloc(sizeof(*w) * cap);
 
-	// A cycle in the table graph (mutual recursion across SCCs) would
-	// otherwise recurse forever. Depth-capping is conservative in the
-	// safe direction: treat it as changed and recompute.
+	if (!w)
+		return true;			// can't show it valid: recompute
 
-	if (depth > 32)
-		return true;
+	if (!++s->walks)
+		s->walks = 1;
 
-	for (tbl_dep *d = t->deps; d; d = d->next) {
+	w[0] = (tbl_walk){ .t = t, .next = t->depset->list };
+	t->walk_stamp = s->walks;
+	bool changed = false, oom = false;
+
+	for (;;) {
+		const tbl_dep *d = w[cur].next;
+
+		if (!d) {
+			if (!cur)
+				break;
+
+			cur = w[cur].parent;
+			continue;
+		}
+
+		w[cur].next = d->next;
+		const table *r = w[cur].t;
+
 		if (!d->is_table) {
 			cell tmp = (cell){0};
 			tmp.tag = TAG_INTERNED;
@@ -1522,55 +2332,365 @@ static bool tbl_deps_changed(query *q, tbl_state *s, table *t, unsigned depth)
 			// Gone entirely (module unloaded, predicate abolished) is
 			// a change like any other.
 
-			if (!pr || (pr->last_modified > t->completed_at))
-				return true;
-		} else {
+			if (!pr || (pr->last_modified > r->completed_at)) {
+				changed = true;
+				break;
+			}
+
+			continue;
+		}
+
+		table *dep = tbl_handle_from_value(s, d->handle);
+
+		// Reclaimed, dropped since r read it (recomputed or not), or
+		// found stale: r's answers came from ones that may be gone.
+
+		if (!dep || (dep->status != TBL_COMPLETE) || dep->stale
+			|| (dep->completed_at > r->completed_at)) {
+			changed = true;
+			break;
+		}
+
+		if (!dep->depset || (dep->verified_at == gen) || (dep->walk_stamp == s->walks))
+			continue;
+
+		dep->walk_stamp = s->walks;
+
+		if (n == cap) {
+			tbl_walk *tmp = TPL_realloc(w, sizeof(*w) * cap * 2);
+
+			if (!tmp) {
+				changed = oom = true;
+				break;
+			}
+
+			w = tmp;
+			cap *= 2;
+		}
+
+		w[n] = (tbl_walk){ .t = dep, .next = dep->depset->list, .parent = cur };
+		cur = n++;
+
+		if (dep->depset->incomplete) {
+			changed = true;
+			break;
+		}
+	}
+
+	if (!changed) {
+		for (unsigned i = 0; i < n; i++)
+			w[i].t->verified_at = gen;
+	} else if (!oom) {
+		for (unsigned i = cur; i; i = w[i].parent)
+			w[i].t->stale = true;
+	}
+
+	TPL_free(w);
+	return changed;
+}
+
+static bool bif_tbl_get_answer_2(query *q);
+
+// The private table a live '$tbl_get_answer' choicepoint of q enumerates, or NULL for any other choicepoint.
+
+static table *tbl_choice_table(query *q, tbl_state *s, const choice *ch)
+{
+	cell *c = ch->st.instr;
+
+	if (!c || !is_builtin(c) || !c->bif_ptr || (c->bif_ptr->fn != bif_tbl_get_answer_2))
+		return NULL;
+
+	cell *h = deref(q, FIRST_ARG(c), ch->st.cur_ctx);
+	return tbl_handle_(s, NULL, h);
+}
+
+// Every query that has left a '$tbl_get_answer' choicepoint on this thread, an engine as well as the toplevel, so a
+// drop sees each enumeration of a table. query_destroy() takes a query off.
+
+static bool tbl_note_reader(tbl_state *s, query *q)
+{
+	for (unsigned i = s->nreaders; i--; ) {
+		if (s->readers[i] == q)
+			return true;
+	}
+
+	if (s->nreaders == s->readers_cap) {
+		unsigned cap = s->readers_cap ? s->readers_cap * 2 : 4;
+		void *tmp = TPL_realloc(s->readers, sizeof(*s->readers) * cap);
+		if (!tmp) return false;
+		s->readers = tmp;
+		s->readers_cap = cap;
+	}
+
+	s->readers[s->nreaders++] = q;
+	return true;
+}
+
+void tabling_forget_query(query *q)
+{
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	tbl_state *s = self ? (tbl_state*)self->tabling_state : NULL;
+
+	if (!s)
+		return;
+
+	for (unsigned i = 0; i < s->nreaders; i++) {
+		if (s->readers[i] == q) {
+			s->readers[i] = s->readers[--s->nreaders];
+			return;
+		}
+	}
+}
+
+// Stamp with a new walk_stamp every table a live choicepoint enumerates.
+
+static void tbl_stamp_enumerated(tbl_state *s)
+{
+	if (!++s->walks)
+		s->walks = 1;
+
+	for (unsigned j = 0; j < s->nreaders; j++) {
+		query *q = s->readers[j];
+
+		for (pl_idx i = 0; i < q->st.cp; i++) {
+			table *t = tbl_choice_table(q, s, GET_CHOICE(i));
+
+			if (t)
+				t->walk_stamp = s->walks;
+		}
+	}
+}
+
+// An enumeration still holds pointers into t's answers, so they can't be dropped: take t out of the variant trie
+// instead, keeping its answers and its handle, and the caller makes a new table for the variant. Edges to it count as
+// changed, as it is stale. The caller unlinks it from all_tables.
+
+static void tbl_retire(tbl_state *s, table *t)
+{
+	if (t->leaf) {
+		t->leaf->value = NULL;
+		t->leaf = NULL;
+	}
+
+	tbl_depset_release(t->depset);
+	t->depset = NULL;
+	t->stale = t->is_retired = true;
+	t->all_next = s->retired;
+	s->retired = t;
+}
+
+static void tbl_unlink(tbl_state *s, table *t)
+{
+	for (table **pp = &s->all_tables; *pp; pp = &(*pp)->all_next) {
+		if (*pp == t) {
+			*pp = t->all_next;
+			break;
+		}
+	}
+}
+
+// After tbl_stamp_enumerated(): free the retired tables no choicepoint enumerates any more.
+
+static void tbl_sweep_retired(tbl_state *s)
+{
+	for (table **pp = &s->retired; *pp; ) {
+		table *t = *pp;
+
+		if (t->walk_stamp == s->walks) {
+			pp = &t->all_next;
+			continue;
+		}
+
+		*pp = t->all_next;
+		tbl_slot_release(s, t);
+		tbl_destroy(t);
+	}
+}
+
+// Returns t, or NULL when t has changed but an enumeration still reads its answers: then it is retired, and the caller
+// makes a new table for the variant.
+
+static table *tbl_revalidate(query *q, tbl_state *s, table *t)
+{
+	// Nothing in the database has changed since this table was last
+	// shown valid, so nothing it depends on can have. One comparison,
+	// and the common case never walks the dep list at all.
+
+	if (((uint64_t)q->pl->dbgen == t->verified_at) || !t->depset)
+		return t;
+
+	if (!t->stale && !t->depset->incomplete && !tbl_deps_changed(q, s, t))
+		return t;
+
+	if (t->enumerated || s->retired) {
+		tbl_stamp_enumerated(s);
+		tbl_sweep_retired(s);
+
+		if (t->walk_stamp == s->walks) {
+			tbl_unlink(s, t);
+			tbl_retire(s, t);
+			return NULL;
+		}
+	}
+
+	tbl_drop_answers(t);
+	tbl_susps_free(t->first_susp);
+	tbl_susps_free(t->first_neg);
+	t->first_susp = t->last_susp = t->unproc_susp = NULL;
+	t->first_neg = t->last_neg = NULL;
+	tbl_depset_release(t->depset);
+	t->depset = NULL;
+	t->in_wl = false;
+	t->stale = t->enumerated = false;
+	t->status = TBL_FRESH;
+	return t;
+}
+
+// --- item 3: updates while a table is computed ---
+//
+// A change to an incremental predicate that a table still being
+// computed has called comes after the call, so the table completes on
+// the old clauses yet is stamped after the change, and stays stale.
+// Refuse the change instead, as SWI does.
+
+// Only a call counts, as in SWI: a table may retract from, or look with clause/2 at, a predicate it then changes.
+
+static bool tbl_dep_is(const tbl_dep *d, const predicate *pr)
+{
+	return !d->is_table && d->called && (d->m == pr->m)
+		&& (d->functor == pr->key.val_off) && (d->arity == get_arity(&pr->key));
+}
+
+// Has scc called pr, itself or through the completed tables it read? Each table is visited once a walk, as a chain's tables keep edges to their own SCC.
+
+static bool tbl_scc_called(query *q, tbl_state *s, const tscc *scc, const predicate *pr)
+{
+	for (const tbl_dep *d = scc->pdeps; d; d = d->next) {
+		if (tbl_dep_is(d, pr))
+			return true;
+	}
+
+	if (!++s->walks)
+		s->walks = 1;
+
+	table **stack = NULL;
+	unsigned n = 0, cap = 0;
+	const tbl_dep *list = scc->deps;
+	bool found = false;
+
+	for (;;) {
+		for (const tbl_dep *d = list; d && !found; d = d->next) {
+			if (!d->is_table) {
+				found = tbl_dep_is(d, pr);
+				continue;
+			}
+
 			table *dep = tbl_handle_from_value(s, d->handle);
 
-			// Stale handle: the table it named has been reclaimed, so
-			// we cannot show it is still valid.
-
-			if (!dep)
-				return true;
-
-			if (dep->status != TBL_COMPLETE)
+			if (!dep || (dep->status != TBL_COMPLETE) || !dep->depset
+				|| (dep->walk_stamp == s->walks))
 				continue;
 
-			if (tbl_deps_changed(q, s, dep, depth+1))
-				return true;
+			dep->walk_stamp = s->walks;
+
+			if (n == cap) {
+				unsigned cap2 = cap ? cap * 2 : 16;
+				table **tmp = TPL_realloc(stack, sizeof(*stack) * cap2);
+
+				if (!tmp)
+					continue;		// out of memory: let the update through, as before
+
+				stack = tmp;
+				cap = cap2;
+			}
+
+			stack[n++] = dep;
+		}
+
+		if (found || !n)
+			break;
+
+		list = stack[--n]->depset->list;
+	}
+
+	TPL_free(stack);
+	return found;
+}
+
+// Raises error(permission_error(update, variant, Goal), Name/Arity) for t, the ball built here: throw_error() reported Goal as its Name/Arity.
+
+static void tbl_raise_update(query *q, table *t)
+{
+	cell *img = tbl_reconstruct(q, t->leaf);
+	const pl_idx n = img ? 7 + img->num_cells : 0;
+	cell *g = img ? TPL_malloc(sizeof(cell) * n) : NULL;
+	cell *ball = NULL;
+
+	if (g) {
+		make_struct(g, g_error_s, 2, n-1);
+		make_struct(g+1, new_atom(q->pl, "permission_error"), 3, 2+img->num_cells);
+		make_atom(g+2, new_atom(q->pl, "update"));
+		make_atom(g+3, new_atom(q->pl, "variant"));
+		dup_cells(g+4, img, img->num_cells);
+		cell *pi = g + 4 + img->num_cells;
+		make_struct(pi, g_slash_s, 2, 2);
+		SET_OP(pi, OP_YFX);
+		make_atom(pi+1, q->st.instr->val_off);
+		make_int(pi+2, get_arity(q->st.instr));
+		ball = import_term(q, g, q->st.cur_ctx);
+		unshare_cells(g, n);
+		TPL_free(g);
+	}
+
+	if (img) {
+		unshare_cells(img, img->num_cells);
+		TPL_free(img);
+	}
+
+	char *s = NULL;
+
+	if (ball) {
+		q->fullstop = q->nl = false;
+		q->parens = q->numbervars = true;
+		q->quoted = true;
+		s = print_term_to_strbuf(q, ball, q->st.cur_ctx, 1);
+		clear_write_options(q);
+	}
+
+	if (!s) {
+		throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return;
+	}
+
+	q->did_throw = true;
+	find_exception_handler(q, s);
+	TPL_free(s);
+}
+
+// Called by assert, retract and erase before they change an incremental pr: true, having raised, if a table being computed
+// on this thread has called it. The engine looks at q->did_throw, so the caller just returns.
+
+bool tbl_update_refused(query *q, predicate *pr)
+{
+	tbl_state *s = tbl_peek(q);
+
+	if (!s || !s->scc_depth)
+		return false;
+
+	for (unsigned i = s->scc_depth; i--; ) {
+		const tscc *scc = &s->scc[i];
+		table *t = scc->fresh_head;
+
+		while (t && !(t->is_incremental && t->leaf))
+			t = t->fresh_next;
+
+		if (t && tbl_scc_called(q, s, scc, pr)) {
+			tbl_raise_update(q, t);
+			return true;
 		}
 	}
 
 	return false;
-}
-
-static void tbl_revalidate(query *q, tbl_state *s, table *t)
-{
-	// Nothing in the database has changed since this table completed,
-	// so nothing it depends on can have. One comparison, and the common
-	// case never walks the dep list at all.
-
-	if ((uint64_t)q->pl->dbgen == t->completed_at)
-		return;
-
-	if (!tbl_deps_changed(q, s, t, 0))
-		return;
-
-	tbl_drop_answers(t);
-
-	for (tbl_susp *sp = t->first_susp; sp; ) {
-		tbl_susp *next = sp->next;
-		tbl_image_free(sp->image);
-		TPL_free(sp);
-		sp = next;
-	}
-
-	t->first_susp = t->last_susp = t->unproc_susp = NULL;
-	tbl_deps_free(t->deps);
-	t->deps = NULL;
-	t->deps_incomplete = false;
-	t->in_wl = false;
-	t->status = TBL_FRESH;
 }
 
 static bool bif_tbl_variant_table_3(query *q)
@@ -1605,8 +2725,9 @@ static bool bif_tbl_variant_table_3(query *q)
 	}
 
 	bool existed = false, attvar = false, restrained = false;
+	unsigned num_vars = 0;
 	tnode *leaf = trie_insert_(q, &s->variants, p1, p1_ctx, &existed, &attvar,
-		q->pl->tbl_max_subgoal_size, &restrained, 0);
+		q->pl->tbl_max_subgoal_size, &restrained, 0, &num_vars);
 
 	if (!leaf) {
 		if (attvar)
@@ -1620,6 +2741,16 @@ static bool bif_tbl_variant_table_3(query *q)
 
 	table *t = leaf->value;
 
+	// Item 3, validate-on-read. A COMPLETE incremental table whose
+	// dependencies have moved on since it completed is dropped back to
+	// FRESH here, so the status returned below makes the caller
+	// recompute it, or retired for a new one to be made below. Done by
+	// the owning thread at lookup rather than by the asserting thread
+	// at write time - tables are per-thread, the database is not.
+
+	if (t && (t->status == TBL_COMPLETE) && t->is_incremental)
+		t = tbl_revalidate(q, s, t);
+
 	if (!t) {
 		t = TPL_calloc(1, sizeof(table));
 		CHECKED(t);
@@ -1631,6 +2762,7 @@ static bool bif_tbl_variant_table_3(query *q)
 
 		t->functor = is_interned(p1) ? p1->val_off : 0;
 		t->arity = get_arity(p1);
+		t->ground = !num_vars;
 		t->leaf = leaf;
 		t->all_next = s->all_tables;
 		s->all_tables = t;
@@ -1644,25 +2776,20 @@ static bool bif_tbl_variant_table_3(query *q)
 		}
 	}
 
-	// Item 3, validate-on-read. A COMPLETE incremental table whose
-	// dependencies have moved on since it completed is dropped back to
-	// FRESH here, so the status returned below makes the caller
-	// recompute it. Done by the owning thread at lookup rather than by
-	// the asserting thread at write time - tables are per-thread, the
-	// database is not.
-
-	if ((t->status == TBL_COMPLETE) && t->is_incremental)
-		tbl_revalidate(q, s, t);
-
 	// Item 3, table->table edge: this lookup happens while some SCC is
 	// being completed, so that SCC's tables depend on this one. Handles
 	// the transitive case - A calls B, B reads q - without needing the
 	// walk to understand tabling at all.
 
-	if (s->scc_depth && (t->scc != tbl_scc_id(s))) {
+	// Only an incremental table keeps its SCC's dependencies, so until
+	// one is declared there is nothing to record.
+
+	if (q->pl->tbl_incremental && s->scc_depth && !tbl_in_top_scc(s, t)
+		&& (t->dep_stamp != tbl_scc_id(s))) {
 		tbl_dep want = {0};
 		want.is_table = true;
 		want.handle = tbl_handle_value(s, t);
+		t->dep_stamp = tbl_scc_id(s);
 		tbl_scc_add_dep(&s->scc[s->scc_depth-1], &want);
 	}
 
@@ -1677,9 +2804,10 @@ static bool bif_tbl_variant_table_3(query *q)
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
-// '$tbl_set_subsumptive'(+Handle, +Pos, +Op) - declares this table
-// mode-directed: Pos (1-based) is the aggregated argument, Op is `min`
-// or `max`. Called once, right after a FRESH table is created, by the
+// '$tbl_set_moded'(+Handle, +Mask, +Op) - declares this table
+// mode-directed: Mask has bit i set for each moded argument i+1, Op is
+// how a new answer joins the stored one for its key (see agg_op). Called
+// once, right after a FRESH table is created, by the
 // driver looking up the predicate's ":- table Name(...)" mode spec.
 // Idempotent - setting it again on an already-configured table is a
 // harmless no-op in practice, since the driver only calls it on the
@@ -1793,12 +2921,21 @@ static bool bif_tbl_specs_declared_0(query *q)
 	return true;
 }
 
+// '$tbl_incremental_declared' - an "as incremental" table exists, so SCCs
+// start recording the dependencies only such tables keep.
+
+static bool bif_tbl_incremental_declared_0(query *q)
+{
+	q->pl->tbl_incremental = true;
+	return true;
+}
+
 static bool bif_tbl_has_specs_0(query *q)
 {
 	return q->pl->tbl_any_specs;
 }
 
-static bool bif_tbl_set_subsumptive_3(query *q)
+static bool bif_tbl_set_moded_3(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
@@ -1811,16 +2948,24 @@ static bool bif_tbl_set_subsumptive_3(query *q)
 	if (!t)
 		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
 
-	if (is_negative(p2) || !get_smallint(p2))
-		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
+	if (!is_smallint(p2) || (get_smallint(p2) <= 0))
+		return throw_error(q, p2, p2_ctx, "domain_error", "table_mode_mask");
 
 	tbl_intern_atoms(q);
 
-	if (p3->val_off == s_min) t->agg_max = false;
-	else if (p3->val_off == s_max) t->agg_max = true;
+	if (p3->val_off == s_min) t->agg_op = TBL_AGG_MIN;
+	else if (p3->val_off == s_max) t->agg_op = TBL_AGG_MAX;
+	else if (p3->val_off == s_first) t->agg_op = TBL_AGG_FIRST;
+	else if (p3->val_off == s_last) t->agg_op = TBL_AGG_LAST;
+	else if (p3->val_off == s_join) t->agg_op = TBL_AGG_JOIN;
 	else return throw_error(q, p3, p3_ctx, "domain_error", "table_mode");
 
-	t->agg_pos = (unsigned)get_smallint(p2);
+	t->agg_mask = (uint64_t)get_smallint(p2);
+	t->agg_pos = 1;
+
+	while (!((t->agg_mask >> (t->agg_pos - 1)) & 1))
+		t->agg_pos++;
+
 	return true;
 }
 
@@ -1870,7 +3015,92 @@ static bool bif_tbl_set_status_2(query *q)
 	return true;
 }
 
-// '$tbl_add_answer'(+Handle, +Answer) - semidet: FAILS on duplicate.
+// '$tbl_add_answer'(+Handle, +Answer) adds Answer and then FAILS, as it
+// does on a duplicate, for the producer to go on: except when the table
+// is a ground call holding an unconditional answer, whose producers have
+// nothing left to give. It succeeds then, and the driver cuts them
+// (XSB's early completion, there by SWI's '$tbl_wkl_add_answer' too).
+
+// A moded answer's new value for its key: replace the stored image and
+// queue it, so every consumer that already read the old value runs again.
+
+static bool tbl_answer_update(query *q, tbl_state *s, table *t, tbl_ans *old, cell *c, pl_ctx c_ctx)
+{
+	cell *new_image = tbl_image(q, c, c_ctx);
+
+	if (!new_image)
+		return false;
+
+	tbl_image_free(old->image);
+	old->image = new_image;
+
+	// Already covered by the (new answers x all suspensions) pass
+	// this cycle - queueing it too would just re-pair it twice.
+
+	if (!old->is_new && !old->in_update_queue) {
+		old->in_update_queue = true;
+		old->update_next = NULL;
+
+		if (t->update_tail) t->update_tail->update_next = old;
+		else t->update_head = old;
+
+		t->update_tail = old;
+	}
+
+	if (t->first_susp)
+		tbl_enqueue(s, t);
+
+	return true;
+}
+
+// The join for modes C cannot do itself (sum, lattice/1, po/1, or more
+// than one moded argument): continue as '$tbl_moded_join'(T, New, Old),
+// which calls '$tbl_moded_replace' if the join changes the stored answer.
+
+static bool tbl_moded_join(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, cell *old)
+{
+	cell goal;
+	make_instr(&goal, s_moded_join, NULL, 3, 0);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, &goal, q->st.cur_ctx, 1 + p1->num_cells + p2->num_cells + old->num_cells + 2);
+	CHECKED(tmp);
+	pl_idx num_cells = 1;
+	num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
+	num_cells += dup_cells_by_ref(tmp+num_cells, p2, p2_ctx, p2->num_cells);
+	num_cells += dup_cells_by_ref(tmp+num_cells, old, q->st.cur_ctx, old->num_cells);
+	tmp->num_cells = num_cells;
+	make_call(q, tmp+num_cells);
+	q->st.instr = tmp;
+	return true;
+}
+
+// '$tbl_moded_replace'(+Handle, +Answer): Answer, the join of a new answer
+// with the one stored for its key, replaces it.
+
+static bool bif_tbl_moded_replace_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,callable);
+	table *t = tbl_handle(s, p1);
+
+	if (!t || !t->agg_pos)
+		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
+
+	twalk w;
+	twalk_init(&w, q, &t->answers, false);
+	w.skip_mask = t->agg_mask;
+	bool ok = trie_walk(&w, p2, p2_ctx);
+	tnode *leaf = w.node;
+	twalk_done(&w);
+
+	if (!ok || !leaf || !leaf->is_leaf || !leaf->value)
+		return false;
+
+	CHECKED(tbl_answer_update(q, s, t, leaf->value, p2, p2_ctx));
+	return true;
+}
 
 static bool bif_tbl_add_answer_2(query *q)
 {
@@ -1885,14 +3115,23 @@ static bool bif_tbl_add_answer_2(query *q)
 		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
 
 	// Answer subsumption (item 2): t->agg_pos != 0 means the answer
-	// trie is keyed on every argument EXCEPT agg_pos (trie_insert_'s
-	// skip_arg), so two answers agreeing on the rest collide - existed
+	// trie is keyed on every argument EXCEPT the moded ones (trie_insert_'s
+	// skip_mask), so two answers agreeing on the rest collide - existed
 	// then means "this key already has a stored value", not "duplicate
 	// answer", and is handled below instead of the plain dedup return.
 
+	// Item 6 stage B: a derivation with delays gives a conditional answer.
+	// Mode-directed tables refuse one: min/max over an answer that may
+	// not hold has no meaning (SWI quietly treats it as unconditional).
+
+	cell *dterm = tbl_delays_now(q, s);
+
+	if (dterm && t->agg_pos)
+		return throw_error(q, p2, p2_ctx, "permission_error", "aggregate,conditional_answer");
+
 	bool existed = false, attvar = false, restrained = false;
 	tnode *leaf = trie_insert_(q, &t->answers, p2, p2_ctx, &existed, &attvar,
-		q->pl->tbl_max_answer_size, &restrained, t->agg_pos);
+		q->pl->tbl_max_answer_size, &restrained, t->agg_mask, NULL);
 
 	if (!leaf) {
 		if (attvar)
@@ -1904,56 +3143,74 @@ static bool bif_tbl_add_answer_2(query *q)
 		return throw_error(q, p2, p2_ctx, "representation_error", "tabled_answer");
 	}
 
-	if (existed && !t->agg_pos)
-		return false;
+	tbl_delem *de = NULL;
+	unsigned dn = 0, dcap = 0;
 
-	if (existed) {
-		// Subsumptive and this key has a stored answer already: compare
-		// the new value at agg_pos against the stored one and replace
-		// only if it is better. A rejected (dominated) answer is exactly
-		// like a plain duplicate - nothing changes, fail.
+	if (dterm)
+		CHECKED(tbl_delems_decode(dterm, &de, &dn, &dcap), TPL_free(de));
 
-		pl_ctx new_ctx;
-		cell *new_agg = tbl_nth_arg(q, p2, p2_ctx, t->agg_pos, &new_ctx);
+	// A repeat is not new to consumers either way, but it can change the
+	// answer: an unconditional derivation settles a conditional answer,
+	// and a conditional one adds an alternative delay list.
 
-		if (!new_agg)
-			return throw_error(q, p2, p2_ctx, "type_error", "callable");
-
+	if (existed && !t->agg_pos) {
 		tbl_ans *old = leaf->value;
-		cell *old_full = tbl_answer_term(q, old);
-		CHECKED(old_full);
-		pl_ctx old_ctx;
-		cell *old_agg = tbl_nth_arg(q, old_full, q->st.cur_ctx, t->agg_pos, &old_ctx);
-		if (!old_agg) return throw_error(q, p2, p2_ctx, "type_error", "callable");
 
-		int c = compare(q, new_agg, new_ctx, old_agg, old_ctx);
-		bool better = t->agg_max ? (c > 0) : (c < 0);
+		if (old && old->dl) {
+			if (!dn) {
+				tbl_dlists_free(old->dl);
+				old->dl = NULL;
+				t->n_condlive--;
+				t->n_uncond++;
+			} else {
+				tbl_dlist *dl = old->dl;
 
-		if (!better)
-			return false;
+				while (dl && !tbl_dlist_same(dl, de, dn))
+					dl = dl->next;
 
-		cell *new_image = tbl_image(q, p2, p2_ctx);
-		CHECKED(new_image);
-		tbl_image_free(old->image);
-		old->image = new_image;
-
-		// Already covered by the (new answers x all suspensions) pass
-		// this cycle - queueing it too would just re-pair it twice.
-
-		if (!old->is_new && !old->in_update_queue) {
-			old->in_update_queue = true;
-			old->update_next = NULL;
-
-			if (t->update_tail) t->update_tail->update_next = old;
-			else t->update_head = old;
-
-			t->update_tail = old;
+				if (!dl) {
+					CHECKED(dl = tbl_dlist_new(de, dn), TPL_free(de));
+					dl->next = old->dl;
+					old->dl = dl;
+				}
+			}
 		}
 
-		if (t->first_susp)
-			tbl_enqueue(s, t);
+		TPL_free(de);
+		return t->ground && old && !old->dl;
+	}
 
-		return true;
+	if (existed) {
+		// Moded and this key has a stored answer already. first keeps
+		// it; min, max and last compare the new value with the stored
+		// one; join hands both to Prolog. An answer that changes nothing
+		// is exactly like a plain duplicate - fail.
+
+		tbl_ans *old = leaf->value;
+
+		if (t->agg_op == TBL_AGG_FIRST)
+			return false;
+
+		cell *old_full = tbl_answer_term(q, old);
+		CHECKED(old_full);
+
+		if (t->agg_op == TBL_AGG_JOIN)
+			return tbl_moded_join(q, p1, p1_ctx, p2, p2_ctx, old_full);
+
+		pl_ctx new_ctx, old_ctx;
+		cell *new_agg = tbl_nth_arg(q, p2, p2_ctx, t->agg_pos, &new_ctx);
+		cell *old_agg = tbl_nth_arg(q, old_full, q->st.cur_ctx, t->agg_pos, &old_ctx);
+
+		if (!new_agg || !old_agg)
+			return throw_error(q, p2, p2_ctx, "type_error", "callable");
+
+		int c = compare(q, new_agg, new_ctx, old_agg, old_ctx);
+		bool better = t->agg_op == TBL_AGG_MAX ? (c > 0) : t->agg_op == TBL_AGG_MIN ? (c < 0) : (c != 0);
+
+		if (better)
+			CHECKED(tbl_answer_update(q, s, t, old, p2, p2_ctx));
+
+		return false;
 	}
 
 	// max_answers_for_subgoal: this answer is genuinely new (existed ==
@@ -1968,14 +3225,34 @@ static bool bif_tbl_add_answer_2(query *q)
 	// not raw answers - an update to an existing key never reaches
 	// here, matching "subsumption bounds tables from the other side".
 
-	if (q->pl->tbl_max_answers_for_subgoal && (t->n_answers >= q->pl->tbl_max_answers_for_subgoal))
+	if (q->pl->tbl_max_answers_for_subgoal && (t->n_answers >= q->pl->tbl_max_answers_for_subgoal)) {
+		TPL_free(de);
 		return throw_error(q, p2, p2_ctx, "resource_error", "max_answers_for_subgoal");
+	}
 
 	t->n_answers++;
 
 	tbl_ans *a = TPL_calloc(1, sizeof(tbl_ans));
-	CHECKED(a);
+	CHECKED(a, TPL_free(de));
 	a->leaf = leaf;
+
+	if (dn) {
+		if (t->n_cond == t->cond_cap) {
+			unsigned ncap = t->cond_cap ? t->cond_cap * 2 : 8;
+			tbl_ans **tmp = TPL_realloc(t->cond, sizeof(tbl_ans*) * ncap);
+			CHECKED(tmp, TPL_free(a), TPL_free(de));
+			t->cond = tmp;
+			t->cond_cap = ncap;
+		}
+
+		CHECKED(a->dl = tbl_dlist_new(de, dn), TPL_free(a), TPL_free(de));
+		a->aid = t->n_cond;
+		t->cond[t->n_cond++] = a;
+		t->n_condlive++;
+	} else
+		t->n_uncond++;
+
+	TPL_free(de);
 
 	// Item 5: the trie path IS the answer, so no second copy - except
 	// for a subsumptive table, whose trie deliberately omits the
@@ -1988,8 +3265,10 @@ static bool bif_tbl_add_answer_2(query *q)
 
 	a->is_new = true;
 
-	if (t->agg_pos)
-		leaf->value = a;
+	// Subsumption finds the stored value through this, and item 6 the
+	// answer a repeat derivation may settle.
+
+	leaf->value = a;
 
 	if (t->last_ans) t->last_ans->next = a; else t->first_ans = a;
 	t->last_ans = a;
@@ -2000,7 +3279,7 @@ static bool bif_tbl_add_answer_2(query *q)
 	if (t->first_susp)
 		tbl_enqueue(s, t);
 
-	return true;
+	return t->ground && !dn && !t->agg_pos;
 }
 
 // '$tbl_get_answer'(+Handle, ?Answer) - nondet enumeration.
@@ -2014,13 +3293,13 @@ static bool bif_tbl_get_answer_2(query *q)
 	GET_NEXT_ARG(p2,any);
 	table *t = tbl_handle(s, p1);
 
+	// On retry a handle gone is a published table an abolish unpublished; a private one is retired instead. Stop.
+
+	if (!t && q->retry)
+		return false;
+
 	if (!t)
 		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
-
-	// Stop cleanly if the tables were abolished under a live enumeration.
-
-	if (q->retry && (q->st.v2 != s->generation))
-		return false;
 
 	tbl_ans *a = q->retry ? (tbl_ans*)(size_t)q->st.v1 : t->first_ans;
 
@@ -2036,8 +3315,17 @@ static bool bif_tbl_get_answer_2(query *q)
 
 	if (a->next) {
 		q->st.v1 = (uint64_t)(size_t)a->next;
-		q->st.v2 = s->generation;
+		CHECKED(tbl_note_reader(s, q));
 		CHECKED(push_choice(q));
+		t->enumerated = true;		// see tbl_revalidate()
+	}
+
+	// Item 6 stage B: reading a conditional answer makes the reader
+	// conditional on it.
+
+	if (a->dl) {
+		tbl_delem d = { tbl_handle_value(s, t), a->aid };
+		CHECKED(tbl_delays_build(q, tbl_delays_now(q, s), &d));
 	}
 
 	cell *tmp = tbl_answer_term(q, a);
@@ -2046,7 +3334,8 @@ static bool bif_tbl_get_answer_2(query *q)
 	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 }
 
-// '$tbl_add_suspension'(+Handle, +Dependency)
+// '$tbl_add_suspension'(+Handle, +Dependency) records the suspension
+// and FAILS, for the producer to go on, as '$tbl_add_answer' does.
 
 static bool bif_tbl_add_suspension_2(query *q)
 {
@@ -2070,10 +3359,8 @@ static bool bif_tbl_add_suspension_2(query *q)
 			top->dep_min = t->scc;
 	}
 
-	tbl_susp *sp = TPL_calloc(1, sizeof(tbl_susp));
+	tbl_susp *sp = tbl_susp_new(q, s, p2, p2_ctx);
 	CHECKED(sp);
-	sp->image = tbl_image(q, p2, p2_ctx);
-	CHECKED(sp->image);
 
 	if (t->last_susp) t->last_susp->next = sp; else t->first_susp = sp;
 	t->last_susp = sp;
@@ -2084,8 +3371,44 @@ static bool bif_tbl_add_suspension_2(query *q)
 	if (t->first_ans)
 		tbl_enqueue(s, t);
 
-	return true;
+	return false;
 }
+
+// '$tbl_add_neg_suspension'(+Handle, +Dependency) - item 6 stage B: a
+// tnot/1 of this incomplete table, without an unconditional answer yet,
+// waits here. Resumed only at the SCC's fixpoint, with the negation
+// delayed, so it is not worklist work. Fails, as the above does.
+
+static bool bif_tbl_add_neg_suspension_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,any);
+	table *t = tbl_handle(s, p1);
+
+	if (!t)
+		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
+
+	if (s->scc_depth && t->scc && (t->scc < tbl_scc_id(s))) {
+		tscc *top = &s->scc[s->scc_depth-1];
+
+		if (!top->dep_min || (t->scc < top->dep_min))
+			top->dep_min = t->scc;
+	}
+
+	tbl_susp *sp = tbl_susp_new(q, s, p2, p2_ctx);
+	CHECKED(sp);
+	sp->target = tbl_handle_value(s, t);
+
+	if (t->last_neg) t->last_neg->next = sp; else t->first_neg = sp;
+	t->last_neg = sp;
+	s->wfs = true;
+	return false;
+}
+
+static bool tbl_take_negatives(tbl_state *s, tscc *top);
 
 // '$tbl_pop_worklist'(-Handle) - semidet; materializes the new work.
 
@@ -2099,16 +3422,30 @@ static bool bif_tbl_pop_worklist_1(query *q)
 	// Only drain tables owned by the SCC we are completing; work for
 	// outer SCCs is left for their own completion loops.
 
-	unsigned scc_id = tbl_scc_id(s);
 	table *t = s->wl_head, *prev = NULL;
 
-	while (t && (t->scc != scc_id)) {
+	while (t && !tbl_in_top_scc(s, t)) {
 		prev = t;
 		t = t->wl_next;
 	}
 
-	if (!t)
-		return false;
+	// Item 6 stage B: with no positive work left, the tnot/1 calls still
+	// waiting are the next work, delayed - unless the SCC escaped, whose
+	// parent delays them, or a worker threw, which rolls it back. As work
+	// rather than a step of completion/0, a program without tnot/1 runs
+	// the same driver it did before.
+
+	if (!t) {
+		tscc *top = s->scc_depth ? &s->scc[s->scc_depth-1] : NULL;
+
+		if (!s->wfs || !top || s->saw_exception || top->dep_min || !tbl_take_negatives(s, top))
+			return false;
+
+		tbl_intern_atoms(q);
+		cell tmp;
+		make_atom(&tmp, s_negations);
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
 
 	if (prev)
 		prev->wl_next = t->wl_next;
@@ -2181,14 +3518,20 @@ static bool bif_tbl_pop_worklist_1(query *q)
 // '$tbl_wkl_work'(+Handle, -Answer, -Dependency) - nondet over the
 // materialized pairs; each solution gets fresh copies.
 
+static bool tbl_neg_work(query *q, tbl_state *s, cell *p3, pl_ctx p3_ctx);
+
 static bool bif_tbl_wkl_work_3(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
-	GET_FIRST_ARG(p1,integer);
+	GET_FIRST_ARG(p1,atomic);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
+
+	if (is_atom(p1))
+		return tbl_neg_work(q, s, p3, p3_ctx);
+
 	table *t = tbl_handle(s, p1);
 
 	if (!t)
@@ -2208,6 +3551,18 @@ static bool bif_tbl_wkl_work_3(query *q)
 		CHECKED(push_choice(q));
 	}
 
+	// Item 6 stage B: the consumer resumes with the delays it suspended
+	// with, plus this answer if it is conditional - never with the
+	// leader's, which belong to whoever called the leader.
+
+	if (s->wfs) {
+		tbl_delem d = { tbl_handle_value(s, t), p->a->aid };
+		const tbl_delem *dp = p->a->dl ? &d : NULL;
+
+		if (p->s->delays || dp || tbl_delays_now(q, s))
+			CHECKED(tbl_delays_build(q, p->s->delays, dp));
+	}
+
 	cell *ta = tbl_answer_term(q, p->a);
 	CHECKED(ta);
 	tbl_pin_answer_frame(q, ta);
@@ -2221,7 +3576,326 @@ static bool bif_tbl_wkl_work_3(query *q)
 	return unify(q, p3, p3_ctx, td, q->st.cur_ctx);
 }
 
+// Item 6 stage B: at the SCC's fixpoint, move its negative suspensions
+// into this round's delaying. One whose table has an unconditional
+// answer by now just fails, so it is dropped. True if any are left.
+
+static bool tbl_take_negatives(tbl_state *s, tscc *top)
+{
+	tbl_susps_free(top->negs);
+	top->negs = NULL;
+	tbl_susp **tail = &top->negs;
+
+	for (table *t = top->fresh_head; t; t = t->fresh_next) {
+		tbl_susp *sp = t->first_neg;
+		t->first_neg = t->last_neg = NULL;
+
+		while (sp) {
+			tbl_susp *next = sp->next;
+			sp->next = NULL;
+
+			if (t->n_uncond)
+				tbl_susps_free(sp);
+			else {
+				*tail = sp;
+				tail = &sp->next;
+			}
+
+			sp = next;
+		}
+	}
+
+	return top->negs != NULL;
+}
+
+// '$tbl_wkl_work'(negations, _, -Dependency) - item 6 stage B, nondet
+// over this round's negative suspensions: each resumes with its own
+// delays plus the negation it waited on.
+
+static bool tbl_neg_work(query *q, tbl_state *s, cell *p1, pl_ctx p1_ctx)
+{
+	if (!s->scc_depth)
+		return false;
+
+	if (q->retry && (q->st.v2 != s->generation))
+		return false;
+
+	tbl_susp *sp = q->retry ? (tbl_susp*)(size_t)q->st.v1 : s->scc[s->scc_depth-1].negs;
+
+	if (!sp)
+		return false;
+
+	if (sp->next) {
+		q->st.v1 = (uint64_t)(size_t)sp->next;
+		q->st.v2 = s->generation;
+		CHECKED(push_choice(q));
+	}
+
+	tbl_delem d = { sp->target, TBL_NEG };
+	CHECKED(tbl_delays_build(q, sp->delays, &d));
+	cell *td = import_term(q, sp->image, q->st.cur_ctx);
+	CHECKED(td);
+	tbl_pin_answer_frame(q, td);
+	return unify(q, p1, p1_ctx, td, q->st.cur_ctx);
+}
+
+// '$tbl_answer_state'(+Handle, -State) - item 6 stage B: unconditional
+// if any answer is, else conditional if any answer is, else none.
+
+static bool bif_tbl_answer_state_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,any);
+	table *t = tbl_handle(s, p1);
+
+	if (!t)
+		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
+
+	tbl_intern_atoms(q);
+	cell tmp;
+	make_atom(&tmp, t->n_uncond ? s_unconditional : t->n_condlive ? s_conditional : s_none);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$tbl_delay_neg'(+Handle) - item 6 stage B: tnot/1 of a complete table
+// whose answers are all conditional is undefined, so delay it.
+
+static bool bif_tbl_delay_neg_1(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+	table *t = tbl_handle(s, p1);
+
+	if (!t)
+		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
+
+	s->wfs = true;
+	tbl_delem d = { tbl_handle_value(s, t), TBL_NEG };
+	CHECKED(tbl_delays_build(q, tbl_delays_now(q, s), &d));
+	return true;
+}
+
+// '$tbl_delem_goal'(+Element, -Goal) - item 6 stage B: a delay element
+// as the goal it stands for, tnot(Call) or the answer, for
+// call_delays/2. One naming a table since abolished reads as undefined.
+
+static bool bif_tbl_delem_goal_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,compound);
+	GET_NEXT_ARG(p2,any);
+	tbl_intern_atoms(q);
+	cell *h = deref(q, p1+1, p1_ctx);
+	table *t = is_integer(h) ? tbl_handle_from_value(s, h->val_uint) : NULL;
+	unsigned aid = TBL_NEG;
+
+	if (get_arity(p1) == 2) {
+		cell *c = deref(q, p1+1+(p1+1)->num_cells, p1_ctx);
+		aid = is_integer(c) ? (unsigned)c->val_uint : TBL_NEG;
+	}
+
+	cell *tmp = NULL;
+
+	if (t && (aid == TBL_NEG) && t->leaf) {
+		cell *img = tbl_reconstruct(q, t->leaf);
+		CHECKED(img);
+		cell *g = TPL_malloc(sizeof(cell) * (1 + img->num_cells));
+		CHECKED(g, unshare_cells(img, img->num_cells), TPL_free(img));
+		make_struct(g, s_tnot, 1, img->num_cells);
+		dup_cells(g+1, img, img->num_cells);
+		unshare_cells(img, img->num_cells);
+		TPL_free(img);
+		tmp = import_term(q, g, q->st.cur_ctx);
+		unshare_cells(g, g->num_cells);
+		TPL_free(g);
+		CHECKED(tmp);
+	} else if (t && (aid < t->n_cond) && !t->cond[aid]->dead) {
+		tmp = tbl_answer_term(q, t->cond[aid]);
+		CHECKED(tmp);
+	}
+
+	if (!tmp) {
+		cell undef;
+		make_atom(&undef, s_undefined);
+		return unify(q, p2, p2_ctx, &undef, q->st.cur_ctx);
+	}
+
+	tbl_pin_answer_frame(q, tmp);
+	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+}
+
 // Leader flag (the "scheduling component" of the Desouter driver).
+
+// Item 6 stage D: the residual program, read from delay elements.
+
+static tnode *trie_lookup(query *q, tnode **root, cell *c, pl_ctx ctx)
+{
+	twalk w;
+	twalk_init(&w, q, root, false);
+	bool ok = trie_walk(&w, c, ctx);
+	tnode *leaf = w.node;
+	twalk_done(&w);
+	return ok && leaf && leaf->is_leaf ? leaf : NULL;
+}
+
+// The live conditional answer of t that is a variant of c, if any.
+
+static const tbl_ans *tbl_cond_answer(query *q, table *t, cell *c, pl_ctx c_ctx)
+{
+	if (!t || (t->status != TBL_COMPLETE) || !t->n_condlive || t->agg_pos)
+		return NULL;
+
+	tnode *leaf = trie_lookup(q, &t->answers, c, c_ctx);
+	const tbl_ans *a = leaf ? leaf->value : NULL;
+	return a && a->dl && !a->dead ? a : NULL;
+}
+
+// '$tbl_goal_delem'(+Goal, -Elem): the delay element a delay goal names,
+// neg(T) for tnot(G) and pos(T, A) for a conditional answer, looked up
+// in Goal's own table and then in any other of its predicate. Fails if
+// there is none, as for an answer that holds outright.
+
+static bool bif_tbl_goal_delem_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,callable);
+	GET_NEXT_ARG(p2,any);
+	tbl_intern_atoms(q);
+	bool neg = (p1->val_off == s_tnot) && (get_arity(p1) == 1);
+	cell *g = neg ? deref(q, p1+1, p1_ctx) : p1;
+	pl_ctx g_ctx = neg ? q->latest_ctx : p1_ctx;
+
+	if (!is_callable(g))
+		return false;
+
+	tnode *leaf = trie_lookup(q, &s->variants, g, g_ctx);
+	table *t = leaf ? leaf->value : NULL;
+	tbl_delem d = { .aid = TBL_NEG };
+
+	if (neg) {
+		if (!t || (t->status != TBL_COMPLETE))
+			return false;
+	} else {
+		const tbl_ans *a = tbl_cond_answer(q, t, g, g_ctx);
+		pl_idx functor = is_interned(g) ? g->val_off : 0;
+
+		for (table *t2 = s->all_tables; !a && t2; t2 = t2->all_next) {
+			if ((t2 != t) && (t2->functor == functor) && (t2->arity == get_arity(g)) && (a = tbl_cond_answer(q, t2, g, g_ctx)))
+				t = t2;
+		}
+
+		if (!a)
+			return false;
+
+		d.aid = a->aid;
+	}
+
+	d.th = tbl_handle_value(s, t);
+	cell *tmp = alloc_heap(q, 3);
+	CHECKED(tmp);
+	tbl_make_delem(tmp, &d);
+	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+}
+
+// '$tbl_delem_answers'(+Elem, -Answers): the conditional answers a delay
+// element stands for, as pos(T, A): the one it names, or for neg(T)
+// every one of T's still in doubt.
+
+static bool bif_tbl_delem_answers_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,compound);
+	GET_NEXT_ARG(p2,any);
+	tbl_intern_atoms(q);
+	cell *h = deref(q, p1+1, p1_ctx);
+	table *t = is_integer(h) ? tbl_handle_from_value(s, h->val_uint) : NULL;
+	bool pos = get_arity(p1) == 2;
+	unsigned aid = TBL_NEG;
+
+	if (pos) {
+		cell *c = deref(q, p1+1+(p1+1)->num_cells, p1_ctx);
+		aid = is_integer(c) ? (unsigned)c->val_uint : TBL_NEG;
+	}
+
+	CHECKED(init_tmp_heap(q));
+
+	for (unsigned i = 0; t && (i < t->n_cond); i++) {
+		const tbl_ans *a = t->cond[i];
+
+		if ((pos && (i != aid)) || !a->dl || a->dead)
+			continue;
+
+		tbl_delem d = { .th = h->val_uint, .aid = i };
+		cell tmp[3];
+		tbl_make_delem(tmp, &d);
+		CHECKED(append_list(q, tmp));
+	}
+
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
+}
+
+// '$tbl_answer_delays'(+pos(T, A), +N, -Delays): the Nth (from 0, latest
+// first, as SWI orders them) of the answer's alternative delay lists, as
+// a list of elements.
+
+static bool bif_tbl_answer_delays_3(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,compound);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,any);
+	cell *h = deref(q, p1+1, p1_ctx);
+	table *t = is_integer(h) && (get_arity(p1) == 2) ? tbl_handle_from_value(s, h->val_uint) : NULL;
+	cell *c = t ? deref(q, p1+2, p1_ctx) : NULL;
+	unsigned aid = c && is_integer(c) ? (unsigned)c->val_uint : TBL_NEG;
+
+	if (!t || (aid >= t->n_cond) || t->cond[aid]->dead || is_negative(p2))
+		return false;
+
+	const tbl_dlist *dl = t->cond[aid]->dl;
+
+	for (pl_int i = get_smallint(p2); dl && i; i--)
+		dl = dl->next;
+
+	if (!dl)
+		return false;
+
+	CHECKED(init_tmp_heap(q));
+	tbl_intern_atoms(q);
+
+	for (unsigned k = 0; k < dl->n; k++) {
+		cell tmp[3];
+		tbl_make_delem(tmp, &dl->e[k]);
+		CHECKED(append_list(q, tmp));
+	}
+
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
+}
+
+// For the toplevel: is the answer just found conditional on delays?
+
+bool tbl_answer_undefined(query *q)
+{
+	tbl_state *s = tbl_peek(q);
+	return s && tbl_delays_now(q, s);
+}
 
 static bool bif_tbl_leader_0(query *q)
 {
@@ -2254,12 +3928,28 @@ static bool bif_tbl_push_scc_1(query *q)
 	tscc *top = &s->scc[s->scc_depth++];
 	top->id = s->scc_next_id++;
 	top->dep_min = 0;
-	top->fresh_head = t;
-	top->deps = NULL;			// item 3
+	top->fresh_head = top->fresh_tail = t;
+	top->deps = top->deps_tail = NULL;	// item 3
+	top->pdeps = NULL;
 	top->deps_incomplete = false;
+	top->negs = NULL;			// item 6
+	top->caller_delays = NULL;
 	t->scc = top->id;
 	t->fresh_next = NULL;
 	s->in_use++;
+
+	// Item 6 stage B: the leader's workers start with no delays, whatever
+	// its caller holds. Done here rather than per worker, where it would
+	// be one more goal on every fresh call.
+
+	const cell *d = tbl_delays_now(q, s);
+
+	if (d) {
+		CHECKED(top->caller_delays = TPL_malloc(sizeof(cell) * d->num_cells));
+		dup_cells(top->caller_delays, d, d->num_cells);
+		CHECKED(tbl_delays_build(q, NULL, NULL));
+	}
+
 	return true;
 }
 
@@ -2279,6 +3969,14 @@ static bool bif_tbl_pop_scc_1(query *q)
 
 	tscc *top = &s->scc[--s->scc_depth];
 
+	if (top->caller_delays) {
+		cell *d = top->caller_delays;
+		top->caller_delays = NULL;
+		bool ok = tbl_delays_build(q, d, NULL);
+		tbl_image_free(d);
+		CHECKED(ok);
+	}
+
 	if (s->in_use)
 		s->in_use--;
 
@@ -2287,18 +3985,17 @@ static bool bif_tbl_pop_scc_1(query *q)
 	if (escaped && s->scc_depth) {
 		tscc *parent = &s->scc[s->scc_depth-1];
 
-		// Merge: re-tag and hand our tables to the parent.
+		// Merge: hand our tables to the parent. They keep their SCC id,
+		// which tbl_in_top_scc() reads as the parent's from here on, so
+		// this is a splice, not a walk - a chain of escaping SCCs n deep
+		// used to re-tag n^2/2 tables.
 
-		table *t = top->fresh_head, *last = NULL;
-
-		for (; t; t = t->fresh_next) {
-			t->scc = parent->id;
-			last = t;
-		}
-
-		if (last) {
-			last->fresh_next = parent->fresh_head;
+		if (top->fresh_head) {
+			top->fresh_tail->fresh_next = parent->fresh_head;
 			parent->fresh_head = top->fresh_head;
+
+			if (!parent->fresh_tail)
+				parent->fresh_tail = top->fresh_tail;
 		}
 
 		// Still depending further out? Propagate.
@@ -2310,9 +4007,18 @@ static bool bif_tbl_pop_scc_1(query *q)
 
 		// Item 3: the tables went to the parent, so their dependencies
 		// must go with them - the parent completes them and will flush
-		// its dep set onto them.
+		// its dep set onto them. Table edges are spliced; predicate
+		// edges, few, are merged distinct.
 
-		for (tbl_dep *d = top->deps; d; ) {
+		if (top->deps) {
+			top->deps_tail->next = parent->deps;
+			parent->deps = top->deps;
+
+			if (!parent->deps_tail)
+				parent->deps_tail = top->deps_tail;
+		}
+
+		for (tbl_dep *d = top->pdeps; d; ) {
 			tbl_dep *next = d->next;
 			tbl_scc_add_dep(parent, d);
 			TPL_free(d);
@@ -2322,13 +4028,16 @@ static bool bif_tbl_pop_scc_1(query *q)
 		if (top->deps_incomplete)
 			parent->deps_incomplete = true;
 
-		top->deps = NULL;
+		top->deps = top->deps_tail = top->pdeps = NULL;
 	}
 
 	tbl_deps_free(top->deps);		// non-escaping: flushed at completion
-	top->deps = NULL;
+	tbl_deps_free(top->pdeps);
+	top->deps = top->deps_tail = top->pdeps = NULL;
+	tbl_susps_free(top->negs);		// item 6: all resumed by now
+	top->negs = NULL;
 
-	top->fresh_head = NULL;
+	top->fresh_head = top->fresh_tail = NULL;
 	cell tmp;
 	make_atom(&tmp, escaped ? g_true_s : g_false_s);
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
@@ -2365,6 +4074,63 @@ static bool bif_tbl_mark_all_complete_0(query *q)
 
 	tscc *top = &s->scc[s->scc_depth-1];
 
+	if (s->wfs)
+		CHECKED(tbl_settle_answers(q, s, top));
+
+	tbl_susps_free(top->negs);
+	top->negs = NULL;
+
+	// Item 3: an edge to a table of this SCC, come from a child merged
+	// into it, is a cycle for the walk in tbl_deps_changed() and says
+	// nothing: the SCC's tables are recomputed together anyway.
+
+	for (tbl_dep **pd = &top->deps; *pd; ) {
+		tbl_dep *d = *pd;
+		table *dt = tbl_handle_from_value(s, d->handle);
+
+		if (dt && tbl_in_top_scc(s, dt)) {
+			*pd = d->next;
+			TPL_free(d);
+		} else {
+			top->deps_tail = d;
+			pd = &d->next;
+		}
+	}
+
+	if (!top->deps)
+		top->deps_tail = NULL;
+
+	// The SCC's dependencies become one set for its incremental tables
+	// to share, predicate edges first: the cheap and likely reason for
+	// a table to have changed.
+
+	tbl_depset *ds = NULL;
+
+	for (table *t = top->fresh_head; t && !ds; t = t->fresh_next) {
+		if (!t->is_incremental)
+			continue;
+
+		if (!(ds = TPL_calloc(1, sizeof(tbl_depset)))) {
+			ds = &s_depset_lost;
+			break;
+		}
+
+		ds->incomplete = top->deps_incomplete;
+		ds->list = top->deps;
+
+		if (top->pdeps) {
+			tbl_dep *last = top->pdeps;
+
+			while (last->next)
+				last = last->next;
+
+			last->next = top->deps;
+			ds->list = top->pdeps;
+		}
+
+		top->deps = top->deps_tail = top->pdeps = NULL;
+	}
+
 	for (table *t = top->fresh_head; t; ) {
 		table *next = t->fresh_next;
 		t->status = TBL_COMPLETE;
@@ -2375,39 +4141,22 @@ static bool bif_tbl_mark_all_complete_0(query *q)
 		// suspensions (whole continuation images) are dead weight.
 		// Freeing here is a large win for many-table workloads.
 
-		for (tbl_susp *sp = t->first_susp; sp; ) {
-			tbl_susp *snext = sp->next;
-			tbl_image_free(sp->image);
-			TPL_free(sp);
-			sp = snext;
-		}
-
+		tbl_susps_free(t->first_susp);
+		tbl_susps_free(t->first_neg);
 		t->first_susp = t->last_susp = t->unproc_susp = NULL;
+		t->first_neg = t->last_neg = NULL;
 
-		// Item 3: flush the SCC's dependency set onto each table it
-		// completed. Only tables of incremental predicates keep it -
-		// for anything else the set is dead weight and the table is
-		// permanent as before.
+		// Item 3: give each table it completed the SCC's dependency set.
+		// Only tables of incremental predicates keep it - for anything
+		// else the set is dead weight and the table is permanent as
+		// before.
 
 		if (t->is_incremental) {
-			tbl_deps_free(t->deps);
-			t->deps = NULL;
-			t->deps_incomplete = top->deps_incomplete;
-
-			for (tbl_dep *d = top->deps; d; d = d->next) {
-				tbl_dep *copy = TPL_calloc(1, sizeof(tbl_dep));
-
-				if (!copy) {
-					t->deps_incomplete = true;
-					break;
-				}
-
-				*copy = *d;
-				copy->next = t->deps;
-				t->deps = copy;
-			}
-
-			t->completed_at = (uint64_t)q->pl->dbgen;
+			tbl_depset_release(t->depset);
+			t->depset = ds;
+			ds->refcnt++;
+			t->completed_at = t->verified_at = (uint64_t)q->pl->dbgen;
+			t->stale = t->enumerated = false;
 		}
 
 		// Item 4: publish. The table is complete and will never be
@@ -2416,16 +4165,20 @@ static bool bif_tbl_mark_all_complete_0(query *q)
 		// caller, and an incremental table is refused at declaration
 		// time because invalidation would mutate it under readers.
 
-		if (t->wants_shared && !t->is_shared)
+		// Item 6: a table left holding conditional answers stays private:
+		// its delays name this thread's tables by this thread's handles.
+
+		if (t->wants_shared && !t->is_shared && !t->n_condlive)
 			tbl_publish(q, s, t);
 
 		t = next;
 	}
 
 	tbl_deps_free(top->deps);
-	top->deps = NULL;
+	tbl_deps_free(top->pdeps);
+	top->deps = top->deps_tail = top->pdeps = NULL;
 	top->deps_incomplete = false;
-	top->fresh_head = NULL;
+	top->fresh_head = top->fresh_tail = NULL;
 	s->saw_exception = false;
 	return true;
 }
@@ -2471,14 +4224,10 @@ static bool bif_tbl_reset_incomplete_0(query *q)
 			t->status = TBL_FRESH;
 			tbl_free_pending(t);
 
-			for (tbl_susp *sp = t->first_susp; sp; ) {
-				tbl_susp *snext = sp->next;
-				tbl_image_free(sp->image);
-				TPL_free(sp);
-				sp = snext;
-			}
-
+			tbl_susps_free(t->first_susp);
+			tbl_susps_free(t->first_neg);
 			t->first_susp = t->last_susp = t->unproc_susp = NULL;
+			t->first_neg = t->last_neg = NULL;
 			t->unproc_ans = t->first_ans;
 			t->in_wl = false;
 
@@ -2501,13 +4250,25 @@ static bool bif_tbl_reset_incomplete_0(query *q)
 		t = next;
 	}
 
-	rtop->fresh_head = NULL;
+	rtop->fresh_head = rtop->fresh_tail = NULL;
+	tbl_susps_free(rtop->negs);		// item 6
+	rtop->negs = NULL;
+
+	// A rolled-back table is FRESH, but it was left linked in the
+	// worklist: a later enqueue would link it twice and loop the list.
+
+	for (table **pp = &s->wl_head; *pp; ) {
+		if (!(*pp)->in_wl) {
+			table *t = *pp;
+			*pp = t->wl_next;
+			t->wl_next = NULL;
+		} else
+			pp = &(*pp)->wl_next;
+	}
+
 	s->saw_exception = false;
 	return true;
 }
-
-// Drop every table. Shared by abolish_all_tables/0 and by
-// tabling_destroy() at instance teardown.
 
 // Item 4: retire every published table. It is NOT freed - another
 // thread may be reading one right now, and freeing under a live reader
@@ -2556,15 +4317,45 @@ static void tbl_shared_retire_all(query *q)
 #endif
 }
 
-static void tbl_clear_all(tbl_state *s)
+// Drop this thread's tables, all of them or one predicate's, retiring those a live choicepoint enumerates rather
+// than freeing them: they go on with their old answers, as SWI's do. Returns how many went.
+
+static unsigned tbl_abolish(tbl_state *s, bool all, pl_idx functor, unsigned arity)
 {
-	for (table *t = s->all_tables; t; ) {
-		table *next = t->all_next;
+	unsigned dropped = 0;
+	tbl_stamp_enumerated(s);
+	tbl_sweep_retired(s);
+
+	for (table **pp = &s->all_tables; *pp; ) {
+		table *t = *pp;
+
+		if (!all && ((t->functor != functor) || (t->arity != arity))) {
+			pp = &t->all_next;
+			continue;
+		}
+
+		*pp = t->all_next;
+		dropped++;
+
+		if (t->walk_stamp == s->walks) {
+			tbl_retire(s, t);
+			continue;
+		}
+
+		if (t->leaf)
+			t->leaf->value = NULL;
+
 		tbl_slot_release(s, t);
 		tbl_destroy(t);
-		t = next;
 	}
 
+	return dropped;
+}
+
+// What abolish_all_tables/0 leaves after tbl_abolish(): no variants, no SCCs.
+
+static void tbl_reset(tbl_state *s)
+{
 	trie_free(s->variants);
 	s->variants = NULL;
 	s->all_tables = s->wl_head = s->fresh_head = NULL;
@@ -2580,6 +4371,28 @@ static void tbl_clear_all(tbl_state *s)
 	s->saw_exception = false;
 }
 
+// Free every table, retired ones too, at thread or instance teardown.
+
+static void tbl_clear_all(tbl_state *s)
+{
+	for (table *t = s->all_tables; t; ) {
+		table *next = t->all_next;
+		tbl_slot_release(s, t);
+		tbl_destroy(t);
+		t = next;
+	}
+
+	for (table *t = s->retired; t; ) {
+		table *next = t->all_next;
+		tbl_slot_release(s, t);
+		tbl_destroy(t);
+		t = next;
+	}
+
+	s->retired = NULL;
+	tbl_reset(s);
+}
+
 // Free one thread's tables. Called when a thread slot retires, so a
 // long-lived process spawning many threads does not accumulate them.
 
@@ -2593,6 +4406,7 @@ void tabling_destroy_thread(thread *t)
 	tbl_clear_all(s);
 	TPL_free(s->slots);
 	TPL_free(s->free.idx);
+	TPL_free(s->readers);
 	TPL_free(s);
 	t->tabling_state = NULL;
 }
@@ -2652,40 +4466,15 @@ static bool bif_tbl_abolish_1(query *q)
 	GET_NEXT_ARG(p2,integer);
 
 	// Same rule as abolish_all_tables/0: never while a leader is
-	// driving completion or a frame is still enumerating.
+	// driving completion.
 
 	if (s->in_use)
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
 
 	const pl_idx functor = p1->val_off;
 	const unsigned arity = (unsigned)get_smallint(p2);
-	table *prev = NULL;
-	unsigned dropped = 0;
 
-	for (table *t = s->all_tables; t; ) {
-		table *next = t->all_next;
-
-		if ((t->functor == functor) && (t->arity == arity)) {
-			if (t->leaf)
-				t->leaf->value = NULL;
-
-			if (prev)
-				prev->all_next = next;
-			else
-				s->all_tables = next;
-
-			tbl_slot_release(s, t);
-			tbl_destroy(t);
-			dropped++;
-		} else
-			prev = t;
-
-		t = next;
-	}
-
-	// Only disturb live enumerations if something actually went.
-
-	if (dropped)
+	if (tbl_abolish(s, false, functor, arity))
 		s->generation++;
 
 	return true;
@@ -2764,14 +4553,15 @@ static bool bif_tbl_abolish_all_tables_0(query *q)
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
-	// Freeing tables while a leader is driving completion (or while an
-	// enumeration frame is live) would leave dangling handles behind.
+	// Freeing tables while a leader is driving completion would leave
+	// dangling handles behind; an enumeration's table is retired instead.
 
 	if (s->in_use)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "permission_error", "modify,table");
 
 	s->generation++;
-	tbl_clear_all(s);
+	tbl_abolish(s, true, 0, 0);
+	tbl_reset(s);
 	tbl_shared_retire_all(q);	// item 4
 	return true;
 }
@@ -2780,17 +4570,19 @@ builtins g_tabling_bifs[] =
 {
 	{"$tbl_variant_table", 3, bif_tbl_variant_table_3, "+term,-integer,-atom", false, false, BLAH},
 	{"$tbl_set_status", 2, bif_tbl_set_status_2, "+integer,+atom", false, false, BLAH},
-	{"$tbl_set_subsumptive", 3, bif_tbl_set_subsumptive_3, "+integer,+integer,+atom", false, false, BLAH},
+	{"$tbl_set_moded", 3, bif_tbl_set_moded_3, "+integer,+integer,+atom", false, false, BLAH},
+	{"$tbl_moded_replace", 2, bif_tbl_moded_replace_2, "+integer,+callable", false, false, BLAH},
 	{"$tbl_set_pred_incremental", 2, bif_tbl_set_pred_incremental_2, "+atom,+integer", false, false, BLAH},
 	{"$tbl_set_incremental", 1, bif_tbl_set_incremental_1, "+integer", false, false, BLAH},
 	{"$tbl_set_shared", 2, bif_tbl_set_shared_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_specs_declared", 0, bif_tbl_specs_declared_0, "", false, false, BLAH},
 	{"$tbl_has_specs", 0, bif_tbl_has_specs_0, "", false, false, BLAH},
+	{"$tbl_incremental_declared", 0, bif_tbl_incremental_declared_0, "", false, false, BLAH},
 	{"$tbl_add_answer", 2, bif_tbl_add_answer_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_get_answer", 2, bif_tbl_get_answer_2, "+integer,?term", false, false, BLAH},
 	{"$tbl_add_suspension", 2, bif_tbl_add_suspension_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_pop_worklist", 1, bif_tbl_pop_worklist_1, "-integer", false, false, BLAH},
-	{"$tbl_wkl_work", 3, bif_tbl_wkl_work_3, "+integer,-term,-term", false, false, BLAH},
+	{"$tbl_wkl_work", 3, bif_tbl_wkl_work_3, "+atomic,-term,-term", false, false, BLAH},
 	{"$tbl_leader", 0, bif_tbl_leader_0, "", false, false, BLAH},
 	{"$tbl_push_scc", 1, bif_tbl_push_scc_1, "+integer", false, false, BLAH},
 	{"$tbl_pop_scc", 1, bif_tbl_pop_scc_1, "-atom", false, false, BLAH},
@@ -2803,6 +4595,13 @@ builtins g_tabling_bifs[] =
 	{"$tbl_abolish_all_tables", 0, bif_tbl_abolish_all_tables_0, "", false, false, BLAH},
 	{"$tbl_handles", 1, bif_tbl_handles_1, "-list", false, false, BLAH},
 	{"$tbl_variant", 2, bif_tbl_variant_2, "+integer,-term", false, false, BLAH},
+	{"$tbl_add_neg_suspension", 2, bif_tbl_add_neg_suspension_2, "+integer,+term", false, false, BLAH},
+	{"$tbl_answer_state", 2, bif_tbl_answer_state_2, "+integer,-atom", false, false, BLAH},
+	{"$tbl_delay_neg", 1, bif_tbl_delay_neg_1, "+integer", false, false, BLAH},
+	{"$tbl_delem_goal", 2, bif_tbl_delem_goal_2, "+compound,-term", false, false, BLAH},
+	{"$tbl_goal_delem", 2, bif_tbl_goal_delem_2, "+callable,-compound", false, false, BLAH},
+	{"$tbl_delem_answers", 2, bif_tbl_delem_answers_2, "+compound,-list", false, false, BLAH},
+	{"$tbl_answer_delays", 3, bif_tbl_answer_delays_3, "+compound,+integer,-list", false, false, BLAH},
 
 
 	{0}

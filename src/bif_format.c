@@ -210,6 +210,18 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 	*dst = '\0';
 	size_t tmpbuf_free = tmpbuf_size;
 	bool redo = false, start_of_line = true;
+
+	// ~N goes by what was last written to the stream, not just by this call's own output.
+
+	if (!str)
+		start_of_line = !stream_mid_line(q, &q->pl->streams[q->pl->current_output]);
+	else if (!is_compound(str)) {
+		int n = get_stream(q, str);
+
+		if (n >= 0)
+			start_of_line = !stream_mid_line(q, &q->pl->streams[n]);
+	}
+
 	int tab_at = 1, tabs = 0, diff = 0, last_at = 0, tab_char = ' ';
 	int remainder = 0, tabs_seen = 0;
 	size_t tab_off = 0;
@@ -516,13 +528,13 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
 			}
 
-			while (argval-- > 1) {
+			// ~0c and ~*c with 0 print none, as in SWI
+
+			for (int cnt = argval_specified ? argval : 1; cnt > 0; cnt--) {
 				CHECK_BUF(MAX_BYTES_PER_CODEPOINT);
 				dst += put_char_utf8(dst, (int)get_smallint(c));
 			}
 
-			CHECK_BUF(MAX_BYTES_PER_CODEPOINT);
-			dst += put_char_utf8(dst, (int)get_smallint(c));
 			len = 0;
 			break;
 		}
@@ -619,6 +631,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*2+1);
@@ -640,6 +653,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*2+1);
@@ -662,6 +676,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*2+1);
@@ -688,6 +703,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*10);
@@ -714,6 +730,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*10);
@@ -721,64 +738,31 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			break;
 		}
 		case 'p': {
-			cell *tmp;
-			pl_idx num_cells;
 			cell pc = {0};
 			make_atom(&pc, new_atom(q->pl, "portray"));
 			set_arity(&pc, 1);
-
 			predicate *pr = find_predicate(q->st.m, &pc);
 
+			// Render into the buffer like the rest, not straight to a stream: an
+			// atom(_) sink has none, and text before the ~p must come first.
+
 			if (pr && pr->cnt) {
-				if (str) {
-					cell p1[1+1+c->num_cells];
-					make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 2, 1+c->num_cells);
-					p1[1] = *str;
-					dup_cells_by_ref(p1+2, c, c_ctx, c->num_cells);
-					tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-					num_cells = p1->num_cells;
-				} else {
-					cell p1[1+c->num_cells];
-					make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 1, c->num_cells);
-					dup_cells_by_ref(p1+1, c, c_ctx, c->num_cells);
-					tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-					num_cells = p1->num_cells;
+				char *tmpbuf2 = portray_term_to_strbuf(q, c, c_ctx);
+
+				if (!tmpbuf2) {
+					TPL_free(tmpbuf);
+					return throw_error(q, c, q->st.cur_ctx, "resource_error", "memory");
 				}
 
-				make_end(tmp+num_cells);
-				query *q2 = query_create_subquery(q, tmp);
-				start(q2);
-				query_destroy(q2);
+				len = strlen(tmpbuf2);
+				CHECK_BUF(len);
+				strcpy(dst, tmpbuf2);
+				TPL_free(tmpbuf2);
 				clear_write_options(q);
 				break;
 			}
-
-			if (!str) {
-				int n = q->pl->current_output;
-				stream *str2 = &q->pl->streams[n];
-				q->quoted = 1;
-				q->numbervars = true;
-				print_term_to_stream(q, str2, c, c_ctx, 1);
-				q->numbervars = false;
-				q->quoted = 0;
-
-				if (isatty(fileno(str2->fp)))
-					fflush(str2->fp);
-			} else {
-				int n = get_stream(q, str);
-				stream *str2 = &q->pl->streams[n];
-				q->quoted = 1;
-				q->numbervars = true;
-				print_term_to_stream(q, str2, c, c_ctx, 1);
-				q->numbervars = false;
-				q->quoted = 0;
-
-				if (isatty(fileno(str2->fp)))
-					fflush(str2->fp);
-			}
-
-			break;
 		}
+		// fallthrough: no portray/1, so print as ~q does
 
 		case 'k':
 		case 'q':
@@ -789,7 +773,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			bool canonical = false, quoted = false;
 			q->numbervars = true;
 
-			if (ch != 'q')
+			if ((ch != 'q') && (ch != 'p'))
 				q->double_quotes = true;
 
 			if (ch == 'k') {
@@ -813,11 +797,12 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
-			if (q->cycle_error) {
+			if (q->cycle_error || q->print_deep) {
 				TPL_free(tmpbuf2);		// the matching block below frees
 				TPL_free(tmpbuf);		// both; this one did not
-				return throw_error(q, c, q->st.cur_ctx, "resource_error", "cyclic");
+				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
 			len = strlen(tmpbuf2);
@@ -881,11 +866,12 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 
 			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
-			if (q->cycle_error) {
+			if (q->cycle_error || q->print_deep) {
 				TPL_free(tmpbuf2);
 				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "resource_error", "cyclic");
+				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
 			len = strlen(tmpbuf2);
@@ -931,7 +917,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		const char *tmpsrc = tmpbuf;
 
 		while (len) {
-			size_t tmpbuf_free = tpl_write(tmpsrc, len, str);
+			size_t tmpbuf_free = stream_write(q, tmpsrc, len, str);
 			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 			if (!tmpbuf_free) {
@@ -998,7 +984,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		const char *tmpsrc = tmpbuf;
 
 		while (len) {
-			size_t tmpbuf_free = tpl_write(tmpsrc, len, str);
+			size_t tmpbuf_free = stream_write(q, tmpsrc, len, str);
 			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 			if (!tmpbuf_free) {
@@ -1093,7 +1079,9 @@ static bool bif_format_3(query *q)
 
 	int n = get_stream(q, pstr);
 
-	if ((n < 0) && !is_compound(pstr)) {
+	if ((n < 0) && is_atom(pstr)) {
+		return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");
+	} else if ((n < 0) && !is_compound(pstr)) {
 		return throw_error(q, pstr, pstr_ctx, "domain_error", "stream_or_alias");
 	} else if (!is_compound(pstr)) {
 		stream *str = &q->pl->streams[n];

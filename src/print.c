@@ -212,7 +212,7 @@ char *chars_list_to_string(query *q, cell *p_chars, pl_ctx p_chars_ctx)
 		p_chars_ctx = q->latest_ctx;
 	}
 
-	char *tmp = TPL_malloc(SB_strlen(pr)+1+1);	// Allow for optional '.' at end, plus null
+	char *tmp = TPL_malloc(SB_strlen(pr)+2+1);	// Allow for "\n." at end, plus null
 	check_error(tmp, SB_free(pr));
 	strcpy(tmp, SB_cstr(pr));
 	SB_free(pr);							// a list over SB_LEN long leaked it
@@ -377,6 +377,10 @@ static bool format_into(stringbuf *sb, const char *src, int srclen, bool dq, boo
 		const char *ptr = (lench == 1) && (ch != ' ') && (ch != '\e') ? strchr(g_escapes, ch) : NULL;
 
 		if ((ch == '\'') && dq)
+			ptr = 0;
+
+		// " needs no escape between single quotes, and ` none anywhere
+		if (((ch == '"') && !dq && !json) || (ch == '`'))
 			ptr = 0;
 
 		if (ch && ptr) {
@@ -597,9 +601,9 @@ static void format_double(double num, char *res, size_t reslen)
 	format_double_exact(num, res, reslen);
 }
 
-// Make sure we have a trailing dot if needed...
+// Make sure we have a trailing dot if needed, and a bare exponent if concise...
 
-static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v)
+static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v, bool concise)
 {
 	format_double(v, tmpbuf, tmplen);
 	char tmpbuf2[256];
@@ -619,6 +623,23 @@ static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v)
 	} else if (*src == ',') {
 		*dst++ = '.';
 		src++;
+	}
+
+	while (*src && (*src != 'e'))
+		*dst++ = *src++;
+
+	// Exponent as 1.0e15 and 1.0e-5, as Scryer writes it, without %g's plus sign and zero padding.
+
+	if ((*src == 'e') && concise) {
+		*dst++ = *src++;
+
+		if (*src == '+')
+			src++;
+		else if (*src == '-')
+			*dst++ = *src++;
+
+		while ((src[0] == '0') && isdigit((unsigned char)src[1]))
+			src++;
 	}
 
 	while (*src)
@@ -816,7 +837,7 @@ static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 			emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
 		}
 	} else if (q->listing && is_anon(c)) {
-		emit(q, C_STR(q, c));
+		emit(q, "_");			// one from functor/3 has no name
 	} else if (q->listing) {
 		emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
 	} else if (!running && !is_ref(c)) {
@@ -1137,16 +1158,17 @@ static bool dump_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 static void print_string_canonical(query *q, cell *c)
 {
 	int cnt = 1;
+	bool quote = q->quoted > 0;		// '.' and the elements are quoted only when quoting is on
 	PROLOG_LIST_HANDLER(c);
 
-	emit(q, "'.'(");
+	emit(q, quote ? "'.'(" : ".(");
 
 	while (is_list(c)) {
 		cell *h = PROLOG_LIST_HEAD(c);
 
 		if (is_number(h)) {
 			emit_sprintf(q, "%d", (int)h->val_int);
-		} else if (needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
+		} else if (quote && needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
 			emit(q, "'");
 			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
 			emit(q, "'");
@@ -1160,7 +1182,7 @@ static void print_string_canonical(query *q, cell *c)
 			break;
 		}
 
-		emit(q, ",'.'(");
+		emit(q, quote ? ",'.'(" : ",.(");
 		cnt++;
 	}
 
@@ -1169,8 +1191,11 @@ static void print_string_canonical(query *q, cell *c)
 	}
 }
 
-static void print_string_list(query *q, cell *c, bool cons)
+// Elements quoted as an atom would be: when quoting is on, or not running as for listing/1.
+
+static void print_string_list(query *q, cell *c, bool cons, int running)
 {
+	bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0);
 	PROLOG_LIST_HANDLER(c);
 	if (!cons) { emit(q, "["); }
 	unsigned print_list = 0;
@@ -1188,7 +1213,7 @@ static void print_string_list(query *q, cell *c, bool cons)
 
 		if (is_number(h)) {
 			emit_sprintf(q, "%d", (int)h->val_int);
-		} else if (needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h)) && q->quoted) {
+		} else if (quote && needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
 			emit(q, "'");
 			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
 			emit(q, "'");
@@ -1391,7 +1416,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			print_list++;
 		} else if (is_string(tail) && (!q->double_quotes || !dq_string_ok(q, tail))) {
 			emit(q, ",");
-			print_string_list(q, tail, true);
+			print_string_list(q, tail, true, running);
 			emit(q, "]");
 			q->last_thing = WAS_OTHER;
 			//q->cycle_error = true;
@@ -1467,9 +1492,10 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 	pl_ctx save_ctx = c_ctx;
 	unsigned print_list = 0;
 	int cnt = 1;
+	bool quote = (q->quoted > 0) || ((running <= 0) && !q->quoted);	// as print_canonical_compound quotes a functor
 	PROLOG_LIST_HANDLER(c);
 
-	emit(q, "'.'(");
+	emit(q, quote ? "'.'(" : ".(");
 
 	while (is_list(c)) {
 		CHECK_INTERRUPT();
@@ -1503,7 +1529,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 			break;
 		}
 
-		emit(q, ",'.'(");
+		emit(q, quote ? ",'.'(" : ",.(");
 		cnt++;
 	}
 
@@ -1590,9 +1616,8 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 			cell *tmp = c;
 			pl_ctx tmp_ctx = c_ctx;
 			tmp = deref_if(q, running, tmp, &tmp_ctx);
-			bool is_cyclic = has_visited(visited, tmp, tmp_ctx);
-
-			if (q->is_dump_vars && is_cyclic) {
+			// Only dumping names the cycle, so only then walk the ancestors
+			if (q->is_dump_vars && has_visited(visited, tmp, tmp_ctx)) {
 				// Where the cycle closes. '...' was the only answer for
 				// an entry no query variable named, which reads as a
 				// depth elision even when no max_depth is set (issue
@@ -1659,11 +1684,61 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 		}
 
 		emit(q, braces&&!q->ignore_ops?"}":")");
+		q->last_thing = WAS_OTHER;			// a closing bracket, whatever the last argument ended with
 		q->parens = false;
 	} else if (q->last_thing != WAS_SYMBOL)
 		q->last_thing = WAS_OTHER;
 
 	return true;
+}
+
+// An atom as an operand, interned or built at runtime (a TAG_CSTR that is not a string), so
+// '\' from atom_codes/2 is bracketed as an operator atom just as one read from source is.
+
+static bool is_atom_operand(const cell *c)
+{
+	return is_atom(c) && !is_string(c);
+}
+
+// is_negative() leaves out rationals, which need the same spacing when written
+
+static bool is_negative_number(const cell *c)
+{
+	if (is_rational(c))
+		return c->val_bigint->irat.num.sign == MP_NEG;
+
+	return is_number(c) && is_negative(c);
+}
+
+// Whether an operator term is written starting with a non-negative number, which a - before it would negate
+
+static bool starts_with_number(query *q, cell *c, pl_ctx c_ctx, bool running)
+{
+	for (;;) {
+		if (is_number(c))
+			return !is_negative_number(c);
+
+		if (is_iso_list(c))		// written [...] even when . is an operator
+			return false;
+
+		if (q->numbervars && is_interned(c) && (c->val_off == g_sys_var_s) && (get_arity(c) == 1)) {
+			pl_ctx a_ctx = c_ctx;
+			cell *a = deref_if(q, running, c + 1, &a_ctx);
+
+			if (is_integer(a) && (get_smallint(a) >= 0))	// written as a variable name
+				return false;
+		}
+
+		unsigned arity = get_arity(c), spec = 0;
+
+		if (!is_interned(c) || !arity || !match_op(q->st.m, C_STR(q, c), &spec, arity))
+			return false;
+
+		if (!((arity == 2) && IS_INFIX(spec)) && !((arity == 1) && IS_POSTFIX(spec)))
+			return false;
+
+		c = deref_if(q, running, c + 1, &c_ctx);
+	}
 }
 
 static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned depth, visit *visited,
@@ -1683,7 +1758,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		pl_ctx lhs_ctx = c_ctx;
 		lhs = deref_if(q, running, lhs, &lhs_ctx);
 		unsigned lhs_specifier = false;
-		unsigned lhs_pri = is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
+		unsigned lhs_pri = is_atom_operand(lhs) || is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
 		bool is_lhs_xf = IS_XF(lhs_specifier);
 		bool is_lhs_yf = IS_YF(lhs_specifier);
 		bool is_op_lhs = lhs_pri;
@@ -1693,6 +1768,15 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		int ch = peek_char_utf8(src);
 		if (iswalpha(ch)) space = true;
 		if (lhs_pri > my_priority) { parens = true; space = false; }
+
+		// An operand whose own operator could take the postfix one into its right side, so fy 1 yf reads back as fy(yf(1)) and 1 xfy 2 yf as xfy(1,yf(2))
+		if (((get_arity(lhs) == 1) && IS_PREFIX(lhs_specifier)) || ((get_arity(lhs) == 2) && IS_INFIX(lhs_specifier))) {
+			unsigned right_max = ((lhs_specifier == OP_FY) || (lhs_specifier == OP_XFY)) ? lhs_pri : lhs_pri - 1;
+			if (right_max >= my_priority) { parens = true; space = false; }
+		}
+
+		// Any operator atom as the operand
+		if (is_atom_operand(lhs) && lhs_pri) { parens = true; space = false; }
 
 		if (!is_var(lhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
 			if (q->last_thing != WAS_SPACE) emit(q, " ");
@@ -1727,14 +1811,14 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 			return true;
 		}
 
-		if ((q->last_thing != WAS_SPACE) && (space || is_lhs_yf)) {
+		if ((q->last_thing != WAS_SPACE) && (space || (is_lhs_yf && !parens))) {
 			emit(q, " ");
 			q->last_thing = WAS_SPACE;
 		}
 
 		int quote = q->quoted && needs_quoting(q->st.m, src, src_len);
 		if (quote) {
-			if (!parens) emit(q, " ");
+			if (!parens && (q->last_thing != WAS_SPACE)) emit(q, " ");
 			emit(q, quote?"'":"");
 		}
 
@@ -1756,7 +1840,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		pl_ctx rhs_ctx = c_ctx;
 		const char *rhs_src = C_STR(q, rhs);
 		rhs = deref_if(q, running, rhs, &rhs_ctx);
-		unsigned rhs_pri = is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
+		unsigned rhs_pri = is_atom_operand(rhs) || is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
 		bool is_op_rhs = rhs_pri;
 
 		if ((q->last_thing == WAS_SYMBOL) && !strcmp(src, "\\+")) {
@@ -1768,17 +1852,16 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		if ((c->val_off == g_plus_s) && is_op_rhs) space = true;
 		int ch = peek_char_utf8(src);
 		if (iswalpha(ch)) space = true;
-		if (/*is_op_rhs ||*/ is_negative(rhs) || is_float(rhs)) space = true;
-		if (is_interned(rhs) && !iswalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
+		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
+		if ((is_interned(rhs) || is_atom_operand(rhs)) && !iswalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
 
 		bool parens = false;
 		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
-		if (!strcmp(src, "+") && (is_infix(rhs) || is_postfix(rhs))) parens = true;
 		if (rhs_pri > my_priority) parens = true;
 		if ((rhs_pri > 0) && !get_arity(rhs)) parens = true;
 		//if (my_priority && (rhs_pri == my_priority) && strcmp(src, "-") && strcmp(src, "+")) parens = true;
 		if (!strcmp(src, "-") && (rhs_pri == my_priority) && (get_arity(rhs) > 1)) parens = true;
-		if ((c->val_off == g_minus_s) && is_number(rhs) && !is_negative(rhs)) parens = true;
+		if ((c->val_off == g_minus_s) && starts_with_number(q, rhs, rhs_ctx, running)) parens = true;
 		if ((c->val_off == g_minus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
 		if ((c->val_off == g_plus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
 
@@ -1786,7 +1869,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 		bool quote = q->quoted && needs_quoting(q->st.m, src, src_len);
 
-		if (is_interned(rhs) && !get_arity(rhs) && !parens) {
+		if (is_atom_operand(rhs) && !parens) {
 			if (!iswalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
 				space = 1;
 		}
@@ -1849,15 +1932,17 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	// Print LHS..
 
 	unsigned lhs_specifier = 0;
-	unsigned lhs_pri_1 = is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
-	unsigned lhs_pri_2 = is_interned(lhs) && !get_arity(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, true) : 0;
+	unsigned lhs_pri_1 = is_atom_operand(lhs) || is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
+	unsigned lhs_pri_2 = is_atom_operand(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, true) : 0;
 	bool lhs_postfix = (get_arity(lhs) == 1) && IS_POSTFIX(lhs_specifier);
 
 	bool lhs_parens = lhs_pri_1 >= my_priority;
 	//if (lhs_postfix) lhs_parens = true;
 	if ((lhs_pri_1 == my_priority) && is_op_yfx) lhs_parens = false;
+	if ((get_arity(lhs) == 1) && (lhs_specifier == OP_FY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// fy 1 yfx 2 reads back as fy(yfx(1,2))
 	if (lhs_pri_2 > 0) lhs_parens = true;
 	if (is_compound(lhs) && (lhs_pri_1 <= my_priority) && (lhs->val_off == g_plus_s)) { lhs_parens = false; }
+	if (is_atom_operand(lhs) && lhs_pri_1) lhs_parens = true;	// any operator atom as an operand, not only a prefix one
 	bool lhs_space = lhs_postfix;
 
 	if ((q->last_thing != WAS_SPACE) && lhs_space) {
@@ -1887,7 +1972,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 	bool space = false;
 
-	if (is_interned(lhs) && !get_arity(lhs) && !lhs_parens) {
+	if (is_atom_operand(lhs) && !lhs_parens) {
 		if (!iswalpha(peek_char_utf8(lhs_src)) && !iswdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
 			&& strcmp(src, ",") && strcmp(src, ";")
 			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}")
@@ -1951,15 +2036,15 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 	// Print RHS..
 
-	unsigned rhs_pri_1 = is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
-	unsigned rhs_pri_2 = is_interned(rhs) && !get_arity(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, true) : 0;
+	unsigned rhs_pri_1 = is_atom_operand(rhs) || is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
+	unsigned rhs_pri_2 = is_atom_operand(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, true) : 0;
 	bool rhs_parens = rhs_pri_1 >= my_priority;
-	space = is_number(rhs) && is_negative(rhs);
+	space = is_negative_number(rhs);
 
 	if (!rhs_parens && is_prefix(rhs) && strcmp(src, "|"))
 		space = true;
 
-	bool rhs_is_symbol = is_interned(rhs) && !get_arity(rhs)
+	bool rhs_is_symbol = is_atom_operand(rhs)
 		&& !iswalpha(peek_char_utf8(rhs_src))
 		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs))
 		&& strcmp(C_STR(q, rhs), "[]") && strcmp(C_STR(q, rhs), "{}")
@@ -1968,10 +2053,19 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	if (rhs_is_symbol && strcmp(C_STR(q, rhs), "[]") && strcmp(C_STR(q, rhs), "{}") && strcmp(C_STR(q, rhs), "!"))
 		space = true;
 
+	// A symbolic functor in functional notation, as a:(>>)(b,c,d) prints,
+	// would otherwise run into the operator: a:>>(b,c,d) reads as a :>> ...
+
+	if (is_interned(rhs) && get_arity(rhs) && ((get_arity(rhs) > 2) || !is_op(rhs)) && !is_iso_list(rhs)
+		&& !iswalpha(peek_char_utf8(rhs_src)) && (peek_char_utf8(rhs_src) != '{')
+		&& (peek_char_utf8(rhs_src) != '[')
+		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs)))
+		space = true;
+
 	if ((rhs_pri_1 == my_priority) && is_op_xfy)
 		rhs_parens = false;
 
-	if (rhs_pri_2 > 0)
+	if ((rhs_pri_2 > 0) || (is_atom_operand(rhs) && rhs_pri_1))
 		rhs_parens = true;
 
 	if ((q->last_thing != WAS_SPACE) && space && !rhs_parens && !quote) {
@@ -2049,6 +2143,15 @@ static bool print_interned(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 			my_specifier = spec;
 			my_priority = pri;
 		}
+	}
+
+	// '$VAR'(N) is written as a variable under numbervars even when '$VAR' is an operator
+
+	if (is_op && running && q->numbervars && (c->val_off == g_sys_var_s) && (get_arity(c) == 1)) {
+		cell *c1 = deref(q, FIRST_ARG(c), c_ctx);
+
+		if (is_integer(c1) && (get_smallint(c1) >= 0))
+			is_op = false;
 	}
 
 	if (q->ignore_ops || !is_op || !get_arity(c))
@@ -2196,13 +2299,23 @@ static bool print_chars_quoted(query *q, cell *c, pl_ctx c_ctx, int running, uns
 	return true;
 }
 
+// Where the outermost print_to_sb() began on this thread's stack
+static pl_thread_local char *g_print_base;
+
+// The writer recurses: stop at the depth limit or half the stack, which -O0 and ASan frames reach far sooner
+static bool print_too_deep(query *q, unsigned depth)
+{
+	uintptr_t base = (uintptr_t)g_print_base, here = (uintptr_t)__builtin_frame_address(0);
+	return (depth > q->depth_limit) || ((here < base) && ((base - here) / 512 > q->depth_limit));
+}
+
 static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, visit *visited)
 {
 	/* ISO/Cor.3 7.10.5 write_term decision tree (plus Trealla specials). */
 
-	if (depth > g_max_depth) {
+	if (print_too_deep(q, depth)) {
 		emit(q, "...");
-		q->cycle_error = true;
+		q->cycle_error = q->print_cut = true;
 		q->last_thing = WAS_OTHER;
 		return false;
 	}
@@ -2272,8 +2385,8 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 
 	// NEGATIVE
 
-	if (is_number(c) && is_negative(c)) {
-		if (is_negative(c) && (q->last_thing == WAS_SYMBOL)) {
+	if (is_negative_number(c)) {
+		if (q->last_thing == WAS_SYMBOL) {
 			emit(q, " ");
 			q->last_thing = WAS_SPACE;
 		}
@@ -2286,7 +2399,7 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 		if (!emit_bigint(q, &c->val_bigint->irat.num, 10))
 			return false;
 
-		emit(q, " rdiv ");
+		emit(q, q->st.m->flags.strict_iso ? " rdiv " : "r");
 
 		if (!emit_bigint(q, &c->val_bigint->irat.den, 10))
 			return false;
@@ -2322,7 +2435,7 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 		char tmpbuf[256];
 
 		if (!q->json && !isnan(c->val_float) && !isinf(c->val_float))
-			reformat_float(tmpbuf, sizeof(tmpbuf), c->val_float);
+			reformat_float(tmpbuf, sizeof(tmpbuf), c->val_float, q->pl->float_concise);
 		else
 			snprintf(tmpbuf, sizeof(tmpbuf), "%.*g", 17, get_float(c));
 
@@ -2339,7 +2452,7 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 	}
 
 	if (is_string(c) && (!q->double_quotes || !dq_string_ok(q, c))) {
-		print_string_list(q, c, cons > 0);
+		print_string_list(q, c, cons > 0, running);
 		q->last_thing = WAS_OTHER;
 		return true;
 	}
@@ -2380,9 +2493,18 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 	SB_init(q->sb);
 
 	visit me = {.next = NULL, .c = c, .c_ctx = c_ctx};
+	bool save_cut = q->print_cut;
+	q->print_cut = false;
+	char *save_base = g_print_base;
+	if (!save_base) g_print_base = __builtin_frame_address(0);
 	prolog_lock(q->pl);
 	print_term_dispatch(q, c, c_ctx, running, false, 0, &me);
 	prolog_unlock(q->pl);
+	g_print_base = save_base;
+
+	// Only a cycle or an answer dump may be cut off with ... silently
+	q->print_deep = q->print_cut && !q->is_dump_vars && !(running && is_cyclic_term(q, c, c_ctx));
+	q->print_cut = save_cut;
 
 	if (q->fullstop) emit_char(q, '.');
 	if (q->nl) emit_char(q, '\n');
@@ -2395,25 +2517,16 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 	return !SB_oom(q->sb);
 }
 
-// Hand q->sb to the caller as a fresh allocation. The spare byte is
-// for dcg_expansion, which appends to the result in place.
-//
-// The two strbuf entry points used to disagree on a failed malloc:
-// one wrote through the null pointer, the other returned early and
-// leaked q->sb. Now neither happens.
+// Hand q->sb over as a fresh allocation (a spare byte for dcg_expansion), or NULL when out of memory for the caller to report
 
 static char *sb_take(query *q, bool ok)
 {
-	char *buf = ok ? TPL_malloc(SB_strlen(q->sb)+1+1) : NULL;
+	char *buf = ok ? TPL_malloc(SB_strlen(q->sb)+2+1) : NULL;	// room for the "\n." a reparse appends
 
 	if (buf)
 		strcpy(buf, SB_cstr(q->sb));
 
 	SB_free(q->sb);
-
-	if (!buf)
-		(void)throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
 	return buf;
 }
 
@@ -2432,7 +2545,7 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	ssize_t len = SB_strlen(q->sb);
 
 	while (len) {
-		size_t nbytes = str ? tpl_write(src, len, str) : fwrite(src, 1, len, fp);
+		size_t nbytes = str ? stream_write(q, src, len, str) : fwrite(src, 1, len, fp);
 
 		if (!nbytes && str && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)) && ferror(fp)) {
 			// A non-task socket is non-blocking now (see bif_net.c), so a
@@ -2474,9 +2587,19 @@ char *print_canonical_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 	return sb_take(q, ok);
 }
 
+static bool throw_print_deep(query *q)
+{
+	SB_free(q->sb);
+	return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+}
+
 bool print_canonical_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
 {
 	bool ok = print_to_sb(q, c, c_ctx, running, true, WAS_OTHER);
+
+	if (q->print_deep)
+		return throw_print_deep(q);
+
 	return sb_flush(q, str, str->fp_out, ok);
 }
 
@@ -2495,6 +2618,10 @@ char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
 {
 	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_SPACE);
+
+	if (q->print_deep)
+		return throw_print_deep(q);
+
 	return sb_flush(q, str, str->fp_out, ok);
 }
 

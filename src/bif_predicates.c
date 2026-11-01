@@ -1,9 +1,19 @@
+#if defined(_WIN32)
+#define _CRT_RAND_S				// declares rand_s() in stdlib.h
+#endif
+
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include <sys/random.h>
+#endif
 
 #include "base64.h"
 #include "module.h"
@@ -196,12 +206,26 @@ static bool bif_findnsols_4(query *q)
 			return throw_error(q, p3, p3_ctx, "type_error", "list");
 
 		// Rename template and goal together so the goal's bindings don't show between chunks.
+		// A variable bound to a ground compound is shared instead, as SWI does: the copy
+		// keeps an indirect as it is, so nb_setarg/3 on that term reaches the caller's.
 
 		cell *pair = alloc_heap(q, 1+p1->num_cells+p2->num_cells);
 		CHECKED(pair);
 		make_instr(pair, g_minus_s, NULL, 2, p1->num_cells+p2->num_cells);
 		dup_cells_by_ref(pair+1, p1, p1_ctx, p1->num_cells);
 		dup_cells_by_ref(pair+1+p1->num_cells, p2, p2_ctx, p2->num_cells);
+
+		for (cell *c = pair+1, *end = pair+pair->num_cells; c < end; c++) {
+			if (!is_var(c))
+				continue;
+
+			cell *v = deref(q, c, q->st.cur_ctx);
+			pl_ctx v_ctx = q->latest_ctx;
+
+			if (is_compound(v) && !has_vars(q, v, v_ctx))
+				make_indirect(c, v, v_ctx);
+		}
+
 		cell *copy = copy_term_to_heap(q, pair, q->st.cur_ctx, false);
 		CHECKED(copy);
 		p1 = copy + 1;
@@ -296,6 +320,9 @@ static bool bif_iso_findall_3(query *q)
 		if (is_iso_list(p3) && !check_list(q, p3, p3_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p3, p3_ctx, "type_error", "list");
 
+		// Check a clone, then run the goal as a body built from it, its
+		// leaves taken from the original: see prepare_call_body().
+
 		CHECKED(init_tmp_heap(q));
 		cell *tmp2 = clone_term_to_tmp(q, p2, p2_ctx);
 		CHECKED(tmp2);
@@ -306,9 +333,9 @@ static bool bif_iso_findall_3(query *q)
 		if (!grab_queuen(q))
 			return throw_error(q, p2, p2_ctx, "resource_error", "max_queues");
 
-		cell *tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+2);
+		cell *tmp = prepare_call_body(q, CALL_NOSKIP, tmp2, p2, p2_ctx, 1+p1->num_cells+2);
 		CHECKED(tmp, drop_queuen(q));
-		pl_idx num_cells = tmp2->num_cells;
+		pl_idx num_cells = tmp->num_cells;
 		make_instr(tmp+num_cells++, g_sys_queue_s, bif_sys_queue_1, 1, p1->num_cells);
 		num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
 		make_instr(tmp+num_cells++, g_fail_s, bif_iso_fail_0, 0, 0);
@@ -382,6 +409,70 @@ static bool bif_sys_sto_end_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// '$sto_watch'(Old, New): library(dif) pauses watching around its own trial unifications.
+
+static bool bif_sys_sto_watch_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,atom);
+	cell tmp;
+	make_atom(&tmp, q->sto_watch ? g_true_s : g_false_s);
+
+	if (!unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx))
+		return false;
+
+	q->sto_watch = p2->val_off == g_true_s;
+	return true;
+}
+
+// Unify and undo; a unification that binds an attributed variable stays undecided, as its hooks may refuse it.
+
+enum trial { TRIAL_APART, TRIAL_UNIFIES, TRIAL_HOOKED, TRIAL_THREW };
+
+static enum trial trial_unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+{
+	if (is_iso_atomic(p1) && is_iso_atomic(p2))		// binds nothing, so there is nothing to undo
+		return unify(q, p1, p1_ctx, p2, p2_ctx) ? TRIAL_UNIFIES : TRIAL_APART;
+
+	if (!push_choice(q) || q->did_throw)
+		return TRIAL_THREW;
+
+	const bool ok = unify(q, p1, p1_ctx, p2, p2_ctx);
+	const bool hooked = q->run_hook;
+	q->run_hook = false;
+
+	if (q->did_throw)								// unwinding to the catcher took the bindings and this choice
+		return TRIAL_THREW;
+
+	undo_me(q);
+	drop_choice(q);
+	return hooked ? TRIAL_HOOKED : ok ? TRIAL_UNIFIES : TRIAL_APART;
+}
+
+// '$dif_apart'(X, Y, Apart): dif/2's trial unification, unwatched by quads; unbound Apart leaves the flag or hooks to \=/2.
+
+static bool bif_sys_dif_apart_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+
+	if (q->flags.occurs_check != OCCURS_CHECK_FALSE)
+		return true;								// the flag's error names (=)/2, raised from \=/2
+
+	const bool save_watch = q->sto_watch;
+	q->sto_watch = false;
+	const enum trial t = trial_unify(q, p1, p1_ctx, p2, p2_ctx);
+	q->sto_watch = save_watch;
+
+	if ((t == TRIAL_THREW) || (t == TRIAL_HOOKED))
+		return t == TRIAL_HOOKED;
+
+	cell tmp;
+	make_atom(&tmp, t == TRIAL_APART ? g_true_s : g_false_s);
+	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
+}
+
 static bool bif_sys_unifiable_3(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -435,6 +526,19 @@ static bool bif_iso_notunifiable_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
+
+	// Decided here unless the occurs_check flag, whose error names (=)/2, or an attribute's hooks have a say.
+
+	if (q->flags.occurs_check == OCCURS_CHECK_FALSE) {
+		const enum trial t = trial_unify(q, p1, p1_ctx, p2, p2_ctx);
+
+		if (t == TRIAL_THREW)
+			return false;
+
+		if (t != TRIAL_HOOKED)
+			return t == TRIAL_APART;
+	}
+
 	cell tmp2;
 	make_instr(&tmp2, g_unify_s, bif_iso_unify_2, 2, 0);
 	SET_OP(&tmp2, OP_XFX);
@@ -816,6 +920,7 @@ static bool bif_iso_number_chars_2(query *q)
 				"resource_error", "memory");
 		}
 
+		clear_clause(p->cl);				// the last number parsed here: its cell owns any bigint
 		parser_reset(p);
 		p->srcptr = SB_cstr(pr);
 		p->is_number_chars = true;
@@ -851,6 +956,7 @@ static bool bif_iso_number_chars_2(query *q)
 	char *buf = print_term_to_strbuf(q, p1, p1_ctx, 1);
 	q->ignore_ops = false;
 	q->quoted = 0;
+	CHECKED(buf);
 	cell tmp;
 	make_string(&tmp, buf);
 	TPL_free(buf);
@@ -1100,10 +1206,32 @@ static bool bif_string_codes_2(query *q)
 	return ok;
 }
 
+// An unbound element or tail, as in the lists uuid_string/2 hands hex_bytes/2 to fill.
+
+static bool list_has_vars(query *q, cell *l, pl_ctx l_ctx)
+{
+	if (is_string(l))
+		return false;
+
+	PROLOG_LIST_HANDLER(l);
+
+	while (is_list(l)) {
+		if (is_var(deref(q, PROLOG_LIST_HEAD(l), l_ctx)))
+			return true;
+
+		l = deref(q, PROLOG_LIST_TAIL(l), l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	return is_var(l);
+}
+
 static bool bif_hex_bytes_2(query *q)
 {
 	GET_FIRST_ARG(p1,list_or_nil_or_var);
 	GET_NEXT_ARG(p2,iso_list_or_nil_or_var);
+	cell *hex = p1;
+	pl_ctx hex_ctx = p1_ctx;
 
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
@@ -1147,7 +1275,12 @@ static bool bif_hex_bytes_2(query *q)
 		p2_ctx = save_p2_ctx;
 	}
 
-	if (!is_var(p2) && is_var(p1)) {
+	// Bytes to hex: upper case into a variable, lower case into a list
+	// with unbound chars, as uuid_string/2 relies on. A ground hex list
+	// is read below instead, in either case.
+
+	if (!is_var(p2) && (is_var(p1) || list_has_vars(q, p1, p1_ctx))) {
+		const char *fmt = is_var(p1) ? "%02X" : "%02x";
 		SB(pr);
 		PROLOG_LIST_HANDLER(p2);
 
@@ -1155,7 +1288,12 @@ static bool bif_hex_bytes_2(query *q)
 			cell *head = PROLOG_LIST_HEAD(p2);
 			head = deref(q, head, p2_ctx);
 
-			pl_int val = get_smallint(head);
+			if (!is_integer(head)) {
+				SB_free(pr);
+				return throw_error(q, head, q->latest_ctx, "instantiation_error", "not_sufficiently_instantiated");
+			}
+
+			pl_int val = is_smallint(head) ? get_smallint(head) : -1;
 
 			if ((val < 0) || (val > 255)) {
 				SB_free(pr);
@@ -1163,7 +1301,7 @@ static bool bif_hex_bytes_2(query *q)
 			}
 
 			char ch[10];
-			snprintf(ch, sizeof(ch), "%02X", (unsigned)val);
+			snprintf(ch, sizeof(ch), fmt, (unsigned)val);
 			SB_strcat(pr, ch);
 			cell *tail = PROLOG_LIST_TAIL(p2);
 			p2 = deref(q, tail, p2_ctx);
@@ -1184,57 +1322,6 @@ static bool bif_hex_bytes_2(query *q)
 		return ok;
 	}
 
-	if (is_list(p2) && is_iso_list(p1)) {
-		PROLOG_LIST_HANDLER(p1);
-		PROLOG_LIST_HANDLER(p2);
-
-		while (is_list(p1) && is_list(p2)) {
-			cell *h11 = PROLOG_LIST_HEAD(p1);
-			h11 = deref(q, h11, p1_ctx);
-			pl_ctx h11_ctx = q->latest_ctx;
-			p1 = PROLOG_LIST_TAIL(p1);
-			p1 = deref(q, p1, p1_ctx);
-			p1_ctx = q->latest_ctx;
-			cell *h12 = PROLOG_LIST_HEAD(p1);
-			h12 = deref(q, h12, p1_ctx);
-			pl_ctx h12_ctx = q->latest_ctx;
-
-			cell *h2 = PROLOG_LIST_HEAD(p2);
-			h2 = deref(q, h2, p2_ctx);
-			unsigned n = get_smalluint(h2);
-
-			unsigned n1 = (n >> 4) & 0xF;
-			int ch;
-			if (n1 < 10) ch = '0' + n1;
-			else { n1 -= 10; ch = 'a' + n1; }
-			char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
-			put_char_utf8(tmpbuf, ch);
-			cell tmp;
-			make_cstring(&tmp, tmpbuf);
-			unify(q, h11, h11_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmp);
-
-			unsigned n2 = n & 0xF;
-			if (n2 < 10) ch = '0' + n2;
-			else { n2 -= 10; ch = 'a' + n2; }
-			put_char_utf8(tmpbuf, ch);
-			make_cstring(&tmp, tmpbuf);
-
-			if (!unify(q, h12, h12_ctx, &tmp, q->st.cur_ctx)) {
-				unshare_cell(&tmp);
-				return false;
-			}
-
-			unshare_cell(&tmp);
-			p1 = PROLOG_LIST_TAIL(p1);
-			p1 = deref(q, p1, p1_ctx);
-			p1_ctx = q->latest_ctx;
-			p2 = PROLOG_LIST_TAIL(p2);
-			p2 = deref(q, p2, p2_ctx);
-			p2_ctx = q->latest_ctx;
-		}
-	}
-
 	PROLOG_LIST_HANDLER(p1);
 	CHECKED(init_tmp_heap(q));
 
@@ -1243,20 +1330,20 @@ static bool bif_hex_bytes_2(query *q)
 		h = deref(q, h, p1_ctx);
 
 		if (!is_atom(h))
-			return throw_error(q, p1, p1_ctx, "type_error", "char");
+			return throw_error(q, h, q->latest_ctx, "type_error", "char");
 
 		const char *src = C_STR(q, h);
 		int n = peek_char_utf8(src);
 		unsigned val = 0;
 
-		if (iswdigit(n))
+		if ((n >= '0') && (n <= '9'))
 			val += n - '0';
 		else if ((n >= 'a') && (n <= 'f'))
 			val += (n - 'a') + 10;
 		else if ((n >= 'A') && (n <= 'F'))
 			val += (n - 'A') + 10;
 		else
-			return throw_error(q, p1, p1_ctx, "representation_error", "byte");
+			return throw_error(q, hex, hex_ctx, "domain_error", "hex_encoding");
 
 		val <<= 4;
 
@@ -1265,25 +1352,25 @@ static bool bif_hex_bytes_2(query *q)
 		p1_ctx = q->latest_ctx;
 
 		if (!is_list(p1))
-			return throw_error(q, p1, p1_ctx, "domain_error", "hex_encoding");
+			return throw_error(q, is_var(p1) ? p1 : hex, is_var(p1) ? p1_ctx : hex_ctx, "domain_error", "hex_encoding");
 
 		h = PROLOG_LIST_HEAD(p1);
 		h = deref(q, h, p1_ctx);
 
 		if (!is_atom(h))
-			return throw_error(q, p1, p1_ctx, "type_error", "char");
+			return throw_error(q, h, q->latest_ctx, "type_error", "char");
 
 		src = C_STR(q, h);
 		n = peek_char_utf8(src);
 
-		if (iswdigit(n))
+		if ((n >= '0') && (n <= '9'))
 			val += n - '0';
 		else if ((n >= 'a') && (n <= 'f'))
 			val += (n - 'a') + 10;
 		else if ((n >= 'A') && (n <= 'F'))
 			val += (n - 'A') + 10;
 		else
-			return throw_error(q, p1, p1_ctx, "representation_error", "byte");
+			return throw_error(q, hex, hex_ctx, "domain_error", "hex_encoding");
 
 		cell tmp;
 		make_int(&tmp, (int)val);
@@ -1294,7 +1381,7 @@ static bool bif_hex_bytes_2(query *q)
 	}
 
 	if (!is_nil(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "hex_encoding");
+		return throw_error(q, is_var(p1) ? p1 : hex, is_var(p1) ? p1_ctx : hex_ctx, "domain_error", "hex_encoding");
 
 	cell *l = end_list(q);
 	CHECKED(l);
@@ -1410,6 +1497,7 @@ static bool bif_iso_number_codes_2(query *q)
 				"resource_error", "memory");
 		}
 
+		clear_clause(p->cl);				// the last number parsed here: its cell owns any bigint
 		parser_reset(p);
 		p->srcptr = SB_cstr(pr);
 		p->is_number_chars = true;
@@ -1446,6 +1534,7 @@ static bool bif_iso_number_codes_2(query *q)
 	char *buf = print_term_to_strbuf(q, p1, p1_ctx, 1);
 	q->ignore_ops = false;
 	q->quoted = 0;
+	CHECKED(buf);
 	cell tmp;
 	make_string(&tmp, buf);
 	tmp.flags |= FLAG_CSTR_CODES;
@@ -1685,18 +1774,18 @@ static bool do_atom_concat_equal_3(query *q)
 	size_t len3 = C_STRLEN(q, p3);
 	cell tmp;
 	CHECKED(make_slice(q, &tmp, p3, 0, len3/2));
+	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
 
-	if (!unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx))
+	if (!ok)
 		return false;
 
 	GET_FIRST_ARG(p1x,atom);
 	GET_NEXT_ARG(p2x,atom_or_var);
 	CHECKED(make_slice(q, &tmp, p3, len3/2, len3/2));
-
-	if (!unify(q, p2x, p2x_ctx, &tmp, q->st.cur_ctx))
-		return false;
-
-	return true;
+	ok = unify(q, p2x, p2x_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
 }
 
 // NOTE: this just handles the mode(-,-,+) case...
@@ -2546,6 +2635,13 @@ static bool search_functor(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 		if (pr->is_abolished || pr->is_builtin)
 			continue;
 
+		// Every module declares these hooks, so as in SWI they don't
+		// count until they have clauses.
+
+		if (!pr->cnt && (get_arity(&pr->key) == 2)
+			&& (!strcmp(src, "term_expansion") || !strcmp(src, "goal_expansion")))
+			continue;
+
 		cell tmpn, tmpa;
 		make_atom(&tmpn, pr->key.val_off);
 		make_int(&tmpa, get_arity(&pr->key));
@@ -2573,11 +2669,17 @@ static bool bif_iso_current_predicate_1(query *q)
 {
 	GET_FIRST_ARG(p_pi,any);
 
-	if (!CMP_STRING_TO_CSTR(q, p_pi, ":")) {
-		module *tmp_m = find_module(q->pl, C_STR(q, p_pi+1));
+	if ((get_arity(p_pi) == 2) && !CMP_STRING_TO_CSTR(q, p_pi, ":")) {
+		cell *cm = deref(q, p_pi+1, p_pi_ctx);
+
+		if (!is_atom(cm))
+			return false;
+
+		module *tmp_m = find_module(q->pl, C_STR(q, cm));
 		if(!tmp_m) return false;
 		q->st.m = tmp_m;
-		p_pi += 2;
+		p_pi = deref(q, p_pi+2, p_pi_ctx);
+		p_pi_ctx = q->latest_ctx;
 	}
 
 	if (is_var(p_pi)) {
@@ -2592,6 +2694,12 @@ static bool bif_iso_current_predicate_1(query *q)
 		if (create_vars(q, 2) < 0)
 			return throw_error(q, p1, p1_ctx, "resource_error", "stack");
 		GET_FIRST_ARG(p_pi,any);
+
+		if ((get_arity(p_pi) == 2) && !CMP_STRING_TO_CSTR(q, p_pi, ":")) {
+			p_pi = deref(q, p_pi+2, p_pi_ctx);
+			p_pi_ctx = q->latest_ctx;
+		}
+
 		bool ok = search_functor(q, p1, p1_ctx, p2, p2_ctx) ? true : false;
 		cell *tmp = alloc_heap(q, 3);
 		make_instr(tmp, g_slash_s, NULL, 2, 2);
@@ -2701,6 +2809,14 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "tabling")) {
 		cell tmp;
 		make_atom(&tmp, q->pl->tabling ? g_true_s : g_false_s);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "toplevel_list_wfs_residual_program")) {
+		cell tmp;
+		make_atom(&tmp, q->pl->tbl_list_residual ? g_true_s : g_false_s);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "float_representation_concise")) {
+		cell tmp;
+		make_atom(&tmp, q->pl->float_concise ? g_true_s : g_false_s);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_answer_size")) {
 		cell tmp;
@@ -2866,7 +2982,7 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 			append_list(q, &tmp);
 		}
 
-		cell *l = end_list(q);
+		cell *l = end_list_made(q);
 		CHECKED(l);
 		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "raw_argv")) {
@@ -2880,7 +2996,7 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 			append_list(q, &tmp);
 		}
 
-		cell *l = end_list(q);
+		cell *l = end_list_made(q);
 		CHECKED(l);
 		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "unknown")) {
@@ -3043,11 +3159,27 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		else {
 			return flag_value_error(q, p1, p2);
 		}
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "float_representation_concise")) {
+		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
+			q->pl->float_concise = true;
+		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
+			q->pl->float_concise = false;
+		else {
+			return flag_value_error(q, p1, p2);
+		}
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "tabling")) {
 		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
 			q->pl->tabling = true;
 		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
 			q->pl->tabling = false;
+		else {
+			return flag_value_error(q, p1, p2);
+		}
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "toplevel_list_wfs_residual_program")) {
+		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
+			q->pl->tbl_list_residual = true;
+		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
+			q->pl->tbl_list_residual = false;
 		else {
 			return flag_value_error(q, p1, p2);
 		}
@@ -3297,7 +3429,6 @@ static bool bif_iso_op_3(query *q)
 	if (is_negative(p1) || is_gt(p1,1200))
 		return throw_error(q, p1, p1_ctx, "domain_error", "operator_priority");
 
-	q->ops_dirty = true;
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_list(p3)) {
@@ -3325,6 +3456,26 @@ static bool bif_iso_op_3(query *q)
 	return true;
 }
 
+// Help and other listings go to current output, so with_output_to/2 captures them.
+
+static void out_printf(query *q, const char *fmt, ...)
+{
+	va_list ap, ap2;
+	va_start(ap, fmt);
+	va_copy(ap2, ap);
+	int len = vsnprintf(NULL, 0, fmt, ap);
+	va_end(ap);
+	char *buf = len >= 0 ? TPL_malloc(len+1) : NULL;
+
+	if (buf) {
+		vsnprintf(buf, len+1, fmt, ap2);
+		stream_write(q, buf, len, &q->pl->streams[q->pl->current_output]);
+		TPL_free(buf);
+	}
+
+	va_end(ap2);
+}
+
 static bool bif_help_0(query *q)
 {
 	sliter *iter = sl_first(q->pl->help);
@@ -3332,9 +3483,9 @@ static bool bif_help_0(query *q)
 
 	while (sl_next(iter, (void**)&fn)) {
 		if (fn->arity)
-			fprintf(stdout, "%s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		else
-			fprintf(stdout, "%s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 	}
 
 	sl_done(iter);
@@ -3419,7 +3570,7 @@ static bool bif_source_info_2(query *q)
 		append_list(q, tmp);
 	}
 
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
@@ -3440,13 +3591,13 @@ static bool bif_help_1(query *q)
 		while (sl_next_key(iter, (void**)&fn)) {
 			if (fn->help_alt) {
 				if (fn->arity)
-					fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help_alt ? fn->help_alt : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+					out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help_alt ? fn->help_alt : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 			}
 
 			if (fn->arity)
-				fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 			else
-				fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		}
 
 		sl_done(iter);
@@ -3481,13 +3632,13 @@ static bool bif_help_1(query *q)
 
 	if (fn->help_alt) {
 		if (fn->arity)
-			fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help_alt ? fn->help_alt : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help_alt ? fn->help_alt : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 	}
 
 	if (arity)
-		fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"", fn->desc?fn->desc:"");
+		out_printf(q, "%% %s/%u: %s(%s)%s%s\n%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"", fn->desc?fn->desc:"");
 	else
-		fprintf(stdout, "%% %s/%u: %s%s%s\n%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"", fn->desc?fn->desc:"");
+		out_printf(q, "%% %s/%u: %s%s%s\n%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"", fn->desc?fn->desc:"");
 
 	return true;
 }
@@ -3511,12 +3662,14 @@ static bool bif_help_1(query *q)
 // understand OSC 8 ignore it and show the text, which is why the URL
 // is also the link label.
 
-static void print_doc_url(const char *url)
+static void print_doc_url(query *q, const char *url)
 {
-	if (isatty(fileno(stdin)) && isatty(fileno(stdout)))
-		fprintf(stdout, "\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, url);
+	stream *str = &q->pl->streams[q->pl->current_output];
+
+	if ((str->fp == stdout) && !is_captured(q, str) && isatty(fileno(stdin)) && isatty(fileno(stdout)))
+		out_printf(q, "\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, url);
 	else
-		fprintf(stdout, "%s", url);
+		out_printf(q, "%s", url);
 }
 
 static bool bif_help_2(query *q)
@@ -3537,9 +3690,9 @@ static bool bif_help_2(query *q)
 
 		while (sl_next_key(iter, (void**)&fn)) {
 			if (fn->arity)
-				fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 			else
-				fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		}
 
 		sl_done(iter);
@@ -3592,26 +3745,26 @@ static bool bif_help_2(query *q)
 		// per-row anchors in util/gen_reference.py.
 
 		if (arity)
-			fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		else
-			fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 
 		// Only 31 of the help declarations carry a desc, so most
 		// predicates would otherwise print a blank line here.
 
 		if (fn->desc && *fn->desc)
-			fprintf(stdout, "%s\n", fn->desc);
+			out_printf(q, "%s\n", fn->desc);
 
-		fprintf(stdout, "%% ");
-		print_doc_url(DOC_URL_TREALLA);
-		fprintf(stdout, "\n");
+		out_printf(q, "%% ");
+		print_doc_url(q, DOC_URL_TREALLA);
+		out_printf(q, "\n");
 		return true;
 	} else
 		return throw_error(q, p2, p2_ctx, "domain_error", "help_flavour");
 
-	fprintf(stdout, "%% %s/%u: ", fn->name, arity);
-	print_doc_url(url);
-	fprintf(stdout, "\n");
+	out_printf(q, "%% %s/%u: ", fn->name, arity);
+	print_doc_url(q, url);
+	out_printf(q, "\n");
 	return true;
 }
 
@@ -3631,9 +3784,9 @@ static bool bif_module_help_1(query *q)
 			continue;
 
 		if (fn->arity)
-			fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		else
-			fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+			out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 	}
 
 	sl_done(iter);
@@ -3663,9 +3816,9 @@ static bool bif_module_help_2(query *q)
 				continue;
 
 			if (fn->arity)
-				fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 			else
-				fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		}
 
 		sl_done(iter);
@@ -3699,9 +3852,9 @@ static bool bif_module_help_2(query *q)
 		return false;
 
 	if (arity)
-		fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+		out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 	else
-		fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+		out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 
 	return true;
 }
@@ -3732,9 +3885,9 @@ static bool bif_module_help_3(query *q)
 				continue;
 
 			if (fn->arity)
-				fprintf(stdout, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s(%s)%s%s\n", fn->name, fn->arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 			else
-				fprintf(stdout, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+				out_printf(q, "%% %s/%u: %s%s%s\n", fn->name, fn->arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 		}
 
 		sl_done(iter);
@@ -3780,16 +3933,16 @@ static bool bif_module_help_3(query *q)
 		return throw_error(q, p2, p2_ctx, "domain_error", "help_flavour");
 
 	if (arity)
-		fprintf(stdout, "%s/%u: %s(%s)%s%s", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+		out_printf(q, "%s/%u: %s(%s)%s%s", fn->name, arity, fn->name, fn->help ? fn->help : "no args", fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 	else
-		fprintf(stdout, "%s/%u: %s%s%s", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
+		out_printf(q, "%s/%u: %s%s%s", fn->name, arity, fn->name, fn->iso?" [ISO]":"", fn->evaluable?" [EVALUABLE]":"");
 
 	if (url[0]) {
-		fprintf(stdout, " %% ");
-		print_doc_url(url);
-		fprintf(stdout, "\n");
+		out_printf(q, " %% ");
+		print_doc_url(q, url);
+		out_printf(q, "\n");
 	} else
-		fprintf(stdout, "\n%s\n", fn->desc ? fn->desc : "");
+		out_printf(q, "\n%s\n", fn->desc ? fn->desc : "");
 
 	return true;
 }
@@ -3851,7 +4004,7 @@ static bool do_profile(query *q)
 
 bool bif_statistics_0(query *q)
 {
-	fprintf(stdout,
+	out_printf(q,
 		"%% Matches %"PRIu64","
 		"(succeeded %"PRIu64")\n"
 		"%% Backtracks %"PRIu64", "
@@ -3914,6 +4067,12 @@ static bool bif_statistics_2(query *q)
 		cell *l = end_list(q);
 		CHECKED(l);
 		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
+	}
+
+	if (!CMP_STRING_TO_CSTR(q, p1, "inferences") && is_var(p2)) {
+		cell tmp;
+		make_int(&tmp, (pl_int)q->total_goals);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "frames") && is_var(p2)) {
@@ -4107,7 +4266,7 @@ static bool bif_split_string_4(query *q)
 			skip_padding = false;
 	}
 
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	return unify(q, p4, p4_ctx, l, q->st.cur_ctx);
 }
@@ -4254,7 +4413,7 @@ static bool bif_load_text_2(query *q)
 				m = find_module(q->pl, name_s);
 
 				if (!m) {
-					if (q->top->is_command)
+					if (q->top && q->top->is_command && !q->run_init)
 						fprintf(stdout, "Info: created module '%s'\n", name_s);
 
 					m = module_create(q->pl, name_s);
@@ -4351,7 +4510,7 @@ static bool bif_must_be_4(query *q)
 	const char *src = C_STR(q, p2);
 
 	if (!strcmp(src, "var") && !is_var(p1))
-		return throw_error2(q, p1, p1_ctx, "uninstantiation_error", "not_sufficiently_instantiated", p3);
+		return throw_error2(q, p1, p1_ctx, "type_error", "var", p3);
 	else if (!strcmp(src, "nonvar") && is_var(p1))
 		return throw_error2(q, p1, p1_ctx, "instantiation_error", "instantiated", p3);
 
@@ -4494,7 +4653,7 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 	const char *src = C_STR(q, p2);
 
 	if (!strcmp(src, "var") && !is_var(p1))
-		return throw_error(q, p1, p1_ctx, "uninstantiation_error", "not_sufficiently_instantiated");
+		return throw_error(q, p1, p1_ctx, "type_error", "var");
 	else if (!strcmp(src, "nonvar") && is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "instantiated");
 
@@ -4800,17 +4959,256 @@ static bool bif_sys_skip_max_list_4(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
-// FIXME: not truly crypto strength
+// flag/3 keys as SWI has them: an atom, an integer, or a compound by name/arity.
+
+static bool flag_key(query *q, cell *c, pl_ctx c_ctx, char *buf, size_t len)
+{
+	if (is_var(c))
+		return throw_error(q, c, c_ctx, "instantiation_error", "key");
+
+	if (is_atom(c))
+		snprintf(buf, len, "a%s", C_STR(q, c));
+	else if (is_smallint(c))
+		snprintf(buf, len, "i%"PRId64"", (int64_t)get_smallint(c));
+	else if (is_compound(c))
+		snprintf(buf, len, "c%s/%u", C_STR(q, c), (unsigned)get_arity(c));
+	else
+		return throw_error(q, c, c_ctx, "type_error", "key");
+
+	return true;
+}
+
+static bool flag_value_eq(const cell *a, const cell *b)
+{
+	if (is_float(a) && is_float(b))
+		return a->val_float == b->val_float;
+
+	if (is_smallint(a) && is_smallint(b))
+		return get_smallint(a) == get_smallint(b);
+
+	return is_atom(a) && is_atom(b) && (a->val_off == b->val_off);
+}
+
+// '$flag_get'(+Key, -Value): 0 for a flag never set.
+
+static bool bif_sys_flag_get_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	char key[1024];
+
+	if (!flag_key(q, p1, p1_ctx, key, sizeof(key)))
+		return false;
+
+	cell tmp, *val;
+	make_int(&tmp, 0);
+	prolog_lock(q->pl);
+
+	if (sl_get(q->pl->flagtab, key, (void*)&val))
+		tmp = *val;
+
+	prolog_unlock(q->pl);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$flag_cas'(+Key, +Old, +New): set New only if the value is still Old,
+// so flag/3 can evaluate outside any lock and retry when it lost a race.
+
+static bool bif_sys_flag_cas_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	char key[1024];
+
+	if (!flag_key(q, p1, p1_ctx, key, sizeof(key)))
+		return false;
+
+	cell v;
+
+	if (is_atom(p3))
+		make_atom(&v, new_atom(q->pl, C_STR(q, p3)));
+	else if (is_smallint(p3))
+		make_int(&v, get_smallint(p3));
+	else if (is_float(p3))
+		make_float(&v, p3->val_float);
+	else if (is_number(p3))
+		return throw_error(q, p3, p3_ctx, "representation_error", "int64_t");
+	else
+		return throw_error(q, p3, p3_ctx, "type_error", "flag_value");
+
+	cell zero, *cur = &zero;
+	make_int(&zero, 0);
+	prolog_lock(q->pl);
+	sl_get(q->pl->flagtab, key, (void*)&cur);
+
+	if (!flag_value_eq(cur, p2)) {
+		prolog_unlock(q->pl);
+		return false;
+	}
+
+	if (cur != &zero) {
+		*cur = v;
+		prolog_unlock(q->pl);
+		return true;
+	}
+
+	char *k = TPL_strdup(key);
+	cell *val = TPL_malloc(sizeof(cell));
+
+	if (!k || !val) {
+		prolog_unlock(q->pl);
+		TPL_free(k);
+		TPL_free(val);
+		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+	}
+
+	*val = v;
+	sl_set(q->pl->flagtab, k, val);
+	prolog_unlock(q->pl);
+	return true;
+}
+
+// The goal count call_with_inference_limit/3 limits, and the limit in force.
+
+static bool bif_sys_inferences_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	cell tmp;
+	make_int(&tmp, (pl_int)q->total_goals);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
+static bool bif_sys_inference_limit_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	cell tmp;
+	make_int(&tmp, (pl_int)q->inference_limit);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$start_inference_limit'(+Limit, +Old, -New): count from here, just as
+// the goal starts, with room for the goals call_with_inference_limit/3
+// itself runs after the goal exits, and never past an outer limit.
+
+#define INFERENCE_LIMIT_TAIL 20
+
+static bool bif_sys_start_inference_limit_3(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,var);
+	uint64_t limit = q->total_goals + (uint64_t)get_smallint(p1) + INFERENCE_LIMIT_TAIL;
+	uint64_t old = (uint64_t)get_smallint(p2);
+
+	if (old && (old < limit))
+		limit = old;
+
+	q->inference_limit = limit;
+	q->goal_trap = q->inference_limit || q->stack_over;
+	cell tmp;
+	make_int(&tmp, (pl_int)limit);
+	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$pause_inference_limit'(+Old, -Rest): the goal has exited, so stop
+// charging it, put the outer limit back, and keep what it has left for a retry.
+
+static bool bif_sys_pause_inference_limit_2(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,var);
+	uint64_t rest = q->inference_limit > q->total_goals ? q->inference_limit - q->total_goals : 0;
+	q->inference_limit = (uint64_t)get_smallint(p1);
+	q->goal_trap = q->inference_limit || q->stack_over;
+	cell tmp;
+	make_int(&tmp, (pl_int)rest);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$restore_inference_limit'(+Old): after an inner limit was exceeded, an
+// outer one already passed gets the same room, so its own wrapper can finish.
+
+static bool bif_sys_restore_inference_limit_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	uint64_t old = (uint64_t)get_smallint(p1);
+
+	if (old && (old < q->total_goals + INFERENCE_LIMIT_TAIL))
+		old = q->total_goals + INFERENCE_LIMIT_TAIL;
+
+	q->inference_limit = old;
+	q->goal_trap = q->inference_limit || q->stack_over;
+	return true;
+}
+
+static bool bif_sys_set_inference_limit_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	q->inference_limit = is_smallint(p1) && (get_smallint(p1) > 0) ? (uint64_t)get_smallint(p1) : 0;
+	q->goal_trap = q->inference_limit || q->stack_over;
+	return true;
+}
+
+// Bytes from the OS random source; never a seeded PRNG, so fail rather than fall back.
+
+static bool os_random_bytes(unsigned char *buf, size_t len)
+{
+#if defined(_WIN32)
+	while (len) {
+		unsigned r;
+
+		if (rand_s(&r))
+			return false;
+
+		for (unsigned i = 0; (i < sizeof(r)) && len; i++, len--, r >>= 8)
+			*buf++ = r & 0xFF;
+	}
+#elif defined(__ANDROID__)
+	arc4random_buf(buf, len);			// bionic has getentropy only from API 28
+#elif TPL_FREESTANDING || defined(__riscos__)		// tpl_features.h always defines it, as 0 or 1
+	(void) buf;							// no OS random source to ask
+	(void) len;
+	return false;
+#elif defined(__GLIBC__) && (__GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 25))
+	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);	// getentropy arrived in glibc 2.25
+
+	if (fd < 0)
+		return false;
+
+	while (len) {
+		ssize_t n = read(fd, buf, len);
+
+		if ((n < 0) && (errno == EINTR))
+			continue;
+
+		if (n <= 0) {
+			close(fd);
+			return false;
+		}
+
+		buf += n;
+		len -= n;
+	}
+
+	close(fd);
+#else
+	while (len) {
+		size_t n = len < 256 ? len : 256;		// getentropy's per-call limit
+
+		if (getentropy(buf, n))
+			return false;
+
+		buf += n;
+		len -= n;
+	}
+#endif
+
+	return true;
+}
 
 static bool bif_crypto_n_random_bytes_2(query *q)
 {
-	static bool s_seed = false;
-
-	if (!s_seed) {
-		srand(time(NULL));
-		s_seed = true;
-	}
-
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,list_or_var);
 	int n = get_smallint(p1);
@@ -4818,14 +5216,23 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 	if (n < 1)
 		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 
-	CHECKED(init_tmp_heap(q));
+	unsigned char *bytes = TPL_malloc(n);
+	CHECKED(bytes);
 
-	while (n--) {
-		int i = rand() % 256;
+	if (!os_random_bytes(bytes, n)) {
+		TPL_free(bytes);
+		return throw_error(q, p1, p1_ctx, "system_error", "random_source");
+	}
+
+	CHECKED(init_tmp_heap(q), TPL_free(bytes));
+
+	for (int i = 0; i < n; i++) {
 		cell tmp;
-		make_int(&tmp, i);
+		make_int(&tmp, bytes[i]);
 		append_list(q, &tmp);
 	}
+
+	TPL_free(bytes);
 
 	cell *l = end_list(q);
 	CHECKED(l);
@@ -5260,6 +5667,7 @@ static bool bif_term_hash_2(query *q)
 		make_int(&tmp, fnv1a_64(C_STR(q, p1), C_STRLEN(q, p1)));
 	} else {
 		char *tmpbuf = print_term_to_strbuf(q, p1, p1_ctx, 1);
+		CHECKED(tmpbuf);
 		make_int(&tmp, fnv1a_64(tmpbuf, strlen(tmpbuf)));
 		TPL_free(tmpbuf);
 	}
@@ -5272,8 +5680,6 @@ static bool bif_hex_chars_2(query *q)
 	GET_FIRST_ARG(p1,integer_or_var);
 	GET_NEXT_ARG(p2,atom_or_var);
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
 
@@ -5299,9 +5705,18 @@ static bool bif_hex_chars_2(query *q)
 	}
 
 	char *src = DUP_STRING(q, p2);
+	char *end = NULL;
 	mpz_t v2;
 	mp_int_init(&v2);
-	mp_int_read_cstring(&v2, 16, (char*)src, NULL);
+
+	// Digits in either case, but all of it: "1g" or "" isn't a number.
+
+	if ((mp_int_read_cstring(&v2, 16, src, &end) != MP_OK) || !*src || isspace((unsigned char)*src) || !end || *end) {
+		mp_int_clear(&v2);
+		TPL_free(src);
+		return throw_error(q, p2, p2_ctx, "syntax_error", "illegal_number");
+	}
+
 	TPL_free(src);
 	mp_small val;
 	cell tmp = {0};
@@ -5353,9 +5768,18 @@ static bool bif_octal_chars_2(query *q)
 	}
 
 	char *src = DUP_STRING(q, p2);
+	char *end = NULL;
 	mpz_t v2;
 	mp_int_init(&v2);
-	mp_int_read_cstring(&v2, 8, (char*)src, NULL);
+
+	// Digits in either case, but all of it: "1g" or "" isn't a number.
+
+	if ((mp_int_read_cstring(&v2, 8, src, &end) != MP_OK) || !*src || isspace((unsigned char)*src) || !end || *end) {
+		mp_int_clear(&v2);
+		TPL_free(src);
+		return throw_error(q, p2, p2_ctx, "syntax_error", "illegal_number");
+	}
+
 	TPL_free(src);
 	mp_small val;
 	cell tmp = {0};
@@ -5403,7 +5827,9 @@ static bool bif_atomic_concat_3(query *q)
 	GET_NEXT_ARG(p2,atomic);
 	GET_NEXT_ARG(p3,atom_or_var);
 	char *src1 = print_term_to_strbuf(q, p1, p1_ctx, 1);
+	CHECKED(src1);
 	char *src2 = print_term_to_strbuf(q, p2, p2_ctx, 1);
+	CHECKED(src2, TPL_free(src1));
 	SB(pr);
 	SB_strcat(pr, src1);
 	SB_strcat(pr, src2);
@@ -5467,21 +5893,8 @@ static bool do_atomic_list_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell 
 	}
 
 	TPL_free(sep_alloc);
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	CHECKED(l);
-
-	// end_list() took its own reference to every piece, so the ones
-	// make_cstringn() gave us are now redundant and must be released
-	// or the strings outlive the query...
-
-	cell *c = l;
-
-	while (is_iso_list(c)) {
-		cell *h = c + 1;
-		c = h + h->num_cells;
-		unshare_cell(h);
-	}
-
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 }
 
@@ -5518,6 +5931,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 		q->parens = true;
 		char *dst = print_term_to_strbuf(q, h, q->latest_ctx, 1);
 		q->parens = false;
+		CHECKED(dst, SB_free(pr));
 		SB_strcat(pr, dst);
 		TPL_free(dst);
 
@@ -5529,6 +5943,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 			q->parens = true;
 			dst = print_term_to_strbuf(q, p2, p2_ctx, 1);
 			q->parens = false;
+			CHECKED(dst, SB_free(pr));
 			SB_strcat(pr, dst);
 			TPL_free(dst);
 		}
@@ -5638,21 +6053,6 @@ static bool bif_sys_load_flags_0(query *q)
 	return true;
 }
 
-static void load_ops(query *q);
-
-static bool bif_sys_load_ops_0(query *q)
-{
-	load_ops(q);
-	return true;
-}
-
-static bool bif_sys_ops_dirty_0(query *q)
-{
-	bool ok = q->ops_dirty;
-	q->ops_dirty = false;
-	return ok;
-}
-
 static void do_template(char *tmpbuf, const char *name, unsigned arity, const char *help, bool function, bool quote)
 {
 	SB(t);
@@ -5738,10 +6138,33 @@ static bool bif_sys_predicate_property_2(query *q)
 		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 			return false;
 
+		// Properties a system predicate doesn't have, as against no property at all.
+
+		static const char *props[] = {"exported", "public", "multifile", "discontiguous",
+			"thread_local", "foreign", "private", "tabled", "choice_construct", "visible", NULL};
+
+		for (const char **pp = props; is_atom(p2) && *pp; pp++) {
+			if (!CMP_STRING_TO_CSTR(q, p2, *pp))
+				return !strcmp(*pp, "visible");
+		}
+
 		return throw_error(q, p2, p2_ctx, "domain_error", "predicate_property");
 	}
 
 	predicate *pr = find_predicate(q->st.m, p1);
+
+	// A system predicate written in Prolog is in system or user, and seen
+	// from every module.
+
+	if (!pr) {
+		predicate *pr2 = find_predicate(q->pl->system_m, p1);
+
+		if (!pr2)
+			pr2 = find_predicate(q->pl->user_m, p1);
+
+		if (pr2 && pr2->is_builtin)
+			pr = pr2;
+	}
 
 	if (!pr)
 		return false;
@@ -5762,6 +6185,13 @@ static bool bif_sys_predicate_property_2(query *q)
 
 	if (pr->is_dynamic) {
 		make_atom(&tmp, new_atom(q->pl, "dynamic"));
+
+		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
+			return true;
+	}
+
+	if (pr->is_thread_local) {
+		make_atom(&tmp, new_atom(q->pl, "thread_local"));
 
 		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 			return true;
@@ -5799,6 +6229,111 @@ static bool bif_sys_predicate_property_2(query *q)
 		return true;
 
 	return false;
+}
+
+static bool append_indicator(query *q, pl_idx name, unsigned arity)
+{
+	cell tmp[3];
+	make_instr(tmp, g_slash_s, NULL, 2, 2);
+	SET_OP(tmp, OP_YFX);
+	make_atom(tmp+1, name);
+	make_int(tmp+2, arity);
+	return append_list(q, tmp) != NULL;
+}
+
+// '$builtin_indicators'(-List), the public builtins as Name/Arity for
+// predicate_property(system:H, _) to enumerate: C ones, then those
+// library/builtins.pl defines. May hold duplicates.
+
+static bool bif_sys_builtin_indicators_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	CHECKED(init_tmp_heap(q));
+	sliter *iter = sl_first(q->pl->biftab);
+	builtins *ptr;
+
+	while (sl_next(iter, (void**)&ptr)) {
+		if ((ptr->name[0] == '$') || ptr->evaluable || ptr->ffi)
+			continue;
+
+		CHECKED(append_indicator(q, new_atom(q->pl, ptr->name), ptr->arity), sl_done(iter));
+	}
+
+	sl_done(iter);
+	module *mods[] = { q->pl->system_m, q->pl->user_m };
+
+	for (unsigned i = 0; i < sizeof(mods)/sizeof(mods[0]); i++) {
+		iter = sl_first(mods[i]->index);
+		predicate *pr;
+
+		while (sl_next(iter, (void**)&pr)) {
+			if (!pr->is_builtin || pr->is_abolished || (C_STR(q, &pr->key)[0] == '$'))
+				continue;
+
+			CHECKED(append_indicator(q, pr->key.val_off, get_arity(&pr->key)), sl_done(iter));
+		}
+
+		sl_done(iter);
+	}
+
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
+}
+
+// '$predicate_counts'(:Head, -Clauses, -Rules), for predicate_property/2's
+// number_of_clauses and number_of_rules: fails unless Head's predicate is
+// dynamic or has clauses here, so not for one only imported.
+
+static bool bif_sys_predicate_counts_3(query *q)
+{
+	GET_FIRST_ARG(p1,callable);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	module *m = q->st.m;
+
+	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+		cell *cm = deref(q, p1 + 1, p1_ctx);
+
+		if (!is_atom(cm) || !(m = find_module(q->pl, C_STR(q, cm))))
+			return false;
+
+		p1 = deref(q, p1 + 2, p1_ctx);
+
+		if (!is_callable(p1))
+			return false;
+	}
+
+	predicate *pr = find_predicate(m, p1);
+
+	if (pr && pr->is_thread_local)
+		pr = thread_local_shadow(pr);
+
+	if (!pr || (!pr->head && !pr->is_dynamic))
+		return false;
+
+	pl_int clauses = 0, rules = 0;
+	prolog_lock_mod(q->pl, pr->m);
+
+	for (rule *r = pr->head; r; r = r->next) {
+		if (r->dbgen_retracted)
+			continue;
+
+		clauses++;
+
+		if (get_logical_body(r->cl.cells))		// is_fact is set only when consulting
+			rules++;
+	}
+
+	prolog_unlock_mod(q->pl, pr->m);
+	cell tmp;
+	make_int(&tmp, clauses);
+
+	if (!unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
+		return false;
+
+	make_int(&tmp, rules);
+	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
 static bool bif_sys_evaluable_property_2(query *q)
@@ -5955,10 +6490,11 @@ static bool bif_char_type_2(query *q)
 	return false;
 }
 
-static bool bif_sys_lt_2(query *q)
+static bool bif_sys_lt_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,integer);
 
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
@@ -5966,14 +6502,21 @@ static bool bif_sys_lt_2(query *q)
 	if (is_bigint(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "small_integer_range");
 
+	pl_idx cp = get_smalluint(p3);
 	pl_int num = get_smallint(p1);
 
 	if (num < get_smallint(p2)) {
 		set_smallint(p1, num+1);
+		drop_barrier(q, cp);
 		return true;
 	}
 
-	drop_choice(q);
+	// The last solution: cut the goal's choices back to its barrier, as once/1 does.
+
+	frame *f = GET_CURR_FRAME();
+	f->chgen = GET_CHOICE(cp)->gen;
+	cut(q);
+	drop_barrier(q, cp);
 	return true;
 }
 
@@ -5985,20 +6528,27 @@ static bool bif_limit_2(query *q)
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, 4);
+	if (get_smallint(p1) <= 0)
+		return false;
+
+	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, 5);
+	CHECKED(tmp);
 	pl_idx num_cells = p2->num_cells;
-	make_instr(tmp+num_cells++, g_fail_s, bif_sys_lt_2, 2, 2);
+	make_instr(tmp+num_cells++, g_fail_s, bif_sys_lt_3, 3, 3);
 	make_int(tmp+num_cells++, 1);
 	make_int(tmp+num_cells++, get_smallint(p1));
+	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	CHECKED(push_fail_on_retry_with_barrier(q));
 	q->st.instr = tmp;
 	return true;
 }
 
-static bool bif_sys_gt_2(query *q)
+static bool bif_sys_gt_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,integer);
 
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
@@ -6013,6 +6563,7 @@ static bool bif_sys_gt_2(query *q)
 		return false;
 	}
 
+	drop_barrier(q, get_smalluint(p3));
 	return true;
 }
 
@@ -6024,12 +6575,15 @@ static bool bif_offset_2(query *q)
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, 4);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, 5);
+	CHECKED(tmp);
 	pl_idx num_cells = p2->num_cells;
-	make_instr(tmp+num_cells++, g_fail_s, bif_sys_gt_2, 2, 2);
+	make_instr(tmp+num_cells++, g_fail_s, bif_sys_gt_3, 3, 3);
 	make_int(tmp+num_cells++, 1);
 	make_int(tmp+num_cells++, get_smallint(p1));
+	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	CHECKED(push_fail_on_retry_with_barrier(q));
 	q->st.instr = tmp;
 	return true;
 }
@@ -6173,7 +6727,15 @@ static bool bif_numlist_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
-	GET_NEXT_ARG(p3,var);
+	GET_NEXT_ARG(p3,any);
+
+	if (is_bigint(p1) || is_bigint(p2)) {
+		if (compare(q, p1, p1_ctx, p2, p2_ctx) > 0)
+			return false;
+
+		return throw_error(q, is_bigint(p1) ? p1 : p2, is_bigint(p1) ? p1_ctx : p2_ctx, "representation_error", "max_integer");
+	}
+
 	long long from = get_smallint(p1);
 	long long to = get_smallint(p2);
 
@@ -6233,7 +6795,10 @@ bool bif_iso_qualify_2(query *q)
 	// resolving the goal itself, so the qualification is lost whenever
 	// the calling module happens to define that name.
 
-	if (!is_builtin(p2))
+	if (is_builtin(p2) && m->bif_overrides && is_bif_overridden(m, p2))
+		tmp->flags &= ~FLAG_INTERNED_BUILTIN;		// that module's clauses, not the builtin bound in the caller
+
+	if (!is_builtin(tmp))
 		tmp[num_cells].match = search_predicate(m, p2);
 
 	num_cells += p2->num_cells;
@@ -6346,15 +6911,31 @@ static bool bif_strip_module_3(query *q)
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,any);
 
-	if (p1->val_off == g_colon_s) {
+	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1+1, p1_ctx);
 		pl_ctx cm_ctx = q->latest_ctx;
+		cell *ct = deref(q, p1+2, p1_ctx);
+		pl_ctx ct_ctx = q->latest_ctx;
+
+		// As in SWI, the innermost of nested qualifications: a:b:c is b and c.
+
+		while (is_atom(cm) && (ct->val_off == g_colon_s) && (get_arity(ct) == 2)) {
+			cell *ct2 = ct;
+			pl_ctx ct2_ctx = ct_ctx;
+			cell *cm2 = deref(q, ct2+1, ct2_ctx);
+
+			if (!is_atom(cm2))
+				break;
+
+			cm = cm2;
+			cm_ctx = q->latest_ctx;
+			ct = deref(q, ct2+2, ct2_ctx);
+			ct_ctx = q->latest_ctx;
+		}
 
 		if (!unify(q, p2, p2_ctx, cm, cm_ctx))
 			return false;
 
-		cell *ct = deref(q, p1+2, p1_ctx);
-		pl_ctx ct_ctx = q->latest_ctx;
 		return unify(q, p3, p3_ctx, ct, ct_ctx);
 	}
 
@@ -6386,7 +6967,7 @@ bool bif_sys_module_1(query *q)
 		return true;
 
 	if (!m) {
-		if (q->top->is_command && !q->run_init)
+		if (q->top && q->top->is_command && !q->run_init)
 			fprintf(stdout, "Info: created module '%s'\n", name);
 
 		m = module_create(q->pl, name);
@@ -6420,14 +7001,14 @@ static bool bif_sys_modules_1(query *q)
 static bool bif_using_0(query *q)
 {
 	module *m = q->st.m;
-	fprintf(stdout, "%% %s --> [", m->name);
+	out_printf(q, "%% %s --> [", m->name);
 
 	for (unsigned i = 0; i < m->idx_used; i++) {
-		if (i) fprintf(stdout, "%s", ",");
-		fprintf(stdout, "%s", m->used[i]->name);
+		if (i) out_printf(q, "%s", ",");
+		out_printf(q, "%s", m->used[i]->name);
 	}
 
-	fprintf(stdout, "].\n");
+	out_printf(q, "].\n");
 	return true;
 }
 
@@ -6838,9 +7419,17 @@ static void load_properties(module *m)
 	format_property(m, tmpbuf, sizeof(tmpbuf), "once", 1, "meta_predicate(once(0))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "ignore", 1, "meta_predicate(ignore(0))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "call", 1, "meta_predicate(call(0))", false); SB_strcat(pr, tmpbuf);
-	format_property(m, tmpbuf, sizeof(tmpbuf), "call_task", 1, "meta_predicate(call_task(0))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "task_call", 1, "meta_predicate(task_call(0))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "findall", 3, "meta_predicate(findall(?,0,-))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "findnsols", 4, "meta_predicate(findnsols(?,?,0,-))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "forall", 2, "meta_predicate(forall(0,0))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "limit", 2, "meta_predicate(limit(+,0))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "offset", 2, "meta_predicate(offset(+,0))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "with_output_to", 2, "meta_predicate(with_output_to(?,0))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "format", 2, "meta_predicate(format(+,:))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "format", 3, "meta_predicate(format(+,+,:))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "task_create", 2, "meta_predicate(task_create(0,-))", false); SB_strcat(pr, tmpbuf);
+	format_property(m, tmpbuf, sizeof(tmpbuf), "in_temporary_module", 3, "meta_predicate(in_temporary_module(?,0,0))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "|", 2, "meta_predicate(((:)|(+)))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "time", 1, "meta_predicate(time(0))", false); SB_strcat(pr, tmpbuf);
 	format_property(m, tmpbuf, sizeof(tmpbuf), "call_nth", 2, "meta_predicate(call_nth(0,?))", false); SB_strcat(pr, tmpbuf);
@@ -6883,14 +7472,14 @@ static void load_properties(module *m)
 	for (int i = 2; i <= 8; i++) {
 		char metabuf[1024];
 		char *dst2 = metabuf;
-		dst2 += snprintf(dst2, sizeof(metabuf), "meta_predicate(call_task(%d", i-1);
+		dst2 += snprintf(dst2, sizeof(metabuf), "meta_predicate(task_call(%d", i-1);
 
 		for (int j = 1; j < i; j++)
 			dst2 += snprintf(dst2, sizeof(metabuf)-(dst2-metabuf), ",?");
 
 
 		snprintf(dst2, sizeof(metabuf)-(dst2-metabuf), "))");
-		format_property(m, tmpbuf, sizeof(tmpbuf), "call_task", i, metabuf, false); SB_strcat(pr, tmpbuf);
+		format_property(m, tmpbuf, sizeof(tmpbuf), "task_call", i, metabuf, false); SB_strcat(pr, tmpbuf);
 	}
 
 	for (const builtins *ptr = g_atts_bifs; ptr->name; ptr++) {
@@ -7049,6 +7638,21 @@ static void load_properties(module *m)
 		format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, true); SB_strcat(pr, tmpbuf);
 	}
 
+	// Tables that register their builtins elsewhere: their properties only.
+
+	const builtins *more[] = { g_format_bifs, g_dcgs_bifs, g_tabling_bifs };
+
+	for (unsigned i = 0; i < sizeof(more)/sizeof(more[0]); i++) {
+		for (const builtins *ptr = more[i]; ptr->name; ptr++) {
+			if (ptr->name[0] == '$') continue;
+			format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "built_in", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf);
+			format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "static", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf);
+			if (ptr->iso) { format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "iso", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf); }
+			format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, false); SB_strcat(pr, tmpbuf);
+			format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, true); SB_strcat(pr, tmpbuf);
+		}
+	}
+
 	for (const builtins *ptr = g_sregex_bifs; ptr->name; ptr++) {
 		sl_app(m->pl->biftab, (void*)(size_t)new_atom(m->pl, ptr->name), ptr);
 		if (ptr->name[0] == '$') continue;
@@ -7134,6 +7738,8 @@ static void load_flags(query *q)
 #endif
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "global_bb", q->pl->global_bb?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "tabling", q->pl->tabling?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "toplevel_list_wfs_residual_program", q->pl->tbl_list_residual?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "float_representation_concise", q->pl->float_concise?"true":"false");
 
 	if (q->pl->tbl_max_answer_size) {
 		SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "max_table_answer_size", q->pl->tbl_max_answer_size);
@@ -7176,93 +7782,43 @@ static void load_flags(query *q)
 	SB_free(pr);
 }
 
-static void load_ops(query *q)
+static void append_op(void *ctx, const op_table *ptr)
 {
-	SB_alloc(pr, 1024*8);
-	sliter *iter = sl_first(q->st.m->ops);
-	op_table *ptr;
+	query *q = ctx;
+	const char *spec = ptr->specifier == OP_FX ? "fx" : ptr->specifier == OP_FY ? "fy"
+		: ptr->specifier == OP_XF ? "xf" : ptr->specifier == OP_YF ? "yf"
+		: ptr->specifier == OP_XFX ? "xfx" : ptr->specifier == OP_XFY ? "xfy" : "yfx";
+	cell tmp[4];
+	make_instr(tmp, new_atom(q->pl, "op"), NULL, 3, 3);
+	make_int(tmp+1, ptr->priority);
+	make_atom(tmp+2, new_atom(q->pl, spec));
+	make_atom(tmp+3, new_atom(q->pl, ptr->name));
+	append_list(q, tmp);
+}
 
-	while (sl_next(iter, (void**)&ptr)) {
-		char specifier[80], name[1024];
+// '$current_ops'(-List) and '$current_ops'(+Name, -List): op(Priority,
+// Type,Name) for each operator the calling module sees, or just those
+// called Name, for current_op/3.
 
-		if (!ptr->priority || !ptr->specifier)
-			continue;
+static bool bif_sys_current_ops_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	CHECKED(init_tmp_heap(q));
+	visit_ops(q->st.m, NULL, append_op, q);
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
+}
 
-		if (ptr->specifier == OP_FX)
-			strcpy(specifier, "fx");
-		else if (ptr->specifier == OP_FY)
-			strcpy(specifier, "fy");
-		else if (ptr->specifier == OP_YF)
-			strcpy(specifier, "yf");
-		else if (ptr->specifier == OP_XF)
-			strcpy(specifier, "xf");
-		else if (ptr->specifier == OP_YFX)
-			strcpy(specifier, "yfx");
-		else if (ptr->specifier == OP_XFY)
-			strcpy(specifier, "xfy");
-		else if (ptr->specifier == OP_XFX)
-			strcpy(specifier, "xfx");
-
-		bool quote = needs_quoting(q->st.m, ptr->name, strlen(ptr->name));
-
-		if (quote) {
-			char *dst2 = formatted(ptr->name, strlen(ptr->name), false, false);
-			snprintf(name, sizeof(name), "%s", dst2);
-			TPL_free(dst2);
-		} else
-			snprintf(name, sizeof(name), "%s", ptr->name);
-
-		if (quote) {
-			SB_sprintf(pr, "'$op'( '%s', %s, %u).\n", name, specifier, ptr->priority);
-		} else {
-			SB_sprintf(pr, "'$op'( (%s), %s, %u).\n", name, specifier, ptr->priority);
-		}
-	}
-
-	sl_done(iter);
-	iter = sl_first(q->st.m->defops);
-
-	while (sl_next(iter, (void**)&ptr)) {
-		char specifier[80];
-
-		if (!ptr->specifier)
-			continue;
-
-		if (ptr->specifier == OP_FX)
-			strcpy(specifier, "fx");
-		else if (ptr->specifier == OP_FY)
-			strcpy(specifier, "fy");
-		else if (ptr->specifier == OP_YF)
-			strcpy(specifier, "yf");
-		else if (ptr->specifier == OP_XF)
-			strcpy(specifier, "xf");
-		else if (ptr->specifier == OP_YFX)
-			strcpy(specifier, "yfx");
-		else if (ptr->specifier == OP_XFY)
-			strcpy(specifier, "xfy");
-		else if (ptr->specifier == OP_XFX)
-			strcpy(specifier, "xfx");
-
-
-		char *dst2 = formatted(ptr->name, strlen(ptr->name), false, false);
-		SB_sprintf(pr, "'$op'('%s', %s, %u).\n", dst2, specifier, ptr->priority);
-		TPL_free(dst2);
-	}
-
-	sl_done(iter);
-	parser *p = parser_create(q->pl->user_m);
-
-	if (!p) {
-		SB_free(pr);
-		return;
-	}
-
-	p->srcptr = SB_cstr(pr);
-	p->is_consulting = true;
-	tokenize(p, false, false);
-	parser_destroy(p);
-	//printf("*** %s load_ops %s\n", q->st.m->name, SB_cstr(pr));
-	SB_free(pr);
+static bool bif_sys_current_ops_2(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	GET_NEXT_ARG(p2,var);
+	CHECKED(init_tmp_heap(q));
+	visit_ops(q->st.m, C_STR(q, p1), append_op, q);
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
 
 builtins g_iso_bifs[] =
@@ -7290,7 +7846,7 @@ builtins g_iso_bifs[] =
 	{"functor", 3, bif_iso_functor_3, "?term,?atom,?integer", true, false, BLAH},
 	{"copy_term", 2, bif_iso_copy_term_2, "+term,?term", true, false, BLAH},
 	{"term_variables", 2, bif_iso_term_variables_2, "+term,-list", true, false, BLAH},
-	{"atom_length", 2, bif_iso_atom_length_2, "?list,?integer", true, false, BLAH},
+	{"atom_length", 2, bif_iso_atom_length_2, "+atom,?integer", true, false, BLAH},
 	{"atom_concat", 3, bif_iso_atom_concat_3, "+atom,+atom,?atom", true, false, BLAH},
 	{"sub_atom", 5, bif_iso_sub_atom_5, "+atom,?before,?length,?after,?atom", true, false, BLAH},
 	{"sub_string", 5, bif_iso_sub_string_5, "+character_list,?before,?length,?after,?character_list", true, false, BLAH},
@@ -7307,6 +7863,8 @@ builtins g_iso_bifs[] =
 	{"unify_with_occurs_check", 2, bif_iso_unify_with_occurs_check_2, "+term,+term", true, false, BLAH},
 	{"$sto_begin", 0, bif_sys_sto_begin_0, NULL, false, false, BLAH},
 	{"$sto_end", 1, bif_sys_sto_end_1, "-atom", false, false, BLAH},
+	{"$sto_watch", 2, bif_sys_sto_watch_2, "-atom,+atom", false, false, BLAH},
+	{"$dif_apart", 3, bif_sys_dif_apart_3, "?term,?term,-atom", false, false, BLAH},
 
 	{0}
 };
@@ -7341,7 +7899,7 @@ builtins g_other_bifs[] =
 	{"atomic_concat", 3, bif_atomic_concat_3, "+atomic,+atomic,?atomic", false, false, BLAH},
 	{"atomic_list_concat", 2, bif_atomic_list_concat_2, "+list,?atom", false, false, BLAH},
 	{"atomic_list_concat", 3, bif_atomic_list_concat_3, "?list,+atomic,?atom", false, false, BLAH},
-	{"replace", 4, bif_replace_4, "+string,+integer,+integer,-string", false, false, BLAH},
+	{"replace", 4, bif_replace_4, "+string,+string,+string,-string", false, false, BLAH},
 	{"split_string", 4, bif_split_string_4, "+string,+atom,+atom,-list", false, false, BLAH},
 	{"split", 4, bif_split_4, "+string,+string,?string,?string", false, false, BLAH},
 	{"is_list_or_partial_list", 1, bif_is_list_or_partial_list_1, "+term", false, false, BLAH},
@@ -7369,10 +7927,18 @@ builtins g_other_bifs[] =
 	{"string_concat", 3, bif_string_concat_3, "+string,+string,?string", false, false, BLAH},
 	{"string_length", 2, bif_string_length_2, "+string,?integer", false, false, BLAH},
 	{"crypto_n_random_bytes", 2, bif_crypto_n_random_bytes_2, "+integer,-codes", false, false, BLAH},
+	{"$flag_get", 2, bif_sys_flag_get_2, "+term,-number", false, false, BLAH},
+	{"$inferences", 1, bif_sys_inferences_1, "-integer", false, false, BLAH},
+	{"$inference_limit", 1, bif_sys_inference_limit_1, "-integer", false, false, BLAH},
+	{"$set_inference_limit", 1, bif_sys_set_inference_limit_1, "+integer", false, false, BLAH},
+	{"$start_inference_limit", 3, bif_sys_start_inference_limit_3, "+integer,+integer,-integer", false, false, BLAH},
+	{"$pause_inference_limit", 2, bif_sys_pause_inference_limit_2, "+integer,-integer", false, false, BLAH},
+	{"$restore_inference_limit", 1, bif_sys_restore_inference_limit_1, "+integer", false, false, BLAH},
+	{"$flag_cas", 3, bif_sys_flag_cas_3, "+term,+number,+number", false, false, BLAH},
 	{"cyclic_term", 1, bif_cyclic_term_1, "+term", false, false, BLAH},
 	{"load_text", 2, bif_load_text_2, "+string,+list", false, false, BLAH},
 	{"between", 3, bif_between_3, "+integer,+integer,?integer", false, false, BLAH},
-	{"numlist", 3, bif_numlist_3, "+integer,+integer,-list", false, false, BLAH},
+	{"numlist", 3, bif_numlist_3, "+integer,+integer,?list", false, false, BLAH},
 	{"nb_setarg", 3, bif_nb_setarg_3, "+integer,+term,+integer", false, false, BLAH},
 
 	{"must_be", 4, bif_must_be_4, "+term,+atom,+term,?any", false, false, BLAH},
@@ -7396,22 +7962,24 @@ builtins g_other_bifs[] =
 	{"$counter", 1, bif_sys_counter_1, NULL, false, false, BLAH},
 	{"$legacy_current_prolog_flag", 2, bif_sys_current_prolog_flag_2, "+atom,?term", true, false, BLAH},
 	{"$legacy_predicate_property", 2, bif_sys_predicate_property_2, "+callable,?string", false, false, BLAH},
+	{"$predicate_counts", 3, bif_sys_predicate_counts_3, "+callable,?integer,?integer", false, false, BLAH},
 	{"$legacy_evaluable_property", 2, bif_sys_evaluable_property_2, "+callable,?string", false, false, BLAH},
 	{"$det_length_rundown", 2, bif_sys_det_length_rundown_2, "?list,+integer", false, false, BLAH},
 	{"$memberchk", 3, bif_sys_memberchk_3, "?term,?list,-term", false, false, BLAH},
 	{"$is_partial_string", 1, bif_sys_is_partial_string_1, "+string", false, false, BLAH},
 	{"$load_properties", 0, bif_sys_load_properties_0, NULL, false, false, BLAH},
+	{"$builtin_indicators", 1, bif_sys_builtin_indicators_1, "-list", false, false, BLAH},
 	{"$load_flags", 0, bif_sys_load_flags_0, NULL, false, false, BLAH},
-	{"$load_ops", 0, bif_sys_load_ops_0, NULL, false, false, BLAH},
-	{"$ops_dirty", 0, bif_sys_ops_dirty_0, NULL, false, false, BLAH},
+	{"$current_ops", 1, bif_sys_current_ops_1, "-list", false, false, BLAH},
+	{"$current_ops", 2, bif_sys_current_ops_2, "+atom,-list", false, false, BLAH},
 	{"$list", 1, bif_sys_list_1, "?list", false, false, BLAH},
 	{"$queue", 1, bif_sys_queue_1, "+term", false, false, BLAH},
 	{"$incr", 2, bif_sys_incr_2, "@integer,+integer", false, false, BLAH},
 	{"$first_non_octet", 2, bif_sys_first_non_octet_2, "+chars,-integer", false, false, BLAH},
 	{"$skip_max_list", 4, bif_sys_skip_max_list_4, "?integer,?integer?,?term,?term", false, false, BLAH},
 	{"$integer_in_radix", 3, bif_sys_integer_in_radix_3, "+integer,+integer,-string", false, false, BLAH},
-	{"$lt", 2, bif_sys_lt_2, NULL, false, false, BLAH},
-	{"$gt", 2, bif_sys_gt_2, NULL, false, false, BLAH},
+	{"$lt", 3, bif_sys_lt_3, NULL, false, false, BLAH},
+	{"$gt", 3, bif_sys_gt_3, NULL, false, false, BLAH},
 	{"$ge", 2, bif_findnsols_ge_2, NULL, false, false, BLAH},
 	{"$ne", 2, bif_sys_ne_2, NULL, false, false, BLAH},
 	{"$make_string", 2, bif_sys_make_string_2, "+list,-string", false, false, BLAH},

@@ -8,6 +8,7 @@ extern const char *g_escapes;
 extern const char *g_anti_escapes;
 
 parser *parser_create(module *m);
+parser *parser_create_sized(module *m, pl_idx num_cells);
 void parser_destroy(parser *p);
 
 unsigned tokenize(parser *p, bool args, bool consing);
@@ -47,6 +48,7 @@ void make_blob(cell *tmp, void *ptr);
 cell *make_nil(void);
 
 void clear_clause(clause *cl);
+void release_token_value(parser *p);
 void do_reduce(cell *n);
 cell *get_logical_body(cell *c);
 

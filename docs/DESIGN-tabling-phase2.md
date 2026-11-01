@@ -1,4 +1,4 @@
-# Tabling, Phase 2 — design (v3)
+# Tabling, Phase 2 — design (v4)
 
 Design only for items 3–6. Items 1 and 2 have since been implemented;
 their sections are kept as written for the record, with the outcome
@@ -9,6 +9,12 @@ noted below.
 now landed on v3.2.0 (`tabling-review-fixes-all.patch` — handle
 validation, iterative trie walks, best-effort indexing, failed-insert
 unwind). Sections marked **[changed in v2]** differ materially from v1.
+
+**v4 revises item 6 only**, from a review against the driver, SWI
+and XSB's test suite: general continuations are not its first step,
+the delay list and the three SLG operations are now spelled out, it is
+staged so that a stratified `tnot/1` can ship first, and it no longer
+changes existing behaviour. See **[changed in v4]** there.
 
 **v3 revises item 3 only**, from reading the code rather than
 reasoning about it. Two of v2's framings there were wrong: attribution
@@ -48,6 +54,50 @@ records what items 1 and 2 turned up:
   per-SCC attribution, validate-on-read, `:- incremental(q/1)` plus
   `:- table p/1 as incremental`. The null case measured free (4M calls,
   median 0.46s hook vs 0.465s without, interleaved).
+- **Item 6 stage A (stratified `tnot/1`) — done**, to the v4 design:
+  `permission_error(tnot, incomplete_table, G)` on a loop through the
+  negation, SWI's own error terms otherwise. Against XSB's suite, via
+  `util/xsb_tnot_check.py`, it answers wrongly nowhere; what it does
+  not answer it refuses. See §6 for what building it turned up.
+- **Item 6 stage B (delaying and simplification) — done**, with
+  `call_delays/2` and `undefined/0` from stage D brought forward to
+  observe it. Every one of XSB's 1010 `wfs_tests` checks agrees, no
+  program anywhere in its suite answers wrongly, and a program without
+  `tnot/1` runs the same driver at the same cost. Building it turned
+  up a use-after-free in `shift/1` itself; see §6.
+- **Item 6 stage C (answer completion) — done.** An answer held up
+  only by a positive loop is now false, as in SWI and XSB, and the six
+  programs in XSB's suite that needed it agree. Simplification was
+  rewritten with it, to propagate instead of rescanning: it was
+  quadratic in the length of a chain. See §6.
+- **Item 6 stage D (the user surface) — done**, which completes item
+  6. The toplevel shows an undefined answer as SWI does, and SWI's
+  `delays_residual_program/2`, `call_residual_program/2` and
+  `answer_residual/2` read the residual program. See §6.
+- **Early completion — done**, after item 6, for XSB's p29: a ground
+  call with an unconditional answer is settled, so its producer is cut,
+  its other clauses unrun.
+  - *The signal.* `'$tbl_add_answer'` succeeds only then, and fails
+    otherwise, after adding, as it did for a duplicate; the suspension
+    builtins and the moded join fail after recording. So a producer
+    step succeeds exactly when there is nothing more to produce, and
+    the two fresh-table loops end in a cut, to `catch/3`'s barrier, in
+    place of `fail`; `delim/3`, for resumed continuations, ends in a
+    cut too. Groundness is the variant trie walk's own variable count.
+  - *Not done:* marking the table complete early. Later calls in the
+    same SCC still suspend on it rather than read it, which costs time,
+    not answers, and keeps incremental tables and rollback on an
+    exception as they were.
+  - *Its limit, SWI's too:* a continuation resumed after the table is
+    settled runs until it next answers. `s :- s, nat(_), fail. s.`
+    loops in both.
+  - *Cost.* None on plain tabling (fib −0.3%, a transitive closure
+    −1.5%); ground reachability 30% fewer instructions. An
+    if-then-else in the loop cost 0.5%, and `has_vars()` on each new
+    table 0.65%, before the cut and the trie's count replaced them.
+
+  `wfs_tests`: all 1014 checks agree, p29 included.
+  `tests/sundry/tabling_early.pl` against SWI.
 - **A Phase 1 soundness bug, found while starting item 1 and fixed
   first.** `completion/0` marked an *escaping* nested SCC's tables
   COMPLETE before `'$tbl_pop_scc'` discovered the escape, caching a
@@ -114,7 +164,7 @@ note below.
 | 3 | Incremental tabling | tables survive assert/retract | L | medium | **done** |
 | 4 | Shared completed tables | threads stop recomputing | M | **high** | **done** |
 | 5 | Trie-path reconstruction | drops per-answer images | M | medium | **done** |
-| 6 | `tnot` / well-founded semantics | correct negation through recursion | XL | high | next |
+| 6 | `tnot` / well-founded semantics | correct negation through recursion | S, then XL | high | **done** (stages A–D) |
 
 v1 had sharing second, on the grounds that it was "the single biggest
 win available". That was wrong on three counts: it has the most
@@ -130,8 +180,9 @@ so that work is done once.
 General nondeterministic continuations were a separate item in v1.
 They are not scheduled on their own merits — the limit they lift (a
 worker suspending inside an if-then-else *condition*) is narrow and
-documented. They are now the first step of item 6, which is the only
-thing likely to require them.
+documented. v2 and v3 made them the first step of item 6; **[changed in
+v4]** item 6 does not need them either, so they are not scheduled at
+all.
 
 ---
 
@@ -236,6 +287,35 @@ monotone at all, and a non-monotone one will not terminate — if wanted
 later, it needs a documented obligation on the user.
 
 **Size.** Medium.
+
+**[done: the rest of SWI's modes, after item 6]** `min`/`max` on one
+argument was all there was, and anything else was read wrong without a
+word: `:- table p(_, first)` took `first` as part of the key and tabled
+every answer, and two moded arguments raised. Now SWI's set:
+- *The modes.* `first` (or `-`), `last`, `min`, `max`, `sum`,
+  `lattice(PI)` and `po(PI)`, with `_`, `index` or `+` for a key
+  argument, and any number of moded arguments, each joined on its own.
+  An unknown mode is SWI's `domain_error(tabled_mode, Mode)`, a wrong
+  arity its `lattice_arity`/`po_arity` one.
+- *Where they are joined.* The answer trie skips every moded argument
+  (a mask, so a moded argument must be among the first 62). One `first`,
+  `last`, `min` or `max` is joined in C, as `min`/`max` were. The rest
+  — `sum`, a user predicate, several arguments — continue from
+  `'$tbl_add_answer'` into `'$tbl_moded_join'`, in Prolog, only when the
+  key already holds an answer, and its `'$tbl_moded_replace'` takes the
+  same update path. Plain tables never see it.
+- *The obligation the recommendation asked for.* A lattice or partial
+  order is the user's to keep monotone, as in SWI; a join that fails
+  leaves the stored answer, and one that throws raises.
+- *A moded argument bound at call raises*, SWI's
+  `uninstantiation_error`. It used to make a table of its own and answer
+  as if that value were the best: `cost(x, 3)` succeeded with the
+  minimum at 2. The wrapper checks with inline `var/1`, and the error
+  is let through a worker's catch, as `tnot/1`'s misuse errors are.
+- *Cost.* Plain tabling is unchanged. A `min` table doing nothing but
+  joins runs about 25 instructions more per answer.
+
+Tests: `tests/sundry/tabling_modes.pl`, checked against SWI.
 
 ---
 
@@ -381,6 +461,115 @@ the cross-thread machinery, and SCC attribution removes the
 continuation-tracking machinery. The graph plumbing and the abolish
 semantics are still real work.
 
+**Deep chains of escaping SCCs were cubic, now linear.** Found by XSB's
+tabsimp_seq, a 20000-node cycle, while building item 6: a chain where
+each nested SCC escapes to its parent (`r(A,N) :- step(A,B,N),
+r(B,N)` round a cycle) took 18 s at 4000 nodes against SWI's 0.02 s.
+Three costs, all in the merge and completion this item added or
+extended:
+
+- `'$tbl_pop_scc'` re-tagged every table of the child to the parent's
+  id, a walk of the child's whole list per level. Now the list is
+  spliced and tables keep their id: SCC ids grow with depth, so the
+  SCC being completed owns every active table whose id is at least its
+  own, and `tbl_in_top_scc()` asks exactly that.
+- It re-added each of the child's dependencies to the parent through
+  `tbl_scc_add_dep`'s linear dedup scan. Now table edges are spliced
+  whole, and a stamp on the table keeps one SCC from recording it
+  twice; predicate edges, one per incremental dynamic predicate called,
+  keep their own short distinct list. None of it is recorded at all
+  until a table is declared `as incremental`, since only such a table
+  ever keeps it.
+- `'$tbl_mark_all_complete'` copied the SCC's dependencies to each of
+  its incremental tables, n tables by n edges. Now they share one
+  refcounted set, predicate edges first.
+
+20000 levels now take 0.1 s, 100000 0.4 s (SWI: 0.09 s and 0.28 s),
+incremental or not; `tests/sundry/tabling_deep_scc.pl` keeps it so, and
+times out on v3.14.21. A rolled-back table is also unlinked from the
+worklist now, rather than only flagged out of it, so a later enqueue
+cannot link it twice.
+
+Still conservative: a chain's tables hold edges to their own SCC, so
+after any database change the dependency walk hits its depth cap and
+recomputes them. Correct, and as before.
+
+**The walk visits each table once.** It used to recurse with a cap of
+32. A chain of separate tables deeper than that was recomputed after
+any database change, an assert to a predicate that isn't incremental
+included (1968 of 2000 tables); a lattice whose tables are reached two
+ways took time exponential in its depth below the cap (60 levels did
+not finish in a minute); and the edges a merged SCC kept to its own
+tables made a deep SCC a cycle that met the cap. Now edges into the
+completing SCC are dropped at `'$tbl_mark_all_complete'`, and
+`tbl_deps_changed()` walks iteratively with a visited stamp and no cap.
+A walk that finds no change stamps every table it visited with
+`verified_at`, the generation, so reading them again costs one
+comparison until the next change; one that finds a change marks every
+table on the path to it `stale`, so recomputing from the top down
+doesn't walk the chain again for each table. After an unrelated assert
+none of the chain, lattice or deep SCC is recomputed, as in SWI; a
+change recomputes each once, a 100000-table chain in the time it took
+to build. `tabling_incremental_walk.pl`, whose counts match SWI's.
+Still not done: a recomputed table whose answers come out the same
+still counts as changed for the tables above it, where SWI stops (a
+duplicate fact under the 2000-table chain recomputes all of it here,
+none of it there).
+
+**A table read again while it is being enumerated is retired, not
+dropped.** `'$tbl_get_answer'` keeps a pointer to the next answer in
+its choicepoint, and the drop in `tbl_revalidate()` freed those
+answers: reading a table again after a change, from inside a loop over
+its own answers, was a use after free (wrong answers in a release
+build, an ASan report in a debug one). Now a table whose enumeration
+has left a choicepoint since it completed is checked against the live
+choicepoints at the drop; if one still enumerates it, it is taken out
+of the variant trie and `all_tables`, keeping its answers and handle,
+and `'$tbl_variant_table'` makes a new table for the variant. The old
+enumeration goes on with the old answers, as SWI's does. Retired tables
+are freed at the next drop that finds no choicepoint for them, and by
+`abolish_all_tables/0`. `tabling_incremental.pl` 10.
+
+The choicepoints checked are those of every query on the thread that
+has left one in `'$tbl_get_answer'`, engines included: each is noted
+there and forgotten by `query_destroy()`. Checking only the current
+query's let a query free the answers an engine was enumerating, or the
+other way round. `abolish_all_tables/0` and `abolish_table/1` retire
+the same way, where the next answer used to raise
+`type_error(table_handle, _)`; the generation they bump no longer
+stops answer enumerations, so `abolish_table/1` of one predicate no
+longer cuts short an unrelated loop. All of these go on with the old
+answers, as in SWI; `tabling_enumeration.pl`, which matches SWI. An
+engine's query has no thread of its own, so it still uses the main
+thread's tables from whichever thread runs it, as before.
+
+**A table dependency is checked against its reader.** The walk used to
+ask only whether the dependency's own inputs had moved since *it*
+completed. One recomputed before its reader is read again passes that
+test, so the reader kept answers taken from the old version, and one
+not complete (rolled back after a worker threw, or being recomputed)
+was skipped. Now either is a change: not complete, or completed later
+than the reader. Strictly later is enough, since a dependency is only
+dropped for a database change after the reader completed, and
+abolishing it leaves a stale handle; `tabling_incremental.pl` 7-9,
+which match SWI.
+
+**An update during evaluation is refused.** A change to an
+incremental predicate while a table that read it is still being
+computed lands before `completed_at` is stamped, so it was missed and
+the table kept stale answers. Now assert, retract and erase raise
+`permission_error(update, variant, Goal)` instead, as SWI does, and
+make no change: `tbl_update_refused()` looks through this thread's
+SCCs being computed for one with an incremental table that has called
+the predicate, itself or through the completed tables it read, each
+visited once per walk since a chain's tables keep edges to their own
+SCC. As in SWI only a call counts: `retract/1` and `clause/2` record
+their predicate for invalidation, but not as a call. The error is built as a ball rather than through `throw_error()`,
+which reported the goal as its Name/Arity. `misuse_error/1` lets it
+through the worker catch. A
+change from another thread is not seen, as tables are per-thread;
+`tabling_incremental_update.pl`, which matches SWI.
+
 ---
 
 ## 4. Shared completed tables **[changed in v2 — substantially; now IMPLEMENTED]**
@@ -505,42 +694,307 @@ the image bytes saved.
 
 ---
 
-## 6. `tnot` and well-founded semantics
+## 6. `tnot` and well-founded semantics **[changed in v4 — substantially]**
 
-**What it gives.** Correct semantics for negation through recursion.
-Today tabling is least-model only: a program with a negative loop has
-no answer where WFS gives `undefined`. This is what most of SWI's
-tabling complexity exists to support, and it is the most valuable item
-on the list.
+**What it gives.** Correct semantics for negation through recursion,
+and SWI's `tnot/1`. Today tabling is least-model only and negation is
+plain `\+`, which is sound only when negation is stratified. Through a
+negative loop it gives answers no model allows:
 
-**What it needs**, roughly in order:
+```prolog
+:- table win/1.
+win(X) :- move(X,Y), \+ win(Y).
+move(a,b). move(b,a). move(b,c).
+```
 
-- *General nondeterministic continuations* (v1's separate item 5).
-  Phase 1 deliberately retreated from continuation capture; this
-  reopens it, and is the likely first step.
-- *Delay lists* — an answer conditional on a literal not yet known.
-  `struct tbl_ans_` grows a delay list and the answer trie must
-  distinguish conditional from unconditional answers.
-- *Answer completion* — a second fixpoint over the delay structure,
-  deciding which conditional answers become true, false or undefined.
-- *Negation-aware scheduling* — the `tscc` machinery must understand
-  negative dependencies, which are what make an SCC non-stratified.
-- *`undefined`* as a third truth value, with decisions about printing
-  and interaction with `call/1`.
+WFS (SWI's `tnot/1`) says `win(a)` false, `win(b)` true, `win(c)`
+false. Trealla's `\+` says `win(a)` true, whichever goal is called
+first; with `p :- \+ q.` and `q :- \+ p.` both tabled, `p` and `q` both
+succeed where WFS makes them `undefined`. **SWI's own `\+` gives exactly
+the same answers as ours on both programs**, so the compatibility gap
+is `tnot/1` and what sits behind it, not `\+`. This is what most of
+SWI's tabling complexity exists to support, and it is the most valuable
+item on the list.
 
-**Risk.** High, and specifically: **this is the only item that changes
-existing behaviour.** Everything else is additive. It rewrites
-completion, the part of Phase 1 that took longest to get right.
+**[changed in v4] Not a prerequisite: general continuations.** v2 and
+v3 listed "general nondeterministic continuations" as the likely first
+step. The driver already suspends a consumer with `reset`/`shift`,
+each `shift` in final-call position of its own clause, and `tnot/1`
+can suspend on a negative dependency the same way: a
+`shift(neg_call(Goal, T))` from its own clause, recorded as a negative
+suspension. The limit general continuations would lift — suspending
+inside an if-then-else condition, `\+` or `findall/3` — applies
+equally to positive calls today and is unrelated to negation. Dropped
+from this item.
 
-**[changed in v2] It needs a flag.** v1 flagged the behaviour change
-and then offered no way back. Phase 1 gated native tabling behind a
-flag checked in `start_tabling`; WFS should be gated the same way,
-because "correct" and "what your program did last release" may differ.
+**[changed in v4] The core state: a per-derivation delay list.** v3
+said only that `struct tbl_ans_` grows one. The harder question is
+where it lives while a derivation runs:
 
-**Recommendation.** Last, own branch, existing tabling suite green
-throughout. Do not start until 1–3 have shipped and settled.
+- *Undone on backtracking.* A derivation's delay list is a
+  backtrackable per-query value, empty in every program that does not
+  use `tnot/1`.
+- *Saved with every suspension.* A suspended derivation resumes with
+  its own delays, so `dep/4` grows a field and `'$tbl_wkl_work'`
+  restores it before the continuation runs.
+- *Read at insert.* `'$tbl_add_answer'` stores a non-empty list on the
+  answer, which makes it conditional; an answer reached by both a
+  conditional and an unconditional derivation keeps the unconditional
+  one.
+- *Grown by consumers.* Reading a conditional answer, from the
+  worklist or from a complete table, adds a positive delay on that
+  answer to the reader's list.
+- *Visible to the caller.* An answer returned to untabled code carries
+  its delays out; SWI's `call_delays/2` and the toplevel read them
+  there.
 
-**Size.** Extra large — probably larger than the other five combined.
+**[changed in v4] Three mechanisms, not one.** v3 called the second
+fixpoint "answer completion". SLG has three distinct operations, and
+keeping them apart is what makes staging possible:
+
+- *Delaying.* When an SCC has no positive work left and still has
+  negative suspensions, those whose table now holds an unconditional
+  answer fail. The rest resume with `tnot(G)` added to their delay
+  list, which may post new conditional answers, and the loop goes on.
+  An incomplete table with no answers yet must *not* count as false
+  here: a delayed literal may still post to it.
+- *Simplification.* Once the SCC is at a fixpoint and its tables are
+  decided, a delayed literal that has become true (its table ended
+  with no answers, or the answer it waited on became unconditional) is
+  removed from every delay list holding it; one that has become false
+  removes the delay lists holding it, and an answer left with none is
+  dropped. Propagate until nothing changes. What still has delays is
+  `undefined`.
+- *Answer completion.* Removing conditional answers whose only
+  remaining support is a positive loop among themselves, which
+  simplification leaves `undefined` when they are false. Narrow, and
+  separately stageable.
+
+**[changed in v4] Stages.** Each ships alone with the suite green:
+
+- **A. Stratified `tnot/1`, error on a negative loop.** `tnot(G)` on a
+  complete table checks for an answer; on a fresh one it completes G in
+  its own SCC, as Phase 1 already does for every fresh call, then
+  checks. If that SCC *escapes*, or G's table is already active, the
+  loop runs through this negation, so raise rather than guess. The
+  escape test is already built: any escape from an SCC entered under
+  `tnot/1` is a cycle through it.
+  Small, gives SWI's syntax, and turns silently wrong answers into an
+  error. **[done]** Three things the design above did not say:
+  - *The driver swallowed the refusal.* Every exception inside a tabled
+    worker fails that branch (kept for the Desouter library's
+    behaviour), so a negative-loop error raised in a tabled predicate
+    became plain failure and a wrong answer again. `worker_error/1` now
+    lets `tnot/1`'s own error terms through and fails the rest as
+    before; nothing else raises them, so programs without `tnot/1` are
+    unaffected.
+  - *Negation return.* An incomplete table that already holds an
+    answer makes `tnot/1` fail instead of raising: with no delays every
+    stored answer is true. SLG's rule, and it refuses fewer programs,
+    eg. `p :- tnot(q). q. q :- p.` answers `p` false.
+  - *The fresh path is a copy.* `tnot_/4` duplicates
+    `start_tabling_(fresh, ...)` rather than sharing a helper, which
+    would add a frame per nesting level to every positive tabled call:
+    the cost commit 101bf186 removed.
+
+  Measured with `util/xsb_tnot_check.py` (XSB's dialect translated on
+  the way in), wrong answers: **0**. `wfs_tests`: 430 subgoal checks
+  answered, 580 refused, from fresh tables and cumulatively.
+  `neg_tests`: 18 of 26 programs answered, 7 refused. `delay_tests`:
+  87 of 89 refused, as expected of a suite about delays. Four programs
+  are not run: three use XSB-only syntax (`:- edb` in q6 and q7, a C
+  `#include` in dret_test; q6 is disabled in XSB's own `test.sh` too),
+  and **p29 loops**. That one
+  is not about negation: its ground `w(0)` gets an answer from its
+  first clause while the second enumerates an infinite untabled
+  predicate, and SWI and XSB stop because a ground call is complete at
+  its first answer. Trealla has no such early completion, and loops on
+  the positive-only version too. **[early completion done since: p29
+  answers, see below.]**
+- **B. Delaying and simplification.** The delay list, conditional
+  answers, negative suspensions on the worklist. This is the bulk of
+  the item and rewrites completion. **[done]** As designed, with these
+  departures and finds:
+  - *Completion was not rewritten.* The waiting `tnot/1` calls come off
+    the worklist as one more batch once positive work runs out, so
+    `completion/0` is the same clause as before, and the leader's
+    caller's delays are set aside in `'$tbl_push_scc'` and restored in
+    `'$tbl_pop_scc'`. Each was first a goal of its own: a delaying
+    branch in `completion/0` cost 1.5% and a reset per worker another
+    1.2% on a run of 45000 small tables, so neither stayed. Measured in
+    instructions retired against v3.14.21 with no `tnot/1` in sight:
+    that run 0.5% under, a 40000-answer closure 0.5% over, which is the
+    size of the layout effect of adding one unused clause.
+  - *The delay list* is the `b_setval/2` variable `'$tbl_delays'`,
+    read and set by the C builtins themselves behind a per-thread flag
+    that turns on at the first delay; elements are table handles, as
+    item 3's edges are, never pointers.
+  - *A use-after-free in `shift/1`, there since reset/shift came in.*
+    It built the continuation on the heap with `copy_cells_by_ref`,
+    which takes no references, and the heap releases what it trims, so
+    every resumption of a continuation holding a refcounted constant
+    (a bigint, or a long atom that went through `term_expansion`, as
+    every tabled clause does) dropped one reference too many. Positive
+    tabling had it too, and so did plain `reset/3`; it only showed once
+    delaying freed suspension images while the SCC was still running.
+    Now `dup_cells_by_ref`, with `tests/sundry/shift_shares_cells.pl`.
+  - *Mode-directed tables refuse a conditional answer*:
+    `permission_error(aggregate, conditional_answer, _)`. SWI accepts it
+    and reports the minimum as unconditional, which it is not.
+  - *Suspending inside `findall/3`* fails, for `tnot/1` as for a
+    positive call, where SWI raises "Cannot catch continuation through
+    findall/3". Unchanged from before; making `shift/1` raise there
+    would change `reset/3` for everyone. *Later:* it does, for everyone,
+    as SWI's does: a `shift/1` whose continuation crosses findall's
+    `$queue` raises `existence_error(reset, Ball)`. What it captured
+    before ran `$queue` and failed, so plain `reset/3` gained nothing
+    from it; `tests/sundry/shift_collector.pl` and
+    `tests/sundry/tabling_findall.pl`. The same for `with_output_to/2`,
+    where the shift used to leave the capture open: a `reset/3` choice
+    point records how many captures are open, and a shift that finds
+    more raises (`shift_capture.pl`, `tabling_capture.pl`).
+
+  `util/xsb_tnot_check.py` now reads truth values through
+  `call_delays/2`. Wrong answers: **0**, under ASan too. `wfs_tests`:
+  all 1010 checks agree. `neg_tests`: 22 of 26 programs agree.
+  `delay_tests`: 72 of 89. What is left: six programs where an atom
+  held up only by a positive loop of undefined answers comes out
+  undefined instead of false, which is stage C's job; two where XSB
+  differs from SWI and `tnot/1` follows SWI (named, line by line, in
+  the checker); and thirteen that need XSB-only calls such as
+  `get_residual/2`, which stage D's residual API could serve. Stage C
+  settled the six.
+  - *Deep escaping SCC chains were cubic, and not because of item 6.*
+    tabsimp_seq, a 20000-node game cycle, timed out at first: each
+    nested SCC escapes to its parent, and merging them was cubic in
+    positive tabling too. Fixed on its own first (see item 3's note);
+    tabsimp_seq now takes 0.11 s, against SWI's 0.09 s.
+- **C. Answer completion.** **[done]** Not as a pass after
+  simplification but together with it, in `tbl_settle_answers`, which
+  replaces stage B's `tbl_simplify`:
+  - *Simplification propagates.* Stage B rescanned every conditional
+    answer until nothing changed, quadratic when a chain settles
+    against creation order: 16000 tables took 1.05 s (SWI 0.33 s).
+    Now every delay element is classified once, the lists waiting on
+    an answer or a negation in this SCC are indexed by it, and each
+    decision visits only those: 0.09 s, and 100000 tables 0.6 s.
+  - *Answer completion counts support.* After that, an answer is
+    supported if one of its lists has every positive element on a
+    supported answer or on one outside the SCC; a negation in doubt
+    withdraws no support. Linear, by counting down per list as
+    supporters are found, the same way. The unsupported are false;
+    that propagates as above, and support is counted again until none
+    lacks it.
+  - *Cost.* Programs that never delay a literal never reach it. On
+    40000 two-table SCCs with undefined answers it is 0.9% more
+    instructions than stage B: two allocations and the support count
+    per SCC.
+
+  `delay_tests`: 78 of 89 agree; the six "incomplete" are gone, and
+  no check anywhere is incomplete or wrong. XSB's `ac_tests` cannot
+  run as is (it reads XSB internals for residuals), but run through
+  `call_delays/2` its programs give exactly SWI's answers and XSB's
+  expected truth values. `tests/sundry/tabling_tnot.pl` has
+  weidong7, the `test_d1`/`test_d2` pair and parts of the ladder.
+- **D. The user surface.** `undefined/0`, `call_delays/2`,
+  `delays_residual_program/2`, and the toplevel printing SWI's
+  "% WFS residual program" and marking an answer `undefined`.
+  **[done]** `undefined/0` and `call_delays/2` came with stage B. The
+  rest:
+  - *The residual program is read from delay elements*, with three
+    builtins: `'$tbl_goal_delem'` maps a delay goal back to its table
+    and answer (its own variant table first, then any of the same
+    predicate), `'$tbl_delem_answers'` lists the answers a negation
+    stands for, and `'$tbl_answer_delays'` gives an answer's delay
+    lists. A Prolog walk in `library(tabling)` builds SWI's clause list
+    from them, each answer and each head once, and with them
+    `call_residual_program/2` and `answer_residual/2`. They live in
+    `library(tabling)`, not a `library(wfs)`: re-exporting does not
+    carry the `table` operator, so a facade would not save a SWI
+    program its `use_module(library(tabling))`.
+  - *SWI's order.* SWI puts the latest literal of a delay list first
+    and the latest delay list of an answer first; `call_delays/2` now
+    does the same, which changes only the order of its conjunction.
+  - *What does not match.* A delay element names an answer as stored,
+    not the instantiated goal, so a binding made after the call does
+    not show: `p1(X, _) :- p13a(a, X, Z), Z = c.` reads `p13a(a,b,_)`
+    in the residual where SWI reads `p13a(a,b,c)`. Truth values are
+    unaffected. A delay goal with no table gives no clause, where SWI
+    gives `foo :- ???`.
+  - *The toplevel.* `dump_vars()` asks whether the answer has delays.
+    If it has, the residual program is printed before the bindings and
+    the delays after them, or `undefined` with the flag
+    `toplevel_list_wfs_residual_program` false, as in SWI. Both run in a
+    subquery: run in the query itself, as attributed variables' goals
+    are, the first left an answer with choicepoints unable to run the
+    second, and its delays went missing. Trealla's
+    `portray_clause/1` prints a clause on one line, so the residual is
+    laid out SWI's way by the library.
+  - *A toplevel bug, not tabling's, found on the way.* Since v3.9.75,
+    a query whose last goal called a user predicate lost its earlier
+    bindings at the toplevel: `X = 1, foo(a).` answered `true.` The
+    last call reused frame 0, which holds the query's variables, once
+    any last call could reuse its caller's frame (1d17fc29). Fixed
+    separately (ce7137a2), with `tests/sundry/toplevel_last_call.sh`.
+
+  Tests: `tests/sundry/tabling_residual.pl` against SWI's output,
+  `tests/sundry/tabling_toplevel.sh` for the toplevel.
+
+**[changed in v4] Semantics to match.** SWI is the reference, since
+compatibility is the point:
+
+- `tnot/1` on an untabled predicate is an error ("The argument of
+  tnot/1 is not tabled").
+- A non-ground `tnot/1` is existential: with `q(a)` in the table,
+  `p(Z) :- tnot(q(Z))` fails rather than floundering.
+- `\+` is left exactly as it is.
+
+**[changed in v4] Interactions with items 2–5.** Items 4 and 5 both
+met surprises from earlier items; settle these before building:
+
+- *Item 2 (answer subsumption).* A conditional answer has no defined
+  combination under `min`/`max`. Refuse it with an error rather than
+  invent a lattice over truth values.
+- *Item 3 (incremental).* The table→table edge that invalidation
+  walks is recorded at `'$tbl_variant_table'`, so `tnot/1` must look
+  its table up there like a positive call does, or a change below it
+  leaves the negation stale. Invalidation must also drop delay lists with
+  the answers they belong to.
+- *Item 4 (shared).* Safe if simplification ends before publication,
+  so a published table is still never written again.
+- *Item 5 (trie-path answers).* A delay list is not on the trie path,
+  so `tbl_ans` grows a pointer: NULL in the common case. One answer may
+  be derived several ways with different delays, so the pointer is to
+  a set of alternative delay lists, not one.
+- *Completion order.* `'$tbl_get_answer'` takes no choicepoint on the
+  last answer, which is sound only because a complete table never
+  changes. Simplification therefore has to finish before
+  `'$tbl_mark_all_complete'`, never after.
+
+**Risk.** High: stage B rewrites completion, the part of Phase 1 that
+took longest to get right. **[changed in v4]** v3 called this the only
+item that changes existing behaviour. It need not: `tnot/1` does not
+exist today and `\+` is untouched, so **a program that does not call
+`tnot/1` must give identical answers.** That is the invariant to hold,
+with the whole existing tabling suite unchanged and the cost of an
+empty delay list measured as item 3's null case was. A flag checked in
+`start_tabling` is still worth having, for A/B testing of the new
+completion rather than as a semantic switch.
+
+**[changed in v4] Test-first.** XSB's own suite, in
+`~/xsb-code/xsbtests`, is a ready oracle: `wfs_tests` (75 programs),
+`neg_tests` (27) and `delay_tests` (92). Each `wfs_tests` file opens
+with a `query(Name, Goal, Atoms, True, Undefined)` line naming which
+atoms should come out true and which undefined. Stage A must pass the
+stratified ones and raise, not answer, on the rest; B and C must pass
+them all. Check SWI's answers too, where the two differ.
+
+**Recommendation.** Own branch, existing tabling suite green
+throughout, stages in order.
+
+**Size.** Stage A small. B was large, as expected. C should be small:
+a support pass over what simplification leaves, at the same point in
+completion. D is mostly the toplevel and the residual program.
 
 ---
 

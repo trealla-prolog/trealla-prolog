@@ -1,0 +1,56 @@
+stratified p: true
+tnot(g(_)): false
+tnot(g(a)): true
+tnot(f(_)): true
+win(a): true
+win(b): false
+win(c): true
+win(d): false
+losers in findall: [b,d]
+mutual loop a: undefined
+mutual loop b: undefined
+mutual loop again: undefined
+self loop: undefined
+loop via positive call u: undefined
+loop via positive call v: undefined
+dynamically stratified pp: true
+dynamically stratified qq: false
+cwin(a): undefined
+cwin(b): undefined
+cwin(c): true
+cwin(d): false
+positive delay x: true
+then y: true
+then z: false
+simplified away f1: false
+then g1: true
+then h1: true
+then z1: false
+undefined: undefined
+positive call on undefined: undefined
+tnot of undefined: undefined
+cwin answers: 3
+negation return, active: false
+then q2: true
+negation return, escaped: false
+then q3: true
+answer completion wp: false
+then wq: false
+then ws: true
+then wr: false
+tnot(ad(p1)), ad(p2): false
+tnot(ad(p1)), tnot(ad(p2)): true
+[ad(r1)-true,ad(r2)-true,ad(s1)-true,ad(s2)-true]
+[ae(r1)-true,ae(r2)-true,ae(r3)-true,ae(s1)-true,ae(s2)-true,ae(s3)-true]
+[ag(p6)-undefined,ag(p7)-undefined,ag(p8)-undefined,ag(r6)-true,ag(s6)-undefined,ag(t6)-undefined]
+tnot(cost(x,_)): false
+tnot(cost(y,_)): true
+conditional answer in min table: permission_error(aggregate,conditional_answer,ccost/2)
+unreachable: [a,c]
+unreachable after edge(b,c): [a]
+untabled: permission_error(tnot,non_tabled_procedure,untabled/0)
+qualified untabled: permission_error(tnot,non_tabled_procedure,foo:untabled/0)
+qualified tabled: false
+variable: instantiation_error
+not callable: type_error(callable,1)
+tabling off: true

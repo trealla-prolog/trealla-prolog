@@ -5,6 +5,7 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sched.h>
+#include <signal.h>
 
 #include "module.h"
 #include "query.h"
@@ -153,6 +154,89 @@ static thread *main_thread(prolog *pl)
 //
 // The same q->thread_ptr-or-threads[0] idiom is used in query.h,
 // toplevel.c, bif_os.c and bif_tabling.c; this just names it.
+
+// The Prolog thread this OS thread runs, for code with no query to ask,
+// such as assert_begin() resolving a thread_local/1 predicate.
+
+static pl_thread_local thread *g_self_thread;
+
+// The interrupted goal again, once the engine has run the thread_signal/2
+// that interrupted it: as SWI does, a signal that throws abandons the
+// read or wait it came in, and one that doesn't lets it carry on.
+
+bool retry_after_signal(query *q)
+{
+	cell *goal = q->st.instr;
+	cell *tmp = prepare_call(q, CALL_NOSKIP, goal, q->st.cur_ctx, 1);
+	CHECKED(tmp);
+	make_call(q, tmp+goal->num_cells);
+	q->st.instr = tmp;
+	return true;
+}
+
+// A wait thread_cancel/1 interrupted ends the thread there, as the
+// thread_exit(cancelled) it was sent does when it is next between goals.
+
+bool thread_exit_cancelled(query *q)
+{
+	thread *t = q->thread_ptr;
+	cell *tmp = TPL_calloc(2, sizeof(cell));
+	CHECKED(tmp);
+	make_instr(tmp, new_atom(q->pl, "exited"), NULL, 1, 1);
+	make_atom(tmp+1, new_atom(q->pl, "cancelled"));
+	acquire_lock(&t->guard);			// thread_property/2 reads it under this
+
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+	}
+
+	t->exit_code = tmp;
+
+	// The thread_exit(cancelled) still queued is done with: left there, it
+	// would end the at_exit goal before that ran a goal.
+
+	msg *m;
+
+	while ((m = list_pop_front(&t->signals)) != NULL) {
+		unshare_cells(m->c, m->c->num_cells);
+		TPL_free(m);
+	}
+
+	release_lock(&t->guard);
+	q->halt_code = 0;
+	q->halt = q->error = true;
+	return true;
+}
+
+thread *current_thread(prolog *pl)
+{
+	return g_self_thread ? g_self_thread : pl->main_thread;
+}
+
+// A thread's shadows of thread_local/1 predicates keep their names, for
+// the next thread to get the same id, but lose their clauses with it.
+
+void thread_local_release(thread *t)
+{
+	for (unsigned i = 0; i < t->tl_shadows_n; i++) {
+		predicate *pr = t->tl_shadows[i];
+		module *m = pr->m;
+		prolog_lock_mod(m->pl, m);
+
+		for (rule *r = pr->head; r; r = r->next) {
+			if (!r->dbgen_retracted)
+				retract_from_db(m, r);
+		}
+
+		prolog_unlock_mod(m->pl, m);
+	}
+
+	TPL_free(t->tl_shadows);
+	TPL_free(t->tl_origs);
+	t->tl_shadows = t->tl_origs = NULL;
+	t->tl_shadows_n = t->tl_shadows_cap = 0;
+}
 
 thread *get_self_query(const query *q)
 {
@@ -334,12 +418,49 @@ static int new_thread(prolog *pl);
 // Free every struct, live or retired. Nothing is freed before this, so
 // this is the only place they go away.
 
+// What a thread still has at shutdown, the main one always: a retired thread gave all this up already, leaving NULLs.
+
+static void thread_free_leftovers(thread *t)
+{
+	msg *m;
+
+	while ((m = list_pop_front(&t->queue)) != NULL) {
+		unshare_cells(m->c, m->c->num_cells);
+		TPL_free(m);
+	}
+
+	while ((m = list_pop_front(&t->signals)) != NULL) {
+		unshare_cells(m->c, m->c->num_cells);
+		TPL_free(m);
+	}
+
+	if (t->ball) {
+		unshare_cells(t->ball, t->ball->num_cells);
+		TPL_free(t->ball);
+		t->ball = NULL;
+	}
+
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+		t->exit_code = NULL;
+	}
+
+	// The shadow predicates are their modules', destroyed after this: only the thread's own arrays go here.
+
+	TPL_free(t->tl_shadows);
+	TPL_free(t->tl_origs);
+	t->tl_shadows = t->tl_origs = NULL;
+}
+
 void threads_destroy(prolog *pl)
 {
 	for (thread *t = pl->live_head, *next; t; t = next) {
 		next = t->live_next;
 		tasks_destroy(t);
 		sched_destroy(t);
+		gvars_destroy(t);
+		thread_free_leftovers(t);
 		TPL_free(t);
 	}
 
@@ -347,6 +468,8 @@ void threads_destroy(prolog *pl)
 		next = t->free_next;
 		tasks_destroy(t);
 		sched_destroy(t);
+		gvars_destroy(t);
+		thread_free_leftovers(t);
 		TPL_free(t);
 	}
 
@@ -404,6 +527,19 @@ static int new_thread(prolog *pl)
 	t->id = pthread_self();
 #endif
 	t->is_detached = false;
+	t->is_joining = false;
+	t->cancel_requested = false;
+
+	if (t->exit_code) {						// a detached thread's, never joined
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+		t->exit_code = NULL;
+	}
+
+	t->alerted = false;
+	t->alertable = false;
+	gvars_destroy(t);					// a recycled struct starts with none
+	t->gvar_seq = 0;
 	t->is_queue_only = false;
 	t->is_mutex_only = false;
 	t->is_finished = false;
@@ -452,6 +588,7 @@ void thread_initialize(prolog *pl)
 	thread *t = find_thread_by_id(pl, n);
 	ENSURE(t);
 	pl->main_thread = t;
+	t->alertable = true;					// it runs as long as pl does
 	t->alias = TPL_strdup("main");
 	sl_app(pl->alias, t->alias, t);
 	t->is_detached = true;
@@ -623,6 +760,46 @@ static void resume_thread(thread *t)
 	pthread_mutex_lock(&t->mutex);
 	pthread_cond_broadcast(&t->cond);
 	pthread_mutex_unlock(&t->mutex);
+}
+
+// As SWI does: a thread blocked in a read gets SIGUSR2, whose handler does
+// nothing and is installed without SA_RESTART, so the read comes back
+// EINTR and the signal can run (see throw_timeout()). Sent under the guard
+// while its OS thread still runs, which it stops saying under the same
+// guard before it exits, so it never reaches a thread that's gone. A wait
+// on a condition is woken as before, a polled one sees alerted.
+
+#if !defined(_WIN32) && !defined(__wasi__)
+static void alert_handler(int sig)
+{
+	(void) sig;
+}
+
+static void install_alert_handler(void)
+{
+	struct sigaction sa = {0};
+	sa.sa_handler = alert_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	sigaction(SIGUSR2, &sa, NULL);
+}
+#endif
+
+static void alert_thread(thread *t)
+{
+	t->alerted = true;
+	resume_thread(t);
+
+#if !defined(_WIN32) && !defined(__wasi__)
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, install_alert_handler);
+	acquire_lock(&t->guard);
+
+	if (t->alertable && !pthread_equal((pthread_t)t->id, pthread_self()))
+		pthread_kill((pthread_t)t->id, SIGUSR2);
+
+	release_lock(&t->guard);
+#endif
 }
 
 static unsigned queue_size(prolog *pl, unsigned chan)
@@ -840,7 +1017,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 		acquire_lock(&t->guard);
 
-		if (list_count(&t->signals)) {
+		if (!q->sig_block && list_count(&t->signals)) {
 			release_lock(&t->guard);
 			do_signal(t->q, t);
 			start(t->q);
@@ -956,7 +1133,8 @@ static bool bif_thread_get_message_3(query *q)
 	PROLOG_LIST_HANDLER(p3);
 	cell *p3_orig = p3;
 	pl_ctx p3_orig_ctx = p3_ctx;
-	double timeout = -1.0;
+	double timeout = -1.0, deadline = 0.0;
+	bool has_deadline = false;
 
 	while (is_iso_list(p3)) {
 		cell *h = PROLOG_LIST_HEAD(p3);
@@ -978,6 +1156,17 @@ static bool bif_thread_get_message_3(query *q)
 			}
 
 			timeout = is_float(c1) ? get_float(c1) : get_smallint(c1);
+		} else if (!CMP_STRING_TO_CSTR(q, h, "deadline")) {
+			cell *c1 = deref(q, FIRST_ARG(h), h_ctx);
+			pl_ctx c1_ctx = q->latest_ctx;
+
+			if (!is_number(c1)) {
+				throw_error(q, c1, h_ctx, "type_error", "read_option");
+				return false;
+			}
+
+			deadline = is_float(c1) ? get_float(c1) : get_smallint(c1);
+			has_deadline = true;
 		} else {
 			throw_error(q, h, h_ctx, "domain_error", "read_option");
 			return false;
@@ -995,6 +1184,18 @@ static bool bif_thread_get_message_3(query *q)
 
 	if (!is_nil(p3)) {
 		return throw_error(q, p3_orig, p3_orig_ctx, "type_error", "list");
+	}
+
+	// As in SWI, deadline(T) is on get_time/1's clock, and the earlier of it and a timeout wins.
+
+	if (has_deadline) {
+		double left = deadline - (wall_time_in_usec() / 1000000.0);
+
+		if (left < 0.0)
+			left = 0.0;
+
+		if ((timeout < 0.0) || (left < timeout))
+			timeout = left;
 	}
 
 	bool ok = do_match_message(q, n, false, timeout);
@@ -1019,37 +1220,70 @@ static bool bif_thread_peek_message_2(query *q)
 }
 
 
+// Release the mutexes me holds, each as often as taken and only once marked free, under the lock that guards the live list.
+
 static void do_unlock_all(thread *me)
 {
 	prolog *pl = me->pl;
+	prolog_lock(pl);
 
 	for_each_thread(pl, t) {
 		if (t->locked_by != me->chan)
 			continue;
 
-		release_lock(&t->guard);
+		unsigned n = t->num_locks;
 		t->locked_by = -1;
 		t->num_locks = 0;
+
+		while (n--)
+			release_lock(&t->guard);
+	}
+
+	prolog_unlock(pl);
+}
+
+// A goal ended by thread_exit/1 can leave choicepoints, such as a catch/3
+// still open, pointing into the goal that is about to be freed. The at_exit
+// goal runs on the same query and backtracked into them.
+
+static void drop_leftover_choices(query *q)
+{
+	while (q->st.cp) {
+		choice *ch = GET_CURR_CHOICE();
+
+		if (ch->owns_pr)
+			leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, false);
+
+		drop_choice(q);
 	}
 }
 
 static void *start_routine_thread_create(thread *t)
 {
 	t->id = pthread_self();
+	g_self_thread = t;
+	g_max_depth = THREAD_STACK_SIZE / 1024;	// not the main thread's, which may be far bigger
+	acquire_lock(&t->guard);
+	t->alertable = true;					// see alert_thread()
+	release_lock(&t->guard);
 	execute(t->q, t->goal, t->num_vars);
+	drop_leftover_choices(t->q);
 	unshare_cells(t->goal, t->goal->num_cells);
 	TPL_free(t->goal);
 	t->goal = NULL;
-	t->is_finished = true;
 
 	// The ball is already a detached image - find_exception_handler rebased it from 0 - so keep it flat, a plain copy that join can import like a thread message. dup_cells_by_ref reattached its variables to a frame the joiner never had.
 
+	cell *ball = NULL;
+
 	if (t->q->did_unhandled_exception && t->q->ball) {
-		cell *tmp = TPL_calloc(t->q->ball->num_cells+1, sizeof(cell));
-		dup_cells(tmp, t->q->ball, t->q->ball->num_cells);
-		t->ball = tmp;
+		ball = TPL_calloc(t->q->ball->num_cells+1, sizeof(cell));
+		if (ball) dup_cells(ball, t->q->ball, t->q->ball->num_cells);
 	}
 
+	// Under the guard, as thread_property/2 reads how it ended under it (#1178).
+	acquire_lock(&t->guard);
+	t->ball = ball;
 	t->is_exception = t->q->did_unhandled_exception && t->ball;
 
 	// A goal that simply failed is not an exception and leaves no exit
@@ -1063,6 +1297,8 @@ static void *start_routine_thread_create(thread *t)
 	// or threw.
 
 	t->is_failed = !t->q->halt && !t->is_exception;
+	t->is_finished = true;				// last, so whoever sees it finished sees how it ended
+	release_lock(&t->guard);
 
 	if (t->at_exit_goal) {
 		execute(t->q, t->at_exit_goal, t->at_exit_goal_num_vars);
@@ -1080,6 +1316,9 @@ static void *start_routine_thread_create(thread *t)
 	// thread can reach its tables.
 
 	tabling_destroy_thread(t);
+	acquire_lock(&t->guard);
+	t->alertable = false;					// no signal reaches it from here
+	release_lock(&t->guard);
 
 	if (!t->is_detached)
 		return 0;
@@ -1089,6 +1328,8 @@ static void *start_routine_thread_create(thread *t)
 	TPL_free(t->alias);
 	t->alias = NULL;
 	query_destroy(t->q);
+	gvars_destroy(t);
+	thread_local_release(t);
 	t->q = NULL;
 	msg *m;
 
@@ -1106,6 +1347,15 @@ static void *start_routine_thread_create(thread *t)
 		unshare_cells(t->ball, t->ball->num_cells);
 		TPL_free(t->ball);
 		t->ball = NULL;
+	}
+
+	// No join will take it, and the next thread to get this struct must
+	// not report it as its own.
+
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+		t->exit_code = NULL;
 	}
 
 	// Unlock before retiring: retire_thread() puts t on the free list,
@@ -1140,6 +1390,7 @@ static bool bif_thread_create_3(query *q)
 	cell *alias = NULL, *at_exit_goal = NULL;
 	pl_ctx at_exit_goal_ctx = 0;
 	bool is_detached = false;
+	uint64_t stack_limit = 0;
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_list(p3)) {
@@ -1190,6 +1441,17 @@ static bool bif_thread_create_3(query *q)
 
 			if (name->val_off == g_true_s)
 				is_detached = true;
+		} else if (!CMP_STRING_TO_CSTR(q, c, "stack_limit")) {
+			if (is_var(name))
+				return throw_error(q, name, name_ctx, "instantiation_error", "thread_option");
+
+			if (!is_integer(name))
+				return throw_error(q, name, name_ctx, "type_error", "integer");
+
+			if (is_negative(name))
+				return throw_error(q, name, name_ctx, "domain_error", "not_less_than_zero");
+
+			stack_limit = is_smallint(name) ? (uint64_t)get_smallint(name) : 0;	// a bigint is no limit to speak of
 		} else
 			return throw_error(q, c, c_ctx, "domain_error", "thread_option");
 
@@ -1232,6 +1494,7 @@ static bool bif_thread_create_3(query *q)
 	CHECKED(t->q);
 	t->q->thread_ptr = t;
 	t->q->my_chan = n;
+	t->q->stack_limit = stack_limit;
 	cell *tmp2 = TPL_calloc(1+tmp->num_cells+1+1, sizeof(cell));
 	CHECKED(tmp2);
 	pl_idx num_cells = 0;
@@ -1263,7 +1526,7 @@ static bool bif_thread_create_3(query *q)
 	// macOS gives a thread 512K by default where the main thread gets 8M, so deep recursion
 	// would hit a limit on a thread that it does not on the main one. Ask for the same 8M.
 
-	pthread_attr_setstacksize(&sa, 8 * 1024 * 1024);
+	pthread_attr_setstacksize(&sa, THREAD_STACK_SIZE);
 
 	if (is_detached) {
 		pthread_attr_setdetachstate(&sa, PTHREAD_CREATE_DETACHED);
@@ -1284,6 +1547,7 @@ static bool bif_thread_create_3(query *q)
 	// off underneath it.
 
 	q->pl->is_multithreaded = true;
+	t->q->inherited = inherit_capture(q);	// made inside with_output_to/2, it writes into that as in SWI
 
 	if (pthread_create((pthread_t*)&t->id, &sa, (void*)start_routine_thread_create, (void*)t) != 0) {
 		// retire_thread() puts t on the free list, where a *different*
@@ -1299,6 +1563,8 @@ static bool bif_thread_create_3(query *q)
 		if (t->goal) { unshare_cells(t->goal, t->goal->num_cells); TPL_free(t->goal); t->goal = NULL; }
 		if (t->at_exit_goal) { unshare_cells(t->at_exit_goal, t->at_exit_goal->num_cells); TPL_free(t->at_exit_goal); t->at_exit_goal = NULL; }
 		query_destroy(t->q);
+		gvars_destroy(t);
+		thread_local_release(t);
 		t->q = NULL;
 		retire_thread(q->pl, t);
 		return throw_error(q, p1, p1_ctx, "system_error", "pthread_create");
@@ -1344,6 +1610,19 @@ static bool bif_thread_join_2(query *q)
 	if (q->is_task && !t->is_finished)
 		return do_yield(q, MSG_TASK_POLL_MS);
 
+	// Claim the join under the guard, so the thread can't detach itself
+	// (say from its at_exit goal) while this waits: pthread_join() on a
+	// detached thread is undefined, and here it never returned.
+
+	acquire_lock(&t->guard);
+
+	if (t->is_detached) {
+		release_lock(&t->guard);
+		return throw_error(q, p1, p1_ctx, "domain_error", "not_joinable");
+	}
+
+	t->is_joining = true;
+	release_lock(&t->guard);
 	void *retval;
 
 	if (pthread_join((pthread_t)t->id, &retval)) {
@@ -1372,9 +1651,6 @@ static bool bif_thread_join_2(query *q)
 		const frame *f = GET_CURR_FRAME();
 		cell *tmp = import_term(q, t->exit_code, q->st.cur_ctx);
 		CHECKED(tmp);
-		unshare_cells(t->exit_code, t->exit_code->num_cells);
-		TPL_free(t->exit_code);
-		t->exit_code = NULL;
 		GET_FIRST_ARG(p1,nonvar);
 		GET_NEXT_ARG(p2,any);
 		unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
@@ -1391,6 +1667,8 @@ static bool bif_thread_join_2(query *q)
 	TPL_free(t->alias);
 	t->alias = NULL;
 	query_destroy(t->q);
+	gvars_destroy(t);
+	thread_local_release(t);
 	t->q = NULL;
 	msg *m;
 
@@ -1408,6 +1686,12 @@ static bool bif_thread_join_2(query *q)
 		unshare_cells(t->ball, t->ball->num_cells);
 		TPL_free(t->ball);
 		t->ball = NULL;
+	}
+
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+		t->exit_code = NULL;
 	}
 
 	if (t->at_exit_goal) {
@@ -1434,16 +1718,23 @@ bool do_signal(query *q, void *thread_ptr)
 	}
 
 	msg *m = list_pop_front(&t->signals);
+
+	if (!list_count(&t->signals))
+		t->alerted = false;					// every signal sent has run, or is running
+
 	release_lock(&t->guard);
 	THREAD_DEBUG DUMP_TERM("do_signal", m->c, q->st.cur_ctx, 0);
 	cell *c = import_term(q, m->c, q->st.cur_ctx);
 	CHECKED(c);
 	unshare_cells(m->c, m->c->num_cells);	// FIX: release cell refs (was leaked)
 	TPL_free(m);
-	cell *tmp = prepare_call(q, CALL_NOSKIP, c, q->st.cur_ctx, 2);
+	// The engine delivers this before running q->st.instr, so the handler
+	// returns to that goal, not past it: make_call() skipped it, and any
+	// signal, even true, could wreck the thread it interrupted.
+
+	cell *tmp = prepare_call(q, CALL_NOSKIP, c, q->st.cur_ctx, 1);
 	ENSURE(tmp);
-	make_instr(tmp+c->num_cells+1, g_true_s, bif_iso_true_0, 0, 0);
-	make_call(q, tmp+c->num_cells);
+	make_call_redo(q, tmp+c->num_cells);
 	q->st.instr = tmp;
 	return true;
 }
@@ -1470,7 +1761,7 @@ static bool bif_thread_signal_2(query *q)
 		return false;
 	}
 
-	resume_thread(t);
+	alert_thread(t);
 	return true;
 }
 
@@ -1502,25 +1793,23 @@ static void retire_cancelled_thread(thread *t)
 		t->ball = NULL;
 	}
 
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+		t->exit_code = NULL;
+	}
+
 	query_destroy(t->q);
+
+	gvars_destroy(t);
+
+	thread_local_release(t);
 	t->q = NULL;
 	//t->id = 0;
 
 	// Unlock before retiring - see the note in start_routine_thread_create().
 	release_lock(&t->guard);
 	retire_thread(t->pl, t);
-}
-
-static void do_cancel(thread *t)
-{
-	pthread_t id = t->id;
-	retire_cancelled_thread(t);
-
-#if defined(__ANDROID__)
-	pthread_kill(id, 0);
-#else
-	pthread_cancel(id);
-#endif
 }
 
 // pthread_join() has no timed variant, so it runs on a throwaway helper
@@ -1570,6 +1859,8 @@ static bool cancel_and_join(pthread_t id, uint64_t deadline)
 #endif
 }
 
+static bool bif_thread_exit_1(query *q);
+
 static bool bif_thread_cancel_1(query *q)
 {
 	THREAD_DEBUG DUMP_TERM("*** ", q->st.instr, q->st.cur_ctx, 1);
@@ -1589,7 +1880,27 @@ static bool bif_thread_cancel_1(query *q)
 	if (!is_threaded(t))
 		return throw_error(q, p1, p1_ctx, "permission_error", "cancel,not_thread");
 
-	do_cancel(t);
+	// Cancel by asking, not by force. Freeing the thread's query and then
+	// calling pthread_cancel() crashed: a thread computing reaches no
+	// cancellation point, so it ran on over the freed query. A signal
+	// reaches it busy or blocked, thread_exit/1 can't be caught, and the
+	// thread unwinds itself, running its at_exit goal. Detached, unless a
+	// join is already waiting, so it still goes away without one.
+
+	acquire_lock(&t->guard);
+
+	if (!t->is_joining && !t->is_detached && t->is_active) {
+		t->is_detached = true;
+		pthread_detach(t->id);
+	}
+
+	release_lock(&t->guard);
+	t->cancel_requested = true;			// for a thread blocked in a read or accept, see tpl_wait_fd()
+	cell goal[2];
+	make_instr(goal, new_atom(q->pl, "thread_exit"), bif_thread_exit_1, 1, 1);
+	make_atom(goal+1, new_atom(q->pl, "cancelled"));
+	CHECKED(queue_to_chan(t, goal, q->my_chan, true));
+	alert_thread(t);
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }
@@ -1613,10 +1924,21 @@ static bool bif_thread_detach_1(query *q)
 	if (!is_threaded(t))
 		return throw_error(q, p1, p1_ctx, "permission_error", "detach,not_thread");
 
+	// As in SWI, a thread another is already joining can't be detached.
+
+	acquire_lock(&t->guard);
+
+	if (t->is_joining) {
+		release_lock(&t->guard);
+		return throw_error(q, p1, p1_ctx, "permission_error", "detach,thread");
+	}
+
 	if (t->is_active) {
 		t->is_detached = true;
 		pthread_detach(t->id);
 	}
+
+	release_lock(&t->guard);
 
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
@@ -1654,24 +1976,18 @@ static bool bif_thread_self_1(query *q)
 	return ok;
 }
 
+bool bif_sleep_1(query *q);
+
+// sleep/1, except that a negative time doesn't sleep rather than raising an error.
+
 static bool bif_thread_sleep_1(query *q)
 {
-	THREAD_DEBUG DUMP_TERM("*** ", q->st.instr, q->st.cur_ctx, 1);
 	GET_FIRST_ARG(p1,number);
-	int ms = (int)((is_float(p1) ? get_float(p1) : get_smallint(p1)) * 1000);
 
-	while ((ms > 0) && !q->halt && !q->pl->halt) {
-		CHECK_INTERRUPT();
-		msleep(1);
+	if (is_negative(p1) && !is_bigint(p1))
+		return true;
 
-		if (errno == EINTR)
-			return throw_error(q, q->st.instr, q->st.cur_ctx, "time_limit_exceeded", "timed_out");
-
-		ms -= 1;
-	}
-
-	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
-	return true;
+	return bif_sleep_1(q);
 }
 
 static bool bif_thread_yield_0(query *q)
@@ -1702,39 +2018,123 @@ static bool bif_thread_exit_1(query *q)
 	CHECKED(tmp2);
 	make_instr(tmp2, new_atom(q->pl, "exited"), NULL, 1, tmp->num_cells);
 	dup_cells(tmp2+1, tmp, tmp->num_cells);
+	acquire_lock(&t->guard);			// an at_exit goal sets it while thread_property/2 may read it
+
+	if (t->exit_code) {
+		unshare_cells(t->exit_code, t->exit_code->num_cells);
+		TPL_free(t->exit_code);
+	}
+
 	t->exit_code = tmp2;
+	release_lock(&t->guard);
 	q->halt_code = 0;
 	q->halt = t->q->error = true;
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }
 
-static bool do_thread_property_pin_both(query *q)
+// Detached cleanup and thread_join/2 free t's alias, ball and exit_code
+// under t->guard, so thread_property/2 reads them under it (#1178). False,
+// with the guard released, once t has retired or is retiring.
+
+static bool lock_live_thread(thread *t, int chan)
+{
+	acquire_lock(&t->guard);
+
+	if (t->is_active && (t->chan == chan) && (!t->is_finished || t->q))
+		return true;
+
+	release_lock(&t->guard);
+	return false;
+}
+
+// status(S) for t, on q's heap. Call with t->guard held.
+
+static cell *make_thread_status(query *q, thread *t)
+{
+	cell *tmp;
+
+	if (!t->is_finished) {
+		if (!(tmp = alloc_heap(q, 2))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
+		make_atom(tmp+1, new_atom(q->pl, "running"));
+	} else if (t->is_exception && t->ball) {
+		if (!(tmp = alloc_heap(q, 2+t->ball->num_cells))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+t->ball->num_cells);
+		make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, t->ball->num_cells);
+		dup_cells(tmp+2, t->ball, t->ball->num_cells);
+	} else if (t->exit_code) {
+		// thread_exit/1 stores its argument already wrapped as
+		// exited/1, so hand that back whole - this reported a bare
+		// `false` for it. And a goal that merely failed is is_failed,
+		// not exit_code, which made it report `true`; thread_join/2 has
+		// always read the right flag, so the two disagreed.
+		if (!(tmp = alloc_heap(q, 1+t->exit_code->num_cells))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, t->exit_code->num_cells);
+		dup_cells(tmp+1, t->exit_code, t->exit_code->num_cells);
+	} else {
+		if (!(tmp = alloc_heap(q, 2))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
+		make_atom(tmp+1, t->is_failed?g_false_s:g_true_s);
+	}
+
+	return tmp;
+}
+
+// alias(A) for t, on q's heap, or NULL if it has none. Call with t->guard held.
+
+static cell *make_thread_alias(query *q, thread *t)
+{
+	if (!t->alias)		// created without one: the property does not hold
+		return NULL;
+
+	cell *tmp = alloc_heap(q, 2);
+	if (!tmp) return NULL;
+	make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
+	make_cstring(tmp+1, t->alias);
+	return tmp;
+}
+
+// A named thread that has gone is an error; one met while enumerating is skipped.
+
+static bool thread_gone(query *q, cell *p1, pl_ctx p1_ctx, bool enumerating)
+{
+	if (enumerating)
+		return false;
+
+	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
+	return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
+}
+
+static bool do_thread_property_pin_both(query *q, bool enumerating)
 {
 	GET_FIRST_ARG(p1,nonvar);
 	GET_NEXT_ARG(p2,nonvar);
 	int n = get_thread(q, p1);
+	thread *t = n < 0 ? NULL : find_thread_by_id(q->pl, n);
 
-	if (n < 0) {
-		THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
-		return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
-	}
-
-	thread *t = find_thread_by_id(q->pl, n);
+	if (!t)
+		return thread_gone(q, p1, p1_ctx, enumerating);
 
 	if (get_arity(p2) != 1)
 		return throw_error(q, p2, p2_ctx, "domain_error", "thread_property");
 
 	cell *c = deref(q, p2, p2_ctx);
 	pl_ctx c_ctx = q->latest_ctx;
+	cell *tmp;
 
 	if (!CMP_STRING_TO_CSTR(q, p2, "alias")) {
-		if (!t->alias)		// created without one: the property does not hold
+		if (!lock_live_thread(t, n))
+			return thread_gone(q, p1, p1_ctx, enumerating);
+
+		bool has_alias = t->alias;
+		tmp = make_thread_alias(q, t);
+		release_lock(&t->guard);
+
+		if (!has_alias)
 			return false;
 
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		CHECKED(tmp);
 
 		if (!unify(q, c, c_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
@@ -1743,41 +2143,18 @@ static bool do_thread_property_pin_both(query *q)
 
 		return true;
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "detached")) {
-		cell *tmp = alloc_heap(q, 2);
+		tmp = alloc_heap(q, 2);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "detached"), NULL, 1, 1);
 		make_atom(tmp+1, t->is_detached?g_true_s:g_false_s);
 		return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "status")) {
-		if (t->is_exception) {
-			cell *tmp = alloc_heap(q, 2+t->ball->num_cells);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+t->ball->num_cells);
-			make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, t->ball->num_cells);
-			dup_cells(tmp+2, t->ball, t->ball->num_cells);
-			return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
-		}
+		if (!lock_live_thread(t, n))
+			return thread_gone(q, p1, p1_ctx, enumerating);
 
-		if (!t->is_finished) {
-			cell *tmp = alloc_heap(q, 2);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
-			make_atom(tmp+1, new_atom(q->pl, "running"));
-			return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
-		}
-
-		// thread_exit/1 stores its argument already wrapped as
-		// exited/1, so hand that back whole - this reported a bare
-		// `false` for it. And a goal that merely failed is is_failed,
-		// not exit_code, which made it report `true`; thread_join/2 has
-		// always read the right flag, so the two disagreed.
-		if (t->exit_code) {
-			cell *tmp = alloc_heap(q, 1+t->exit_code->num_cells);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, t->exit_code->num_cells);
-			dup_cells(tmp+1, t->exit_code, t->exit_code->num_cells);
-			return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
-		}
-
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
-		make_atom(tmp+1, t->is_failed?g_false_s:g_true_s);
+		tmp = make_thread_status(q, t);
+		release_lock(&t->guard);
+		CHECKED(tmp);
 		return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
 	} else
 		return throw_error(q, p2, p2_ctx, "domain_error", "thread_property");
@@ -1811,21 +2188,19 @@ static bool do_thread_property_pin_property(query *q)
 	}
 
 	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	return do_thread_property_pin_both(q);
+	return do_thread_property_pin_both(q, true);
 }
 
-static bool do_thread_property_pin_id(query *q)
+static bool do_thread_property_pin_id(query *q, bool enumerating)
 {
 	GET_FIRST_ARG(p1,nonvar);
 	GET_NEXT_ARG(p2,any);
 	int n = get_thread(q, p1);
+	thread *t = n < 0 ? NULL : find_thread_by_id(q->pl, n);
 
-	if (n < 0) {
-		THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
-		return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
-	}
+	if (!t)
+		return thread_gone(q, p1, p1_ctx, enumerating);
 
-	thread *t = find_thread_by_id(q->pl, n);
 	unsigned i = 0;
 
 	if (q->retry)
@@ -1833,65 +2208,54 @@ static bool do_thread_property_pin_id(query *q)
 	else
 		q->st.v2 = 0;
 
-	// An object created without an alias has no alias property at all,
-	// rather than one carrying a null string - which is what
-	// make_cstring() crashed on. Skip that slot, keeping v2 in step so
-	// the next retry moves on instead of repeating this property.
-
-	if ((i == 0) && !t->alias)
-		q->st.v2 = i = 1;
+	cell *tmp = NULL;
 
 	if (i == 0) {
-		CHECKED(push_choice(q));
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		if (!lock_live_thread(t, n))
+			return thread_gone(q, p1, p1_ctx, enumerating);
 
+		bool has_alias = t->alias;
+		tmp = make_thread_alias(q, t);
+		release_lock(&t->guard);
+
+		// An object created without an alias has no alias property at all,
+		// rather than one carrying a null string - which is what
+		// make_cstring() crashed on. Skip that slot, keeping v2 in step so
+		// the next retry moves on instead of repeating this property.
+
+		if (!has_alias)
+			q->st.v2 = i = 1;
+		else
+			CHECKED(tmp);
+	}
+
+	if (i <= 1)
+		CHECKED(push_choice(q));
+
+	if (i == 0) {
 		if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
 			return false;
 		}
 
 		return true;
-	} else if (i == 1) {
-		CHECKED(push_choice(q));
-		cell *tmp = alloc_heap(q, 2);
+	}
+
+	if (i == 1) {
+		tmp = alloc_heap(q, 2);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "detached"), NULL, 1, 1);
 		make_atom(tmp+1, t->is_detached?g_true_s:g_false_s);
 		return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
-	} else {
-		if (t->is_exception) {
-			cell *tmp = alloc_heap(q, 2+t->ball->num_cells);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+t->ball->num_cells);
-			make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, t->ball->num_cells);
-			dup_cells(tmp+2, t->ball, t->ball->num_cells);
-			return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
-		}
-
-		if (!t->is_finished) {
-			cell *tmp = alloc_heap(q, 2);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
-			make_atom(tmp+1, new_atom(q->pl, "running"));
-			return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
-		}
-
-		// thread_exit/1 stores its argument already wrapped as
-		// exited/1, so hand that back whole - this reported a bare
-		// `false` for it. And a goal that merely failed is is_failed,
-		// not exit_code, which made it report `true`; thread_join/2 has
-		// always read the right flag, so the two disagreed.
-		if (t->exit_code) {
-			cell *tmp = alloc_heap(q, 1+t->exit_code->num_cells);
-			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, t->exit_code->num_cells);
-			dup_cells(tmp+1, t->exit_code, t->exit_code->num_cells);
-			return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
-		}
-
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
-		make_atom(tmp+1, t->is_failed?g_false_s:g_true_s);
-		return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 	}
+
+	if (!lock_live_thread(t, n))
+		return thread_gone(q, p1, p1_ctx, enumerating);
+
+	tmp = make_thread_status(q, t);
+	release_lock(&t->guard);
+	CHECKED(tmp);
+	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 }
 
 static bool do_thread_property_wild(query *q)
@@ -1923,7 +2287,7 @@ static bool do_thread_property_wild(query *q)
 	}
 
 	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	return do_thread_property_pin_id(q);
+	return do_thread_property_pin_id(q, true);
 }
 
 static bool bif_thread_property_2(query *q)
@@ -1932,15 +2296,18 @@ static bool bif_thread_property_2(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 
-	if (is_nonvar(p1) && !check_thread(p1))
+	// Asked once: a thread retiring between two asks sent a handle to the enumerating cases.
+	const bool is_thread = is_nonvar(p1) && check_thread(p1);
+
+	if (is_nonvar(p1) && !is_thread)
 		return false;
 
 	bool ok = false;
 
-	if (check_thread(p1) && !is_var(p2))
-		ok = do_thread_property_pin_both(q);
-	else if (check_thread(p1))
-		ok = do_thread_property_pin_id(q);
+	if (is_thread && !is_var(p2))
+		ok = do_thread_property_pin_both(q, false);
+	else if (is_thread)
+		ok = do_thread_property_pin_id(q, false);
 	else if (!is_var(p2))
 		ok = do_thread_property_pin_property(q);
 	else
@@ -2650,14 +3017,15 @@ void thread_cancel_all(prolog *pl)
 	// server's accept loop) after a pass has gone by it, and
 	// threads_destroy() frees every struct unconditionally once this
 	// returns. Joinable threads are cancelled and joined here (unlike
-	// do_cancel(), used by the live thread_cancel/1 builtin, which
-	// doesn't need to wait since nothing else frees that struct).
+	// thread_cancel/1, which asks the thread to exit by signal and
+	// leaves it to retire itself).
 	// Detached threads can't be joined, so they just get a bounded wait
 	// to self-retire.
 
 	for (;;) {
 		thread *found = NULL;
 		bool detached_pending = false;
+		prolog_lock(pl);					// a detached thread unlinks itself as it retires
 
 		for_each_thread(pl, t) {
 			if (t == pl->main_thread)
@@ -2671,6 +3039,8 @@ void thread_cancel_all(prolog *pl)
 			if (t->is_detached && t->is_active)
 				detached_pending = true;
 		}
+
+		prolog_unlock(pl);
 
 		if (found) {
 			if (!cancel_and_join(found->id, deadline))

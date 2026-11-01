@@ -70,25 +70,49 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 	return true;
 }
 
+// Whether a control construct holds a variable where a goal goes, so it
+// has to be run as a body rebuilt with that variable dereferenced. It only
+// walks the term's own cells, without following bindings, so it ends.
+
+static bool control_has_var(const cell *c)
+{
+	while (is_control_pair(c)) {
+		const cell *c1 = c + 1, *c2 = c1 + c1->num_cells;
+
+		if (is_var(c1) || is_var(c2) || control_has_var(c1))
+			return true;
+
+		c = c2;							// the right-hand chain in a loop, as body_cells() has it
+	}
+
+	return false;
+}
+
 bool call_check(query *q, cell *p1, bool *status, bool calln)
 {
 	cell *save_p1 = p1;
 
 	if (calln || !get_arity(p1)) {
+		// A goal built at run time is looked up on every call, so the lookups that found something are kept
+
+		unsigned gen = q->pl->pred_gen, arity = get_arity(p1);
+		lookup_entry *e = is_interned(p1) ? &q->lookup_cache[(p1->val_off + arity) % LOOKUP_CACHE_SIZE] : NULL;
 		bool found = false;
 
-		if ((p1->match = search_predicate(q->st.m, p1)) != NULL) {
+		if (e && (e->m == q->st.m) && (e->val_off == p1->val_off) && (e->arity == arity) && (e->gen == gen)) {
+			if (e->is_builtin) {
+				p1->bif_ptr = e->bif_ptr;
+				p1->flags |= FLAG_INTERNED_BUILTIN;
+			} else {
+				p1->match = e->match;
+				p1->flags &= ~FLAG_INTERNED_BUILTIN;
+			}
+		} else if ((p1->match = search_predicate(q->st.m, p1)) != NULL) {
 			p1->flags &= ~FLAG_INTERNED_BUILTIN;
+			if (e) *e = (lookup_entry){ .m = q->st.m, .match = p1->match, .gen = gen, .arity = arity, .val_off = p1->val_off };
 		} else if ((p1->bif_ptr = get_builtin_term(q->st.m, p1, &found, NULL)), found) {
 			p1->flags |= FLAG_INTERNED_BUILTIN;
-
-			if (calln && (get_arity(p1) <= 2)) {
-				const char *functor = C_STR(q, p1);
-				unsigned specifier;
-
-				if (search_op(q->st.m, functor, &specifier, false))
-					SET_OP(p1, specifier);
-			}
+			if (e) *e = (lookup_entry){ .m = q->st.m, .bif_ptr = p1->bif_ptr, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
 		} else {
 			p1->flags &= ~FLAG_INTERNED_BUILTIN;
 		}
@@ -121,9 +145,26 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 			return status;
 	}
 
-	cell *tmp = prepare_call(q, CALL_SKIP, p1, p1_ctx, 3);
-	CHECKED(tmp);
-	pl_idx num_cells = p1->num_cells;
+	// A control construct with a variable in a goal position runs as its
+	// body, rebuilt with that dereferenced now (ISO 7.6.2), so a cut nested
+	// behind it is not hidden in a call.
+
+	cell *tmp;
+	pl_idx num_cells;
+
+	if (control_has_var(p1)) {
+		CHECKED(init_tmp_heap(q));
+		cell *p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		CHECKED(p1_clone);
+		tmp = prepare_call_body(q, CALL_SKIP, p1_clone, p1, p1_ctx, 3);
+		CHECKED(tmp);
+		num_cells = tmp->num_cells;
+	} else {
+		tmp = prepare_call(q, CALL_SKIP, p1, p1_ctx, 3);
+		CHECKED(tmp);
+		num_cells = p1->num_cells;
+	}
+
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
@@ -198,6 +239,30 @@ static bool bif_iso_call_n(query *q)
 	return true;
 }
 
+// Prepare a goal checked through clone (NULL if it wasn't): a control
+// construct runs as its body, built from the clone's structure with the
+// original's leaves (see prepare_call_body()), an atom runs the clone that
+// call_check() resolved, and anything else, or a goal that is no longer the
+// one cloned, as M:G is once unwrapped, runs by reference.
+
+static cell *prepare_checked_call(query *q, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras, pl_idx *num_cells)
+{
+	cell *tmp;
+
+	if (clone && is_control_pair(clone) && is_control_pair(p1) && (clone->val_off == p1->val_off)) {
+		tmp = prepare_call_body(q, CALL_NOSKIP, clone, p1, p1_ctx, extras);
+		if (tmp) *num_cells = tmp->num_cells;
+	} else if (clone && !get_arity(clone) && !get_arity(p1)) {
+		tmp = prepare_call(q, CALL_NOSKIP, clone, q->st.cur_ctx, extras);
+		*num_cells = clone->num_cells;
+	} else {
+		tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, extras);
+		*num_cells = p1->num_cells;
+	}
+
+	return tmp;
+}
+
 bool bif_iso_call_1(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
@@ -222,21 +287,26 @@ bool bif_iso_call_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
-	if ((is_builtin(p1) && (get_arity(p1) == 2)) || !get_arity(p1)) {
-		CHECKED(init_tmp_heap(q));
-		p1 = clone_term_to_tmp(q, p1, p1_ctx);
-		CHECKED(p1);
-		bool status;
-		p1_ctx = q->st.cur_ctx;
+	// Check a clone, but run the goal through prepare_checked_call(): the
+	// clone alone holds its own copy of every term a variable was bound to,
+	// so nb_setarg/3 on one would not reach the caller's.
 
-		if (!call_check(q, p1, &status, false))
+	cell *p1_clone = NULL;
+
+	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
+		CHECKED(init_tmp_heap(q));
+		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		CHECKED(p1_clone);
+		bool status;
+
+		if (!call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3);
+	pl_idx num_cells;
+	cell *tmp = prepare_checked_call(q, p1_clone, p1, p1_ctx, 3, &num_cells);
 	CHECKED(tmp);
 	tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
-	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
@@ -275,21 +345,26 @@ static bool bif_iso_once_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
-	if ((is_builtin(p1) && (get_arity(p1) == 2)) || !get_arity(p1)) {
-		CHECKED(init_tmp_heap(q));
-		p1 = clone_term_to_tmp(q, p1, p1_ctx);
-		CHECKED(p1);
-		bool status;
-		p1_ctx = q->st.cur_ctx;
+	// Check a clone, but run the goal through prepare_checked_call(): the
+	// clone alone holds its own copy of every term a variable was bound to,
+	// so nb_setarg/3 on one would not reach the caller's.
 
-		if (!call_check(q, p1, &status, false))
+	cell *p1_clone = NULL;
+
+	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
+		CHECKED(init_tmp_heap(q));
+		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		CHECKED(p1_clone);
+		bool status;
+
+		if (!call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 4);
+	pl_idx num_cells;
+	cell *tmp = prepare_checked_call(q, p1_clone, p1, p1_ctx, 4, &num_cells);
 	CHECKED(tmp);
 	tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
-	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
@@ -309,14 +384,17 @@ static bool bif_ignore_1(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
 
-	if ((is_builtin(p1) && (get_arity(p1) == 2)) || !get_arity(p1)) {
+	// As call/1: check a clone, run through prepare_checked_call().
+
+	cell *p1_clone = NULL;
+
+	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
-		p1 = clone_term_to_tmp(q, p1, p1_ctx);
-		CHECKED(p1);
-		p1_ctx = q->st.cur_ctx;
+		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		CHECKED(p1_clone);
 		bool status;
 
-		if (!call_check(q, p1, &status, false))
+		if (!call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
@@ -340,10 +418,10 @@ static bool bif_ignore_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, q->st.cur_ctx, 4);
+	pl_idx num_cells;
+	cell *tmp = prepare_checked_call(q, p1_clone, p1, p1_ctx, 4, &num_cells);
 	CHECKED(tmp);
 	tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
-	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
@@ -394,15 +472,15 @@ bool bif_soft_if_then_2(query *q)
 
 // if -> then ; else
 
-static bool do_if_then_else(query *q, cell *p1, cell *p2, cell *p3)
+static bool do_if_then_else(query *q, cell *p1, cell *p2, pl_ctx p1_ctx)
 {
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, q->st.cur_ctx, 3+p2->num_cells+2);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3+p2->num_cells+2);
 	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
-	num_cells += dup_cells_by_ref(tmp+num_cells, p2, q->st.cur_ctx, p2->num_cells);
+	num_cells += dup_cells_by_ref(tmp+num_cells, p2, p1_ctx, p2->num_cells);
 	make_instr(tmp+num_cells++, g_true_s, bif_iso_true_0, 0, 0); // Why???
 	make_call(q, tmp+num_cells);
 	CHECKED(push_barrier(q));
@@ -412,16 +490,16 @@ static bool do_if_then_else(query *q, cell *p1, cell *p2, cell *p3)
 
 // if *-> then ; else
 
-static bool do_soft_if_then_else(query *q, cell *p1, cell *p2, cell *p3)
+static bool do_soft_if_then_else(query *q, cell *p1, cell *p2, pl_ctx p1_ctx)
 {
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, q->st.cur_ctx, 4+p2->num_cells+2);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 4+p2->num_cells+2);
 	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_sys_cut_s, bif_sys_cut_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
-	num_cells += dup_cells_by_ref(tmp+num_cells, p2, q->st.cur_ctx, p2->num_cells);
+	num_cells += dup_cells_by_ref(tmp+num_cells, p2, p1_ctx, p2->num_cells);
 	make_instr(tmp+num_cells++, g_true_s, bif_iso_true_0, 0, 0); // Why???
 	make_call(q, tmp+num_cells);
 	CHECKED(push_barrier(q));
@@ -443,7 +521,7 @@ static bool bif_if_3(query *q)
 		return true;
 	}
 
-	return do_soft_if_then_else(q, p1, p2, p3);
+	return do_soft_if_then_else(q, p1, p2, q->st.cur_ctx);
 }
 
 // goal ; goal
@@ -455,25 +533,18 @@ static bool bif_iso_disjunction_2(query *q)
 		return true;
 	}
 
-	cell *c = q->st.instr+1;
+	GET_FIRST_ARG(p1,callable);
 
-	if (is_callable(c) && c->bif_ptr) {
-		if (c->bif_ptr->fn == bif_iso_if_then_2) {
-			cell *p1 = c + 1;
-			cell *p2 = p1 + p1->num_cells;
-			cell *p3 = p2 + p2->num_cells;
-			return do_if_then_else(q, p1, p2, p3);
-		}
+	// Deref first: the LHS may be a variable bound to (C -> T) at run time.
 
-		if (c->bif_ptr->fn == bif_soft_if_then_2) {
-			cell *p1 = c + 1;
-			cell *p2 = p1 + p1->num_cells;
-			cell *p3 = p2 + p2->num_cells;
-			return do_soft_if_then_else(q, p1, p2, p3);
-		}
+	if (is_interned(p1) && (get_arity(p1) == 2)) {
+		if (p1->val_off == g_if_then_s)
+			return do_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
+
+		if (p1->val_off == g_soft_cut_s)
+			return do_soft_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
 	}
 
-	GET_FIRST_ARG(p1,callable);
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 2);
 	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
@@ -490,9 +561,11 @@ static bool bif_iso_negation_1(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
 
-	if ((is_builtin(p1) && (get_arity(p1) == 2)) || !get_arity(p1)) {
+	cell *p1_clone = NULL;
+
+	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
-		cell *p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
 		bool status;
 
@@ -500,9 +573,9 @@ static bool bif_iso_negation_1(query *q)
 			return status;
 	}
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 5);
+	pl_idx num_cells;
+	cell *tmp = prepare_checked_call(q, p1_clone, p1, p1_ctx, 5, &num_cells);
 	CHECKED(tmp);
-	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
@@ -820,7 +893,7 @@ static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
 
 static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 	cell **goals, pl_ctx *ctxs, unsigned *pn, unsigned *ptotal, bool *hit,
-	pl_idx reset_cp)
+	bool *collector, pl_idx reset_cp)
 {
 	while (c) {
 		// A heap-built call (call/1, once/1, a soft-cut, catch/3...) ends by returning to its caller's next goal.
@@ -850,6 +923,11 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 			c += c->num_cells;
 			continue;
 		}
+
+		// findall/3's $queue: the shift is inside a collector, whose solutions are kept in C.
+
+		if (is_interned(c) && (c->val_off == g_sys_queue_s))
+			*collector = true;
 
 		// $drop_barrier ends the captured continuation ONLY when it is
 		// the barrier planted by our own reset/3: its operand is the
@@ -902,14 +980,15 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 // counts, pass==1 fills the arrays.
 
 static unsigned collect_cont_goals(query *q, int pass,
-	cell **goals, pl_ctx *ctxs, unsigned *out_total_cells, pl_idx reset_cp, bool *out_hit)
+	cell **goals, pl_ctx *ctxs, unsigned *out_total_cells, pl_idx reset_cp, bool *out_hit,
+	bool *out_collector)
 {
 	unsigned n = 0, total = 0;
-	bool hit = false;
+	bool hit = false, collector = false;
 
 	// Segment 0: the rest of the shift's own clause body.
 	scan_cont_segment(q, q->st.instr + q->st.instr->num_cells, q->st.cur_ctx,
-		pass, goals, ctxs, &n, &total, &hit, reset_cp);
+		pass, goals, ctxs, &n, &total, &hit, &collector, reset_cp);
 
 	// Walk up the frame chain; each frame contributes its caller's goals
 	// *after* the call that entered it (f->instr points at the call site).
@@ -923,7 +1002,7 @@ static unsigned collect_cont_goals(query *q, int pass,
 
 		if (f->instr)
 			scan_cont_segment(q, f->instr + f->instr->num_cells, f->prev,
-				pass, goals, ctxs, &n, &total, &hit, reset_cp);
+				pass, goals, ctxs, &n, &total, &hit, &collector, reset_cp);
 
 		if (f->prev == f_ctx)
 			break;
@@ -933,6 +1012,7 @@ static unsigned collect_cont_goals(query *q, int pass,
 
 	if (out_total_cells) *out_total_cells = total;
 	if (out_hit) *out_hit = hit;
+	if (out_collector) *out_collector = collector;
 	return n;
 }
 
@@ -945,7 +1025,7 @@ static bool bif_shift_1(query *q)
 
 	pl_idx reset_cp = 0;
 	unsigned n = 0, total_cells = 0;
-	bool hit = false;
+	bool hit = false, collector = false;
 
 	for (pl_idx cp = q->st.cp; (cp > 0) && !hit; ) {
 		const choice *ch = GET_CHOICE(--cp);
@@ -954,13 +1034,18 @@ static bool bif_shift_1(query *q)
 			continue;
 
 		reset_cp = cp;
-		n = collect_cont_goals(q, 0, NULL, NULL, &total_cells, reset_cp, &hit);
+		n = collect_cont_goals(q, 0, NULL, NULL, &total_cells, reset_cp, &hit, &collector);
 	}
 
 	// No reset/3 to return to: fail, as in Scryer.
 
 	if (!hit)
 		return false;
+
+	// A continuation can't take findall/3's collected solutions, or a with_output_to/2 capture, with it: raise, as SWI does.
+
+	if (collector || (open_captures(q) > GET_CHOICE(reset_cp)->capture_depth))
+		return throw_error(q, p1, p1_ctx, "existence_error", "reset");
 
 	if (n == 0) {
 		// Empty continuation. NB. must be an executable true/0
@@ -978,7 +1063,7 @@ static bool bif_shift_1(query *q)
 	cell **goals = TPL_malloc(sizeof(cell*) * n);
 	pl_ctx *ctxs = TPL_malloc(sizeof(pl_ctx) * n);
 	CHECKED(goals); CHECKED(ctxs);
-	collect_cont_goals(q, 1, goals, ctxs, NULL, reset_cp, NULL);
+	collect_cont_goals(q, 1, goals, ctxs, NULL, reset_cp, NULL, NULL);
 
 	// Right-nested conjunction: (n-1) comma cells + total goal cells,
 	// wrapped in cont(...). If n==1 there are no commas.
@@ -1001,7 +1086,10 @@ static bool bif_shift_1(query *q)
 			dst++;
 		}
 
-		dst += copy_cells_by_ref(dst, goals[i], ctxs[i], goals[i]->num_cells);
+		// The heap releases what it trims, so take a reference to each
+		// cell, as everything else that writes the heap does.
+
+		dst += dup_cells_by_ref(dst, goals[i], ctxs[i], goals[i]->num_cells);
 	}
 
 	TPL_free(goals); TPL_free(ctxs);
@@ -1115,6 +1203,25 @@ static bool bif_sys_register_cleanup_1(query *q)
 	return true;
 }
 
+// setup_call_cleanup/3 holds thread signals and time limits from before its
+// Setup until its cleanup is registered, so neither can throw in between, as in SWI.
+
+static bool bif_sys_sig_block_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	cell tmp;
+	make_int(&tmp, q->sig_block);
+	q->sig_block++;
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
+static bool bif_sys_sig_unblock_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	q->sig_block = get_smallint(p1);
+	return true;
+}
+
 bool bif_sys_get_level_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1187,6 +1294,90 @@ bool bif_sys_jump_1(query *q)
 	GET_FIRST_ARG(p1,integer);
 	q->st.instr += get_smallint(p1);
 	return true;
+}
+
+// member/2 as compile.c emits it, '$member'(X, L, V). V is a hidden variable whose slot holds the rest of the
+// list between retries: it is written without trailing, so backtracking to this choicepoint leaves it be. A list
+// cell is kept by pointer, being on the heap or in a clause, and a string's tail, made in a temporary, by value.
+
+static void member_save(query *q, frame *f, pl_ctx f_ctx, slot *e, cell *t, pl_ctx t_ctx)
+{
+	unshare_cell(&e->c);
+
+	if (is_var(t)) {
+		make_ref(&e->c, t->var_num, t_ctx);
+	} else if (is_string(t) || !is_compound(t)) {
+		e->c = *t;
+		share_cell(t);
+		if (is_managed(t)) note_managed_slot(q, f, f_ctx);
+	} else
+		make_indirect(&e->c, t, t_ctx);
+}
+
+// An unbound tail is the Prolog definition's to extend: call member(X, Tail) in the rest's place.
+
+static bool member_rest(query *q, cell *p1, pl_ctx p1_ctx, cell *t, pl_ctx t_ctx)
+{
+	cell goal;
+	make_instr(&goal, g_member_s, NULL, 2, 0);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, &goal, q->st.cur_ctx, p1->num_cells + t->num_cells + 2);
+	CHECKED(tmp);
+	pl_idx num_cells = 1;
+	num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
+	num_cells += dup_cells_by_ref(tmp+num_cells, t, t_ctx, t->num_cells);
+	tmp->num_cells = num_cells;
+	make_call(q, tmp+num_cells);
+	q->st.instr = tmp;
+	return true;
+}
+
+bool bif_sys_member_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_RAW_ARG(p3,var);
+	const pl_ctx fv_ctx = is_ref(p3) ? p3->val_ctx : p3_ctx;
+	frame *fv = GET_FRAME(fv_ctx);
+	slot *e = get_slot(q, fv, p3->var_num);
+	cell *l = p2;
+	pl_ctx l_ctx = p2_ctx;
+
+	if (q->retry) {
+		if (is_indirect(&e->c)) {
+			l = e->c.val_ptr;
+			l_ctx = e->c.val_ctx;
+		} else {
+			l = deref(q, &e->c, q->st.cur_ctx);
+			l_ctx = q->latest_ctx;
+		}
+	}
+
+	if (is_var(l))
+		return member_rest(q, p1, p1_ctx, l, l_ctx);
+
+	if (!is_list(l))
+		return false;
+
+	PROLOG_LIST_HANDLER(l);
+	cell *h = PROLOG_LIST_HEAD(l);
+	h = deref(q, h, l_ctx);
+	pl_ctx h_ctx = q->latest_ctx;
+	cell *t = PROLOG_LIST_TAIL(l);
+	t = deref(q, t, l_ctx);
+	pl_ctx t_ctx = q->latest_ctx;
+
+	// No choicepoint when nothing can follow, so member(X, [a]) stays deterministic as first-argument indexing has it
+
+	if (is_list(t) || is_var(t)) {
+		member_save(q, fv, fv_ctx, e, t, t_ctx);
+		CHECKED(push_choice(q));
+	} else {
+		// The last: nothing retries, and backtracking over the frame never unshares its slots, so the saved tail goes now
+		unshare_cell(&e->c);
+		memset(e, 0, sizeof(slot));
+	}
+
+	return unify(q, p1, p1_ctx, h, h_ctx);
 }
 
 bool bif_sys_jump_if_nil_2(query *q)
@@ -1305,6 +1496,12 @@ static bool is_sentinel_control(query *q, cell *ball, const char *name)
 bool find_exception_handler(query *q, char *ball)
 {
 	errno = 0;
+
+	// No text for the ball means no memory to write it, reported as below
+	if (!ball) {
+		q->oom = q->error = true;
+		return false;
+	}
 
 	while (retry_choice(q)) {
 		const choice *ch = GET_CHOICE(q->st.cp);
@@ -1502,7 +1699,7 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 
 	const bool no_context = is_end(goal) || is_empty(goal);
 
-	if (!is_var(c) || q->cycle_error) {
+	{
 		char *tmpbuf = DUP_STRING(q, goal);
 		snprintf(functor, sizeof(functor), "%s", tmpbuf);
 		functor[sizeof(functor)-1] = '\0';
@@ -1519,7 +1716,9 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 
 	bool is_abolish = false;
 
-	if (!strcmp(C_STR(q, instr), "abolish"))
+	// These take Name/Arity, which their errors report as it is.
+
+	if (!strcmp(C_STR(q, instr), "abolish") || !strcmp(C_STR(q, instr), "thread_local"))
 		is_abolish = true;
 
 	if (!strcmp(C_STR(q, instr), "$call_check"))
@@ -1531,16 +1730,12 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 
 	cell *tmp;
 
-	if (is_var(c) && !q->cycle_error) {
+	// An unbound culprit is an instantiation error whatever was expected, and names the predicate as in SWI and Scryer.
+
+	if (is_var(c) && !q->cycle_error)
 		err_type = "instantiation_error";
-		//printf("error(%s,%s).\n", err_type, expected);
-		tmp = alloc_heap(q, 3);
-		CHECKED(tmp);
-		pl_idx num_cells = 0;
-		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 2);
-		make_cstring(tmp+num_cells++, err_type);
-		make_cstring(tmp+num_cells, expected);
-	} else if (!strcmp(err_type, "unwind")) {
+
+	if (!strcmp(err_type, "unwind")) {
 		//printf("error(%s(%s),(%s)/%u).\n", err_type, C_STR(q, c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 6+(c->num_cells-1));
 		CHECKED(tmp);
@@ -1586,7 +1781,7 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
-	} else if (!strcmp(err_type, "permission_error") && is_compound(c) && CMP_STRING_TO_CSTR(q, c, "/") && is_var(FIRST_ARG(c))) {
+	} else if (!strcmp(err_type, "permission_error") && is_compound(c) && CMP_STRING_TO_CSTR(q, c, "/") && (c->num_cells > 1) && is_var(FIRST_ARG(c))) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9+extra);
 		CHECKED(tmp);
@@ -1865,6 +2060,8 @@ builtins g_control_bifs[] =
 	{"$call_check", 1, bif_sys_call_check_1, "+callable", false, false, BLAH},
 	{"$drop_barrier", 1, bif_sys_drop_barrier_1, "+integer", false, false, BLAH},
 	{"$get_level", 1, bif_sys_get_level_1, "?integer", false, false, BLAH},
+	{"$sig_block", 1, bif_sys_sig_block_1, "-integer", false, false, BLAH},
+	{"$sig_unblock", 1, bif_sys_sig_unblock_1, "+integer", false, false, BLAH},
 	{"$register_cleanup", 1, bif_sys_register_cleanup_1, NULL, false, false, BLAH},
 	{"$call_cleanup", 3, bif_sys_call_cleanup_3, NULL, false, false, BLAH},
 	{"$fail_on_retry", 1, bif_sys_fail_on_retry_1, "-integer", false, false, BLAH},
@@ -1875,6 +2072,7 @@ builtins g_control_bifs[] =
 	{"$succeed_on_retry", 4, bif_sys_succeed_on_retry_2, NULL, false, false, BLAH},
 	{"$jump", 1, bif_sys_jump_1, NULL, false, false, BLAH},
 	{"$jump_if_nil", 2, bif_sys_jump_if_nil_2, "+term,+integer", false, false, BLAH},
+	{"$member", 3, bif_sys_member_3, "?term,?term,-var", false, false, BLAH},
 	{"$abort", 0, bif_sys_abort_0, NULL, false, false, BLAH},
 
 	{0}

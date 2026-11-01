@@ -259,6 +259,22 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 	if (box == CALL)
 		box = q->retry?REDO:CALL;
 
+	// '$member'(X, L, V) is member(X, L) to whoever is tracing: print its cells without the hidden V
+
+	cell *as_member = NULL;
+
+	if ((c->val_off == g_sys_member_s) && (get_arity(c) == 3)) {
+		pl_idx n = c->num_cells - 1;
+
+		if ((as_member = TPL_malloc(sizeof(cell)*n)) != NULL) {
+			memcpy(as_member, c, sizeof(cell)*n);
+			as_member->val_off = g_member_s;
+			set_arity(as_member, 2);
+			as_member->num_cells = n;
+			c = as_member;
+		}
+	}
+
 	const char *src = C_STR(q, c);
 	frame *f = GET_CURR_FRAME();
 	q->step++;
@@ -285,7 +301,8 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 	q->quoted = true;
 	q->double_quotes = true;
 	char *dst = print_term_to_strbuf(q, c, c_ctx, -1);
-	SB_strcat(pr, dst);
+	TPL_free(as_member);
+	if (dst) SB_strcat(pr, dst);
 	TPL_free(dst);
 	q->quoted = false;
 	q->double_quotes = false;
@@ -294,7 +311,7 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 	size_t srclen = srclen = SB_strlen(pr);
 	int n = q->pl->current_error;
 	stream *str = &q->pl->streams[n];
-	tpl_write(src, srclen, str);
+	stream_write(q, src, srclen, str);
 	SB_free(pr);
 	if (++q->vgen == 0) q->vgen = 1;
 
@@ -311,6 +328,24 @@ static void free_slot_pages(slot_page *a)
 		TPL_free(save->slots);
 		TPL_free(save);
 	}
+}
+
+// What the query has in use, against a thread's stack_limit(Bytes). It is
+// worked out only when an area takes a new page, which is rare, and the
+// engine throws on its next goal, where a throw is safe.
+
+void check_stack_limit(query *q)
+{
+	if (!q->stack_limit)
+		return;
+
+	size_t slots = q->st.sp_page ? q->st.sp_page->base + (size_t)(q->st.sp - q->st.sp_page->slots) : 0;
+	size_t cells = q->heap_pages ? q->heap_pages->base + q->st.hp : 0;
+	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
+		+ (size_t)q->st.tp * sizeof(trail) + slots * sizeof(slot) + cells * sizeof(cell);
+
+	if (used > q->stack_limit)
+		q->stack_over = q->goal_trap = true;
 }
 
 void check_pressure(query *q)
@@ -372,6 +407,7 @@ static bool check_choice(query *q)
 
 	q->choice_current = a;
 	q->choice_next = a->entries;
+	check_stack_limit(q);
 	return true;
 }
 
@@ -405,6 +441,7 @@ bool check_frame(query *q, unsigned max_vars)
 			frames[i].slots = frames[i].ovf = q->slot_pages->slots;
 
 		q->frame_pages[page_idx] = frames;
+		check_stack_limit(q);
 	}
 
 	frame *f = GET_NEW_FRAME();
@@ -444,6 +481,7 @@ static bool next_slot_page(query *q, unsigned cnt)
 	b->base = a->base + a->used;
 	q->st.sp_page = b;
 	q->st.sp = b->slots;
+	check_stack_limit(q);
 	return true;
 }
 
@@ -641,6 +679,7 @@ bool check_trail(query *q)
 
 	q->trail_current = a;
 	q->trail_next = a->entries;
+	check_stack_limit(q);
 	return true;
 }
 
@@ -690,13 +729,41 @@ bool undo_on_backtrack(query *q, void *v, enum undo_item type)
 	if (!u) return false;
 	u->c = v;
 
-	if (type == UNDO_BBOARD)
-		u->is_bboard = true;
-	else if (type == UNDO_RULE)
+	if (type == UNDO_RULE)
 		u ->is_rule = true;
 	else
 		u->is_cells = true;
 
+	return true;
+}
+
+// A b_setval/2 entry to take back off thread t's variables, if still on top.
+
+bool undo_gvar_on_backtrack(query *q, void *t, const char *key, uint64_t id)
+{
+	char *k = TPL_strdup(key);
+	if (!k) return false;
+	undo_item *u = push_undo_item(q);
+	if (!u) { TPL_free(k); return false; }
+	u->tptr = t;
+	u->key = k;
+	u->gvar_id = id;
+	u->is_gvar = true;
+	return true;
+}
+
+// A bb_b_put/2 entry to take back off m's blackboard. The key is the
+// undo's own copy: a bb_put/2 meanwhile frees the one the entry holds.
+
+bool undo_bb_on_backtrack(query *q, module *m, const char *key)
+{
+	char *k = TPL_strdup(key);
+	if (!k) return false;
+	undo_item *u = push_undo_item(q);
+	if (!u) { TPL_free(k); return false; }
+	u->m = m;
+	u->key = k;
+	u->is_bboard = true;
 	return true;
 }
 
@@ -740,6 +807,97 @@ void make_call_redo(query *q, cell *tmp)
 	tmp->ret_instr = q->st.instr;		// save the return instruction
 	tmp->chgen = f->chgen;				// ... choice-generation
 	tmp->mid = q->st.m->id;				// ... current-module
+}
+
+// A control-construct goal is run as its body: the control structure as
+// the clone made to check it has it, every variable in it dereferenced at
+// the time of the call (ISO 7.6.2), so a cut nested behind one still cuts,
+// but each leaf goal by reference from the original, so the terms its
+// arguments are bound to stay the caller's, for nb_setarg/3. The walk
+// follows the clone, which is finite even where the goal is cyclic.
+
+// A control construct by its functor, not by the builtin flag, which a
+// goal built as data, say by unifying a clause head (A;B), does not carry.
+
+bool is_control_pair(const cell *c)
+{
+	return is_interned(c) && (get_arity(c) == 2)
+		&& ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
+			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s));
+}
+
+// A term built as data, by unifying a clause head (A;B) say, carries no
+// builtin: run as it is, a ,/2 there was a call, and the cut inside it
+// cut only that call. Give it the builtin, as call_check() does on top.
+
+static void resolve_control(query *q, cell *c)
+{
+	if (is_builtin(c) && c->bif_ptr)
+		return;
+
+	bool found = false;
+	builtins *bif = get_builtin_term(q->st.m, c, &found, NULL);
+
+	if (found && bif) {
+		c->bif_ptr = bif;
+		c->flags |= FLAG_INTERNED_BUILTIN;
+	}
+}
+
+// The right-hand chain, as in a long conjunction, is walked in a loop and
+// only a left operand recursed into, so the C stack grows with the left
+// nesting, not with the length of the goal.
+
+static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
+{
+	pl_idx n = 0;
+	unsigned spine = 0;
+
+	for (;;) {
+		o = deref(q, o, o_ctx);
+		o_ctx = q->latest_ctx;
+
+		if (!is_control_pair(cl) || !is_control_pair(o) || (o->val_off != cl->val_off))
+			break;
+
+		if (dst) {
+			copy_cells(dst + n, cl, 1);
+			resolve_control(q, dst + n);
+		}
+
+		cell *cl1 = cl + 1, *o1 = o + 1;
+		n++;
+		n += body_cells(q, cl1, o1, o_ctx, dst ? dst + n : NULL);
+		cl = cl1 + cl1->num_cells;
+		o = o1 + o1->num_cells;
+		spine++;
+	}
+
+	if (dst) {
+		dup_cells_by_ref(dst + n, o, o_ctx, o->num_cells);
+
+		if (is_interned(dst + n) && !get_arity(dst + n) && (dst[n].val_off == g_cut_s))
+			resolve_control(q, dst + n);
+	}
+
+	n += o->num_cells;
+
+	// Each header on the chain spans from itself to the end.
+
+	for (pl_idx pos = 0; dst && spine--; pos += 1 + dst[pos+1].num_cells)
+		dst[pos].num_cells = n - pos;
+
+	return n;
+}
+
+cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras)
+{
+	pl_idx n = body_cells(q, clone, p1, p1_ctx, NULL);
+	cell *tmp = alloc_heap(q, n + extras);
+	if (!tmp) return NULL;
+	q->noskip = noskip;
+	body_cells(q, clone, p1, p1_ctx, tmp);
+	return tmp;
 }
 
 cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras)
@@ -931,17 +1089,18 @@ int create_vars(query *q, unsigned cnt)
 	return var_num;
 }
 
-static void enter_predicate(query *q, predicate *pr)
+static void enter_predicate(query *q, predicate *pr, bool called)
 {
 	frame *f = GET_FRAME(q->st.cur_ctx);
 	q->st.pr = pr;
 
 	// Incremental tabling (item 3). Once per CALL, not once per clause
 	// tried, and the bit is false for everything unless declared, so
-	// the null case is a test on a struct already in cache.
+	// the null case is a test on a struct already in cache. retract/1
+	// and clause/2 come here too, as reads that aren't calls.
 
 	if (pr->is_incremental)
-		tbl_note_predicate_dep(q, pr);
+		tbl_note_predicate_dep(q, pr, called);
 
 	if (!pr->is_dynamic) {
 		f->dbgen = q->pl->dbgen;
@@ -996,28 +1155,45 @@ static void drain_complete(predicate *pr)
 
 #define TOUCH_SHARED UINT64_MAX
 
-// A binding into a clause's cells (a caller's variable bound to one of its compound arguments) is only
-// made by matching its head, so the first match marks it: which query, and when by its push clock. Made
-// while other queries are alive, nobody can say whose bindings those are, and the mark says so for good.
+// 64-bit atomics only where there are threads to need them: a 32-bit freestanding target has none to link
+
+#if USE_THREADS
+#define touch_load(p) __atomic_load_n(p, __ATOMIC_RELAXED)
+#define touch_store(p, v) __atomic_store_n(p, v, __ATOMIC_RELAXED)
+#define touch_claim(p, t, v) __atomic_compare_exchange_n(p, t, v, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)
+#else
+#define touch_load(p) (*(p))
+#define touch_store(p, v) (*(p) = (v))
+#define touch_claim(p, t, v) (*(p) = (v), true)
+#endif
+
+// Only matching binds into a clause's cells or runs out of them (a fact's too, see tests/misc/db_purge_window.pl),
+// so the first query to match marks it with its push clock, and a second makes it shared for good.
 
 static void touch_rule(query *q, rule *r)
 {
 	const uint64_t me = q->qid + 1;
+	uint64_t t = touch_load(&r->touch_qid);
 
-	if (r->touch_qid == me)
+	if ((t == me) || (t == TOUCH_SHARED))
 		return;
 
-	if ((r->touch_qid != TOUCH_SHARED) && (q->pl->q_cnt == 1)) {
-		r->touch_qid = me;
-		r->touch_at = q->push_clock;
-	} else
-		r->touch_qid = TOUCH_SHARED;
+	// Not stored again after a claim: another thread's TOUCH_SHARED may have landed since, and must stay.
+
+	if (q->pl->q_cnt == 1)
+		touch_store(&r->touch_qid, me);
+	else if (t || !touch_claim(&r->touch_qid, &t, me)) {
+		touch_store(&r->touch_qid, TOUCH_SHARED);
+		return;
+	}
+
+	r->touch_at = q->push_clock;
 }
 
 // Where a reclaimed clause waits to be freed. If this query made the only live bindings into it, they
 // all came after its first match, so it goes with the newest choicepoint pushed by then: backtracking
 // there undoes every one of them. With no live binding into it, the current choicepoint will do. Any
-// other case waits for the query to end.
+// other case waits for the query to end, hand_off() having taken those another query holds.
 
 static list *reclaim_list(query *q, const rule *r)
 {
@@ -1046,6 +1222,77 @@ static list *reclaim_list(query *q, const rule *r)
 	return l ? l : &q->undo;
 }
 
+// splitmix64 over the pid, the time and the query id, so seeds from nearby values share no structure
+
+static unsigned seed_from(uint64_t pid, uint64_t id)
+{
+	uint64_t x = (pid << 32) ^ wall_time_in_usec() ^ (id * 0x9e3779b97f4a7c15ULL);
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	x ^= x >> 31;
+	return (unsigned)(x ^ (x >> 32));
+}
+
+static uint64_t g_query_id = 0;	// process-wide; taken under live_guard, so a query is live once it has one
+
+// Freed once every query alive now has ended, as any of them might hold it.
+
+void retain_rule(prolog *pl, rule *r)
+{
+	acquire_lock(&pl->live_guard);
+	r->touch_at = g_query_id;
+	list_push_back(&pl->retained, r);
+	release_lock(&pl->live_guard);
+}
+
+// To the live query that alone touched r, to free when it ends; false if that query has gone.
+
+static bool adopt_rule(prolog *pl, rule *r)
+{
+	bool taken = false;
+	acquire_lock(&pl->live_guard);
+
+	for (query *o = pl->live_queries; o; o = o->live_next) {
+		if (o->qid + 1 == r->touch_qid) {
+			list_push_back(&o->adopted, r);
+			taken = true;
+			break;
+		}
+	}
+
+	release_lock(&pl->live_guard);
+	return taken;
+}
+
+// Another query may hold r, so it takes it: the one that touched it at its end, several at every live query's.
+
+static bool hand_off(query *q, rule *r)
+{
+	const uint64_t me = q->qid + 1, t = r->touch_qid;
+
+	if (!t || (t == me) || (q->pl->q_cnt == 1))
+		return false;
+
+	if (t == TOUCH_SHARED) {
+		retain_rule(q->pl, r);
+		return true;
+	}
+
+	return adopt_rule(q->pl, r);
+}
+
+// A dynamic clause with no query to place it goes now, unless a live query touched it.
+
+void release_rule(prolog *pl, rule *r)
+{
+	if (r->touch_qid == TOUCH_SHARED)
+		retain_rule(pl, r);
+	else if (!r->touch_qid || !adopt_rule(pl, r)) {
+		clear_clause(&r->cl);
+		TPL_free(r);
+	}
+}
+
 // An undo list, not q->dirty: rules there are freed with clear_clause() only, while q->dirty pays
 // index_remove_clause() at teardown - an sl_rem() per rule against an index that can hold hundreds of
 // thousands of entries with many sharing a key, which once cost giso's full tester 80 seconds.
@@ -1057,6 +1304,10 @@ static void reclaim_rule(query *q, predicate *pr, rule *r)
 		index_remove_clause(pr, r);
 
 	r->cl.is_deleted = true;
+
+	if (hand_off(q, r))
+		return;
+
 	q->dirty_cnt++;
 	undo_item *u = TPL_calloc(1, sizeof(undo_item));
 
@@ -1069,6 +1320,48 @@ static void reclaim_rule(query *q, predicate *pr, rule *r)
 	u->r = r;
 	u->is_rule = true;
 	list_push_back(reclaim_list(q, r), u);
+}
+
+// No reader is left in pr, so its retracted clauses leave the chain; the caller holds pr's module lock under threads.
+
+void reclaim_predicate(query *q, predicate *pr)
+{
+	pr->drain_gen = 0;
+	pr->drain_old = 0;
+	sl_destroy(pr->idx3_old);
+	pr->idx3_old = NULL;
+
+	if (!list_count(&pr->dirty) && !list_count(&pr->delinked))
+		return;
+
+	rule *r;
+
+	while ((r = list_pop_front(&pr->delinked)) != NULL)
+		reclaim_rule(q, pr, r);
+
+	while ((r = list_pop_front(&pr->dirty)) != NULL) {
+		predicate_delink(pr, r);
+		reclaim_rule(q, pr, r);
+	}
+
+	if (pr->idx1 && !pr->cnt) {
+		index_free(pr);
+		pr->needs_index = false;
+		pr->no_idx3 = false;
+		pr->idx3_want = 0;
+		pr->is_var_in_head = false;
+		pr->is_var_in_first_arg = false;
+		pr->is_open_first_arg = false;
+		pr->is_var_in_idx2_arg = false;
+		pr->idx2_arg = 0;
+	} else if (pr->is_var_in_head || pr->is_var_in_first_arg || pr->is_var_in_idx2_arg) {
+		// Clauses just left the chain. If the last var-headed one was
+		// among them the flags are now stale, and being stale here is
+		// one-way: they are only ever set by assert_commit(). Safe to
+		// walk - refcnt is 0, so no query is iterating this predicate.
+
+		recheck_var_in_indexed_args(pr);
+	}
 }
 
 void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
@@ -1098,7 +1391,7 @@ void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
 		if (pr->drain_gen && !pr->drain_old)
 			drain_complete(pr);
 
-		if (!pr->drain_gen && list_count(&pr->dirty) && !pr->is_abolished) {
+		if (!pr->drain_gen && list_count(&pr->dirty)) {
 			pr->drain_gen = ++pr->m->pl->dbgen;
 			pr->drain_old = pr->refcnt;
 		}
@@ -1107,46 +1400,7 @@ void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
 		return;
 	}
 
-	pr->drain_gen = 0;
-	pr->drain_old = 0;
-
-	if ((!list_count(&pr->dirty) && !list_count(&pr->delinked)) || pr->is_abolished) {
-		if (mt) prolog_unlock_mod(pr->m->pl, pr->m);
-		return;
-	}
-
-	// Predicate is no longer being used
-
-	//printf("*** leave %u, %s/%u, in_retractall=%d, is_final=%d, retry=%d\n",
-	//	(unsigned)list_count(&pr->dirty), C_STR(q, &pr->key), get_arity(&pr->key), q->in_retractall, is_final, q->retry);
-
-	rule *r;
-
-	while ((r = list_pop_front(&pr->delinked)) != NULL)
-		reclaim_rule(q, pr, r);
-
-	while ((r = list_pop_front(&pr->dirty)) != NULL) {
-		predicate_delink(pr, r);
-		reclaim_rule(q, pr, r);
-	}
-
-	if (pr->idx1 && !pr->cnt) {
-		index_free(pr);
-		pr->needs_index = false;
-		pr->no_idx3 = false;
-		pr->idx3_want = 0;
-		pr->is_var_in_head = false;
-		pr->is_var_in_first_arg = false;
-		pr->is_var_in_idx2_arg = false;
-		pr->idx2_arg = 0;
-	} else if (pr->is_var_in_head || pr->is_var_in_first_arg || pr->is_var_in_idx2_arg) {
-		// Clauses just left the chain. If the last var-headed one was
-		// among them the flags are now stale, and being stale here is
-		// one-way: they are only ever set by assert_commit(). Safe to
-		// walk - refcnt is 0, so no query is iterating this predicate.
-
-		recheck_var_in_indexed_args(pr);
-	}
+	reclaim_predicate(q, pr);
 
 	if (mt)
 		prolog_unlock_mod(pr->m->pl, pr->m);
@@ -1344,16 +1598,14 @@ static void rewind_slots(query *q, slot *run)
 	q->st.sp = run;
 }
 
-// Back to frame f's heap mark: one in an older page frees the newer, where allocation would otherwise carry on unmarked.
+// Back to frame f's heap mark, releasing what was built since as reuse_frame() does: in the same page too, where the
+// next allocation would otherwise write over counted cells, and in an older one, freeing the newer.
 
 static void wind_heap(query *q, const frame *f)
 {
-	const bool other_page = q->st.hp_num != f->hp_num;
 	q->st.hp = f->hp;
 	q->st.hp_num = f->hp_num;
-
-	if (other_page)
-		trim_heap(q);
+	trim_heap(q);
 }
 
 static void trim_frame(query *q, const frame *f)
@@ -1373,6 +1625,35 @@ static void trim_frame(query *q, const frame *f)
 	q->st.fp = q->st.cur_ctx;
 }
 
+// Backtracking to a choice discards the frames made since. trim_trail() dropped their own variables' entries once each
+// head matched, so the counted values their slots still hold go here, after undo_me() has released the trailed ones.
+
+static void release_frames(query *q, pl_ctx from)
+{
+	if (q->managed_hi <= from)
+		return;
+
+	for (pl_ctx i = from; i < q->st.fp; i++) {
+		frame *f = GET_FRAME(i);
+
+		if (!f->holds_managed)
+			continue;
+
+		f->holds_managed = false;
+
+		for (unsigned j = 0; j < f->actual_slots; j++) {
+			slot *e = get_slot(q, f, j);
+
+			if (is_managed(&e->c)) {
+				unshare_cell_(&e->c);
+				memset(e, 0, sizeof(slot));
+			}
+		}
+	}
+
+	q->managed_hi = from;
+}
+
 bool add_trail(query *q, pl_ctx c_ctx, unsigned c_var_nbr, cell *attrs)
 {
 	if (!check_trail(q))
@@ -1388,9 +1669,9 @@ bool add_trail(query *q, pl_ctx c_ctx, unsigned c_var_nbr, cell *attrs)
 	tr->var_num = c_var_nbr;
 	tr->attrs = attrs;
 
-	// '$list_attributed'/2 reads entries back from a mark by frame index, so once one is set, keep the frame.
+	// '$list_attributed'/2 reads entries back from a mark by frame index, so while a mark awaits it, keep the frame.
 
-	if (q->residue_used && !(c_var_nbr & TRAIL_FRAME_LAYOUT))
+	if ((q->residue_depth || q->residue_sticky) && !(c_var_nbr & TRAIL_FRAME_LAYOUT))
 		pin_frame(q, c_ctx);
 
 	return true;
@@ -1446,7 +1727,7 @@ static void try_me(query *q, unsigned num_vars)
 {
 	frame *f = GET_NEW_FRAME();
 	f->initial_slots = f->actual_slots = num_vars;
-	f->heap_pinned = false;
+	f->heap_pinned = f->holds_managed = false;
 	q->total_matches++;
 
 	for (unsigned i = 0; i < num_vars; i++) {
@@ -1557,6 +1838,7 @@ static bool reuse_frame(query *q, unsigned num_vars)
 	f_cur->initial_slots = f_cur->actual_slots = num_vars;
 	f_cur->no_recov = false;
 	f_cur->heap_pinned = f_new->heap_pinned;
+	f_cur->holds_managed = f_new->holds_managed;
 
 	if ((f_cur->slots < q->st.sp_page->slots) || (f_cur->slots > f_new->slots))
 		restart_run(q, f_cur);
@@ -1749,10 +2031,14 @@ static void commit_frame(query *q, bool head_has_vars)
 	// being set by every if-then-else, \+, ignore/1 and \= as well
 	// (docs/tco-then-branch-report.md, 3), which would cost those
 	// their TCO.
+	//
+	// Frame 0 is never reused: it holds the query's own variables, which
+	// the toplevel prints, and a caller reads, once the query is done.
 
 	if (tail
 		&& !q->no_recov && (!vetoed || (!q->attrs_used && (f->tail_vetoes >= TAIL_COPY_AFTER)))
 		&& !f->heap_pinned
+		&& q->st.cur_ctx
 		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {
 		bool barrier = false;
@@ -1817,9 +2103,15 @@ static void undo_list_drain(list *l)
 	undo_item *u;
 
 	while ((u = list_pop_back(l)) != NULL) {
-		if (u->is_bboard)
+		if (u->is_gvar) {
+			gvar_undo(u->tptr, u->key, u->gvar_id);
+			TPL_free(u->key);
+		} else if (u->is_bboard) {
+			prolog_lock(u->m->pl);
 			sl_del(u->m->keyval, u->key);
-		else if (u->is_mmap)
+			prolog_unlock(u->m->pl);
+			TPL_free(u->key);
+		} else if (u->is_mmap)
 			stream_unmap(u->addr, u->mmap_len);
 		else if (u->is_rule) {
 			clear_clause(&u->r->cl);
@@ -1864,11 +2156,13 @@ int retry_choice(query *q)
 		undo_me(q);
 		pl_idx cp = q->st.cp - 1;
 		choice *ch = GET_CURR_CHOICE();
+		release_frames(q, ch->st.fp);
 		pop_choice(q);
 		if (ch->undo)
 			undo_list_drain(ch->undo);
 
 		q->st = ch->st;
+		q->residue_depth = ch->residue_depth;
 
 		frame *f = GET_CURR_FRAME();
 		f->dbgen = ch->dbgen;
@@ -1952,6 +2246,7 @@ bool push_choice(query *q)
 	choice *ch = q->choice_next++;
 	ch->skip = 0;
 	ch->st = q->st;
+	ch->residue_depth = q->residue_depth;
 	ch->pushgen = ++q->push_clock;
 	q->st.cp++;
 
@@ -2015,11 +2310,24 @@ bool push_fail_on_retry_with_barrier(query *q)
 	return true;
 }
 
+// The captures open on q, as many as a uint8_t holds.
+
+uint8_t open_captures(const query *q)
+{
+	uint8_t n = 0;
+
+	for (const capture *c = q->captures; c && (n < UINT8_MAX); c = c->prev)
+		n++;
+
+	return n;
+}
+
 bool push_reset_handler(query *q)
 {
 	CHECKED(push_fail_on_retry_with_barrier(q));
 	choice *ch = GET_CURR_CHOICE();
 	ch->reset = true;
+	ch->capture_depth = open_captures(q);
 	return true;
 }
 
@@ -2114,7 +2422,7 @@ static bool drop_frames(query *q, const frame *f)
 {
 	// Attribute hooks and residue scans hold trail positions, which dropping these frames' entries would move.
 
-	if (q->attrs_used || q->residue_used || q->undo_hi_tp)
+	if (q->attrs_used || q->residue_depth || q->residue_sticky || q->undo_hi_tp)
 		return false;
 
 	for (pl_ctx i = q->st.cur_ctx + 1; i < q->st.fp; i++) {
@@ -2246,13 +2554,19 @@ static void proceed(query *q)
 	if (!is_end(q->st.instr))
 		return;
 
-	if (q->st.instr->ret_instr) {
+	if (!q->st.instr->ret_instr) {
+		q->st.instr = NULL;
+		return;
+	}
+
+	// A goal requeued last in a heap-built call (a signal retry) returns to that call's own end: follow the chain.
+
+	do {
 		frame *f = GET_CURR_FRAME();
 		f->chgen = q->st.instr->chgen;
 		q->st.m = module_by_id(q->pl, q->st.instr->mid);
-	}
-
-	q->st.instr = q->st.instr->ret_instr;
+		q->st.instr = q->st.instr->ret_instr;
+	} while (is_end(q->st.instr) && q->st.instr->ret_instr);
 }
 
 static bool can_view(query *q, uint64_t dbgen, const rule *r)
@@ -2409,6 +2723,21 @@ bool has_next_key(query *q)
 	return false;
 }
 
+// A closure (1..9) always gets the caller's module. A goal (0, or ^ for one
+// with V^ in front) needs it only from outside user: an unresolved call falls
+// back to user anyway, and goals written at user level stay as written.
+
+static bool meta_arg_wants_module(const query *q, const cell *m)
+{
+	if (is_smallint(m) && (get_smallint(m) > 0) && (get_smallint(m) <= 9))
+		return true;
+
+	bool is_goal = (is_smallint(m) && (get_smallint(m) == 0))
+		|| (is_interned(m) && (m->val_off == g_caret_s));
+
+	return is_goal && (q->st.m != q->pl->user_m);
+}
+
 static bool expand_meta_predicate(query *q, predicate *pr)
 {
 	uint32_t arity = get_arity(q->st.key);
@@ -2421,18 +2750,19 @@ static bool expand_meta_predicate(query *q, predicate *pr)
 
 	for (cell *k = q->st.key+1, *m = pr->meta_args+1; arity--; k += k->num_cells, m += m->num_cells) {
 		cell *k0 = deref(q, k, q->st.key_ctx);
+		pl_ctx k0_ctx = q->latest_ctx;
 
-		if ((get_arity(k0) == 2) && (k0->val_off == g_colon_s) && is_atom(FIRST_ARG(k0)))
+		// Already qualified, whatever M is, as in SWI and Scryer.
+
+		if ((get_arity(k0) == 2) && (k0->val_off == g_colon_s))
 			;
 		else if (!is_interned(k0) || is_iso_list(k0))
-			;
-		else if (is_interned(k0) && ((k0->val_off == g_call_s) || (k0->val_off == g_once_s) || (k0->val_off == g_ignore_s)))
 			;
 		else if (is_interned(m) && (m->val_off == g_colon_s)) {
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
 			make_atom(tmp++, new_atom(q->pl, q->st.m->name));
-		} else if (is_smallint(m) && is_positive(m) && (get_smallint(m) <= 9)) {
+		} else if (meta_arg_wants_module(q, m)) {
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
 			make_atom(tmp++, new_atom(q->pl, q->st.m->name));
@@ -2667,7 +2997,9 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	int idx_arg = 0, idx_arg2 = -1;
 	bool composite = false;
 
-	if (arg1 && (is_var(arg1) || pr->is_var_in_first_arg)) {
+	// A clause keyed f(_) is kept out of the overflow, so a compound key that might match it walks the clauses.
+
+	if (arg1 && (is_var(arg1) || pr->is_var_in_first_arg || (pr->is_open_first_arg && !key_chainable(arg1)))) {
 		if (!pr->idx2 || pr->is_var_in_idx2_arg) {
 			INDEX_PROFILE_MODE(ip, linear);
 			INDEX_PROFILE_CANDIDATES(ip, pr->cnt);
@@ -2691,7 +3023,7 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	} else if (arg1) {
 		cell *argn = pr->idx2_arg ? deref(q, get_nth_arg(key, pr->idx2_arg), key_ctx) : NULL;
 		const bool both_bound = argn && !is_var(argn) && !pr->is_var_in_first_arg
-			&& !pr->is_var_in_idx2_arg;
+			&& !pr->is_open_first_arg && !pr->is_var_in_idx2_arg;
 
 		// Both keys atomic: every clause with both is on both chains, so walk the shorter. Only two long
 		// chains call for the composite index, and once it is built the chains are not consulted.
@@ -2863,34 +3195,72 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	return true;
 }
 
+// A predicate cached from a module destroy_module/1 emptied may since have
+// been revived in a module that took its place (see
+// module_bury_predicates()), so a revived one is only good when its module
+// is the one running. Others are left alone: library code runs in its
+// caller's module and relies on what it cached from its own. pr->m is only
+// compared, never followed: a builtin's cell holds its bif here, which the
+// caller searches past anyway.
+
+static inline bool match_in_view(const query *q, const predicate *pr)
+{
+	return !pr->is_revived || (pr->m == q->st.m);
+}
+
+// The predicate clause/retract act on. An explicit module, from M:Head,
+// is looked up every time: M may be bound at run time, so the head cell's
+// cached match could belong to another module. Reading it, clause/2 sees
+// what M inherits from user, as in SWI; changing it, retract/1 doesn't
+// reach past M, as in SWI and Scryer, so retract(m:foo) never takes a
+// clause of user's foo.
+
+static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
+{
+	predicate *pr = NULL;
+
+	if (m) {
+		if (is_cstring(c))
+			convert_to_literal(m, c);
+
+		pr = inherit ? search_predicate(m, c) : find_predicate(m, c);
+		return pr ? thread_local_shadow(pr) : NULL;
+	}
+
+	if (is_interned(c))
+		pr = c->match;
+	else if (is_cstring(c))
+		convert_to_literal(q->st.m, c);
+
+	if (pr && pr->is_abolished) {
+		if ((pr = search_predicate(q->st.m, c)) != NULL)
+			c->match = pr;
+	} else if (pr && !match_in_view(q, pr))
+		pr = search_predicate(q->st.m, c);
+
+	if (!pr || is_evaluable(c) || is_builtin(c)) {
+		pr = search_predicate(q->st.m, c);
+
+		if (pr)
+			c->match = pr;
+	}
+
+	return pr ? thread_local_shadow(pr) : NULL;
+}
+
 // Match HEAD :- BODY.
 
-bool match_rule(query *q, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
+bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
 {
 	if (!q->retry) {
 		cell *c = deref(q, get_head(p1), p1_ctx);
 		pl_ctx c_ctx = q->latest_ctx;
-		predicate *pr = NULL;
-
-		if (is_interned(c))
-			pr = c->match;
-		else if (is_cstring(c))
-			convert_to_literal(q->st.m, c);
-
-		if (pr && pr->is_abolished)
-			pr = search_predicate(q->st.m, c);
-
-		if (!pr || is_evaluable(c) || is_builtin(c)) {
-			pr = search_predicate(q->st.m, c);
-
-			if (pr)
-				c->match = pr;
-		}
+		predicate *pr = find_db_predicate(q, m, c, false);
 
 		if (!pr) {
 			bool found = false;
 
-			if (get_builtin_term(q->st.m, c, &found, NULL), found)
+			if (get_builtin_term(m ? m : q->st.m, c, &found, NULL), found)
 				return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
 
 			q->st.dbe = NULL;
@@ -2909,7 +3279,7 @@ bool match_rule(query *q, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
 		// rule pointer in q->st.dbe, and it is the refcount taken by
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
-		enter_predicate(q, pr);
+		enter_predicate(q, pr, false);
 		find_key(q, pr, c, c_ctx);
 		setup_chain_key(q);
 	} else {
@@ -2980,33 +3350,18 @@ bool match_rule(query *q, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
 // Match HEAD.
 // Match HEAD :- true.
 
-bool match_clause(query *q, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum clause_type is_retract)
+bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum clause_type is_retract)
 {
 	if (!q->retry) {
 		cell *c = p1;
 		pl_ctx c_ctx = p1_ctx;
-		predicate *pr = NULL;
-
-		if (is_interned(c))
-			pr = c->match;
-		else if (is_cstring(c))
-			convert_to_literal(q->st.m, c);
-
-		if (pr && pr->is_abolished)
-			pr = search_predicate(q->st.m, c);
-
-		if (!pr || is_evaluable(c) || is_builtin(c)) {
-			pr = search_predicate(q->st.m, c);
-
-			if (pr)
-				c->match = pr;
-		}
+		predicate *pr = find_db_predicate(q, m, c, (is_retract == DO_CLAUSE) || (is_retract == DO_CLAUSE_STATIC));
 
 		if (!pr) {
 			bool found = false;
 
-			if (get_builtin_term(q->st.m, p1, &found, NULL), found) {
-				if (is_retract != DO_CLAUSE)
+			if (get_builtin_term(m ? m : q->st.m, p1, &found, NULL), found) {
+				if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC))
 					return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
 				else
 					return throw_error(q, p1, p1_ctx, "permission_error", "access,private_procedure");
@@ -3021,7 +3376,7 @@ bool match_clause(query *q, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum claus
 			pr = pr->alias;
 		}
 
-		if (!pr->is_dynamic) {
+		if (!pr->is_dynamic && (is_retract != DO_CLAUSE_STATIC)) {
 			if (is_retract == DO_CLAUSE)
 				return throw_error(q, p1, p1_ctx, "permission_error", "access,private_procedure");
 
@@ -3032,7 +3387,7 @@ bool match_clause(query *q, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum claus
 		// rule pointer in q->st.dbe, and it is the refcount taken by
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
-		enter_predicate(q, pr);
+		enter_predicate(q, pr, false);
 		find_key(q, pr, c, c_ctx);
 		setup_chain_key(q);
 	} else {
@@ -3072,7 +3427,7 @@ bool match_clause(query *q, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum claus
 
 		cell *tmp;
 
-		if ((is_retract != DO_CLAUSE) && cl->is_purgeable) {
+		if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC) && cl->is_purgeable) {
 			tmp = c;
 		} else {
 			tmp = import_term(q, c, q->st.cur_ctx);
@@ -3112,7 +3467,12 @@ bool match_head(query *q)
 			convert_to_literal(q->st.m, c);
 		}
 
-		if (pr && pr->is_abolished)
+		// One abolished and since redefined is cached afresh, or every call here would search for it.
+
+		if (pr && pr->is_abolished) {
+			if ((pr = search_predicate(q->st.m, c)) != NULL)
+				c->match = pr;
+		} else if (pr && !match_in_view(q, pr))
 			pr = search_predicate(q->st.m, c);
 
 		if (!pr || is_evaluable(c) || is_builtin(c)) {
@@ -3141,6 +3501,9 @@ bool match_head(query *q)
 			pr = pr->alias;
 		}
 
+		if (pr->is_thread_local && !(pr = thread_local_shadow(pr)))
+			return throw_error(q, c, c_ctx, "resource_error", "memory");
+
 		// A predicate that exists in the module but has no clauses and is
 		// neither dynamic nor multifile (e.g. a static predicate left empty
 		// after a file reconsult removed its last clause) must be treated as
@@ -3161,7 +3524,7 @@ bool match_head(query *q)
 		// rule pointer in q->st.dbe, and it is the refcount taken by
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
-		enter_predicate(q, pr);
+		enter_predicate(q, pr, true);
 		find_key(q, pr, c, c_ctx);
 	} else
 		next_key(q);
@@ -3279,7 +3642,7 @@ static bool any_outstanding_choices(query *q)
 		if (!ch->barrier)
 			break;
 
-		pop_choice(q);
+		drop_choice(q);			// its undo items go outwards, as a cut's would
 	}
 
 	return q->st.cp > 0;
@@ -3324,7 +3687,20 @@ static bool consultall(query *q, cell *l, pl_ctx l_ctx)
 	return true;
 }
 
+static pl_thread_local query *g_running;	// what start() is running on this thread, see query_create_()
+
+static bool start_(query *q);
+
 bool start(query *q)
+{
+	query *save = g_running;
+	g_running = q;
+	bool ok = start_(q);
+	g_running = save;
+	return ok;
+}
+
+static bool start_(query *q)
 {
 	q->yielded = false;
 	bool done = false;
@@ -3342,7 +3718,11 @@ bool start(query *q)
 		}
 
 #if USE_THREADS
-		if (q->thread_ptr) {
+		// Not while a retry is pending: retry_choice() below would restore
+		// the choicepoint over the handler, and the signal, already taken
+		// off the queue, was lost. The next pass delivers it.
+
+		if (q->thread_ptr && !q->retry && !q->sig_block) {
 			thread *t = q->thread_ptr;
 
 			if (list_count(&t->signals)) {
@@ -3378,6 +3758,38 @@ bool start(query *q)
 		pl_ctx save_ctx = q->st.cur_ctx;
 		q->cycle_error = q->did_throw = false;
 		q->total_goals++;
+
+		// A thread's stack_limit passed, or call_with_inference_limit/3's
+		// limit reached. Each is cleared before its throw, so the handler
+		// runs unlimited; call_with_inference_limit/3 puts back the next
+		// limit out. One test per goal while neither is armed.
+
+		if (q->goal_trap) {
+			const char *ball = NULL;
+
+			if (q->stack_over) {
+				q->stack_over = false;
+				ball = "error(resource_error(stack),stack_limit)";
+			} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
+				q->inference_limit = 0;
+				ball = "'$inference_limit_exceeded'";
+			}
+
+			q->goal_trap = q->stack_over || q->inference_limit;
+
+			if (ball) {
+				q->did_throw = true;
+				find_exception_handler(q, (char*)ball);
+
+				if (q->abort && !q->error)
+					break;
+
+				if (q->st.instr)
+					proceed(q);
+
+				goto MORE;
+			}
+		}
 
 		if (is_builtin(q->st.instr)) {
 			q->total_inferences++;
@@ -3418,6 +3830,7 @@ bool start(query *q)
 
 			if (!(q->total_goals % YIELD_INTERVAL)) {
 				check_pressure(q);
+				check_stack_limit(q);
 
 				if (q->yield_at && !q->run_hook) {
 					uint64_t now = wall_time_in_usec() / 1000;
@@ -3566,6 +3979,8 @@ bool execute(query *q, cell *cells, unsigned num_vars)
 	q->pl->did_dump_vars = false;
 	q->st.instr = cells;
 	q->is_redo = false;
+	q->residue_depth = 0;
+	q->residue_sticky = false;
 
 	// Frame 0 is the query's own and the global store follows it, so the stack starts past both.
 
@@ -3580,6 +3995,48 @@ bool execute(query *q, cell *cells, unsigned num_vars)
 
 	f->dbgen = ++q->pl->dbgen;
 	return start(q);
+}
+
+// Off live_queries, freeing what this query adopted and what retained no remaining query was alive to touch.
+
+static void leave_live(query *q)
+{
+	prolog *pl = q->pl;
+	list doomed;
+	list_init(&doomed);
+	acquire_lock(&pl->live_guard);
+
+	if (q->live_prev)
+		q->live_prev->live_next = q->live_next;
+	else
+		pl->live_queries = q->live_next;
+
+	if (q->live_next)
+		q->live_next->live_prev = q->live_prev;
+
+	rule *r;
+
+	while ((r = list_pop_front(&q->adopted)) != NULL)
+		list_push_back(&doomed, r);
+
+	if (list_count(&pl->retained)) {
+		uint64_t oldest = UINT64_MAX;
+
+		for (const query *o = pl->live_queries; o; o = o->live_next) {
+			if (o->qid < oldest)
+				oldest = o->qid;
+		}
+
+		while (((r = list_front(&pl->retained)) != NULL) && (r->touch_at <= oldest))
+			list_push_back(&doomed, list_pop_front(&pl->retained));
+	}
+
+	release_lock(&pl->live_guard);
+
+	while ((r = list_pop_front(&doomed)) != NULL) {
+		clear_clause(&r->cl);
+		TPL_free(r);
+	}
 }
 
 void query_destroy(query *q)
@@ -3599,6 +4056,8 @@ void query_destroy(query *q)
 
 	unregister_task(q);
 	drain_mailbox(q);
+	free_captures(q);
+	tabling_forget_query(q);
 
 	for (page *a = q->gheap_pages; a;) {
 		cell *c = a->cells;
@@ -3718,14 +4177,13 @@ void query_destroy(query *q)
 	TPL_free(q->terms);
 	TPL_free(q->engine_ball);
 
+	leave_live(q);
 	q->pl->q_cnt--;
 	TPL_free(q);
 }
 
 static query *query_create_(module *m, bool is_toplevel)
 {
-	static pl_atomic uint64_t g_query_id = 0;
-
 #ifdef INDEX_PROFILE
 	if (!g_index_profile_registered) {
 		g_index_profile_registered = true;
@@ -3742,10 +4200,20 @@ static query *query_create_(module *m, bool is_toplevel)
 		return NULL;
 
 	q->parser_m = m;
+	q->depth_limit = g_max_depth;
+	q->out_of = g_running;				// a directive's or an expansion's writes are its caller's output
 
+	q->pl = m->pl;
+	acquire_lock(&q->pl->live_guard);
 	const bool is_main_root = !g_query_id;
 	q->qid = g_query_id++;
-	q->pl = m->pl;
+	q->live_next = q->pl->live_queries;
+
+	if (q->live_next)
+		q->live_next->live_prev = q;
+
+	q->pl->live_queries = q;
+	release_lock(&q->pl->live_guard);
 	q->pl->q_cnt++;
 
 	if (is_main_root)
@@ -3756,7 +4224,6 @@ static query *query_create_(module *m, bool is_toplevel)
 	q->flags = m->flags;
 	q->get_started = wall_time_in_usec();
 	q->cpu_time = q->time_cpu_last_started = q->st.cpu_time = cpu_time_in_usec();
-	q->ops_dirty = true;
 	q->max_depth = m->pl->def_max_depth;
 	q->vgen = 1;
 	q->dump_var_num = -1;
@@ -3764,9 +4231,9 @@ static query *query_create_(module *m, bool is_toplevel)
 	q->double_quotes = false;
 
 #ifndef __wasi__
-	q->rand_seed = getpid() + g_query_id;
+	q->rand_seed = seed_from(getpid(), q->qid);
 #else
-	q->rand_seed = clock() + g_query_id;
+	q->rand_seed = seed_from(clock(), q->qid);
 #endif
 
 	//if (is_threaded) q->trace = 1;
@@ -3784,6 +4251,7 @@ static query *query_create_(module *m, bool is_toplevel)
 	#define BAIL_OUT() {									\
 		if (is_main_root) m->pl->main_thread->q = NULL;		\
 		q->pl->q_cnt--;										\
+		leave_live(q);										\
 		mp_int_clear(&q->tmp_ival);							\
 		mp_rat_clear(&q->tmp_irat);							\
 		if (q->frame_pages) TPL_free(q->frame_pages[0]);	\
@@ -3847,6 +4315,8 @@ query *query_create_threaded(module *m)
 		return NULL;
 
 	t->is_thread = true;
+	t->depth_limit = THREAD_STACK_SIZE / 1024;	// made here but run on the new thread's stack
+	t->out_of = NULL;					// and its output is its own
 	return t;
 }
 
@@ -3855,7 +4325,9 @@ query *query_create_subquery(query *q, cell *instr)
 	query *subq = query_create_(q->st.m, false);
 	if (!subq) return NULL;
 	subq->parent = q;
+	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;
+	subq->sig_block = q->sig_block;
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
@@ -3881,6 +4353,7 @@ query *query_create_task(query *q, cell *instr)
 	query *t = query_create_subquery(q, instr);
 	if (!t) return NULL;
 	t->is_task = true;
+	t->sig_block = 0;						// a task runs apart from its spawner
 	return t;
 }
 
@@ -3897,6 +4370,7 @@ query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 	query *subq = query_create_(q->st.m, false);
 	if (!subq) return NULL;
 	subq->parent = q;
+	subq->out_of = q;
 
 	// Inherit the thread: a task belongs to the run queue of whichever
 	// thread object spawned it, not to the main thread's.

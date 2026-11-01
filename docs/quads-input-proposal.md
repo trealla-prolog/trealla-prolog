@@ -151,7 +151,7 @@ described, since the query is run once against one input and a second
 answer would need a second stream. Multi-answer input quads are not
 rejected outright, but they will not pass.
 
-**Stage 3 — the suite. Implemented for s#1..s#4, s#270, s#271.**
+**Stage 3 — the suite. Implemented, s#1..s#382.**
 
 Encoded in `tests/issues/test1099.pl`, against the row numbering on
 UWN's [syntax conformity
@@ -160,7 +160,77 @@ Trealla passes all six: the two syntax errors (s#2, s#4), the wait
 (s#3), and the peek-one-character discipline that s#1 and the s#270/
 s#271 pair each test from a different angle - past an end token, and
 past an end token immediately or non-immediately followed by a
-comment. The rest of that page remains to encode.
+comment.
+
+s#5..s#50 are in `tests/issues/test1099b.pl`, run with `strict_iso` on
+since the page describes ISO. Trealla passes all 45 after three fixes
+they turned up: `writeq/1` left an operator atom that cannot be prefix
+unbracketed as an operand, `* = a` for `(*)=a` (s#27); the reader took
+a minus after a postfix operator as prefix, so `1e-9` with `e` a postfix
+operator failed to read (s#50); and `\e` and `\d` were accepted in strict mode
+(s#17, s#19, s#21). A syntax error is described with how far the reader
+got, which the standard leaves open.
+
+s#51..s#100 are in `tests/issues/test1099c.pl`, the same way. Trealla
+passes all 50 after one more fix: in strict mode an operator taken as
+an atom, quoted or not, must stand alone, as an argument, a list element
+or between brackets, so `- = - .` and `write_canonical((-;))` are syntax
+errors, as in Scryer (s#76..s#78, s#86..s#89). By default they still
+read.
+
+s#101..s#150 are in `tests/issues/test1099d.pl`. A row starting `/**/`
+stands for the last row before it without one followed by its own text,
+so such rows run with that row's operators set up, as s#64, s#73 and
+s#74 in `test1099c.pl` now do too. Trealla passes all 50 after four
+fixes: a `-` before a numeral made a negative number only while `-` was
+a prefix operator, so after `op(0,fy,-)` even `integer(-1)` failed to
+read (s#64); `writeq/1` wrote `yf(fy(1))` as `fy 1 yf`, which reads back
+as `fy(yf(1))` (s#150); and in strict mode a back quoted string
+(s#111..s#113) and `0''` before anything but a quote (s#117) are syntax
+errors, while by default they still read as an atom and as 39.
+
+s#151..s#200 are in `tests/issues/test1099e.pl`. Trealla passes all 50
+after five fixes, three in the writer and two in the reader. `writeq/1`
+now brackets an `fy` term as the left operand of an infix operator of the
+same priority, `(fy 1) yfx 2` (s#153), an operand whose own operator could
+take a postfix one into its right side, `(1 xfy 2)yf` (s#156), and an
+operator atom as the operand of a postfix one, `('.')'.'` (s#169). A name
+that is both prefix and postfix is now read as the one that fits, so `0 f
+f` is `f(f(0))` (s#160), and tokens left over in an argument, list element
+or `{}` term are a syntax error instead of being dropped or taken for the
+next argument or the tail, so `1 p p p 2` with `p` both `fy` and `yfx` is
+an error inside `write_canonical/1` as it is at the top (s#162). A quoted
+`'.'` right before the end token was taken for it.
+
+s#201..s#250 are in `tests/issues/test1099f.pl`. Trealla passes all 50
+after two fixes in the reader. A comment between a name and `(` is
+layout, as a space is, so with `f` a prefix operator `f/*.*/(1,2)` is
+`f((1,2))` and not functional notation (s#234). And an atom with a NUL in
+it kept only the text before the NUL when consulted, so `'\x0\'` in a
+test file read as `''` (s#225, s#250). How `write_canonical/1` names a
+variable is left open, so s#226 and s#227 describe the output with a
+grammar.
+
+s#251..s#300 are in `tests/issues/test1099g.pl`, but for s#270 and s#271,
+which `test1099.pl` has, and s#273, which the page does not. Trealla
+passes all 47 after four fixes in the writer: `writeq/1` no longer
+escapes `` ` `` or, inside single quotes, `"` (s#264, and s#40 now writes
+the page's own example); it writes `+(1^2)` as `+ 1^2` without brackets
+(s#277); a list is written `[1]` without brackets when `.` is an operator
+(s#278, s#283); and `'$VAR'(0)` is written `A` under `numbervars` even
+when `'$VAR'` is a postfix operator (s#279, s#296).
+
+s#301..s#350 are in `tests/issues/test1099h.pl`. Trealla passes all 50
+without changes. How `writeq/1` names a variable is again left open
+(s#332), so a grammar describes it.
+
+s#351..s#382, the last rows, are in `tests/issues/test1099i.pl`. Trealla
+passes all 32 after one fix in the writer: with `ignore_ops(true)` a
+list is written as `'.'/2` terms, and the `.` and the elements were
+quoted even without `quoted(true)`, so `[' ']` came out as `'.'( ,[])`
+instead of `.( ,[])` (s#380). That completes the page: every row is
+encoded, under `strict_iso`, in `test1099.pl` and `test1099b.pl` to
+`test1099i.pl`.
 
 ## 5. Dependencies
 
@@ -182,16 +252,3 @@ on peeking at the sentinel being repeatable and non-destructive.
 - Whether a `waits` that is *not* reached — the query answered without
   asking for another character — should be reported differently from an
   ordinary mismatch. It is the interesting failure for conformity work.
-- `with_output_to/2` does not nest, so a quad using `outputs/1` cannot
-  be run inside one. `'$capture_output'` toggles `is_memory` and frees
-  the buffer rather than saving and restoring it, so an inner capture
-  cancels the outer one and its output escapes to the real stream:
-
-  ```prolog
-  ?- with_output_to(chars(O), (write(before),
-         with_output_to(chars(I), write(inner)), write(after))).
-     % writes 'innerafter' to stdout, O = [], I = []
-  ```
-
-  Worth its own issue. It bit the test for this work, which captures
-  the report to keep it independent of the path it was invoked with.

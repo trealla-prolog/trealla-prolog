@@ -297,6 +297,25 @@ static mp_result mp_rat_divx(mp_rat a, mp_rat b, mp_rat q)
 	return mp_rat_div(a, b, q);
 }
 
+// Arithmetic recurses through here: stop at the depth limit, or at half the stack in the -O0 builds (all DEBUG), whose frames reach that far sooner
+static bool eval_too_deep(query *q)
+{
+#ifdef DEBUG
+	if ((uintptr_t)__builtin_frame_address(0) < q->eval_floor)
+		return true;
+#endif
+	return q->eval_depth > q->depth_limit;
+}
+
+static void start_eval(query *q)
+{
+	q->eval_depth = 0;
+#ifdef DEBUG
+	uintptr_t base = (uintptr_t)__builtin_frame_address(0), budget = (uintptr_t)q->depth_limit * 512;
+	q->eval_floor = base > budget ? base - budget : 0;
+#endif
+}
+
 bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 {
 	cell *save = q->st.instr;
@@ -313,10 +332,13 @@ bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 #endif
 	if (!c->bif_ptr->evaluable && (c->val_off != g_float_s))
 		return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
-	else if (q->max_eval_depth++ > g_max_depth)
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "type_error", "evaluable");
-	else
+	else if (eval_too_deep(q))
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+	else {
+		unsigned depth = q->eval_depth++;	// a depth, not a count, so wide expressions are not refused
 		c->bif_ptr->fn(q);
+		q->eval_depth = depth;
+	}
 
 	q->eval = save_calc;
 
@@ -337,7 +359,7 @@ static bool bif_iso_is_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	p2.num_cells = 1;
 
@@ -453,7 +475,11 @@ static bool bif_iso_abs_1(query *q)
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	q->accum.tag = p1.tag;
 
-	if (is_smallint(&p1))
+	if (is_smallint(&p1) && (p1.val_int == PL_INT_MIN)) {
+		mp_int_set_value(&q->tmp_ival, p1.val_int);
+		mp_int_abs(&q->tmp_ival, &q->tmp_ival);
+		SET_ACCUM();
+	} else if (is_smallint(&p1))
 		q->accum.val_int = llabs((long long)p1.val_int);
 	else if (is_bigint(&p1)) {
 		mp_int_abs(&p1.val_bigint->ival, &q->tmp_ival);
@@ -508,7 +534,11 @@ static bool bif_iso_negative_1(query *q)
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	q->accum.tag = p1.tag;
 
-	if (is_smallint(&p1))
+	if (is_smallint(&p1) && (p1.val_int == PL_INT_MIN)) {
+		mp_int_set_value(&q->tmp_ival, p1.val_int);
+		mp_int_neg(&q->tmp_ival, &q->tmp_ival);
+		SET_ACCUM();
+	} else if (is_smallint(&p1))
 		q->accum.val_int = -p1.val_int;
 	else if (is_bigint(&p1)) {
 		mp_int_neg(&p1.val_bigint->ival, &q->tmp_ival);
@@ -1983,6 +2013,9 @@ static bool bif_iso_divint_2(query *q)
 
 static pl_int mod(pl_int x, pl_int y)
 {
+	if (y == -1)
+		return 0;	// INT64_MIN % -1 traps on x86-64
+
 	pl_int r = x % y;
 
 	if ( (r != 0)
@@ -1996,7 +2029,8 @@ static void big_mod(mpz_t *x, mpz_t *y, mpz_t *r)
 {
 	mp_int_div(x, y, NULL, r);
 
-	if ((mp_int_compare_value(r, 0) < 0) != (mp_int_compare_value(y, 0) < 0)) {
+	if ((mp_int_compare_zero(r) != 0)
+		&& ((mp_int_compare_value(r, 0) < 0) != (mp_int_compare_value(y, 0) < 0))) {
 		mp_int_add(r, y, r);
 	}
 }
@@ -2019,6 +2053,9 @@ static bool bif_iso_mod_2(query *q)
 		big_mod(&p1.val_bigint->ival, &p2.val_bigint->ival, &q->tmp_ival);
 		SET_ACCUM();
 	} else if (is_bigint(&p1) && is_smallint(&p2)) {
+		if (p2.val_int == 0)
+			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "zero_divisor");
+
 		mpz_t tmp;
 		mp_int_init_value(&tmp, p2.val_int);
 		big_mod(&p1.val_bigint->ival, &tmp, &q->tmp_ival);
@@ -2053,18 +2090,21 @@ static bool bif_iso_div_2(query *q)
 		mpz_t tmp3, tmp4;
 		mp_int_init(&tmp3);
 		mp_int_init(&tmp4);
-		mp_int_mod(&p1.val_bigint->ival, &p2.val_bigint->ival, &tmp3);
+		big_mod(&p1.val_bigint->ival, &p2.val_bigint->ival, &tmp3);
 		mp_int_sub(&p1.val_bigint->ival, &tmp3, &tmp4);
 		mp_int_div(&tmp4, &p2.val_bigint->ival, &q->tmp_ival, NULL);
 		SET_ACCUM();
 		mp_int_clear(&tmp3);
 		mp_int_clear(&tmp4);
 	} else if (is_bigint(&p1) && is_smallint(&p2)) {
+		if (p2.val_int == 0)
+			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "zero_divisor");
+
 		mpz_t tmp2, tmp3, tmp4;
 		mp_int_init_value(&tmp2, p2.val_int);
 		mp_int_init(&tmp3);
 		mp_int_init(&tmp4);
-		mp_int_mod(&p1.val_bigint->ival, &tmp2, &tmp3);
+		big_mod(&p1.val_bigint->ival, &tmp2, &tmp3);
 		mp_int_sub(&p1.val_bigint->ival, &tmp3, &tmp4);
 		mp_int_div(&tmp4, &tmp2, &q->tmp_ival, NULL);
 		SET_ACCUM();
@@ -2076,7 +2116,7 @@ static bool bif_iso_div_2(query *q)
 		mp_int_init_value(&tmp1, p1.val_int);
 		mp_int_init(&tmp3);
 		mp_int_init(&tmp4);
-		mp_int_mod(&tmp1, &p2.val_bigint->ival, &tmp3);
+		big_mod(&tmp1, &p2.val_bigint->ival, &tmp3);
 		mp_int_sub(&tmp1, &tmp3, &tmp4);
 		mp_int_div(&tmp4, &p2.val_bigint->ival, &q->tmp_ival, NULL);
 		SET_ACCUM();
@@ -2087,12 +2127,20 @@ static bool bif_iso_div_2(query *q)
 		if (p2.val_int == 0)
 			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "zero_divisor");
 
-        q->accum.val_int = p1.val_int % p2.val_int;
+		if ((p2.val_int == -1) && (p1.val_int == PL_INT_MIN)) {
+			mp_int_set_value(&q->tmp_ival, p1.val_int);
+			mp_int_neg(&q->tmp_ival, &q->tmp_ival);
+			SET_ACCUM();
+			return true;
+		}
 
-		if ((q->accum.val_int != 0) && ((q->accum.val_int ^ p2.val_int) < 0))
-			q->accum.val_int = q->accum.val_int + p2.val_int;
+		// Truncate, then step down: p1 minus the floor-mod can overflow near INT64_MAX
+		pl_int quot = p1.val_int / p2.val_int, r = p1.val_int % p2.val_int;
 
-		q->accum.val_int = (p1.val_int - q->accum.val_int) / p2.val_int;
+		if ((r != 0) && ((r ^ p2.val_int) < 0))
+			quot -= 1;
+
+		q->accum.val_int = quot;
 		q->accum.tag = TAG_INT;
 	} else if (is_var(&p1) || is_var(&p2)) {
 		return throw_error(q, &p1, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
@@ -2117,21 +2165,25 @@ static bool bif_iso_rem_2(query *q)
 		if (p2.val_int == 0)
 			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "zero_divisor");
 
-		q->accum.val_int = p1.val_int % p2.val_int;
+		// INT64_MIN % -1 traps on x86-64
+		q->accum.val_int = (p2.val_int == -1) ? 0 : p1.val_int % p2.val_int;
 		q->accum.tag = TAG_INT;
-	} if (is_bigint(&p1) && is_bigint(&p2)) {
-		mp_int_mod(&p1.val_bigint->ival, &p2.val_bigint->ival, &q->tmp_ival);
+	} else if (is_bigint(&p1) && is_bigint(&p2)) {
+		mp_int_div(&p1.val_bigint->ival, &p2.val_bigint->ival, NULL, &q->tmp_ival);
 		SET_ACCUM();
 	} else if (is_bigint(&p1) && is_smallint(&p2)) {
+		if (p2.val_int == 0)
+			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "zero_divisor");
+
 		mpz_t tmp;
 		mp_int_init_value(&tmp, p2.val_int);
-		mp_int_mod(&p1.val_bigint->ival, &tmp, &q->tmp_ival);
+		mp_int_div(&p1.val_bigint->ival, &tmp, NULL, &q->tmp_ival);
 		mp_int_clear(&tmp);
 		SET_ACCUM();
 	} else if (is_smallint(&p1) && is_bigint(&p2)) {
 		mpz_t tmp;
 		mp_int_init_value(&tmp, p1.val_int);
-		mp_int_mod(&tmp, &p2.val_bigint->ival, &q->tmp_ival);
+		mp_int_div(&tmp, &p2.val_bigint->ival, NULL, &q->tmp_ival);
 		mp_int_clear(&tmp);
 		SET_ACCUM();
 	} else if (is_var(&p1) || is_var(&p2)) {
@@ -2442,6 +2494,98 @@ static bool bif_iso_and_2(query *q)
 	return true;
 }
 
+// x << n and x >> n as SWI and Scryer have them: a negative count shifts
+// the other way, a right shift rounds down, so that a negative x ends at
+// -1, not 0, however far it's shifted, and a left shift too big to hold
+// is a resource error. Not undefined C for a count of 64 or more, nor an
+// imath assertion for a negative one, nor a garbage result for a bigint one.
+
+#define MAX_SHIFT_BITS ((pl_int)1 << 32)
+
+static bool do_shift(query *q, cell *a, cell *b, bool left)
+{
+	cell p1 = *a;						// SET_ACCUM()'s culprit
+
+	if (is_var(a) || is_var(b))
+		return throw_error(q, a, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (!is_integer(a))
+		return throw_error(q, a, q->st.cur_ctx, "type_error", "integer");
+
+	if (!is_integer(b))
+		return throw_error(q, b, q->st.cur_ctx, "type_error", "integer");
+
+	bool neg = is_negative(a);
+
+	if (is_negative(b))
+		left = !left;
+
+	// A count too big for a small integer: everything is shifted out, or
+	// would need more memory than there is.
+
+	if (is_bigint(b) || (get_smallint(b) == INT64_MIN)) {
+		if (is_zero(a) || !left) {
+			q->accum.tag = TAG_INT;
+			q->accum.val_int = !left && neg ? -1 : 0;
+			return true;
+		}
+
+		return throw_error(q, b, q->st.cur_ctx, "resource_error", "memory");
+	}
+
+	pl_int n = get_smallint(b) < 0 ? -get_smallint(b) : get_smallint(b);
+
+	if (!left) {
+		if (is_smallint(a)) {
+			q->accum.tag = TAG_INT;
+			q->accum.val_int = n >= 64 ? (neg ? -1 : 0) : get_smallint(a) >> n;
+			return true;
+		}
+
+		if (!neg)
+			mp_int_div_pow2(&a->val_bigint->ival, n, &q->tmp_ival, NULL);
+		else {
+			mpz_t tmp;							// floor, where imath truncates: -((-x - 1) >> n) - 1
+			mp_int_init(&tmp);
+			mp_int_neg(&a->val_bigint->ival, &tmp);
+			mp_int_sub_value(&tmp, 1, &tmp);
+			mp_int_div_pow2(&tmp, n, &q->tmp_ival, NULL);
+			mp_int_clear(&tmp);
+			mp_int_add_value(&q->tmp_ival, 1, &q->tmp_ival);
+			mp_int_neg(&q->tmp_ival, &q->tmp_ival);
+		}
+
+		SET_ACCUM();
+		return true;
+	}
+
+	if (is_zero(a)) {
+		q->accum.tag = TAG_INT;
+		q->accum.val_int = 0;
+		return true;
+	}
+
+	if (n > MAX_SHIFT_BITS)
+		return throw_error(q, b, q->st.cur_ctx, "resource_error", "memory");
+
+	if (is_smallint(a) && (n < 32) && (get_smallint(a) < INT32_MAX) && (get_smallint(a) > INT32_MIN)) {
+		q->accum.tag = TAG_INT;
+		q->accum.val_int = get_smallint(a) * ((pl_int)1 << n);	// a negative x's << is undefined C
+		return true;
+	}
+
+	if (is_smallint(a)) {
+		mpz_t tmp;
+		mp_int_init_value(&tmp, get_smallint(a));
+		mp_int_mul_pow2(&tmp, n, &q->tmp_ival);
+		mp_int_clear(&tmp);
+	} else
+		mp_int_mul_pow2(&a->val_bigint->ival, n, &q->tmp_ival);
+
+	SET_ACCUM();
+	return true;
+}
+
 static bool bif_iso_shl_2(query *q)
 {
 	START_FUNCTION(q);
@@ -2449,38 +2593,7 @@ static bool bif_iso_shl_2(query *q)
 	GET_NEXT_ARG(p2_tmp,any);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
-
-	if (is_bigint(&p1) && is_smallint(&p2)) {
-		mp_int_mul_pow2(&p1.val_bigint->ival, p2.val_int, &q->tmp_ival);
-		SET_ACCUM();
-	} else if (is_smallint(&p1) && is_smallint(&p2)) {
-		if (p2.val_int < 64) {
-
-			q->accum.val_int = p1.val_int << p2.val_int;
-
-			if ((p1.val_int >= INT32_MAX) ||
-				(p1.val_int <= INT32_MIN) ||
-				(p2.val_int >= 32)) {
-			} else {
-				q->accum.tag = TAG_INT;
-				return true;
-			}
-		}
-
-		mpz_t tmp;
-		mp_int_init_value(&tmp, p1.val_int);
-		mp_int_mul_pow2(&tmp, p2.val_int, &q->tmp_ival);
-		mp_int_clear(&tmp);
-		SET_ACCUM();
-	} else if (is_var(&p1) || is_var(&p2)) {
-		return throw_error(q, &p1, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
-	} else if (!is_integer(&p1)) {
-		return throw_error(q, &p1, q->st.cur_ctx, "type_error", "integer");
-	} else if (!is_integer(&p2)) {
-		return throw_error(q, &p2, q->st.cur_ctx, "type_error", "integer");
-	}
-
-	return true;
+	return do_shift(q, &p1, &p2, true);
 }
 
 static bool bif_iso_shr_2(query *q)
@@ -2490,22 +2603,7 @@ static bool bif_iso_shr_2(query *q)
 	GET_NEXT_ARG(p2_tmp,any);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
-
-	if (is_bigint(&p1) && is_smallint(&p2)) {
-		mp_int_div_pow2(&p1.val_bigint->ival, p2.val_int, &q->tmp_ival, NULL);
-		SET_ACCUM();
-	} if (is_smallint(&p1) && is_smallint(&p2)) {
-		q->accum.val_int = p1.val_int >> p2.val_int;
-		q->accum.tag = TAG_INT;
-	} else if (is_var(&p1) || is_var(&p2)) {
-		return throw_error(q, &p1, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
-	} else if (!is_integer(&p1)) {
-		return throw_error(q, &p1, q->st.cur_ctx, "type_error", "integer");
-	} else if (!is_integer(&p2)) {
-		return throw_error(q, &p2, q->st.cur_ctx, "type_error", "integer");
-	}
-
-	return true;
+	return do_shift(q, &p1, &p2, false);
 }
 
 static bool bif_iso_neg_1(query *q)
@@ -2628,7 +2726,7 @@ static bool bif_iso_numeric_eq_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(==,p1,p2);
@@ -2639,7 +2737,7 @@ static bool bif_iso_numeric_ne_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(!=,p1,p2);
@@ -2650,7 +2748,7 @@ static bool bif_iso_numeric_ge_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(>=,p1,p2);
@@ -2661,7 +2759,7 @@ static bool bif_iso_numeric_gt_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(>,p1,p2);
@@ -2672,7 +2770,7 @@ static bool bif_iso_numeric_le_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(<=,p1,p2);
@@ -2683,7 +2781,7 @@ static bool bif_iso_numeric_lt_2(query *q)
 {
 	GET_FIRST_ARG(p1_tmp,any);
 	GET_NEXT_ARG(p2_tmp,any);
-	q->max_eval_depth = 0;
+	start_eval(q);
 	CLEANUP cell p1 = eval(q, p1_tmp);
 	CLEANUP cell p2 = eval(q, p2_tmp);
 	COMPARE_OP(<,p1,p2);
@@ -2807,10 +2905,30 @@ static pl_flt rnd(query *q)
 	return (pl_flt)tpl_rand_r(&q->rand_seed) / (pl_flt)RAND_MAX;
 }
 
+// A seed goes through murmur3's finaliser, as rand_r()'s first value is nearly proportional to it; the inverse lets get_seed/1 hand back one that restores the state
+
+static unsigned seed_mix(unsigned h)
+{
+	h ^= h >> 16;
+	h *= 0x85ebca6bu;
+	h ^= h >> 13;
+	h *= 0xc2b2ae35u;
+	return h ^ (h >> 16);
+}
+
+static unsigned seed_unmix(unsigned h)
+{
+	h ^= h >> 16;
+	h *= 0x7ed1b41du;
+	h ^= (h >> 13) ^ (h >> 26);
+	h *= 0xa5cb9243u;
+	return h ^ (h >> 16);
+}
+
 static bool bif_set_seed_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	q->rand_seed = (unsigned)p1->val_uint;
+	q->rand_seed = seed_mix((unsigned)p1->val_uint);
 	srand(q->rand_seed);
 	return true;
 }
@@ -2819,7 +2937,7 @@ static bool bif_get_seed_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 	cell tmp;
-	make_uint(&tmp, q->rand_seed);
+	make_uint(&tmp, seed_unmix(q->rand_seed));
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
@@ -2881,12 +2999,19 @@ static bool bif_rand_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
-static pl_int gcd(pl_int num, pl_int remainder)
+// On magnitudes, so the result is never negative and INT64_MIN can't trap
+static uint64_t gcd(pl_int num, pl_int remainder)
 {
-	if (remainder == 0)
-		return num;
+	uint64_t a = (num < 0) ? -(uint64_t)num : (uint64_t)num;
+	uint64_t b = (remainder < 0) ? -(uint64_t)remainder : (uint64_t)remainder;
 
-	return gcd(remainder, num % remainder);
+	while (b != 0) {
+		uint64_t t = a % b;
+		a = b;
+		b = t;
+	}
+
+	return a;
 }
 
 static bool bif_gcd_2(query *q)
@@ -2913,8 +3038,15 @@ static bool bif_gcd_2(query *q)
 		mp_int_clear(&tmp);
 		SET_ACCUM();
 	} else if (is_smallint(&p1) && is_smallint(&p2)) {
-		q->accum.val_int = gcd(p1.val_int, p2.val_int);
-		q->accum.tag = TAG_INT;
+		uint64_t g = gcd(p1.val_int, p2.val_int);
+
+		if (g > (uint64_t)PL_INT_MAX) {	// 2^63, from INT64_MIN with 0 or itself
+			mp_int_set_uvalue(&q->tmp_ival, g);
+			SET_ACCUM();
+		} else {
+			q->accum.val_int = (pl_int)g;
+			q->accum.tag = TAG_INT;
+		}
 	} else if (is_var(&p1) || is_var(&p2)) {
 		return throw_error(q, &p1, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
 	} else if (!is_integer(&p1)) {

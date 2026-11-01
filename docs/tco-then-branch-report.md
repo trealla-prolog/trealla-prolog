@@ -15,7 +15,7 @@ parser.c a bit"). Re-verified against `1954a4e`.
 | 7. What a collector would free | **simulated** - 100% of frames in a recursive workload, 47% in chess; roots known |
 | 8. What a collector may move | **audited** - compact frames and slots, renumber indices, leave the heap in place |
 | 9. Whether to build it | **not now** - 7.7x memory for 3-23% time, a permanent tax, and nothing cheaper left |
-| 10. What the head rule covers for | **fix 1 built** on `store-pins`, **fix 2** on `global-vars` - escapes copied out and finished frames dropped; `giso`'s parse 530 MB to 145 MB (`docs/DESIGN-global-vars.md`) |
+| 10. What the head rule covers for | **fix 1 landed** - the stores pin, the head rule only vetoes a tail call; accumulator loops run in constant frames. **Fix 2** on `global-vars` - escapes copied out and finished frames dropped; `giso`'s parse 530 MB to 145 MB (`docs/DESIGN-global-vars.md`) |
 | Addendum. Disjunction quadratic (#1106) | **landed** |
 
 Section 4 is the live one and was re-measured on `1954a4e`; its numbers
@@ -981,8 +981,9 @@ build. Then measure `giso` and decide on fix 2.
 
 ### Fix 1, as built
 
-Branch `store-pins`, on `4a35da44`. The assertion build was not needed in the
-end: bisecting by binding event found each remaining problem faster.
+Built on branch `store-pins`, on `4a35da44`, and brought onto `main` at
+`0e046ec9` on 2026-10-12. The assertion build was not needed in the end:
+bisecting by binding event found each remaining problem faster.
 
 **What changed:**
 
@@ -990,6 +991,18 @@ end: bisecting by binding event found each remaining problem faster.
   `do_put_atts()` pins those younger than the attributed variable's frame, and
   `bb_b_put` pins all of them. The other clone sites all renumber their copy
   (`rebase_term()`) or use it only within the call.
+- **So does `b_setval/2`.** `'$gvar_put'/3`, added to `main` after the branch,
+  keeps a backtrackable value the way `bb_b_put` does, sharing the term's
+  variables, and pins all of them too. Without it the patched engine answers
+  `f(k,f(k,f(k,...` for `p :- b_setval(k, f(X,Y)), X = x1, Y = y1.` read back
+  after another call. `nb_setval/2` copies with fresh variables and needs
+  nothing.
+- **Trail compaction starts where the frame's call began.** With more frames
+  reused, `reuse_frame()`'s scan from the newest choicepoint went quadratic and
+  took Logtalk's `tools/sarif` tests from about 8 s to 52 s. A frame now records
+  the trail top when its call began (`f->tp`) and the scan starts there. The
+  frame holds its module by id instead of by pointer, which keeps it at 72
+  bytes.
 - **The head rule vetoes a tail call and nothing more.** It fires only when a
   new frame's variable is bound to one of the current frame's. It sets a new
   `q->no_tco`, which `commit_frame()` reads and `push_frame()` does not copy,
@@ -1019,7 +1032,7 @@ g(NT, NC, NR) :- NT #= NC*NR, NC #>= 1, NR #>= 1, NR #>= 0.
 ```
 
 On `main` the frame layout happened to give `test1061`'s fourth expansion a
-fresh name. That is a fix of its own, for `main`.
+fresh name. That was fixed on its own, in `03c461ea` (v3.12.1).
 
 **Measured,** against `main` at `4a35da44`:
 
@@ -1037,11 +1050,27 @@ Chess searches identically: the same matches, backtracks and retries. It makes
 `giso` improves only in part, as expected: its `pin_v` and `pin_cur` escapes
 are genuine, and each still strands the frames below it. That is fix 2's job.
 
+Measured again when it landed, against `main` at `0e046ec9`:
+
+| workload | `main` | fix 1 |
+|---|---|---|
+| `sum/3`, 3,000,000 iterations | 766 MB | 10 MB |
+| chess instructions | 92.77G | 92.01G (-0.8%) |
+| chess peak memory | 901 MB | 886 MB |
+| `giso` parse, `g64000` | 2,002,812 frames, 588 MB | 1,578,785 frames, 531 MB |
+| Logtalk `tools/sarif` tests | 7.4 s | 7.0 s |
+
 **Tests.** The suite passes 472 of 473 before regenerating `test0101`, whose
 `test6` line records 4 frames now against 200,004 before. misc passes 39/39.
 Logtalk's `examples/threads` passes, 22 sets and 83 tests. New regression
 tests: `tests/sundry/store_pins.pl` (the probes above) and
 `tests/sundry/tco_accumulator.pl`, both failing on `main`.
+
+On `0e046ec9` the suite passes 511 of 511 once
+`tests/sundry/clause_retract_module`'s expected output is regenerated: it
+prints a fresh variable, whose number follows the frame layout. misc passes
+52/52, run on its own (two copies run at once collide on ports). Logtalk's
+`examples/threads` passes 22 sets and 83 tests, and `tools/sarif` 22 tests.
 
 ---
 

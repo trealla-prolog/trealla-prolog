@@ -424,17 +424,17 @@ int new_stream(prolog *pl)
 		if (str->is_active)
 			continue;
 
-		str->timeout_ms = 0;
+		str->timeout_ms = -1;
+		str->timed_out = false;
+		str->is_closing = false;
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
 		str->is_alias = false;
 		str->is_engine = false;
-		str->is_memory = false;
 		str->is_string = false;
 		str->ssl = false;				// a recycled slot must not look like its old TLS socket
 		str->sslptr = NULL;
-		str->captures = NULL;
 		str->idx = i;
 		str->bom = false;
 		str->repo = false;
@@ -442,9 +442,11 @@ int new_stream(prolog *pl)
 		str->at_end_of_file = false;
 		str->ungetch = 0;
 		str->did_getc = false;
+		str->mid_line = false;
 		str->invalid_pending = false;
 		str->fp = str->fp_in = str->fp_out = NULL;
 		str->is_active = true;
+		str->gen++;
 		prolog_unlock(pl);
 		return i;
 	}
@@ -541,6 +543,13 @@ static void add_stream_properties(query *q, int n)
 		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, end_of_stream(%s)).\n", n, str->at_end_of_file ? "past" : at_end_of_file ? "at" : "not");
 		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, eof_action(%s)).\n", n, str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
 
+		// Seconds as SWI gives them, written digit by digit so no locale's decimal comma gets in.
+
+		if (str->timeout_ms < 0)
+			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, timeout(infinite)).\n", n);
+		else
+			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, timeout(%d.%03d)).\n", n, str->timeout_ms / 1000, str->timeout_ms % 1000);
+
 		if (!str->binary) {
 			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, bom(%s)).\n", n, str->bom ? "true" : "false");
 			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, encoding('%s')).\n", n, "UTF-8");
@@ -583,7 +592,7 @@ static bool del_stream_properties(query *q, int n)
 	set_arity(tmp, 2);
 	q->retry = QUERY_OK;
 
-	while (do_retract(q, tmp, q->st.cur_ctx, DO_RETRACTALL)) {
+	while (do_retract(q, NULL, tmp, q->st.cur_ctx, DO_RETRACTALL)) {
 		if (q->did_throw) return false;
 		q->retry = QUERY_RETRY;
 		retry_choice(q);
@@ -687,6 +696,17 @@ static bool do_stream_property(query *q)
 	if (!CMP_STRING_TO_CSTR(q, p1, "newline")) {
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, "posix"));
+		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	if (!CMP_STRING_TO_CSTR(q, p1, "timeout") && (get_arity(p1) == 1)) {
+		cell tmp;
+
+		if (str->timeout_ms < 0)
+			make_atom(&tmp, new_atom(q->pl, "infinite"));
+		else
+			make_float(&tmp, str->timeout_ms / 1000.0);
+
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -797,7 +817,7 @@ static void clear_streams_properties(query *q)
 static const char *s_properties =
 	"alias,file_name,mode,encoding,type,line_count,"			\
 	"position,reposition,end_of_stream,eof_action,"				\
-	"input,output,newline,engine,skiplist";
+	"input,output,newline,engine,skiplist,timeout";
 
 static bool bif_iso_stream_property_2(query *q)
 {
@@ -836,7 +856,7 @@ static bool bif_iso_stream_property_2(query *q)
 	CHECKED(tmp);
 	tmp->val_off = g_sys_stream_property_s;
 
-	if (match_clause(q, tmp, q->st.cur_ctx, NULL, DO_CLAUSE) != true) {
+	if (match_clause(q, NULL, tmp, q->st.cur_ctx, NULL, DO_CLAUSE) != true) {
 		clear_streams_properties(q);
 
 		if (is_callable(p1) && !strstr(s_properties, C_STR(q, p1)))
@@ -994,6 +1014,9 @@ void unwind_stream(query *q, int n)
 	str->addr = NULL;
 	TPL_free(str->data);
 	str->data = NULL;
+	TPL_free(str->line_part);
+	str->line_part = NULL;
+	str->line_part_len = 0;
 	str->is_active = false;
 }
 
@@ -1515,6 +1538,9 @@ bool stream_close(query *q, int n)
 	TPL_free(str->data);
 	str->data = NULL;
 	str->data_owner = NULL;
+	TPL_free(str->line_part);
+	str->line_part = NULL;
+	str->line_part_len = 0;
 	TPL_free(str->wbuf);
 	str->wbuf = NULL;
 	str->wbuf_owner = NULL;
@@ -1887,6 +1913,20 @@ static bool parse_read_params(query *q, stream *str, cell *c, pl_ctx c_ctx, cell
 	return true;
 }
 
+// A read that came back interrupted drops the term so far, as SWI does,
+// and the next starts on a fresh line: srcptr may point into a save_line
+// the interrupted read has since overwritten or moved.
+
+static bool read_term_interrupted(query *q, stream *str)
+{
+	str->p->error = false;
+	str->p->do_read_term = false;
+	str->p->did_getline = false;
+	str->p->srcptr = NULL;
+	stream_clearerr(str);
+	return throw_read_timeout(q, str);
+}
+
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
 	if (!str->p) {
@@ -1896,9 +1936,12 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		str->p->fp = str->is_string ? NULL : str->fp;
 		str->p->strm = str->is_string ? str : NULL;
 		str->p->is_socket = str->is_socket && !str->ssl;
+		str->p->sock = str->p->is_socket ? str : NULL;
 		if (q->top) str->p->no_fp = q->top->no_fp;
-	} else
+	} else {
+		clear_clause(str->p->cl);		// what an earlier read that errored or returned early left, still counted
 		parser_reset(str->p);
+	}
 
 	// str->p is reused across calls, possibly by a different query on a
 	// long-lived stream, so refresh this every call rather than only
@@ -1940,13 +1983,11 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		if (str->p->no_fp || tpl_getline(&str->p->save_line, &str->p->n_line, q, str) == -1) {
 			if (q->is_task && !stream_eof(str) && stream_error(str)) {
 				stream_clearerr(str);
-				return do_yield_on_stream(q, str, false);
+				return do_yield_on_read(q, str);
 			}
 
-			if (errno == EINTR) {
-				stream_clearerr(str);
-				return throw_timeout(q);
-			}
+			if (errno == EINTR)
+				return read_term_interrupted(q, str);
 
 			str->p->srcptr = "";
 		} else
@@ -1957,10 +1998,8 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		errno = 0;	// FIX: reset before parse read so a stale EINTR isn't misread
 		char *src = (char*)eat_space(str->p);
 
-		if (errno == EINTR) {
-			stream_clearerr(str);
-			return throw_timeout(q);
-		}
+		if (errno == EINTR)
+			return read_term_interrupted(q, str);
 
 		if (str->p->error)
 			return throw_error(q, q->st.instr, q->st.cur_ctx,
@@ -1980,13 +2019,11 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 				str->p->no_fp || (tpl_getline(&str->p->save_line, &str->p->n_line, q, str) == -1))) {
 				if (q->is_task && !stream_eof(str) && stream_error(str)) {
 					stream_clearerr(str);
-					return do_yield_on_stream(q, str, false);
+					return do_yield_on_read(q, str);
 				}
 
-				if (errno == EINTR) {
-					stream_clearerr(str);
-					return throw_timeout(q);
-				}
+				if (errno == EINTR)
+					return read_term_interrupted(q, str);
 
 				str->p->srcptr = "";
 				str->at_end_of_file = str->eof_action != eof_action_reset;
@@ -2069,8 +2106,15 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 
 	frame *f = GET_CURR_FRAME();
 	str->p->read_term_slots = f->actual_slots;
+	str->timed_out = false;
+	errno = 0;
 	tokenize(str->p, false, false);
 	str->p->read_term_slots = 0;
+
+	// A later line of the term that timed out or was interrupted is that, not bad syntax.
+
+	if (str->p->error && (str->timed_out || (errno == EINTR)))
+		return read_term_interrupted(q, str);
 
 	if (str->p->error || !str->p->end_of_term) {
 		str->p->error = false;
@@ -2358,7 +2402,7 @@ static int retry_getc(void *ctx0)
 
 		stream_clearerr(str);
 
-		if (!tpl_wait_fd_readable(q, stream_fileno(str)))
+		if (!tpl_wait_fd_readable(q, stream_fileno(str), str))
 			return EOF;	// errno == EINTR, set by tpl_wait_fd_readable()
 	}
 }
@@ -2907,7 +2951,7 @@ static bool bif_iso_put_char_1(query *q)
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	put_char_utf8(tmpbuf, ch);
-	tpl_write(tmpbuf, strlen(tmpbuf), str);
+	stream_write(q, tmpbuf, strlen(tmpbuf), str);
 	return true;
 }
 
@@ -2935,7 +2979,7 @@ static bool bif_iso_put_char_2(query *q)
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	put_char_utf8(tmpbuf, ch);
-	tpl_write(tmpbuf, strlen(tmpbuf), str);
+	stream_write(q, tmpbuf, strlen(tmpbuf), str);
 	return true;
 }
 
@@ -2963,7 +3007,7 @@ static bool bif_iso_put_code_1(query *q)
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	put_char_utf8(tmpbuf, ch);
-	tpl_write(tmpbuf, strlen(tmpbuf), str);
+	stream_write(q, tmpbuf, strlen(tmpbuf), str);
 	return true;
 }
 
@@ -2995,7 +3039,7 @@ static bool bif_iso_put_code_2(query *q)
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	put_char_utf8(tmpbuf, ch);
-	tpl_write(tmpbuf, strlen(tmpbuf), str);
+	stream_write(q, tmpbuf, strlen(tmpbuf), str);
 	return true;
 }
 
@@ -3023,7 +3067,7 @@ static bool bif_iso_put_byte_1(query *q)
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[80];
 	snprintf(tmpbuf, sizeof(tmpbuf), "%c", ch);
-	tpl_write(tmpbuf, 1, str);
+	stream_write(q, tmpbuf, 1, str);
 	return true;
 }
 
@@ -3052,7 +3096,7 @@ static bool bif_iso_put_byte_2(query *q)
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[80];
 	snprintf(tmpbuf, sizeof(tmpbuf), "%c", ch);
-	tpl_write(tmpbuf, 1, str);
+	stream_write(q, tmpbuf, 1, str);
 	return true;
 }
 
@@ -3170,12 +3214,12 @@ static bool bif_iso_get_char_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_INPUT(q, str, ch);
@@ -3247,12 +3291,12 @@ static bool bif_iso_get_char_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_INPUT(q, str, ch);
@@ -3324,12 +3368,12 @@ static bool bif_iso_get_code_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_INPUT(q, str, ch);
@@ -3404,12 +3448,12 @@ static bool bif_iso_get_code_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_INPUT(q, str, ch);
@@ -3477,12 +3521,12 @@ static bool bif_iso_get_byte_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	str->did_getc = true;
@@ -3545,12 +3589,12 @@ static bool bif_iso_get_byte_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	str->did_getc = true;
@@ -3768,12 +3812,12 @@ static bool bif_iso_peek_char_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_PEEK(q, str, ch);
@@ -3824,12 +3868,12 @@ static bool bif_iso_peek_char_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_PEEK(q, str, ch);
@@ -3882,12 +3926,12 @@ static bool bif_iso_peek_code_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_PEEK(q, str, ch);
@@ -3942,12 +3986,12 @@ static bool bif_iso_peek_code_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	CHECK_UTF8_PEEK(q, str, ch);
@@ -3996,12 +4040,12 @@ static bool bif_iso_peek_byte_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	if (FEOF(str)) {
@@ -4051,12 +4095,12 @@ static bool bif_iso_peek_byte_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (q->is_task && !stream_eof(str) && stream_error(str)) {
 		stream_clearerr(str);
-		return do_yield_on_stream(q, str, false);
+		return do_yield_on_read(q, str);
 	}
 
 	if (FEOF(str)) {
@@ -4250,7 +4294,7 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	if (str->p->error) {
@@ -4309,7 +4353,7 @@ static bool bif_read_term_from_chars_3(query *q)
 			return throw_error(q, p_chars, p_chars_ctx, "type_error", "character");
 	} else if (is_string(p_chars)) {
 		len = C_STRLEN(q, p_chars);
-		src = TPL_malloc(len+1+1);		// +1 is to allow adding a '.'
+		src = TPL_malloc(len+2+1);		// +2 is to allow adding "\n."
 		CHECKED(src);
 		memcpy(src, C_STR(q, p_chars), len);
 		src[len] = '\0';
@@ -4348,16 +4392,11 @@ static bool bif_read_term_from_chars_3(query *q)
 		return unify(q, p_term, p_term_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	const char *end_ptr = src + strlen(src) - 1;
+	// Always end with a newline and '.', so a trailing % comment or symbol char (the / of '/') can't swallow it.
 
-	while (isspace((unsigned char)*end_ptr) && (end_ptr != src))
-		end_ptr--;
-
-	if (src[strlen(src)-1] != '.')
-		strcat(src, ".");
+	strcat(src, "\n.");
 
 	bool ok = do_read_term(q, str, p_term, p_term_ctx, p_opts, p_opts_ctx, NULL);
-	parser_reset(str->p);
 	parser_destroy(str->p);
 	TPL_free(save_src);
 
@@ -4381,7 +4420,7 @@ static bool bif_read_term_from_atom_3(query *q)
 
 	if (is_atom(p_chars)) {
 		len = C_STRLEN(q, p_chars);
-		src = TPL_malloc(len+1+1);	// final +1 is for look-ahead
+		src = TPL_malloc(len+2+1);	// +2 is to allow adding "\n."
 		CHECKED(src);
 		memcpy(src, C_STR(q, p_chars), len);
 		src[len] = '\0';
@@ -4400,13 +4439,9 @@ static bool bif_read_term_from_atom_3(query *q)
 		return unify(q, p_term, p_term_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	const char *end_ptr = src + strlen(src) - 1;
+	// Always end with a newline and '.', so a trailing % comment or symbol char (the / of '/') can't swallow it.
 
-	while (isspace((unsigned char)*end_ptr) && (end_ptr != src))
-		end_ptr--;
-
-	if (src[strlen(src)-1] != '.')
-		strcat(src, ".");
+	strcat(src, "\n.");
 
 	bool ok = do_read_term(q, str, p_term, p_term_ctx, p_opts, p_opts_ctx, src);
 	parser_destroy(str->p);
@@ -4438,6 +4473,13 @@ static bool bif_write_term_to_atom_3(query *q)
 	q->variable_names_ctx = vnames_ctx;
 	char *dst = print_term_to_strbuf(q, p_term, p_term_ctx, 1);
 	clear_write_options(q);
+	CHECKED(dst);
+
+	if (q->print_deep) {
+		TPL_free(dst);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+	}
+
 	cell tmp;
 	make_cstring(&tmp, dst);
 	TPL_free(dst);
@@ -4470,6 +4512,13 @@ static bool bif_write_term_to_chars_3(query *q)
 	q->variable_names_ctx = vnames_ctx;
 	char *dst = print_term_to_strbuf(q, p_term, p_term_ctx, 1);
 	clear_write_options(q);
+	CHECKED(dst);
+
+	if (q->print_deep) {
+		TPL_free(dst);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+	}
+
 	cell tmp;
 	make_string(&tmp, dst);
 	TPL_free(dst);
@@ -4478,7 +4527,7 @@ static bool bif_write_term_to_chars_3(query *q)
 	return ok;
 }
 
-static bool bif_write_canonical_to_chars_3(query *q)
+static bool do_write_canonical_to(query *q, bool to_atom)
 {
 	GET_FIRST_ARG(p_chars,atom_or_var);
 	GET_NEXT_ARG(p_term,any);
@@ -4500,12 +4549,34 @@ static bool bif_write_canonical_to_chars_3(query *q)
 
 	char *dst = print_canonical_to_strbuf(q, p_term, p_term_ctx, 1);
 	clear_write_options(q);
+	CHECKED(dst);
+
+	if (q->print_deep) {
+		TPL_free(dst);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+	}
+
 	cell tmp;
-	make_string(&tmp, dst);
+
+	if (to_atom)
+		make_cstring(&tmp, dst);
+	else
+		make_string(&tmp, dst);
+
 	TPL_free(dst);
 	bool ok = unify(q, p_chars, p_chars_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
+}
+
+static bool bif_write_canonical_to_atom_3(query *q)
+{
+	return do_write_canonical_to(q, true);
+}
+
+static bool bif_write_canonical_to_chars_3(query *q)
+{
+	return do_write_canonical_to(q, false);
 }
 
 static bool bif_edin_redo_1(query *q)
@@ -4530,7 +4601,7 @@ static bool bif_edin_redo_1(query *q)
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		if (stream_eof(str)) {
@@ -4569,7 +4640,7 @@ static bool bif_edin_redo_2(query *q)
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		if (stream_eof(str)) {
@@ -4599,7 +4670,10 @@ static bool bif_edin_tab_1(query *q)
 	if (resuming_write(q, str))
 		return write_all(q, str, NULL, 0);
 
-	int cnt = get_smallint(&p1);
+	if (is_bigint(&p1))
+		return is_negative(&p1) ? true : throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
+
+	pl_int cnt = get_smallint(&p1);
 
 	if (cnt <= 0)
 		return true;
@@ -4624,10 +4698,19 @@ static bool bif_edin_tab_2(query *q)
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
+	if (!strcmp(str->mode, "read"))
+		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,stream");
+
+	if (str->binary)
+		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,binary_stream");
+
 	if (resuming_write(q, str))
 		return write_all(q, str, NULL, 0);
 
-	int cnt = get_smallint(&p1);
+	if (is_bigint(&p1))
+		return is_negative(&p1) ? true : throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
+
+	pl_int cnt = get_smallint(&p1);
 
 	if (cnt <= 0)
 		return true;
@@ -4643,83 +4726,56 @@ static bool bif_edin_tab_2(query *q)
 static bool bif_edin_seen_0(query *q)
 {
 	int n = q->pl->current_input;
-	stream *str = &q->pl->streams[n];
-
-	if (n < 3)
-		return true;
-
-	if (str->is_string) {
-		SB_free(str->sb);
-	} else if ((str->fp != stdin)
-		&& (str->fp != stdout)
-		&& (str->fp != stderr)) {
-		fclose(str->fp_in);
-
-		if (str->fp_out != str->fp_in)
-			fclose(str->fp_out);
-	}
-
-	sl_destroy(str->alias);
-	TPL_free(str->filename);
-	TPL_free(str->mode);
-	memset(str, 0, sizeof(stream));
-	q->pl->current_input = 0;
-	return true;
+	return n < 3 ? true : stream_close(q, n);
 }
 
 static bool bif_edin_told_0(query *q)
 {
 	int n = q->pl->current_output;
+	return n < 3 ? true : stream_close(q, n);
+}
+
+// user for the standard stream, else the first alias, else the stream as in SWI.
+
+static bool unify_edinburgh_name(query *q, cell *p1, pl_ctx p1_ctx, int n, int user_n)
+{
 	stream *str = &q->pl->streams[n];
+	const char *alias = NULL;
+	cell tmp;
 
-	if (n <= 2)
-		return true;
+	if (str->alias) {
+		sliter *iter = sl_first(str->alias);
 
-	if ((str->fp != stdin)
-		&& (str->fp != stdout)
-		&& (str->fp != stderr)) {
-		fclose(str->fp_in);
+		if (sl_next(iter, NULL))
+			alias = sl_key(iter);
 
-		if (str->fp_out != str->fp_in)
-			fclose(str->fp_out);
+		sl_done(iter);
 	}
 
-	sl_destroy(str->alias);
-	TPL_free(str->filename);
-	TPL_free(str->mode);
-	memset(str, 0, sizeof(stream));
-	q->pl->current_output = 0;
-	return true;
+	if (n == user_n)
+		make_atom(&tmp, new_atom(q->pl, "user"));
+	else if (alias)
+		make_cstring(&tmp, alias);
+	else {
+		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
+	}
+
+	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
 }
 
 static bool bif_edin_seeing_1(query *q)
 {
-	GET_FIRST_ARG(p1,var);
-	sliter *iter = sl_first(q->pl->streams[q->pl->current_input].alias);
-	sl_next(iter, NULL);
-	const char *alias = sl_key(iter);
-	sl_done(iter);
-	const char *name = q->pl->current_input==0?"user":alias;
-	cell tmp;
-	make_cstring(&tmp, name);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	GET_FIRST_ARG(p1,any);
+	return unify_edinburgh_name(q, p1, p1_ctx, q->pl->current_input, 0);
 }
 
 static bool bif_edin_telling_1(query *q)
 {
-	GET_FIRST_ARG(p1,var);
-	sliter *iter = sl_first(q->pl->streams[q->pl->current_output].alias);
-	sl_next(iter, NULL);
-	const char *alias = sl_key(iter);
-	sl_done(iter);
-	const char *name =q->pl->current_output==1?"user":alias;
-	cell tmp;
-	make_cstring(&tmp, name);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	GET_FIRST_ARG(p1,any);
+	return unify_edinburgh_name(q, p1, p1_ctx, q->pl->current_output, 1);
 }
 
 static bool bif_read_line_to_string_2(query *q)
@@ -4741,12 +4797,12 @@ static bool bif_read_line_to_string_2(query *q)
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
 			stream_clearerr(str);
-			return do_yield_on_stream(q, str, false);
+			return do_yield_on_read(q, str);
 		}
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		cell tmp;
@@ -4757,7 +4813,7 @@ static bool bif_read_line_to_string_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	len = strlen(line);
@@ -4799,12 +4855,12 @@ static bool bif_read_line_to_codes_2(query *q)
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
 			stream_clearerr(str);
-			return do_yield_on_stream(q, str, false);
+			return do_yield_on_read(q, str);
 		}
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		cell tmp;
@@ -4815,7 +4871,7 @@ static bool bif_read_line_to_codes_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	len = strlen(line);
@@ -4948,11 +5004,11 @@ bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (is_atom(p1)) {
 		char *src = DUP_STRING(q, p1);
-		char *filename = relative_to(q->st.m->filename, src);
-		unload_file(q->st.m, filename);
+		char *filename = relative_to(loading_base(q->st.m), src);
+		unload_for_reload(q->st.m, filename);
 		TPL_free(src);
 
-		if (!load_file(q->st.m, filename, false, true)) {
+		if (!reload_file(q->st.m, filename)) {
 			TPL_free(filename);
 			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 		}
@@ -4976,11 +5032,11 @@ bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
 	module *tmp_m = module_create(q->pl, C_STR(q, mod));
 	CHECKED(tmp_m);
 	char *src = DUP_STRING(q, file);
-	char *filename = relative_to(q->st.m->filename, src);
+	char *filename = relative_to(loading_base(q->st.m), src);
 	TPL_free(src);
-	unload_file(tmp_m, filename);
+	unload_for_reload(tmp_m, filename);
 
-	if (!load_file(tmp_m, filename, false, true)) {
+	if (!reload_file(tmp_m, filename)) {
 		module_destroy(tmp_m);
 		TPL_free(filename);
 		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
@@ -4994,9 +5050,10 @@ static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (is_atom(p1)) {
 		char *src = DUP_STRING(q, p1);
-		char *filename = relative_to(q->st.m->filename, src);
+		char *filename = relative_to(loading_base(q->st.m), src);
 		TPL_free(src);
 		unload_file(q->st.m, filename);
+		forget_file(q->st.m, filename);
 		TPL_free(filename);
 		return true;
 	}
@@ -5014,9 +5071,10 @@ static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
 
 	char *src = DUP_STRING(q, file);
-	char *filename = relative_to(q->st.m->filename, src);
+	char *filename = relative_to(loading_base(q->st.m), src);
 	TPL_free(src);
 	unload_file(q->st.m, filename);
+	forget_file(q->st.m, filename);
 	TPL_free(filename);
 	return true;
 }
@@ -5045,6 +5103,18 @@ static bool bif_load_files_2(query *q)
 	}
 
 	return true;
+}
+
+// SWI's, for one file: unload_files/1 takes a list as well.
+
+static bool bif_unload_file_1(query *q)
+{
+	GET_FIRST_ARG(p1,source_sink);
+
+	if (is_iso_list(p1))
+		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
+
+	return do_unload_file(q, p1, p1_ctx);
 }
 
 static bool bif_unload_files_1(query *q)
@@ -5222,7 +5292,7 @@ static bool bif_getfile_2(query *q)
 
 	TPL_free(line);
 	fclose(fp);
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	return true;
@@ -5341,7 +5411,7 @@ static bool bif_getfile_3(query *q)
 
 	TPL_free(line);
 	fclose(fp);
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	return true;
@@ -5349,7 +5419,7 @@ static bool bif_getfile_3(query *q)
 
 static bool bif_getlines_1(query *q)
 {
-	GET_NEXT_ARG(p1,var);
+	GET_FIRST_ARG(p1,var);
 	int n = q->pl->current_input;
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
@@ -5375,7 +5445,14 @@ static bool bif_getlines_1(query *q)
 	}
 
 	TPL_free(line);
-	cell *l = end_list(q);
+
+	if (errno == EINTR) {
+		abandon_list_made(q);
+		stream_clearerr(str);
+		return throw_read_timeout(q, str);
+	}
+
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 	return true;
@@ -5410,7 +5487,14 @@ static bool bif_getlines_2(query *q)
 	}
 
 	TPL_free(line);
-	cell *l = end_list(q);
+
+	if (errno == EINTR) {
+		abandon_list_made(q);
+		stream_clearerr(str);
+		return throw_read_timeout(q, str);
+	}
+
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 	return true;
@@ -5433,7 +5517,7 @@ static bool bif_getlines_3(query *q)
 		int len = strlen(line);
 
 		if (empty) {
-			if (!len || (line[len-1] == '\n'))
+			if (!len || !strcmp(line, "\n") || !strcmp(line, "\r\n"))
 				break;
 		}
 
@@ -5455,7 +5539,14 @@ static bool bif_getlines_3(query *q)
 	}
 
 	TPL_free(line);
-	cell *l = end_list(q);
+
+	if (errno == EINTR) {
+		abandon_list_made(q);
+		stream_clearerr(str);
+		return throw_read_timeout(q, str);
+	}
+
+	cell *l = end_list_made(q);
 	CHECKED(l);
 	unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 	return true;
@@ -5651,12 +5742,12 @@ static bool bif_getline_1(query *q)
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
 			stream_clearerr(str);
-			return do_yield_on_stream(q, str, false);
+			return do_yield_on_read(q, str);
 		}
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		return false;
@@ -5664,7 +5755,7 @@ static bool bif_getline_1(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	len = strlen(line);
@@ -5706,7 +5797,12 @@ static bool bif_getline_2(query *q)
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
 			stream_clearerr(str);
-			return do_yield_on_stream(q, str, false);
+			return do_yield_on_read(q, str);
+		}
+
+		if (errno == EINTR) {
+			stream_clearerr(str);
+			return throw_read_timeout(q, str);
 		}
 
 		return false;
@@ -5714,7 +5810,7 @@ static bool bif_getline_2(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	len = strlen(line);
@@ -5754,7 +5850,12 @@ static bool bif_getline_3(query *q)
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
 			stream_clearerr(str);
-			return do_yield_on_stream(q, str, false);
+			return do_yield_on_read(q, str);
+		}
+
+		if (errno == EINTR) {
+			stream_clearerr(str);
+			return throw_read_timeout(q, str);
 		}
 
 		return false;
@@ -5762,7 +5863,7 @@ static bool bif_getline_3(query *q)
 
 	if (errno == EINTR) {
 		stream_clearerr(str);
-		return throw_timeout(q);
+		return throw_read_timeout(q, str);
 	}
 
 	len = strlen(line);
@@ -5919,15 +6020,17 @@ static bool bif_directory_files_2(query *q)
 	closedir(dirp);
 	TPL_free(filename);
 
-	if (failed)
+	if (failed) {
+		abandon_list_made(q);
 		return throw_error(q, p1, p1_ctx, "existence_error", "directory");
+	}
 
 	if (first) {
 		make_atom(&tmp, g_nil_s);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	cell *l = end_list(q);
+	cell *l = end_list_made(q);
 	bool ok = unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	return ok;
 }
@@ -6319,7 +6422,7 @@ static bool bif_sys_get_chars_3(query *q)
 
 			if (errno == EINTR) {
 				stream_clearerr(str);
-				return throw_timeout(q);
+				return throw_read_timeout(q, str);
 			}
 
 			if (stream_eof(str)) {
@@ -6389,7 +6492,7 @@ static bool bif_sys_get_chars_3(query *q)
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
-			return throw_timeout(q);
+			return throw_read_timeout(q, str);
 		}
 
 		if (stream_eof(str)) {
@@ -6457,7 +6560,7 @@ static bool bif_sys_bread_3(query *q)
 
 			if (errno == EINTR) {
 				stream_clearerr(str);
-				return throw_timeout(q);
+				return throw_read_timeout(q, str);
 			}
 
 			str->data_len += nbytes;
@@ -6475,7 +6578,7 @@ static bool bif_sys_bread_3(query *q)
 
 			if (q->is_task) {
 				stream_clearerr(str);
-				return do_yield_on_stream(q, str, false);
+				return do_yield_on_read(q, str);
 			}
 
 			// A non-task socket is non-blocking now (see bif_net.c), so a
@@ -6489,10 +6592,10 @@ static bool bif_sys_bread_3(query *q)
 			if (stream_error(str) && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
 				stream_clearerr(str);
 
-				if (!tpl_wait_fd_readable(q, stream_fileno(str))) {
+				if (!tpl_wait_fd_readable(q, stream_fileno(str), str)) {
 					TPL_free(str->data);
 					str->data = NULL;
-					return throw_timeout(q);	// errno == EINTR
+					return throw_read_timeout(q, str);	// errno == EINTR
 				}
 			}
 		}
@@ -6520,6 +6623,14 @@ static bool bif_sys_bread_3(query *q)
 		}
 
 		size_t nbytes = tpl_read(str->data, str->alloc_nbytes, str);
+
+		if (errno == EINTR) {
+			stream_clearerr(str);
+			TPL_free(str->data);
+			str->data = NULL;
+			return throw_read_timeout(q, str);
+		}
+
 		str->data[nbytes] = '\0';
 		str->data = TPL_realloc(str->data, nbytes+1);
 		CHECKED(str->data);
@@ -6547,6 +6658,14 @@ static bool bif_sys_bread_3(query *q)
 	for (;;) {
 		size_t len = str->alloc_nbytes - str->data_len;
 		size_t nbytes = tpl_read(str->data+str->data_len, len, str);
+
+		if (errno == EINTR) {
+			stream_clearerr(str);
+			TPL_free(str->data);
+			str->data = NULL;
+			return throw_read_timeout(q, str);
+		}
+
 		str->data_len += nbytes;
 		str->data[str->data_len] = '\0';
 
@@ -6558,12 +6677,12 @@ static bool bif_sys_bread_3(query *q)
 			stream_clearerr(str);
 
 			if (q->is_task)
-				return do_yield_on_stream(q, str, false);
+				return do_yield_on_read(q, str);
 
-			if (!tpl_wait_fd_readable(q, stream_fileno(str))) {
+			if (!tpl_wait_fd_readable(q, stream_fileno(str), str)) {
 				TPL_free(str->data);
 				str->data = NULL;
-				return throw_timeout(q);
+				return throw_read_timeout(q, str);
 			}
 
 			continue;
@@ -6631,7 +6750,7 @@ static bool write_all(query *q, stream *str, const char *src, size_t len)
 	}
 
 	while (len) {
-		size_t nbytes = tpl_write(src, len, str);
+		size_t nbytes = stream_write(q, src, len, str);
 		FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 		if (!nbytes) {
@@ -6711,7 +6830,9 @@ static bool bif_sys_readline_2(query *q)
 	cell tmp;
 	make_string(&tmp, s);
 	TPL_free(s);
-	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
 }
 
 static bool bif_sys_put_chars_1(query *q)
@@ -6767,13 +6888,123 @@ static bool bif_sys_put_chars_2(query *q)
 	return true;
 }
 
-// Begin a capture on a stream. Starting one inside another does not
-// stop the outer one: the two share the buffer, and the inner capture
-// remembers how much of it was already there so it can take only what
-// its own goal writes. Toggling is_memory instead - which is what this
-// did - turned capturing off on the nested call and freed the outer
-// buffer with it, so with_output_to/2 inside with_output_to/2 lost
-// both and let the text through to the real output.
+// The capture a write to str by q lands in: q's or that of whoever q writes for, see out_of, innermost first.
+
+static capture *find_capture(query *q, stream *str)
+{
+	for (; q; q = q->out_of) {
+		for (capture *c = q->captures; c; c = c->prev) {
+			if ((c->str == str) && (c->gen == str->gen))
+				return c;
+		}
+
+		capture *c = q->inherited;
+
+		if (c && (c->str == str) && (c->gen == str->gen))
+			return c;
+	}
+
+	return NULL;
+}
+
+bool is_captured(query *q, stream *str)
+{
+	return find_capture(q, str) != NULL;
+}
+
+static void lock_capture(capture *c)
+{
+	if (c->shared)
+		acquire_lock(&c->guard);
+}
+
+static void unlock_capture(capture *c)
+{
+	if (c->shared)
+		release_lock(&c->guard);
+}
+
+static void unref_capture(capture *c)
+{
+	lock_capture(c);
+	bool last = !--c->refs;
+	unlock_capture(c);
+
+	if (!last)
+		return;
+
+	if (c->shared)
+		deinit_lock(&c->guard);
+
+	SB_free(c->sb);
+	TPL_free(c);
+}
+
+// Write to str, or into its capture; one that has ended, as a thread's creator's can, takes no more.
+
+size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str)
+{
+	capture *c = find_capture(q, str);
+
+	if (c) {
+		lock_capture(c);
+		bool ok = !c->ended;
+
+		if (ok) {
+			SB_fwrite(c->sb, ptr, nbytes);
+
+			if (nbytes)
+				c->mid_line = ((const char*)ptr)[nbytes-1] != '\n';
+		}
+
+		unlock_capture(c);
+
+		if (ok)
+			return nbytes;
+	}
+
+	size_t n = tpl_write(ptr, nbytes, str);
+
+	if (n)
+		str->mid_line = ((const char*)ptr)[n-1] != '\n';
+
+	return n;
+}
+
+// Whether what was last written to str, or to what captures it, ended other than with a newline.
+
+bool stream_mid_line(query *q, stream *str)
+{
+	capture *c = find_capture(q, str);
+
+	if (!c)
+		return str->mid_line;
+
+	lock_capture(c);
+	bool mid_line = c->mid_line;
+	unlock_capture(c);
+	return mid_line;
+}
+
+// For a thread made by q: it writes into what q's current output is captured by, as in SWI.
+
+capture *inherit_capture(query *q)
+{
+	capture *c = find_capture(q, &q->pl->streams[q->pl->current_output]);
+
+	if (!c)
+		return NULL;
+
+	if (!c->shared) {					// so still q's thread's alone
+		init_lock(&c->guard);
+		c->shared = true;
+	}
+
+	lock_capture(c);
+	c->refs++;
+	unlock_capture(c);
+	return c;
+}
 
 static bool begin_capture(query *q, stream *str)
 {
@@ -6782,144 +7013,148 @@ static bool begin_capture(query *q, stream *str)
 	if (!c)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
-	if (!str->captures) {
-		SB_init(str->sb);
-		str->is_memory = true;
-	}
-
-	c->at = SB_strlen(str->sb);
-	c->prev = str->captures;
-	str->captures = c;
+	c->str = str;
+	c->gen = str->gen;
+	c->refs = 1;
+	c->shared = c->ended = c->mid_line = false;
+	SB_init(c->sb);
+	c->prev = q->captures;
+	q->captures = c;
 	return true;
 }
 
-// Where the innermost capture's text starts in the buffer.
+// The innermost capture, unlinked, or NULL when unpaired; the goal may have changed current output since.
 
-static size_t capture_start(stream *str)
+static capture *pop_capture(query *q)
 {
-	return str->captures ? str->captures->at : 0;
+	capture *c = q->captures;
+
+	if (c)
+		q->captures = c->prev;
+
+	return c;
 }
 
-// End it, once its text has been taken: an outer capture carries on
-// with the buffer truncated to where this one began, and the last one
-// out gives the stream back to its file.
+// Those a query ends with, its goal never having reached the cleanup, and any it inherited.
 
-static void end_capture(stream *str)
+void free_captures(query *q)
 {
-	capture *c = str->captures;
-
-	if (!c) {							// unpaired, as a toggle-off used to be
-		str->is_memory = false;
-		SB_free(str->sb);
-		return;
+	while (q->captures) {
+		capture *c = pop_capture(q);
+		lock_capture(c);
+		c->ended = true;
+		unlock_capture(c);
+		unref_capture(c);
 	}
 
-	size_t at = c->at;
-	str->captures = c->prev;
-	TPL_free(c);
-
-	if (str->captures) {
-		SB_setlen(str->sb, at);			// the capture around this must not see it
-	} else {
-		str->is_memory = false;
-		SB_free(str->sb);
+	if (q->inherited) {
+		unref_capture(q->inherited);
+		q->inherited = NULL;
 	}
+}
+
+// End the innermost capture and unify its text: as characters, none is [] where make_stringn() would give ''.
+
+static bool end_capture(query *q, cell *p1, pl_ctx p1_ctx, bool as_chars)
+{
+	capture *c = pop_capture(q);
+	const char *src = "";
+	size_t len = 0;
+	cell tmp;
+
+	if (c) {
+		lock_capture(c);
+		c->ended = true;
+		src = SB_cstr(c->sb);
+		len = SB_strlen(c->sb);
+	}
+
+	if (!as_chars)
+		make_cstringn(&tmp, src, len);
+	else if (len)
+		make_stringn(&tmp, src, len);
+	else
+		make_atom(&tmp, g_nil_s);
+
+	if (c) {
+		unlock_capture(c);
+		unref_capture(c);
+	}
+
+	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
 }
 
 static bool bif_sys_capture_output_0(query *q)
 {
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
-	return begin_capture(q, str);
-}
-
-// A capture that caught nothing is the empty character list, not the
-// empty atom: make_stringn() maps a zero length to '', which is what
-// the atom and string builtins want but not a list of characters.
-
-static bool bif_sys_capture_output_to_chars_1(query *q)
-{
-	GET_FIRST_ARG(p1,var);
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
-	size_t at = capture_start(str);
-	const char *buf = SB_cstr(str->sb);		// a conditional expression, so bind it first
-	const char *src = buf + at;
-	size_t len = SB_strlen(str->sb) - at;
-	cell tmp;
-
-	if (len)
-		make_stringn(&tmp, src, len);
-	else
-		make_atom(&tmp, g_nil_s);
-
-	end_capture(str);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
-}
-
-static bool bif_sys_capture_output_to_atom_1(query *q)
-{
-	GET_FIRST_ARG(p1,var);
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
-	size_t at = capture_start(str);
-	const char *buf = SB_cstr(str->sb);		// a conditional expression, so bind it first
-	const char *src = buf + at;
-	size_t len = SB_strlen(str->sb) - at;
-	cell tmp;
-	make_cstringn(&tmp, src, len);
-	end_capture(str);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return begin_capture(q, &q->pl->streams[q->pl->current_output]);
 }
 
 static bool bif_sys_capture_error_0(query *q)
 {
-	int n = q->pl->current_error;
-	stream *str = &q->pl->streams[n];
-	return begin_capture(q, str);
+	return begin_capture(q, &q->pl->streams[q->pl->current_error]);
 }
 
-static bool bif_sys_capture_error_to_chars_1(query *q)
+// Ending a capture takes the innermost whichever stream it is on, so output and error share these.
+
+static bool bif_sys_capture_to_chars_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
-	int n = q->pl->current_error;
-	stream *str = &q->pl->streams[n];
-	size_t at = capture_start(str);
-	const char *buf = SB_cstr(str->sb);		// a conditional expression, so bind it first
-	const char *src = buf + at;
-	size_t len = SB_strlen(str->sb) - at;
-	cell tmp;
-
-	if (len)
-		make_stringn(&tmp, src, len);
-	else
-		make_atom(&tmp, g_nil_s);
-
-	end_capture(str);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return end_capture(q, p1, p1_ctx, true);
 }
 
-static bool bif_sys_capture_error_to_atom_1(query *q)
+static bool bif_sys_capture_to_atom_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
-	int n = q->pl->current_error;
+	return end_capture(q, p1, p1_ctx, false);
+}
+
+// Run portray/1 on a term with current output captured, for format/2's ~p.
+
+char *portray_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx)
+{
+	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
-	size_t at = capture_start(str);
-	const char *buf = SB_cstr(str->sb);		// a conditional expression, so bind it first
-	const char *src = buf + at;
-	size_t len = SB_strlen(str->sb) - at;
-	cell tmp;
-	make_cstringn(&tmp, src, len);
-	end_capture(str);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+
+	if (!begin_capture(q, str))
+		return NULL;
+
+	cell p1[1+c->num_cells];
+	make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 1, c->num_cells);
+	dup_cells_by_ref(p1+1, c, c_ctx, c->num_cells);
+	cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
+	query *q2 = NULL;
+
+	if (tmp) {
+		make_end(tmp+p1->num_cells);
+		q2 = query_create_subquery(q, tmp);
+	}
+
+	if (q2) {
+		start(q2);
+		query_destroy(q2);
+	}
+
+	capture *cap = pop_capture(q);
+
+	if (!cap)
+		return NULL;
+
+	lock_capture(cap);
+	cap->ended = true;
+	size_t len = SB_strlen(cap->sb);
+	char *dst = q2 ? TPL_malloc(len+1) : NULL;
+
+	if (dst) {
+		const char *buf = SB_cstr(cap->sb);		// a conditional expression, so bind it first
+		memcpy(dst, buf, len);
+		dst[len] = '\0';
+	}
+
+	unlock_capture(cap);
+	unref_capture(cap);
+	return dst;
 }
 
 typedef struct {
@@ -7198,13 +7433,35 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 		if (is_var(name))
 			return throw_error(q, name, name_ctx, "instantiation_error", "stream_option");
 
+		if (is_atom(name) && !CMP_STRING_TO_CSTR(q, name, "infinite")) {
+			str->timeout_ms = -1;
+			tpl_set_read_timeout(str);
+			return true;
+		}
+
 		if (!is_number(name))
-			return throw_error(q, c, c_ctx, "domain_error", "stream_property");
+			return throw_error(q, name, name_ctx, "type_error", "float");
+
+		// As in SWI: whole milliseconds, capped at INT_MAX of them, and
+		// zero, negative or NaN times out at once if nothing is waiting.
+
+		double secs;
 
 		if (is_float(name))
-			str->timeout_ms = get_float(name) * 1000;
+			secs = get_float(name);
+		else if (is_rational(name)) {
+			double num, den;
+			mp_int_to_double(&name->val_bigint->irat.num, &num);
+			mp_int_to_double(&name->val_bigint->irat.den, &den);
+			secs = num / den;
+		} else if (is_bigint(name))
+			mp_int_to_double(&name->val_bigint->ival, &secs);
 		else
-			str->timeout_ms = get_smallint(name) * 1000;
+			secs = get_smallint(name);
+
+		double ms = secs * 1000;
+		str->timeout_ms = !(ms > 0) ? 0 : (ms >= INT_MAX) ? INT_MAX : (int)ms;
+		tpl_set_read_timeout(str);
 	}
 
 	return true;
@@ -7392,8 +7649,8 @@ builtins g_streams_bifs[] =
 	// Edinburgh...
 
 #if TPL_FEATURE_FILESYSTEM
-	{"seeing", 1, bif_edin_seeing_1, "-atom", false, false, BLAH},
-	{"telling", 1, bif_edin_telling_1, "-atom", false, false, BLAH},
+	{"seeing", 1, bif_edin_seeing_1, "?term", false, false, BLAH},
+	{"telling", 1, bif_edin_telling_1, "?term", false, false, BLAH},
 	{"seen", 0, bif_edin_seen_0, NULL, false, false, BLAH},
 	{"told", 0, bif_edin_told_0, NULL, false, false, BLAH},
 #endif
@@ -7422,6 +7679,7 @@ builtins g_streams_bifs[] =
 	{"getlines", 3, bif_getlines_3, "+stream,-list,+list", false, false, BLAH},
 #if TPL_FEATURE_FILESYSTEM
 	{"load_files", 2, bif_load_files_2, "+atom,+list", false, false, BLAH},
+	{"unload_file", 1, bif_unload_file_1, "+source_sink", false, false, BLAH},
 	{"unload_files", 1, bif_unload_files_1, "+atom", false, false, BLAH},
 	{"make", 0, bif_make_0, NULL, false, false, BLAH},
 	{"getfile", 2, bif_getfile_2, "+source_sink,-list", false, false, BLAH},
@@ -7450,7 +7708,7 @@ builtins g_streams_bifs[] =
 	{"read_term_from_chars", 3, bif_read_term_from_chars_3, "+string,?term,+list", false, false, BLAH},
 	{"$read_term_from_chars", 4, bif_sys_read_term_from_chars_4, "?term,+list,+string,-string", false, false, BLAH},
 	{"write_term_to_atom", 3, bif_write_term_to_atom_3, "?atom,?term,+list", false, false, BLAH},
-	{"write_canonical_to_atom", 3, bif_write_canonical_to_chars_3, "?atom,?term,+list", false, false, BLAH},
+	{"write_canonical_to_atom", 3, bif_write_canonical_to_atom_3, "?atom,?term,+list", false, false, BLAH},
 	{"write_term_to_chars", 3, bif_write_term_to_chars_3, "?term,+list,?string", false, false, BLAH},
 	{"write_canonical_to_chars", 3, bif_write_canonical_to_chars_3, "?string,?term,+list", false, false, BLAH},
 	{"read_line_to_codes", 2, bif_read_line_to_codes_2, "+stream,-list", false, false, BLAH},
@@ -7464,11 +7722,11 @@ builtins g_streams_bifs[] =
 	{"$stream_to_file", 2, bif_sys_stream_to_file_2, "+stream,-integer", false, false, BLAH},
 #endif
 	{"$capture_output", 0, bif_sys_capture_output_0, NULL, false, false, BLAH},
-	{"$capture_output_to_chars", 1, bif_sys_capture_output_to_chars_1, "-string", false, false, BLAH},
-	{"$capture_output_to_atom", 1, bif_sys_capture_output_to_atom_1, "-atom", false, false, BLAH},
+	{"$capture_output_to_chars", 1, bif_sys_capture_to_chars_1, "-string", false, false, BLAH},
+	{"$capture_output_to_atom", 1, bif_sys_capture_to_atom_1, "-atom", false, false, BLAH},
 	{"$capture_error", 0, bif_sys_capture_error_0, NULL, false, false, BLAH},
-	{"$capture_error_to_chars", 1, bif_sys_capture_error_to_chars_1, "-string", false, false, BLAH},
-	{"$capture_error_to_atom", 1, bif_sys_capture_error_to_atom_1, "-atom", false, false, BLAH},
+	{"$capture_error_to_chars", 1, bif_sys_capture_to_chars_1, "-string", false, false, BLAH},
+	{"$capture_error_to_atom", 1, bif_sys_capture_to_atom_1, "-atom", false, false, BLAH},
 	{"$readline", 2, bif_sys_readline_2, "+string,-string", false, false, BLAH},
 	{"$get_chars", 3, bif_sys_get_chars_3, "+stream,+integer,-string", false, false, BLAH},
 	{"$bread", 3, bif_sys_bread_3, "+stream,+integer,-string", false, false, BLAH},

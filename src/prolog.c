@@ -55,7 +55,7 @@ pl_idx g_quad_s, g_sys_quad_s;
 pl_idx g_sys_call_check_s, g_ignore_s, g_sys_reset_handler_s;
 pl_idx g_reset_s, g_sys_get_level_s, g_sys_jump_s, g_if_s;
 pl_idx g_sys_call_s, g_sys_cut_s, g_notunify_s, g_sys_module_s;
-pl_idx g_sys_reunify_s, g_sys_jump_if_nil_s;
+pl_idx g_sys_reunify_s, g_sys_jump_if_nil_s, g_sys_member_s;
 pl_idx g_sys_loop_s, g_sys_end_s;
 pl_idx g_sys_match_s, g_double_bar_s, g_sys_list_s, g_ge_s;
 pl_idx g_sys_abort_s, g_count_s, g_exit_s, g_killed_s;
@@ -65,7 +65,7 @@ char *g_global_atoms = NULL;
 char *g_tpl_lib = NULL;
 int g_ac = 0, g_avc = 1, g_argvc = 0;
 char **g_av = NULL, **g_argv = NULL, *g_argv0 = NULL;
-unsigned g_max_depth = 6000;			// default recursion limit (Linux)
+pl_thread_local unsigned g_max_depth = 6000;	// default recursion limit (Linux), per thread as each has its own stack
 unsigned g_max_os_threads = 0;			// ditto; 0 means "none known"
 
 bool is_multifile_in_db(prolog *pl, const char *mod, const char *name, unsigned arity)
@@ -560,6 +560,12 @@ void keyfree(const void *key, const void *val, const void *p)
 	TPL_free((void*)key);
 }
 
+static void keyvalfree(const void *key, const void *val, const void *p)
+{
+	TPL_free((void*)key);
+	TPL_free((void*)val);
+}
+
 void fake_free(const void *key, const void *val, const void *p)
 {
 	TPL_free((void*)key);
@@ -590,8 +596,23 @@ builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bo
 
 builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *found, bool *evaluable)
 {
-	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)off);
 	builtins *ptr;
+
+	// Most names have one arity, and sl_get() takes no iterator lock
+
+	if (!sl_get(pl->biftab, (void*)(size_t)off, (const void**)&ptr)) {
+		if (found) *found = false;
+		if (evaluable) *evaluable = false;
+		return NULL;
+	}
+
+	if (ptr->arity == arity) {
+		if (found) *found = true;
+		if (evaluable) *evaluable = ptr->evaluable;
+		return ptr;
+	}
+
+	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)off);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (ptr->arity == arity) {
@@ -988,6 +1009,7 @@ static bool g_init(prolog *pl)
 	CHECK_SENTINEL(g_ge_s = new_atom(pl, ">="), ERR_IDX);
 	CHECK_SENTINEL(g_eq_s = new_atom(pl, "="), ERR_IDX);
 	CHECK_SENTINEL(g_sys_reunify_s = new_atom(pl, "$reunify"), ERR_IDX);
+	CHECK_SENTINEL(g_sys_member_s = new_atom(pl, "$member"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_jump_if_nil_s = new_atom(pl, "$jump_if_nil"), ERR_IDX);
 	CHECK_SENTINEL(g_once_s = new_atom(pl, "once"), ERR_IDX);
 	CHECK_SENTINEL(g_throw_s = new_atom(pl, "throw"), ERR_IDX);
@@ -1047,7 +1069,14 @@ static bool g_init(prolog *pl)
 #if !TPL_FREESTANDING && !defined(_WIN32) && !defined(__wasi__) && !defined(__ANDROID__)
 	struct rlimit rlp;
 	getrlimit(RLIMIT_STACK, &rlp);
-	g_max_depth = rlp.rlim_cur / 1024;
+	// An unlimited stack has no size to go by, so assume what a thread gets
+	g_max_depth = rlp.rlim_cur == RLIM_INFINITY ? THREAD_STACK_SIZE / 1024 : rlp.rlim_cur / 1024;
+#elif defined(_WIN32)
+	// No limit to ask, only what the executable reserved (2MB by mingw's default), whose base VirtualQuery() finds
+	MEMORY_BASIC_INFORMATION mbi;
+
+	if (VirtualQuery(&mbi, &mbi, sizeof(mbi)))
+		g_max_depth = (unsigned)(((char*)&mbi - (char*)mbi.AllocationBase) / 1024);
 #endif
 
 	g_max_os_threads = detect_max_os_threads();
@@ -1087,6 +1116,15 @@ void pl_destroy(prolog *pl)
 
 	threads_destroy(pl);
 
+	// Every query has gone, so whatever they might have held can go too.
+
+	rule *r;
+
+	while ((r = list_pop_front(&pl->retained)) != NULL) {
+		clear_clause(&r->cl);
+		TPL_free(r);
+	}
+
 	module_destroy(pl->system_m);
 	module_destroy(pl->user_m);
 	sl_destroy(pl->biftab);
@@ -1095,10 +1133,23 @@ void pl_destroy(prolog *pl)
 	while ((m = list_front(&pl->modules)) != NULL)
 		module_destroy(m);
 
-	TPL_free(pl->modmap);
+	while ((m = pl->dead_modules) != NULL) {
+		pl->dead_modules = m->dead_next;
+		module_destroy(m);
+	}
+
+	modmap *mm = pl->modmap;
+
+	while (mm) {
+		modmap *save = mm;
+		mm = mm->prev;
+		TPL_free(save);
+	}
+
 	sl_destroy(pl->fortab);
 	sl_destroy(pl->help);
 	sl_destroy(pl->alias);
+	sl_destroy(pl->flagtab);
 
 	for (int i = 0; i < MAX_STREAMS; i++) {
 		stream *str = &pl->streams[i];
@@ -1190,6 +1241,7 @@ prolog *pl_create()
 	CHECK_SENTINEL(pl->streams[0].mode = TPL_strdup("read"), NULL);
 	sl_app(pl->streams[0].alias, TPL_strdup("user_input"), NULL);
 	pl->streams[0].eof_action = eof_action_reset;
+	pl->streams[0].timeout_ms = -1;
 
 	pl->streams[1].fp_in = stdout;
 	pl->streams[1].fp_out = stdout;
@@ -1198,6 +1250,7 @@ prolog *pl_create()
 	CHECK_SENTINEL(pl->streams[1].mode = TPL_strdup("append"), NULL);
 	sl_app(pl->streams[1].alias, TPL_strdup("user_output"), NULL);
 	pl->streams[1].eof_action = eof_action_reset;
+	pl->streams[1].timeout_ms = -1;
 
 	pl->streams[2].fp_in = stderr;
 	pl->streams[2].fp_out = stderr;
@@ -1206,8 +1259,10 @@ prolog *pl_create()
 	CHECK_SENTINEL(pl->streams[2].mode = TPL_strdup("append"), NULL);
 	sl_app(pl->streams[2].alias, TPL_strdup("user_error"), NULL);
 	pl->streams[2].eof_action = eof_action_reset;
+	pl->streams[2].timeout_ms = -1;
 
 	init_lock(&pl->guard);
+	init_lock(&pl->live_guard);
 
 	// Unconditional: the thread table holds the main thread, and
 	// q->pl->main_thread is dereferenced by interrupt_pending() whether
@@ -1221,6 +1276,7 @@ prolog *pl_create()
 
 	pl->help = sl_create((void*)fake_strcmp, (void*)ptrfree, NULL);
 	pl->fortab = sl_create((void*)fake_strcmp, NULL, NULL);
+	pl->flagtab = sl_create((void*)fake_strcmp, (void*)keyvalfree, NULL);
 	pl->biftab = sl_create(NULL, NULL, NULL);	// keyed on the interned name
 
 	if (pl->biftab)
@@ -1254,6 +1310,8 @@ prolog *pl_create()
 	pl->rnd_first_time = 1;
 	pl->global_bb = true;		// Tabling seems to need it
 	pl->tabling = true;			// (:- table)/1 memoizes; false = plain calls
+	pl->tbl_list_residual = true;	// as in SWI
+	pl->float_concise = true;	// 1.0e15 and 1.0e-5, not %g's 1.0e+15 and 1.0e-05
 
 	// In user space...
 

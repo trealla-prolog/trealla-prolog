@@ -89,6 +89,7 @@ bool bif_iso_integer_1(query *q);
 
 bool do_yield(query *q, int msecs);
 bool do_yield_on_stream(query *q, stream *str, bool is_write);
+bool do_yield_on_read(query *q, stream *str);
 bool do_yield_now(query *q);
 bool do_yield_then(query *q, bool status);
 void do_yield_at(query *q, unsigned int time_in_ms);
@@ -568,6 +569,7 @@ bool bif_sys_get_level_1(query *q);
 bool bif_sys_set_if_var_2(query *q);
 bool bif_sys_jump_1(query *q);
 bool bif_sys_jump_if_nil_2(query *q);
+bool bif_sys_member_3(query *q);
 bool bif_sys_cut_1(query *q);
 bool bif_parse_csv_file_2(query *q);
 bool bif_parse_csv_line_3(query *q);

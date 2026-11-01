@@ -59,7 +59,7 @@ where options can be:
 	-f                 - *.tplrc* not loaded
 	-l file            - load file
 	file               - load file
-	-g goal            - query goal (only used once)
+	-g goal            - query goal (may be repeated; one that fails exits 1, one that throws exits 2)
 	--library path     - alt to TPL_LIBRARY_PATH env var
 	-t, --trace        - trace
 	-q, --quiet        - quiet mode (no banner)
@@ -364,6 +364,20 @@ integers (aka. bigints) are for arithmetic purposes only and will give a
 type_error when used in places not expected. The *imath* library has a bug
 whereby printing large numbers becomes exponentially slower (100K+ digits).
 
+Rationals are read and written in SWI-Prolog's *1r3* syntax, which reads
+back as the same number. In strict ISO mode *1r3* is a syntax error and a
+rational is written as *1 rdiv 3*.
+
+
+Floats
+======
+
+Floats are written with the fewest digits that read back as the same
+double, and with a bare exponent: *1.0e15*, *1.0e-5*. Setting
+*set_prolog_flag(float_representation_concise,false)* gives the C-style
+exponent that SWI writes instead: *1.0e+15*, *1.0e-05*. The flag is
+global and doesn't affect the *~e* and *~g* format directives.
+
 
 Strings
 =======
@@ -431,12 +445,23 @@ quietly serving stale answers.
 	Ys = [b,c,d]
 ```
 
+Changing such a predicate from inside an incremental table that has
+already called it, while the table is still being computed, raises
+*permission_error(update, variant, Goal)*, as in SWI, and leaves the
+predicate unchanged: the table would otherwise complete on the old
+clauses.
+
 Two other declarations are available. A *mode-directed* spec such as
 *:- table cost(_,_,min)* aggregates at insert instead of storing every
 answer: the argument written as *min* or *max* is combined rather than
 distinguished, so the table keeps one best answer per key made from the
 remaining arguments — turning "all paths" into "shortest path" with no
-separate minimisation pass. And *:- table p/1 as shared* publishes a
+separate minimisation pass. The modes are SWI's: *first* (or *-*),
+*last*, *min*, *max*, *sum*, *lattice(PI)*, where *PI(Old, New, Joined)*
+joins two answers, and *po(PI)*, which keeps the old answer when
+*PI(Old, New)* holds. Key arguments are written *_*, *index* or *+*, and
+several arguments may be moded, each joined on its own. A moded
+argument must be unbound when called. And *:- table p/1 as shared* publishes a
 table once complete so other threads reuse it instead of each building
 their own. Shared and incremental are mutually exclusive: invalidation
 rewrites a table, which is exactly what publication promises never
@@ -449,6 +474,64 @@ The flags *max_table_answer_size*, *max_table_subgoal_size* and
 *max_answers_for_subgoal* (all *infinite* by default) bound a runaway
 table with a *resource_error* instead of letting it exhaust memory.
 
+A ground call is complete once it has an answer that holds outright, as
+in SWI and XSB: the rest of its clauses are not run, so a tabled
+*reach(a,z)* stops at its first proof, and a ground goal whose later
+clauses would never end still answers.
+
+Negation of a tabled goal is *tnot/1*, as in SWI and XSB, with the
+well-founded semantics: it completes the goal's table when it can, then
+fails on an answer and succeeds on none (existentially, for a goal that
+is not ground). A loop through the negation is delayed rather than
+refused, and what the loop leaves open is *undefined*: such an answer
+succeeds, but *call_delays/2* gives the literals it is conditional on,
+*true* for an answer that holds outright. *undefined/0* is the atom that
+is always undefined.
+
+```console
+	:- use_module(library(tabling)).
+	:- table win/1.
+
+	win(X) :- move(X,Y), tnot(win(Y)).
+
+	move(a,b). move(b,a). move(b,c). move(c,d). move(a,c).
+
+	?- findall(X-D, call_delays(win(X), D), Ws).
+	Ws = [a-win(a),b-win(b),c-true]
+```
+
+Here *c* wins, *d* loses, and *a* and *b*, which can only move to each
+other or to a winner, are undefined. An answer held up only by a
+positive loop is false, as the well-founded semantics has it. At the
+toplevel an undefined answer comes, as in SWI, after the residual
+program it depends on, and shows its delays where *true* would go:
+
+```console
+	?- win(a).
+	% WFS residual program
+	    win(a) :-
+	        tnot(win(b)).
+	    win(b) :-
+	        tnot(win(a)).
+	   win(a).
+```
+
+With the flag *toplevel_list_wfs_residual_program* set to *false* it
+says just *undefined*. *delays_residual_program/2*,
+*call_residual_program/2* and *answer_residual/2* give the residual
+program, or an answer's delays, as terms. A delay names an answer as
+stored, so where SWI's residual shows an argument bound after the call,
+Trealla's leaves it unbound. A tabled call or *tnot/1* inside
+*findall/3*, *bagof/3*, *setof/3* or *with_output_to/2* that has to wait
+on a table outside it raises *existence_error(reset, _)*, as in SWI: a
+continuation can't take the collected solutions, or the captured
+output, with it. A mode-directed table refuses a
+conditional answer with a *permission_error*: *min* or *max* over an
+answer that may not hold has no meaning.
+
+Plain `\+` is left as it is, also as in SWI: sound when negation is
+stratified, but through a loop with `p :- \+ q.` and `q :- \+ p.` both
+tabled, *p* and *q* both succeed.
 
 Non-standard predicates
 =======================
@@ -466,13 +549,72 @@ Non-standard predicates
 
 	module/1					# module(?atom)
 	modules/1					# modules(-list)
+	compound_name_arity/3		# compound_name_arity(?compound,?atomic,?integer)
+	compound_name_arguments/3	# compound_name_arguments(?compound,?atomic,?list)
+	=@=/2						# A =@= B, true if A and B are variants
+	\=@=/2						# A \=@= B
+	expand_goal/2				# expand_goal(+callable,-callable)
+	format_types/2				# format_types(+format,-list), library(prolog_format)
+	format_spec/2				# format_spec(+format,-list), library(prolog_format)
+
+*library(sandbox)* is *SWI-Prolog*'s, to check a goal before running
+code from someone not trusted:
+
+	safe_goal/1					# safe_goal(:callable)
+	safe_call/1					# safe_call(:callable)
+	safe_call/[2-8]				# safe_call(:callable,?term...)
+	safe_guard/2				# safe_guard(:callable,-callable)
+	safe_load/[2,3]				# safe_load(+atom,+source[,+opts])
+
+*safe_goal/1* walks the goal, the clauses of the user and library
+predicates it reaches, and the goals given to meta-predicates, and throws
+*permission_error(call, sandboxed, G)* at the first predicate that is not
+whitelisted, or an instantiation error where it can't tell what is called.
+An application declares more, as in *SWI-Prolog*, with clauses for the
+multifile *sandbox:safe_primitive/1*, *sandbox:safe_meta/2*,
+*sandbox:safe_meta_predicate/1* and *sandbox:safe_global_variable/1*. A
+bare goal there names the system predicate, as system predicates can't be
+redefined, and a qualified one the library's, as in *lists:member(_,_)*.
+
+Unlike *SWI-Prolog*'s, *safe_call/1* doesn't refuse a goal position that is
+still a variable, as in *(member(G, Gs), call(G))*: *safe_guard/2* first
+puts each one through *sandbox:safe_call/N*, which checks the goal when it
+is called, a closure with its arguments added. *safe_goal/1* still throws
+an instantiation error for one.
+
+*safe_load/2* loads untrusted source into a module, as *SWI-Prolog*'s
+*load_files/2* does with *sandboxed(true)*: the source is *string(Text)*,
+*stream(S)* or *terms(List)*. A clause must be for that module and not a
+system predicate or an expansion hook (*term_expansion/2*,
+*goal_expansion/2*), and has its body guarded. A directive may declare the
+module's own predicates dynamic, discontiguous, multifile and so on,
+declare an operator, which stays the module's own, set a flag
+*sandbox:safe_prolog_flag/2* allows, load a library by a relative path,
+or be a goal *safe_call/1* runs; *sandbox:safe_directive/1* allows more.
+*initialization/1* goals run once the rest is loaded, and then each clause
+body must pass *safe_goal/1* unless the options have *check(false)*. A
+refusal throws, leaving what was loaded so far, so load into a module of
+its own, as with *in_temporary_module/3*.
+
+As in *SWI-Prolog*, *predicate_property/2* also answers *defined*,
+*interpreted*, *number_of_clauses(N)* and *number_of_rules(N)*.
+
+	in_temporary_module/3		# in_temporary_module(?atom,:callable,:callable)
+	destroy_module/1			# destroy_module(+atom)
+
+As in *SWI-Prolog*, *in_temporary_module/3* runs its setup goal then its
+goal in a fresh module (named if the first argument is unbound) and
+destroys it after, as *destroy_module/1* does. A module named for it must
+not exist yet, or be empty, and a module loaded from a file can't be
+destroyed. A goal still holding one of its predicates afterwards gets an
+existence error.
 
 	load_text/2					# load_text(+atom,+opts)
 
 	listing/0
 	listing/1					# listing(+PI)
 
-	abolish/2					# abolish(+pi,+list)
+	abolish/2					# abolish(+pi,+list) as SICStus, or abolish(+atom,+integer) as SWI
 	pretty/1					# pretty-print version of listing/1
 	between/3
 	msort/2						# version of sort/3 with duplicates
@@ -484,7 +626,7 @@ Non-standard predicates
 	evaluable_property/2
 	numbervars/[1,3-4]
 	e/0
-	name/2
+	name/2						# name(?atomic,?list), for SWI-Prolog compatibility
 	tab/[1,2]
 
 	get_unbuffered_code/1		# read a single unbuffered code
@@ -493,6 +635,7 @@ Non-standard predicates
 	read_from_atom/2            # read_from_atom(+atom,?term)
 	read_from_chars/2	        # read_from_chars(+chars,?term)
 	read_term_from_atom/3       # read_term_from_atom(+atom,?term,+optlist)
+	atom_to_term/3				# atom_to_term(+atomic,-term,-bindings)
 	read_term_from_chars/3	    # read_term_from_chars(+chars,?term,+optlist)
 
 	read_from_chars_/3	        # read_from_chars+(?term,+chars,-rest)
@@ -568,6 +711,7 @@ Non-standard predicates
 	numerator/1					# evaluable
 	denominator/1				# evaluable
 	rational/1
+	rational/3					# rational(+term,-integer,-integer)
 
 	with_output_to(chars(Cs), Goal)		# *SWI-Prolog* compatible
 	with_output_to(string(Cs), Goal)	# *SWI-Prolog* compatible
@@ -589,6 +733,7 @@ Non-standard predicates
 	offset/2					# *SWI-Prolog* compatible
 	limit/2						# *SWI-Prolog* compatible
 	call_with_time_limit/2		# *SWI-Prolog* compatible
+	call_with_inference_limit/3	# *SWI-Prolog* compatible
 	time_out/3					# *SICStus Prolog* compatible
 
 	getenv/2
@@ -613,10 +758,22 @@ Non-standard predicates
 	set_stream/2				# only supports alias/1 & type/1 property
 	alias/2						# alias(?integer,+atom)
 
+	recorda/2-3
+	recordz/2-3
+	recorded/2-3
+	current_key/1
+	instance/2
+	erase/1
+
+	print_message/2				# format(F,A) and ISO error terms only
+
 	string_upper/2
 	string_lower/2
 	atom_upper/2
 	atom_lower/2
+	upcase_atom/2
+	downcase_atom/2
+	atom_string/2
 
 	popcount/1                  # function returning number of 1 bits
 	lsb/1                       # function returning the least significant bit of a positive integer (count from zero)
@@ -751,11 +908,11 @@ parsing and printing mechanisms.
 Predicate reference
 ===================
 
-585 predicates — 183 ISO, 62 evaluable. Generated by
+624 predicates — 182 ISO, 62 evaluable. Generated by
 `util/gen_reference.py` from `help/0` in the built binary, so it cannot
 drift from the build. Regenerate on release rather than editing by hand.
 
-Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#arithmetic) · [Streams & I/O](#streams--io) · [Formatting](#formatting) · [Database](#database) · [Sorting](#sorting) · [Engines](#engines) · [Attributed variables](#attributed-variables) · [Threads](#threads) · [Coroutining](#coroutining) · [Operating system](#operating-system) · [POSIX time](#posix-time) · [Regular expressions](#regular-expressions) · [CSV](#csv) · [Foreign function interface](#foreign-function-interface) · [library(arithmetic)](#libraryarithmetic) · [library(builtins)](#librarybuiltins) · [library(concurrent)](#libraryconcurrent) · [library(freeze)](#libraryfreeze) · [library(iso_ext)](#libraryisoext) · [library(lists)](#librarylists) · [library(sqlite3)](#librarysqlite3) · [library(tty)](#librarytty) · [Other](#other)
+Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#arithmetic) · [Streams & I/O](#streams--io) · [Formatting](#formatting) · [Database](#database) · [Sorting](#sorting) · [Engines](#engines) · [Attributed variables](#attributed-variables) · [Threads](#threads) · [Coroutining](#coroutining) · [Operating system](#operating-system) · [POSIX time](#posix-time) · [Regular expressions](#regular-expressions) · [CSV](#csv) · [Foreign function interface](#foreign-function-interface) · [library(arithmetic)](#libraryarithmetic) · [library(builtins)](#librarybuiltins) · [library(concurrent)](#libraryconcurrent) · [library(freeze)](#libraryfreeze) · [library(iso_ext)](#libraryisoext) · [library(lists)](#librarylists) · [library(sandbox)](#librarysandbox) · [library(sqlite3)](#librarysqlite3) · [library(tty)](#librarytty) · [Other](#other)
 
 ### Core & terms
 
@@ -772,7 +929,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `atom_chars/2` | `atom_chars(?atom,?list)` | ISO |
 | `atom_codes/2` | `atom_codes(?atom,?list)` | ISO |
 | `atom_concat/3` | `atom_concat(+atom,+atom,?atom)` | ISO |
-| `atom_length/2` | `atom_length(?list,?integer)` | ISO |
+| `atom_length/2` | `atom_length(+atom,?integer)` | ISO |
 | `atom_lower/2` | `atom_lower(?atom,?atom)` |  |
 | `atom_upper/2` | `atom_upper(?atom,?atom)` |  |
 | `atomic/1` | `atomic(+term)` | ISO |
@@ -828,13 +985,13 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `number/1` | `number(+term)` | ISO |
 | `number_chars/2` | `number_chars(?number,?list)` | ISO |
 | `number_codes/2` | `number_codes(?number,?list)` | ISO |
-| `numlist/3` | `numlist(+integer,+integer,-list)` |  |
+| `numlist/3` | `numlist(+integer,+integer,?list)` |  |
 | `octal_chars/2` | `octal_chars(?integer,?string)` |  |
 | `offset/2` | `offset(+integer,+callable)` |  |
 | `op/3` | `op(?integer,?atom,+atom)` | ISO |
 | `prolog_load_context/2` | `prolog_load_context(+atom,?term)` |  |
 | `repeat/0` | `repeat` | ISO |
-| `replace/4` | `replace(+string,+integer,+integer,-string)` |  |
+| `replace/4` | `replace(+string,+string,+string,-string)` |  |
 | `set_prolog_flag/2` | `set_prolog_flag(+atom,+term)` | ISO |
 | `source_info/2` | `source_info(+predicate_indicator,-list)` |  |
 | `split/4` | `split(+string,+string,?string,?string)` |  |
@@ -993,7 +1150,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Streams & I/O
 
 <details markdown="1">
-<summary>103 predicates</summary>
+<summary>105 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
@@ -1039,6 +1196,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `nl/0` | `nl` | ISO |
 | `nl/1` | `nl(+stream)` | ISO |
 | `open/4` | `open(+source_sink,+mode,--stream,+list)` | ISO |
+| `open_string/2` | `open_string(+string,--stream)` |  |
 | `peek_byte/1` | `peek_byte(-integer)` | ISO |
 | `peek_byte/2` | `peek_byte(+stream,-integer)` | ISO |
 | `peek_char/1` | `peek_char(-integer)` | ISO |
@@ -1066,7 +1224,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `redo/2` | `redo(+stream,+integer)` |  |
 | `rename_file/2` | `rename_file(+source_sink,+source_sink)` |  |
 | `savefile/2` | `savefile(+source_sink,+source_sink)` |  |
-| `seeing/1` | `seeing(-atom)` |  |
+| `seeing/1` | `seeing(?term)` |  |
 | `seen/0` | `seen` |  |
 | `set_error/1` | `set_error(+stream)` | ISO |
 | `set_input/1` | `set_input(+stream)` | ISO |
@@ -1077,7 +1235,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `stream_property/2` | `stream_property(+stream,-compound)` | ISO |
 | `tab/1` | `tab(+integer)` |  |
 | `tab/2` | `tab(+stream,+integer)` |  |
-| `telling/1` | `telling(-atom)` |  |
+| `telling/1` | `telling(?term)` |  |
 | `time_file/2` | `time_file(+source_sink,-float)` |  |
 | `told/0` | `told` |  |
 | `unget_byte/1` | `unget_byte(+integer)` | ISO |
@@ -1086,6 +1244,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `unget_char/2` | `unget_char(+stream,+character)` | ISO |
 | `unget_code/1` | `unget_code(+integer)` | ISO |
 | `unget_code/2` | `unget_code(+stream,+integer)` | ISO |
+| `unload_file/1` | `unload_file(+source_sink)` |  |
 | `unload_files/1` | `unload_files(+atom)` |  |
 | `working_directory/2` | `working_directory(-atom,+source_sink)` |  |
 | `write/1` | `write(+term)` | ISO |
@@ -1124,7 +1283,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | Predicate | Template | |
 |---|---|---|
 | `abolish/1` | `abolish(+predicate_indicator)` | ISO |
-| `abolish/2` | `abolish(+term,+list)` |  |
+| `abolish/2` | `abolish(+callable,+term)` |  |
 | `asserta/1` | `asserta(+term)` | ISO |
 | `asserta/2` | `asserta(+term,-string)` |  |
 | `assertz/1` | `assertz(+term)` | ISO |
@@ -1132,11 +1291,11 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `clause/2` | `clause(+term,?term)` | ISO |
 | `clause/3` | `clause(?term,?term,-string)` |  |
 | `erase/1` | `erase(+string)` |  |
-| `instance/2` | `instance(+string,?term)` |  |
 | `listing/0` | `listing` |  |
 | `listing/1` | `listing(+predicate_indicator)` |  |
 | `retract/1` | `retract(+term)` | ISO |
 | `retractall/1` | `retractall(+term)` | ISO |
+| `thread_local/1` | `thread_local(+term)` |  |
 
 </details>
 
@@ -1148,7 +1307,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | Predicate | Template | |
 |---|---|---|
 | `keysort/2` | `keysort(+list,?list)` | ISO |
-| `msort/2` | `msort(+list,?list)` | ISO |
+| `msort/2` | `msort(+list,?list)` |  |
 | `sort/2` | `sort(+list,?list)` | ISO |
 | `sort/4` | `sort(+integer,+atom,+list,?list)` |  |
 
@@ -1225,24 +1384,24 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 
 | Predicate | Template | |
 |---|---|---|
-| `call_task/1` | `call_task(:callable)` |  |
-| `call_task/2` | `call_task(:callable,?term)` |  |
-| `call_task/3` | `call_task(:callable,?term,?term)` |  |
-| `call_task/4` | `call_task(:callable,?term,?term,?term)` |  |
-| `call_task/5` | `call_task(:callable,?term,?term,?term,?term)` |  |
-| `call_task/6` | `call_task(:callable,?term,?term,?term,?term,?term)` |  |
-| `call_task/7` | `call_task(:callable,?term,?term,?term,?term,?term,?term)` |  |
-| `call_task/8` | `call_task(:callable,?term,?term,?term,?term,?term,?term,?term)` |  |
-| `end_wait/0` | `end_wait` |  |
-| `fork/0` | `fork` |  |
-| `recv/1` | `recv(?term)` |  |
-| `recv/2` | `recv(?term,+list)` |  |
-| `send/2` | `send(+integer,+term)` |  |
+| `task_call/1` | `task_call(:callable)` |  |
+| `task_call/2` | `task_call(:callable,?term)` |  |
+| `task_call/3` | `task_call(:callable,?term,?term)` |  |
+| `task_call/4` | `task_call(:callable,?term,?term,?term)` |  |
+| `task_call/5` | `task_call(:callable,?term,?term,?term,?term)` |  |
+| `task_call/6` | `task_call(:callable,?term,?term,?term,?term,?term)` |  |
+| `task_call/7` | `task_call(:callable,?term,?term,?term,?term,?term,?term)` |  |
+| `task_call/8` | `task_call(:callable,?term,?term,?term,?term,?term,?term,?term)` |  |
 | `task_cancel/1` | `task_cancel(+integer)` |  |
 | `task_create/2` | `task_create(:callable,-integer)` |  |
+| `task_end_wait/0` | `task_end_wait` |  |
+| `task_fork/0` | `task_fork` |  |
+| `task_recv/1` | `task_recv(?term)` |  |
+| `task_recv/2` | `task_recv(?term,+list)` |  |
 | `task_self/1` | `task_self(-integer)` |  |
-| `wait/0` | `wait` |  |
-| `yield/0` | `yield` |  |
+| `task_send/2` | `task_send(+integer,+term)` |  |
+| `task_wait/0` | `task_wait` |  |
+| `task_yield/0` | `task_yield` |  |
 
 </details>
 
@@ -1369,7 +1528,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### library(builtins)
 
 <details markdown="1">
-<summary>52 predicates</summary>
+<summary>79 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
@@ -1377,16 +1536,27 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `append/1` | `append(+filename)` |  |
 | `argv/1` | `argv(-list)` |  |
 | `atom_number/2` | `atom_number(?atom,?number)` |  |
+| `atom_string/2` | `atom_string(?atomic,?term)` |  |
+| `atom_to_term/3` | `atom_to_term(+atomic,-term,-list)` |  |
+| `b_getval/2` | `b_getval(+atom,?term)` |  |
+| `b_setval/2` | `b_setval(+atom,+term)` |  |
 | `bagof/3` | `bagof(+term,:callable,?list)` | ISO |
 | `call_residue_vars/2` | `call_residue_vars(@goal,-list)` |  |
+| `call_with_inference_limit/3` | `call_with_inference_limit(:callable,+integer,-term)` |  |
 | `chars_base64/3` | `chars_base64(+atom,?atom,+list)` |  |
 | `chars_urlenc/3` | `chars_urlenc(+atom,?atom,+list)` |  |
+| `compound_name_arguments/3` | `compound_name_arguments(?compound,?atomic,?list)` |  |
+| `compound_name_arity/3` | `compound_name_arity(?compound,?atomic,?integer)` |  |
+| `current_key/1` | `current_key(?term)` |  |
 | `current_op/3` | `current_op(?integer,?atom,?atom)` | ISO |
 | `current_prolog_flag/2` | `current_prolog_flag(+callable,+term)` | ISO |
 | `deconsult/1` | `deconsult(+list)` |  |
+| `destroy_module/1` | `destroy_module(+atom)` |  |
+| `downcase_atom/2` | `downcase_atom(+term,?term)` |  |
 | `engine_create/3` | `engine_create(+term,+callable,?stream)` |  |
 | `engine_create/4` | `engine_create(+term,+callable,?stream,+list)` |  |
 | `evaluable_property/2` | `evaluable_property(+callable,+term)` | ISO |
+| `flag/3` | `flag(+term,?term,+term)` |  |
 | `flatten/2` | `flatten(?list,?list)` |  |
 | `get0/1` | `get0(?integer)` |  |
 | `get0/1` | `get0(+term)` |  |
@@ -1394,22 +1564,37 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `get0/2` | `get0(+stream,+term)` |  |
 | `halt/0` | `halt` | ISO |
 | `halt/1` | `halt(+integer)` | ISO |
+| `in_temporary_module/3` | `in_temporary_module(?atom,:callable,:callable)` |  |
+| `instance/2` | `instance(+term,?term)` |  |
 | `length/2` | `length(?term,?integer)` |  |
 | `load_files/1` | `load_files(+list)` |  |
+| `name/2` | `name(?atomic,?list)` |  |
+| `nb_current/2` | `nb_current(?atom,?term)` |  |
+| `nb_delete/1` | `nb_delete(+atom)` |  |
+| `nb_getval/2` | `nb_getval(+atom,?term)` |  |
+| `nb_setval/2` | `nb_setval(+atom,+term)` |  |
 | `numbervars/3` | `numbervars(+term,+integer,?integer)` |  |
 | `open/3` | `open(+atom,+atom,--stream)` | ISO |
 | `predicate_property/2` | `predicate_property(+callable,+term)` | ISO |
 | `pretty/1` | `pretty(+predicateindicator)` |  |
 | `print/1` | `print(+term)` |  |
 | `print/2` | `print(+stream,+term)` |  |
+| `print_message/2` | `print_message(+atom,+term)` |  |
 | `process_wait/2` | `process_wait(+integer,-term)` |  |
 | `process_wait/3` | `process_wait(+integer,-term,?list)` |  |
 | `put/1` | `put(+integer)` |  |
 | `put/2` | `put(+stream,+integer)` |  |
+| `rational/3` | `rational(+term,-integer,-integer)` |  |
 | `raw_argv/1` | `raw_argv(-list)` |  |
 | `read_from_atom/2` | `read_from_atom(+atom,?term)` |  |
 | `read_from_chars/2` | `read_from_chars(+chars,?term)` |  |
 | `reconsult/1` | `reconsult(+list)` |  |
+| `recorda/2` | `recorda(+term,?term)` |  |
+| `recorda/3` | `recorda(+term,?term,-term)` |  |
+| `recorded/2` | `recorded(?term,?term)` |  |
+| `recorded/3` | `recorded(?term,?term,?term)` |  |
+| `recordz/2` | `recordz(+term,?term)` |  |
+| `recordz/3` | `recordz(+term,?term,-term)` |  |
 | `see/1` | `see(+filename)` |  |
 | `setof/3` | `setof(+term,+callable,?list)` | ISO |
 | `sre_match_all/3` | `sre_match_all(+pattern,+text,-list)` |  |
@@ -1423,6 +1608,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `term_to_atom/2` | `term_to_atom(?term,?atom)` |  |
 | `term_variables/3` | `term_variables(+term,-list,?tail)` |  |
 | `thread_join/2` | `thread_join(+thread,-term)` |  |
+| `upcase_atom/2` | `upcase_atom(+term,?term)` |  |
 | `writeln/1` | `writeln(+term)` |  |
 | `writeln/2` | `writeln(+stream,+term)` |  |
 
@@ -1458,7 +1644,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### library(iso_ext)
 
 <details markdown="1">
-<summary>12 predicates</summary>
+<summary>14 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
@@ -1467,8 +1653,10 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `call_with_time_limit/2` | `call_with_time_limit(+number,:callable)` |  |
 | `cfor/3` | `cfor(+evaluable,+evaluable,-var)` |  |
 | `countall/2` | `countall(:callable,?integer)` | ISO |
+| `expand_goal/2` | `expand_goal(+callable,-callable)` |  |
 | `findall/4` | `findall(+term,:callable,-list,+list)` |  |
 | `setup_call_cleanup/3` | `setup_call_cleanup(:callable,:callable,:callable)` |  |
+| `sig_atomic/1` | `sig_atomic(:callable)` |  |
 | `subsumes_term/2` | `subsumes_term(+term,+term)` | ISO |
 | `succ/2` | `succ(?integer,+integer)` |  |
 | `succ/2` | `succ(+integer,-integer)` |  |
@@ -1531,6 +1719,22 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 
 </details>
 
+### library(sandbox)
+
+<details markdown="1">
+<summary>6 predicates</summary>
+
+| Predicate | Template | |
+|---|---|---|
+| `safe_call/1` | `safe_call(:callable)` |  |
+| `safe_call/2` | `safe_call(:callable,?term)` |  |
+| `safe_goal/1` | `safe_goal(:callable)` |  |
+| `safe_guard/2` | `safe_guard(:callable,-callable)` |  |
+| `safe_load/2` | `safe_load(+atom,+term)` |  |
+| `safe_load/3` | `safe_load(+atom,+term,+list)` |  |
+
+</details>
+
 ### library(sqlite3)
 
 <details markdown="1">
@@ -1576,12 +1780,13 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Other
 
 <details markdown="1">
-<summary>9 predicates</summary>
+<summary>11 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
 | `/\/2` | `/\(+integer,+integer,-integer)` | ISO evaluable |
 | `=` | `=/2: =:=(+number,+number)` | ISO |
+| `=@=/2` | `=@=(+term,+term)` |  |
 | `=\=/2` | `=\=(+number,+number)` | ISO |
 | `?=/2` | `?=(+term,+term)` |  |
 | `\//2` | `\/(+integer,+integer,-integer)` | ISO evaluable |
@@ -1589,6 +1794,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `\+/1` | `\+(:callable)` | ISO |
 | `\=/2` | `\=(+term,+term)` | ISO |
 | `\==/2` | `\==(+term,+term)` | ISO |
+| `\=@=/2` | `\=@=(+term,+term)` |  |
 
 </details>
 
@@ -1611,6 +1817,23 @@ The following is undone on backtracking and is a *Scryer Prolog*
 extension:
 
 	bb_b_put/2					# bb_b_put(:atom, +term)
+
+For state a thread keeps to itself, the *SWI-Prolog* global variables
+are each thread's own, and *b_setval/2* is undone on backtracking:
+
+	b_setval/2					# b_setval(+atom, +term)
+	b_getval/2					# b_getval(+atom, ?term)
+	nb_setval/2					# nb_setval(+atom, +term)
+	nb_getval/2					# nb_getval(+atom, ?term)
+	nb_current/2				# nb_current(?atom, ?term)
+	nb_delete/1					# nb_delete(+atom)
+
+A *SWI-Prolog* compatible global counter, atomic across threads:
+
+	flag/3						# flag(+key, ?old, +new)
+
+The key is an atom, an integer or a compound (by name/arity), a flag
+never set is 0, and *new* is stored as is if an atom, else evaluated.
 
 Note: attributes are preserved across bb_put/bb_get like Scryer
 and SWI Prologs. But note: *bb_put/2* ensures copies of attributed
@@ -1757,6 +1980,7 @@ one request at a time and returns only when stopped.
 	http_dispatch/1			# http_dispatch(+Request)
 	http_redirect/3			# http_redirect(+How, +To, +Request)
 	http_404/2				# http_404(+Opts, +Request)
+	http_switch_protocol/2	# http_switch_protocol(:Goal, +Opts)
 
 ```console
 	?- http_get("https://github.com/trealla-prolog/trealla", Data, [status_code(Code)]).
@@ -1776,6 +2000,16 @@ blank line, then the body.
 
 	main :- http_server(http_dispatch, [port(8080)]).
 ```
+
+A handler can instead take the connection over, to go on in another
+protocol such as WebSocket on the same port. *http_switch_protocol/2*
+replies 101 Switching Protocols, with any *headers([Name(Value), ...])*
+given and no *Content-Length* or *Connection: close*, then calls
+*call(Goal, In, Out)* on the raw connection. In and Out are the one
+socket stream, to close once. If Goal succeeds the connection is its
+own, to keep or pass to a thread; if it fails or throws, the server
+closes it. As the server takes one request at a time, a long-lived
+protocol belongs in a thread Goal creates.
 
 
 URIs
@@ -2063,6 +2297,7 @@ ISO standards proposal but is commonly supported.
 	thread_yield/0				# thread_yield
 	thread_property/2			# thread_property(+thread,+term)
 	thread_property/1			# thread_property(+term)
+	thread_local/1				# thread_local(+predicate_indicator)
 
 	thread_send_message/2		# thread_send_message(+queue,+term)
 	thread_send_message/1		# thread_send_message(+term)
@@ -2071,18 +2306,44 @@ ISO standards proposal but is commonly supported.
 	thread_peek_message/2		# thread_peek_message(+queue,?term)
 	thread_peek_message/1		# thread_peek_message(?term)
 
-Where 'opts' can be *alias(+atom)*, *at_exit(:term)* and/or *detached(+boolean)*
-(the default is *NOT* detached, ie. joinable).
-Note: `thread_cancel/1` is dangerous and should be avoided, it does
-not exist in some other Prologs and does not rightly belong in any standards
-proposal.
+A *thread_local/1* predicate, as in *SWI-Prolog*, is dynamic with the
+clauses each thread asserts kept to itself: a thread starts with none of
+them, and they go when it ends.
+
+Where 'opts' can be *alias(+atom)*, *at_exit(:term)*, *detached(+boolean)*
+(the default is *NOT* detached, ie. joinable) and/or *stack_limit(+integer)*,
+a cap in bytes on what the thread's query may have in use, past which it
+gets *resource_error(stack)*, as in *SWI-Prolog*.
+Note: `thread_cancel/1` does not exist in some other Prologs and does not
+rightly belong in any standards proposal. It asks the thread to stop, as
+if it had been signalled with `thread_exit(cancelled)`: the thread stops
+at its next goal even if busy or blocked, can't catch it, and runs its
+`at_exit` goal. It is also detached, so it goes away without a join,
+unless one is already waiting, which then gets `exited(cancelled)`.
+
+As in *SWI-Prolog*, a *thread_signal/2* reaches a thread blocked reading a
+stream or in a socket accept: the read is interrupted (by SIGUSR2, with
+a handler that does nothing), the signal's goal runs, and the read or
+accept carries on unless the goal threw.
 
 These are non-standard but *SWI-Prolog* compatible:
 
 	thread_join/1				# thread_join(+thread)
 	thread_get_message/3		# thread_get_message(+queue,?term,+opts)
+	sig_atomic/1				# sig_atomic(:callable)
 
-Where 'opts' can be *timeout(+float)* to specify a timeout in seconds.
+Where 'opts' can be *timeout(+float)* to specify a timeout in seconds,
+or *deadline(+float)* to give up at that time on *get_time/1*'s clock.
+With both, the earlier wins.
+
+*sig_atomic/1* runs its goal as *once/1* does, with any *thread_signal/2*
+sent meanwhile held until the goal is done, even one sent while it
+blocks. *setup_call_cleanup/3* holds them the same way from the start of
+its Setup until its cleanup is registered, so a signal cannot throw
+after Setup has taken a resource such as a mutex. A
+*call_with_time_limit/2* that runs out meanwhile waits too, and is
+dropped if its own goal ends first. Unlike in *SWI-Prolog*, *abort/0*
+is not held.
 
 Create a stand-alone message queue.
 Note: a queue is also a mutex.
@@ -2129,8 +2390,17 @@ Co-operative multitasking is available in the form of light-weight
 coroutines that run until they yield either explicitly or implicitly
 (when waiting on an event of some kind using pol() where available).
 
-	call_task/[1-n]	        # concurrent form of call/1-n
+	task_call/[1-8]	        # concurrent form of call/1-n
 	tasklist/[2-8]          # concurrent form of maplist/1-n
+	task_wait/0             # run tasks until this one's own are done
+	task_end_wait/0         # release the owner from task_wait/0 early
+	task_yield/0            # let the other tasks have a turn
+	task_fork/0             # run the rest of the clause as a new task
+
+These, with *task_send/2* and *task_recv/1,2* below, were *call_task/N*,
+*wait/0*, *end_wait/0*, *yield/0*, *fork/0*, *send/2* and *recv/1,2*
+before taking the *task_* prefix. That leaves the plain names free for
+programs and libraries to define, an actor library's *send/2* for one.
 
 An example:
 
@@ -2183,12 +2453,12 @@ as an address once it calls `task_self/1` to learn its own:
 
 	task_self/1				# task_self(-integer)
 	task_create/2			# task_create(:callable,-integer)
-	send/2					# send(+integer,+term)
-	recv/1					# recv(?term)
-	recv/2					# recv(?term,+opts)
+	task_send/2				# task_send(+integer,+term)
+	task_recv/1				# task_recv(?term)
+	task_recv/2				# task_recv(?term,+opts)
 	task_cancel/1			# task_cancel(+integer)
 
-`recv/1` never blocks; `recv/2` does, with *timeout(+float)* in opts
+`task_recv/1` never blocks; `task_recv/2` does, with *timeout(+float)* in opts
 for a bound or none for indefinite. Selective receive scans the
 mailbox in place - a message that does not match stays where it is.
 `task_create/2` hands back the new task's qid immediately, unlike
@@ -2218,7 +2488,7 @@ pong(Parent) :- task_actor_recv(ping), task_actor_send(Parent, pong).
 :- task_actor_self(Me),
    task_actor_spawn(pong(Me), Pid),
    task_actor_send(Pid, ping),
-   wait,
+   task_wait,
    task_actor_recv(pong),
    writeln(got_pong).
 ```

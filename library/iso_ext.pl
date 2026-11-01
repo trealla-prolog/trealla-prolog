@@ -25,9 +25,10 @@ countall(G, N) :-
 
 call_cleanup(G, C) :-
 	(var(C) -> throw(error(instantiation_error, call_cleanup/3)); true),
+	'$sig_block'(B),
 	'$register_cleanup'(ignore(C)),
 	'$call_cleanup'(
-		call(G),
+		('$sig_unblock'(B), call(G)),
 		Err,
 		(catch(ignore(C), _, true), throw(Err))
 	).
@@ -35,14 +36,33 @@ call_cleanup(G, C) :-
 :- meta_predicate(setup_call_cleanup(0,0,0)).
 :- help(setup_call_cleanup(:callable,:callable,:callable), [iso(false)]).
 
+% Thread signals and time limits wait from before Setup until the cleanup
+% is registered, so neither can throw after Setup has taken a resource (#1180).
+
 setup_call_cleanup(S, G, C) :-
-	once(S),
-	(var(C) -> throw(error(instantiation_error, setup_call_cleanup/3)); true),
+	'$sig_block'(B),
+	(	catch(S, E, ('$sig_unblock'(B), throw(E)))
+	->	true
+	;	'$sig_unblock'(B), fail
+	),
+	(var(C) -> '$sig_unblock'(B), throw(error(instantiation_error, setup_call_cleanup/3)); true),
 	'$register_cleanup'(ignore(C)),
 	'$call_cleanup'(
-		call(G),
+		('$sig_unblock'(B), call(G)),
 		Err,
 		(catch(ignore(C), _, true), throw(Err))
+	).
+
+:- meta_predicate(sig_atomic(0)).
+:- help(sig_atomic(:callable), [iso(false)]).
+
+% As once/1, with thread signals and time limits held until Goal is done, as in SWI.
+
+sig_atomic(G) :-
+	'$sig_block'(B),
+	(	catch(G, E, ('$sig_unblock'(B), throw(E)))
+	->	'$sig_unblock'(B)
+	;	'$sig_unblock'(B), fail
 	).
 
 :- help(succ(?integer,+integer), [iso(false)]).
@@ -318,6 +338,30 @@ expand_term(T, X) :-
 	expand_term_dcg(T0, X).
 expand_term(T, X) :-
 	expand_term_dcg(T, X).
+
+% expand_goal/2: user:goal_expansion/2 until it no longer applies, through
+% the control constructs. The depth bound stops an expansion that loops.
+
+:- help(expand_goal(+callable,-callable), [iso(false)]).
+
+expand_goal(G, X) :-
+	'$expand_goal'(G, X, 0).
+
+'$expand_goal'(G, X, _) :- var(G), !, X = G.
+'$expand_goal'((A,B), (X,Y), D) :- !, '$expand_goal'(A, X, D), '$expand_goal'(B, Y, D).
+'$expand_goal'((A;B), (X;Y), D) :- !, '$expand_goal'(A, X, D), '$expand_goal'(B, Y, D).
+'$expand_goal'((A->B), (X->Y), D) :- !, '$expand_goal'(A, X, D), '$expand_goal'(B, Y, D).
+'$expand_goal'((A*->B), (X*->Y), D) :- !, '$expand_goal'(A, X, D), '$expand_goal'(B, Y, D).
+'$expand_goal'(\+A, \+X, D) :- !, '$expand_goal'(A, X, D).
+'$expand_goal'(G, X, D) :-
+	D < 100,
+	predicate_property(user:goal_expansion(_, _), defined),
+	user:goal_expansion(G, G1),
+	G1 \== G,
+	!,
+	D1 is D + 1,
+	'$expand_goal'(G1, X, D1).
+'$expand_goal'(G, G, _).
 
 % A list result has each element translated, as when consulting.
 

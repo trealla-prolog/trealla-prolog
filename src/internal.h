@@ -351,6 +351,7 @@ enum {
 #define IS_OP(c) (GET_OP(c) != 0)
 
 typedef struct module_ module;
+typedef struct modmap_ modmap;
 typedef struct query_ query;
 typedef struct predicate_ predicate;
 typedef struct rule_ rule;
@@ -487,7 +488,8 @@ struct rule_ {
 	const char *filename;
 	uint64_t db_id, matched, attempted, tcos;
 	uint64_t dbgen_created, dbgen_retracted;
-	uint64_t touch_qid, touch_at;		// the query that first bound into its cells (qid+1), and its push clock then
+	uint64_t touch_qid, touch_at;		// the query that first bound into its cells (qid+1), and its push clock then;
+										// on pl->retained, touch_at is the first qid it need not wait for
 	unsigned line_num_start, line_num_end;
 	clause cl;
 };
@@ -502,6 +504,7 @@ struct predicate_ {
 	skiplist *idx1, *idx2;				// one entry per distinct atomic key, holding its key chain (keyhead)
 	skiplist *ovf1, *ovf2;				// the other keys, one entry per clause, as idx1/idx2 were
 	skiplist *idx3;					// arg1 and idx2_arg together; built on demand, see find_key()
+	skiplist *idx3_old;					// one assert_commit() dropped with readers inside, freed by reclaim_predicate()
 	const char *filename;
 	cell *meta_args;
 	list dirty, delinked;				// retracted but still in the chain; out of the chain, not yet freed
@@ -510,16 +513,19 @@ struct predicate_ {
 	unsigned max_vars, idx2_arg;
 	unsigned idx3_want;					// lookups that would have used a composite index
 	uint8_t sig_args[3];				// the head arguments clause signatures summarise, if sig_custom
+	pl_atomic bool sig_chosen;			// choose_sig_args() has run; set unlocked on the read path, so not in the bitfield word
 	uint64_t drain_gen;					// a drain in progress: readers that entered before this generation
 	int64_t drain_old;					// and how many of them are still inside
 	bool is_reload:1;
 	bool is_builtin:1;
 	bool is_public:1;
 	bool is_dynamic:1;
+	bool is_thread_local:1;					// thread_local/1: each thread's clauses are in its own shadow
 	bool is_meta_predicate:1;
 	bool is_multifile:1;
 	bool is_discontiguous:1;
 	bool is_abolished:1;
+	bool is_revived:1;						// buried by destroy_module/1, then taken again: see match_in_view()
 	bool is_noindex:1;
 	bool needs_index:1;
 	bool no_idx3:1;						// a clause has a variable in a key argument
@@ -527,12 +533,14 @@ struct predicate_ {
 	bool is_processed:1;
 	bool is_var_in_head:1;
 	bool is_var_in_first_arg:1;
+	bool is_open_first_arg:1;			// a first argument has a variable inside, as in f(_)
 	bool is_var_in_idx2_arg:1;
 	bool is_iso:1;
 	bool is_dirty:1;
 	bool is_incremental:1;
-	bool sig_chosen:1;					// choose_sig_args() has run, so sig_args no longer changes
 	bool sig_custom:1;
+	bool is_static_noted:1;				// its static property is recorded
+	bool is_bif_override:1;				// consulted clauses that take over a non-ISO C builtin
 	uint64_t last_modified;
 };
 
@@ -591,6 +599,8 @@ typedef struct {
 	const char *name;
 	unsigned specifier;
 	unsigned priority;
+	bool exported;						// in its module's export list, so seen by importers
+	bool changed;						// a standard operator op/3 has redefined, or removed, here
 } op_table;
 
 // Where *ctx* is the context of the var
@@ -636,8 +646,12 @@ struct frame_ {
 	pl_ctx prev;
 	bool no_recov:1;
 	bool heap_pinned:1;
+	bool holds_managed:1;				// a slot was given a counted value: release_frames() reads no other frame's
 	uint8_t tail_vetoes:4;				// tail calls in a row head unification vetoed, the last of them this frame's
 };
+
+// A slot of frame f, at ctx, was given a counted value: release_frames() has to look at it if backtracking discards it
+#define note_managed_slot(q, f, ctx) do { (f)->holds_managed = true; if ((ctx) >= (q)->managed_hi) (q)->managed_hi = (ctx) + 1; } while (0)
 
 #define FRAME_PAGE_SHIFT 7
 #define FRAME_PAGE_SIZE (1U << FRAME_PAGE_SHIFT)
@@ -703,8 +717,11 @@ typedef struct {
 	};
 
 	size_t mmap_len;
+	void *tptr;
+	uint64_t gvar_id;
 
 	bool is_bboard:1;
+	bool is_gvar:1;							// key, with tptr and gvar_id below
 	bool is_cells:1;
 	bool is_rule:1;
 	bool is_mmap:1;
@@ -726,6 +743,8 @@ struct choice_ {
 	bool succeed_on_retry:1;
 	bool reset:1;
 	bool owns_pr:1;						// pushed by a clause matcher, so it holds st.pr's reference
+	uint8_t residue_depth;				// q->residue_depth here, restored on retry
+	uint8_t capture_depth;				// q's open captures at a reset/3, see bif_shift_1()
 };
 
 struct choice_page_ {
@@ -744,16 +763,17 @@ struct slot_page_ {
 
 enum { eof_action_eof_code, eof_action_error, eof_action_reset };
 
-// with_output_to/2 captures what a goal writes by making the stream
-// hold its output in memory. Captures nest, so each one records where
-// in that buffer it began: the text it captured is what was appended
-// past its mark, and taking it truncates the buffer back so that the
-// capture around it never sees it. The marks form a stack because
-// setup_call_cleanup/3 makes the pairing last-in-first-out.
+// A with_output_to/2 buffer, on the query that began it so other threads' and tasks' writes stay out (#1174).
 
 struct capture_ {
 	capture *prev;
-	size_t at;
+	stream *str;
+	unsigned gen;						// str's, so a slot closed and reopened is not captured
+	unsigned refs;						// its query's, and each thread's made inside it, see inherit_capture()
+	lock guard;							// taken once shared, as only then can another thread reach it
+	bool shared, ended;
+	bool mid_line;						// as a stream's, for the text captured here
+	stringbuf sb_buf;
 };
 
 struct stream_ {
@@ -770,7 +790,6 @@ struct stream_ {
 	skiplist *alias;
 	void *sslptr;
 	parser *p;
-	capture *captures;					// innermost first, NULL when not capturing
 
 	// srcbuf is read by exactly one thing - the SSL path in network.c - so
 	// a build with no network carries a kilobyte per stream for code that
@@ -787,18 +806,24 @@ struct stream_ {
 	char *wbuf;							// a task's parked write, see write_all()
 	const query *wbuf_owner;			// ... and whose it is
 	const query *data_owner;			// whose partial read str->data is
-	unsigned timeout_ms;
+	char *line_part;					// a task's line cut short by EAGAIN, see tpl_getline_task()
+	size_t line_part_len;
+	int timeout_ms;						// a read's limit; 0 times out unless input is waiting, -1 is none
+	bool timed_out;						// the last read outlasted timeout_ms, for throw_read_timeout()
 	size_t data_len, alloc_nbytes, wbuf_len, wbuf_pos;
 	size_t str_pos;						// an open_string/2 stream's read offset into sb
 	int ungetch, srclen, chan, idx, port;
+	unsigned gen;						// bumped each time the slot is opened, see stream_write()
 	unsigned rows, cols;
 	uint8_t level, eof_action;
+	pl_atomic bool is_closing;			// set before a socket's shutdown, for an accept it wakes
 	bool is_active:1;
 	bool at_end_of_file:1;
 	bool bom:1;
 	bool repo:1;
 	bool binary:1;
 	bool did_getc:1;
+	bool mid_line:1;					// the last byte written was not a newline, for format/2's ~N
 	FILE *tty_fp;						// what tty_val was measured on; a reopen re-checks
 	bool tty_val:1;
 	bool invalid_pending:1;				// a peeked ill-formed sequence, still unread
@@ -809,7 +834,6 @@ struct stream_ {
 	bool is_pipe:1;
 	bool is_popen:1;
 	bool is_socket:1;
-	bool is_memory:1;
 	bool is_string:1;					// reads from sb, has no FILE
 	bool str_eof:1;
 	bool is_engine:1;
@@ -888,7 +912,7 @@ struct thread_ {
 	// it.
 
 	// Atomic because sched_get() reads it without a lock on the fast
-	// path: a thread other than the owner reaches it through send/2.
+	// path: a thread other than the owner reaches it through task_send/2.
 
 	scheduler *pl_atomic sched;
 
@@ -919,14 +943,23 @@ struct thread_ {
 	unsigned num_vars, at_exit_goal_num_vars, num_locks;
 	int chan, locked_by;
 	pl_atomic bool is_active;
+	bool is_joining;						// under guard: a join is waiting, so it can't be detached
+	pl_atomic bool cancel_requested;		// thread_cancel/1: a blocking wait gives up and the thread exits
+	pl_atomic bool alerted;					// thread_signal/2 or thread_cancel/1 sent: a blocking read retries after it
+	bool alertable;							// under guard: its OS thread runs, so pthread_kill() can reach it
+	skiplist *gvars;						// b_setval/nb_setval, this thread's own
+	uint64_t gvar_seq;
+	predicate **tl_shadows, **tl_origs;		// this thread's shadows of thread_local/1 predicates, and theirs
+	unsigned tl_shadows_n, tl_shadows_cap;
 	volatile int timedout;   // set by SIGALRM handler s_sigfn(); thread-lived
+	alarm_entry *timedout_by;				// the alarm behind timedout, while sig_atomic/1 holds it
 	bool is_init:1;
-	bool is_finished:1;
-	bool is_detached:1;
-	bool is_exception:1;
-	bool is_failed:1;
 	bool is_queue_only:1;
 	bool is_mutex_only:1;
+
+	// Set by the thread as it ends, or by another detaching it, so not bitfields whose byte a write would clobber.
+
+	pl_atomic bool is_finished, is_detached, is_exception, is_failed;
 };
 
 struct page_ {
@@ -986,6 +1019,17 @@ typedef struct {
 	uint32_t gen, val;
 } vgen_entry;
 
+// A goal call_check() resolved at run time, valid while pl->pred_gen is unchanged.
+#define LOOKUP_CACHE_SIZE 32
+
+typedef struct {
+	module *m;
+	union { predicate *match; builtins *bif_ptr; };
+	unsigned gen, arity;
+	pl_idx val_off;
+	bool is_builtin;
+} lookup_entry;
+
 struct query_ {
 	lnode hdr;							// must be first
 	query *prev, *next, *parent;
@@ -1027,16 +1071,21 @@ struct query_ {
 	unsigned heap_idx;					// our slot in the timer heap
 	int wait_fd;						// descriptor we parked on, if waiting_io
 	uint64_t msg_deadline;				// absolute ms for a receive we parked in
+	uint64_t io_deadline;				// ... and for a read on a stream with a timeout(_)
+	bool io_ready;						// woken from the io list by input, not by a deadline
 	query *wait_next;					// link in a queue's msg_waiters
 	thread *waiting_on;					// ... and which queue that is
 	short wait_events;					// ... and what we are waiting for
 	uint8_t sched_where;				// which of the three we are queued on
+	unsigned sig_block;					// above 0: thread signals and time limits wait, as in a setup_call_cleanup/3 Setup
 
 	skiplist *vars;
 	thread *thread_ptr;
 	var_item *tabs;
 	size_t tabs_size;
 	list dirty, undo;
+	list adopted;						// clauses other queries reclaimed that only this one touched, freed at its end
+	query *live_prev, *live_next;		// on pl->live_queries
 	uint32_t dirty_cnt;					// rules on dirty awaiting purge_reclaimed()
 	uint32_t purge_at;					// the count at which to try again; rises so a pass that
 										// frees nothing cannot make every later goal rescan
@@ -1045,6 +1094,9 @@ struct query_ {
 	mpq_t tmp_irat;
 	run_state st;
 	stringbuf sb_buf;
+	capture *captures;					// with_output_to/2's begun here, innermost first
+	query *out_of;						// whose captures its writes fall through to, see stream_write()
+	capture *inherited;					// a thread's creator's, see inherit_capture()
 
 	// Name numbers already spoken for by variables the user wrote as _A,
 	// _B1 and so on, so a generated name never collides with a source
@@ -1069,27 +1121,35 @@ struct query_ {
 	pl_ctx dump_var_cell_ctx;
 
 	uint64_t total_goals, total_backtracks, total_retries, total_matches, total_inferences;
+	uint64_t inference_limit;				// call_with_inference_limit/3's, against total_goals; 0 for none
+	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
+	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
+	bool goal_trap;							// either of the two above armed: one test per goal while neither is
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
+	pl_ctx managed_hi;					// no frame from here up has holds_managed set
 	uint64_t step, qid, tmo_msecs, chgen, cycle_error;
 	uint64_t push_clock;				// ticks with every choicepoint pushed
+	uint8_t residue_depth;				// marks set and not yet listed: their trail entries may be read back by frame index
 	uint64_t task_id;
 	thread *task_owner;					// the thread it registered on
 	uint64_t get_started, yield_at;
 	uint64_t cpu_time;					// time/1 baseline, kept out of st so it survives backtracking
 	uint64_t time_cpu_last_started, future;
-	unsigned max_depth, max_eval_depth, print_idx, tab_idx, dump_var_num;
+	unsigned max_depth, eval_depth, print_idx, tab_idx, dump_var_num;
 	unsigned name_idx;		// next free generated-name number, see get_slot_name()
+	unsigned depth_limit;	// g_max_depth for the stack it runs on, copied as reading a thread local costs a call on macOS
+	uintptr_t eval_floor;	// how far down the stack the current is/2 or comparison may go (DEBUG builds)
 	pl_idx *tab1, *tab2;
 	unsigned tabs_alloc;
 	unsigned varno, tab0_varno, cur_engine, cur_chan, my_chan;
 
 	// A task's own mailbox: list of task_msg nodes (bif_tasks.c),
-	// scanned in place by recv/1 so a skipped message keeps its
+	// scanned in place by task_recv/1 so a skipped message keeps its
 	// position rather than rotating to the back. Guarded by the
-	// owning thread's scheduler->guard, since send/2 can enqueue into
+	// owning thread's scheduler->guard, since task_send/2 can enqueue into
 	// this from any thread. cur_task_qid is the sender of the last
-	// message recv/1 matched - stored for a reply-to, not yet exposed
+	// message task_recv/1 matched - stored for a reply-to, not yet exposed
 	// to Prolog. Separate from cur_chan (a thread chan, unsigned):
 	// qid is process-wide and uint64_t, would truncate if shared.
 
@@ -1128,12 +1188,14 @@ struct query_ {
 	bool is_redo:1;
 	bool run_hook:1;
 	bool attrs_used:1;
-	bool residue_used:1;					// '$mark_start'/1 has run: trail entries may be read back by frame index
+	bool residue_sticky:1;					// residue_depth overflowed: pin until the query ends
 	bool sto_watch:1;					// '$sto_begin'/0 is listening for a binding that closes a cycle
 	bool sto_seen:1;					// and one did: the query is subject to occurs check
 	bool do_dump_vars:1;
 	bool is_dump_vars:1;
 	bool portray_vars:1;
+	bool print_cut:1;					// the writer stopped at its depth limit
+	bool print_deep:1;					// on an acyclic term, so the user-facing writers raise resource_error(stack)
 	bool status:1;
 	bool no_recov:1;
 	bool no_tco:1;						// the last unification refers into the current frame: a tail call may not reuse it
@@ -1164,13 +1226,13 @@ struct query_ {
 	bool did_quote:1;
 	bool is_input:1;
 	bool is_engine:1;
-	bool ops_dirty:1;
 	bool noderef:1;
 	bool double_quotes:1;
 	bool end_wait:1;
 	bool waiting_io:1;
 	bool did_unhandled_exception:1;
-	bool unify_too_deep:1;				// recursion hit MAX_UNIFY_DEPTH; unify() turns it into an error
+	bool unify_too_deep:1;				// unify_deep() ran out of memory; unify() turns it into an error
+	lookup_entry lookup_cache[LOOKUP_CACHE_SIZE];
 };
 
 // What the parser records about one variable it has seen. These were six
@@ -1196,6 +1258,7 @@ struct parser_ {
 	prolog *pl;
 	FILE *fp;
 	stream *strm;						// an open_string/2 stream, which has no fp
+	stream *sock;						// the socket stream fp reads, for its timeout(_)
 	module *m;
 	clause *cl;
 	cell v;
@@ -1206,8 +1269,10 @@ struct parser_ {
 	const char *error_type;				// NULL means syntax_error
 	size_t token_size, n_line, pos_start;
 	unsigned line_num, line_num_start;
-	unsigned depth, read_term_slots, num_vars;
+	unsigned read_term_slots, num_vars;
 	unsigned nesting_parens, nesting_braces, nesting_brackets;
+	struct tok_frame_ *frames;			// enclosing terms while tokenize() reads a nested one
+	unsigned frames_cnt, frames_max;
 	int quote_char, entered;
 	bool error, if_depth[MAX_IF_DEPTH];
 	bool was_consing:1;
@@ -1215,6 +1280,9 @@ struct parser_ {
 	bool was_partial:1;
 	bool did_getline:1;
 	bool already_loaded_error:1;
+	bool is_reconsult:1;				// consult/1 or make/0, not an import, may reload a module's file
+	bool v_owned:1;						// v holds a bigint or rational no cell has taken yet
+	bool switched_module:1;				// a module/2 directive set p->m->reading_file
 	bool do_read_term:1;
 	bool internal:1;
 	bool one_shot:1;
@@ -1252,6 +1320,7 @@ static inline pl_idx vartab_off(const parser *p, unsigned i)
 }
 
 typedef struct loaded_file_ loaded_file;
+typedef struct kept_clause_ kept_clause;
 
 // Predicate indicator...
 
@@ -1266,6 +1335,7 @@ struct module_ {
 	module **used;
 	unsigned used_alloc;
 	module *orig;
+	module *dead_next;					// on pl->dead_modules once destroy_module/1 has emptied it
 	prolog *pl;
 	lock guard;							// serializes this module's own predicate mutation; see prolog_lock_mod()
 	pi *gex_head, *gex_tail;			// goal expansion ??? (see pi_ above, why not use list?)
@@ -1275,7 +1345,9 @@ struct module_ {
 	skiplist *index, *ops, *defops, *keyval;
 	skiplist *props;					// which name/arity have $predicate_property clauses
 	loaded_file *loaded_files;
+	kept_clause *kept_head, *kept_tail;	// not from a file being reloaded, to go back after it, see unload_for_reload()
 	list predicates;
+	list buried;						// predicates abolished by destroy_module/1, see module_bury_predicates()
 	prolog_flags flags;
 	unsigned id, idx_used, arity;
 	int if_depth;
@@ -1289,14 +1361,16 @@ struct module_ {
 	bool quad_recorded:1;				// at least one answer description seen for quad_query
 	bool user_ops:1;
 	bool prebuilt:1;
+	bool from_file:1;					// made by a module/2 directive
 	bool make_public:1;
 	bool loaded_properties:1;
 	bool loading:1;
 	bool error:1;
 	bool ignore_vars:1;
 	bool wild_goal_expansion:1;
-	bool make:1;
 	bool run_init:1;
+	bool reading_file;					// its module/2 file is being read: filename is that file, not its name
+	bool bif_overrides;					// some predicate here is_bif_override, read unlocked by get_builtin_term()
 };
 
 #define OP_NAMES_BITS 8192
@@ -1307,23 +1381,29 @@ struct prolog_ {
 	skiplist *threads;
 	thread *live_head, *live_tail, *free_head, *free_tail, *main_thread;
 	unsigned next_thread_id;
-	module **modmap;
-	unsigned modmap_alloc;
+	modmap *modmap;					// see module_by_id()
 	list modules;
 	module *system_m, *user_m, *m, *dcgs;
+	module *dead_modules;				// emptied by destroy_module/1, for module_create() to take again
 	parser *p;
 	skiplist *biftab, *help, *fortab, *alias;
+	skiplist *flagtab;					// flag/3 values, keyed by flag_key()
 	uint8_t op_names[OP_NAMES_BYTES];	// see note_op_name()
+	pl_idx rebase_names[MAX_VARS];		// see rebase_var()
 	lock guard;
+	lock live_guard;					// live_queries, every query's adopted and retained
+	query *live_queries;
+	list retained;						// clauses waiting for every query alive when they came here to end
 	uint64_t s_last, s_cnt, seed, thr_cnt;
 	pl_refcnt q_cnt, dbgen;
 	pl_atomic bool is_multithreaded;
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned current_input, current_output, current_error;
-	pl_atomic int goal_expansions;		// every thread bumps it; plain ++/-- wrapped below zero
+	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate
 	int8_t halt_code, opt, limit;
 	pl_refcnt rnd_first_time;
+	pl_atomic bool did_dump_vars;		// every thread's execute() clears it, so not in the bitfield word with trace and halt
 	bool def_quoted:1;
 	bool def_double_quotes:1;
 	bool is_redo:1;
@@ -1332,26 +1412,37 @@ struct prolog_ {
 	bool halt:1;
 	bool status:1;
 	bool error:1;
-	bool did_dump_vars:1;
 	bool autofail:1;
 	bool quiet:1;
 	bool noindex:1;
 	bool iso_only:1;
 	bool trace:1;
-	bool in_goal_expansion:1;
 	bool global_bb:1;
 	bool tabling:1;			// tabling flag: enabled by default
+	bool tbl_list_residual:1;	// toplevel_list_wfs_residual_program flag
+	bool float_concise:1;		// float_representation_concise flag: 1.0e15, not 1.0e+15
 	void *tbl_shared;
 	bool tbl_any_specs;
+	bool tbl_incremental;			// an "as incremental" table is declared
 
 };
 
 // A module by id, or NULL for one that was never registered - which is what
-// indexing the old fixed array gave, since it was zeroed.
+// indexing the old fixed array gave, since it was zeroed. Read with no lock
+// on every return, so a grown map is a new block published whole, its size
+// travelling with it, and the old one kept until exit for readers still in
+// it (#1173).
+
+struct modmap_ {
+	modmap *prev;
+	unsigned alloc;
+	module *slots[];
+};
 
 static inline module *module_by_id(const prolog *pl, unsigned id)
 {
-	return (id < pl->modmap_alloc) ? pl->modmap[id] : NULL;
+	const modmap *mm = pl->modmap;
+	return mm && (id < mm->alloc) ? mm->slots[id] : NULL;
 }
 
 extern pl_idx g_empty_s, g_pair_s, g_dot_s, g_cut_s, g_nil_s, g_true_s, g_fail_s;
@@ -1363,7 +1454,10 @@ extern pl_idx g_quad_s, g_sys_quad_s;
 extern bool do_erase(module *m, const char *str);
 extern void tabling_destroy(prolog *pl);
 extern void tabling_destroy_thread(thread *t);
-extern void tbl_note_predicate_dep(query *q, predicate *pr);
+extern void tabling_forget_query(query *q);
+extern void tbl_note_predicate_dep(query *q, predicate *pr, bool called);
+extern bool tbl_update_refused(query *q, predicate *pr);
+extern bool tbl_answer_undefined(query *q);
 
 extern unsigned g_max_os_threads;
 
@@ -1470,7 +1564,7 @@ inline static pl_idx dup_cells_by_ref(cell *dst, const cell *src, pl_ctx src_ctx
 cell *list_head(cell *l, cell *tmp);
 cell *list_tail(cell *l, cell *tmp);
 
-enum clause_type { DO_CLAUSE, DO_RETRACT, DO_RETRACTALL };
+enum clause_type { DO_CLAUSE, DO_CLAUSE_STATIC, DO_RETRACT, DO_RETRACTALL };
 
 char *formatted(const char *src, int srclen, bool dq, bool json);
 char *slicedup(const char *s, size_t n);
@@ -1479,11 +1573,24 @@ uint64_t wall_time_in_usec(void);
 uint64_t cpu_time_in_usec(void);
 uint64_t monotonic_time_in_usec(void);
 char *relative_to(const char *basefile, const char *relfile);
+bool source_exists(const char *filename);
+
+// The file this thread is reading, an included one too, while it loads one
+extern pl_thread_local const char *g_load_base;
+
+// What a relative file name in m resolves against: the file being read, else m's own
+
+inline static const char *loading_base(const module *m)
+{
+	return g_load_base ? g_load_base : m->filename;
+}
 size_t sprint_int(char *dst, size_t size, pl_int n, int base);
 int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int radix);
 const char *dump_key(const void *k, const void *v, const void *p);
 
-extern unsigned g_max_depth;
+extern pl_thread_local unsigned g_max_depth;
+
+#define THREAD_STACK_SIZE (8 * 1024 * 1024)
 
 #define slicecmp2(s1,l1,s2) slicecmp(s1,l1,s2,strlen(s2))
 

@@ -43,13 +43,22 @@ vars_remove_goal([Var|Vars], Goal0) :-
     ),
     vars_remove_goal(Vars, Goal0).
 
+% Apart is whether X \= Y, which wakes attribute hooks and applies the occurs_check flag; the sto watch is paused, and restored even on a throw.
+trial_apart(X, Y, Apart) :-
+    '$sto_watch'(W, false),
+    catch(( X \= Y -> A = true ; A = false ), E, ('$sto_watch'(_, W), throw(E))),
+    '$sto_watch'(_, W),
+    Apart = A.
+
 % Inspect a plain copy: \=/2 on the attributed terms sees this very
 % constraint. Acyclic constraints need no remove-and-repost cycle.
 reinforce_goals([], []).
 reinforce_goals([(L \== R)|Goals0], [Goal|Goals]) :-
     Goal = (
         copy_term_nat(L-R, LC-RC),
-        (   LC \= RC ->
+        '$dif_apart'(LC, RC, Apart),
+        ( var(Apart) -> dif:trial_apart(LC, RC, Apart) ; true ),
+        (   Apart == true ->
             term_variables(L-R, Vars),
             dif:vars_remove_goal(Vars, L \== R)
         ;   acyclic_term(LC),
@@ -97,23 +106,26 @@ verify_attributes(Var, Value, Goals) :-
 % ?- dif(X, b), X = b.
 %    false.
 % ```
+% dif/2 is defined for any two terms, so its trial unifications are not
+% subject to occurs check (UWN's dif table, o2 and o3).
 dif(X, Y) :-
     X \== Y,
-    (   X \= Y -> true
+    '$dif_apart'(X, Y, Apart),
+    (   Apart == true -> true
+    ;   var(Apart), trial_apart(X, Y, true) -> true
     ;   term_variables(dif(X,Y), Vars),
         dif_set_variables(Vars, X, Y)
     ).
 
-gather_dif_goals(_, []) --> [].
-gather_dif_goals(V, [(X \== Y) | Goals]) -->
-    (  { term_variables(X-Y, [V0 | _]),
-         V == V0 } ->
-       [dif:dif(X, Y)]
-    ;  []
-    ),
-    gather_dif_goals(V, Goals).
+% Each constraint is written once, for whichever of its variables is asked first, so a copy holding only one keeps it.
+gather_dif_goals([]) --> [].
+gather_dif_goals([(X \== Y) | Goals]) -->
+    { term_variables(X-Y, Vars),
+      vars_remove_goal(Vars, X \== Y) },
+    [dif:dif(X, Y)],
+    gather_dif_goals(Goals).
 
 attribute_goals(X) -->
     { get_atts(X, +dif(Goals)) },
-    gather_dif_goals(X, Goals),
+    gather_dif_goals(Goals),
     { put_atts(X, -dif(_)) }.

@@ -1,0 +1,21 @@
+getline_2: timeout_error fast
+getline_3: timeout_error fast
+get_char_2: timeout_error fast
+read_term_2: timeout_error fast
+partial_line: timeout_error fast
+term_continuation: timeout_error fast
+data_in_time: success fast
+getlines_2: timeout_error fast
+zero_with_input: success fast
+zero_silent: timeout_error fast
+negative: timeout_error fast
+rational: timeout_error fast
+huge_float: time_limit_exceeded fast
+huge_bigint: time_limit_exceeded fast
+not_a_number: error(type_error(float,foo),set_stream/2) fast
+second_timeout: timeout_error fast
+alarm_first: time_limit_exceeded fast
+infinite: time_limit_exceeded fast
+recover: timeout_error error(syntax_error(operator_expected),read_term/3) success
+props: [infinite] [0.2,0.0,0.0,2147483.647,infinite] found infinite
+http_open: timeout_error fast

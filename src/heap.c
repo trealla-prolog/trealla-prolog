@@ -596,8 +596,7 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 			c->var_num = to->var_num;
 			c->val_ctx = to_ctx;
 
-			// BUGFIX: the replacement fast-path must still carry over
-			// attributes from the source variable onto the target.
+			// The source variable's attributes go to the target, their own references to it included.
 
 			if (copy_attrs && !c->tmp_attrs) {
 				cell *attrs = from_e->c.val_attrs;
@@ -607,7 +606,7 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 					pl_idx save_tmp_hp = q->tmphp;
 					pl_idx save_tmph_size = q->tmph_size;
 					q->tmp_heap = NULL;
-					c->tmp_attrs = copy_term_to_heap(q, attrs, q->st.cur_ctx, false);
+					c->tmp_attrs = copy_term_to_heap_with_replacement(q, attrs, q->st.cur_ctx, false, from, from_ctx, to, to_ctx);
 					TPL_free(q->tmp_heap);
 					q->tmp_heap = save_tmp_heap;
 					q->tmphp = save_tmp_hp;
@@ -784,6 +783,7 @@ cell *alloc_heap(query *q, unsigned num_cells)
 		a->base = a->next ? a->next->base + a->next->idx : 0;
 		q->heap_pages = a;
 		q->st.hp = 0;
+		check_stack_limit(q);
 	}
 
 	cell *c = q->heap_pages->cells + q->st.hp;
@@ -1108,6 +1108,31 @@ cell *end_list(query *q)
 	fix_list(tmp);
 	init_tmp_heap(q);
 	return tmp;
+}
+
+// end_list() for a list of cells made for it, such as make_cstring()'s: the heap copy took its own reference
+// to each, so the one each was made with goes, or every such string outlives the query.
+
+// A list begun for end_list_made() and given up: release what its cells were made with.
+
+void abandon_list_made(query *q)
+{
+	for (pl_idx i = 0; i < q->tmphp; i++)
+		unshare_cell(q->tmp_heap + i);
+
+	init_tmp_heap(q);
+}
+
+cell *end_list_made(query *q)
+{
+	cell *l = end_list(q);
+
+	if (l && !is_nil(l)) {
+		for (pl_idx i = 0; i < l->num_cells; i++)
+			unshare_cell(l + i);
+	}
+
+	return l;
 }
 
 cell *end_list_unsafe(query *q)

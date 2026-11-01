@@ -31,14 +31,29 @@ verify_attributes(_, _, []).
 %  also be implemented with `freeze/2`, by scheduling a goal that
 %  reads additional data from a file as soon as it is needed.
 
+% The attribute goes on X itself: binding X to a fresh attributed
+% variable left the toplevel answering T = _A, freeze:freeze(_B,G).
 freeze(X, Goal) :-
-    put_atts(Fresh, frozen(Goal)),
-    Fresh = X.
+    (   var(X) ->
+        (   get_atts(X, frozen(G0)) ->
+            put_atts(X, frozen((call(G0),call(Goal))))
+        ;   put_atts(X, frozen(Goal))
+        )
+    ;   call(Goal)
+    ).
 
 attribute_goals(Var) -->
     { get_atts(Var, frozen(Goals)),
       put_atts(Var, -frozen(_)) },
-    [freeze:freeze(Var, Goals)].
+    frozen_goals(Goals, Var).
+
+% One freeze/2 goal per frozen goal, as SWI writes them: running them again rebuilds the same call/1 conjunction.
+frozen_goals(Goals, Var) -->
+    (   { nonvar(Goals), Goals = (call(G1),call(G2)) } ->
+        frozen_goals(G1, Var),
+        frozen_goals(G2, Var)
+    ;   [freeze:freeze(Var, Goals)]
+    ).
 
 %% frozen(Var, Goal)
 
