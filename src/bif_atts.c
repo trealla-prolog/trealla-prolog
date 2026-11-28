@@ -416,6 +416,13 @@ static void mark_occurs(unsigned var_num, pl_ctx val_ctx, cell *c, pl_ctx c_ctx,
 	}
 }
 
+// Only attributed variables are unbound for the hooks, as in SICStus and Scryer: a plain one undone too loses any attribute a hook gives it when its binding is redone (#1189).
+
+static bool is_hooked_binding(const trail *tr)
+{
+	return !is_frame_layout(tr) && tr->attrs;
+}
+
 static bool bif_sys_undo_trail_2(query *q)
 {
 	GET_FIRST_ARG(p1,var);
@@ -434,7 +441,7 @@ static bool bif_sys_undo_trail_2(query *q)
 	for (pl_idx i = q->undo_lo_tp, j = 0; i < q->undo_hi_tp; i++, j++) {
 		const trail *tr = get_trail(q, i);
 
-		if (is_frame_layout(tr))
+		if (!is_hooked_binding(tr))
 			continue;
 
 		const frame *f = GET_FRAME(tr->val_ctx);
@@ -478,7 +485,7 @@ static bool bif_sys_redo_trail_1(query * q)
 	for (pl_idx i = save->lo_tp, j = 0; i < save->hi_tp; i++, j++) {
 		const trail *tr = get_trail(q, i);
 
-		if (is_frame_layout(tr))
+		if (!is_hooked_binding(tr))
 			continue;
 
 		frame *f = GET_FRAME(tr->val_ctx);
