@@ -1,6 +1,7 @@
 // Structs by value for ../ffi_struct_byvalue.sh, each with gaps the C compiler pads.
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 struct pad { uint8_t a; double b; };
@@ -23,3 +24,14 @@ const char *greeting(void) { return "hello"; }
 
 struct u64pair { uint64_t a, b; };
 struct u64pair u64pair_swap(struct u64pair p) { struct u64pair r = {p.b, p.a}; return r; }
+
+// Text C gives away (cstr), keeps (ccstr) or leaves NULL, in a returned struct, in a struct C still holds, and in outputs.
+
+struct msg { int32_t code; char *text; };
+struct msg give_msg(int32_t c) { struct msg m = {c, strdup("given")}; return m; }
+struct msg keep_msg(int32_t c) { static char s[] = "kept"; struct msg m = {c, s}; return m; }
+struct msg null_msg(int32_t c) { struct msg m = {c, NULL}; return m; }
+struct msgs { struct msg a, b; };
+struct msgs give_msgs(void) { struct msgs p = {{1, strdup("one")}, {2, NULL}}; return p; }
+struct msg *held_msg(void) { static char s[] = "held"; static struct msg m = {7, s}; return &m; }
+void give_two(char **a, char **b) { *a = strdup("first"); *b = strdup("second"); }

@@ -8,6 +8,8 @@
 % each is now the error an argument of that type gives.
 % A struct argument was laid out as the struct its value named, not the signature's, so another struct's fields
 % reached C unchecked and a smaller one crashed it; the value may now name only a struct of the same fields.
+% A cstr or ccstr field of a returned struct came back as its address, a cstr one never freed; it is text now, a
+% cstr one freed once copied as a cstr return is, and '$pointer_to_struct'/3 frees neither, the struct being C's.
 
 :- initialization(main).
 
@@ -17,6 +19,9 @@
 :- foreign_struct(named, [uint8, cstr]).
 :- foreign_struct(no_c_type, [uint8, -sint]).
 :- foreign_struct(u64pair, [uint64, uint64]).
+:- foreign_struct(msg, [sint32, cstr]).
+:- foreign_struct(cmsg, [sint32, ccstr]).
+:- foreign_struct(msgs, [msg, msg]).
 
 :- '$dlopen'('./tmp_ffi_struct_byvalue.so', 0, H),
 	'$register_predicate'(H, pad_sum, [pad], double),
@@ -30,7 +35,13 @@
 	'$register_predicate'(H, named_len_or_null, [named], sint32),
 	'$register_predicate'(H, greeting, [], ptr),
 	'$register_predicate'(H, u64pair_swap, [u64pair], u64pair),
-	'$register_predicate'(H, late_sum, [late], double).
+	'$register_predicate'(H, late_sum, [late], double),
+	'$register_predicate'(H, give_msg, [sint32], msg),
+	'$register_predicate'(H, keep_msg, [sint32], cmsg),
+	'$register_predicate'(H, null_msg, [sint32], msg),
+	'$register_predicate'(H, give_msgs, [], msgs),
+	'$register_predicate'(H, held_msg, [], ptr),
+	'$register_predicate'(H, give_two, [-cstr, -cstr], void).
 
 t(Label, Goal) :-
 	(   catch(Goal, E, true)
@@ -70,4 +81,11 @@ main :-
 	t(larger_struct_refused, catch((pad_then_int([outer, 1, [inner, 2, 0.5], 4], 7, _), fail), error(domain_error(pad, outer), _), true)),
 	t(undeclared_value_struct, catch((pad_sum([nosuch, 3, 0.5], _), fail), error(existence_error(foreign_struct, nosuch), _), true)),
 	t(undeclared_signature_struct, catch((late_sum([pad, 3, 0.5], _), fail), error(existence_error(foreign_struct, late), _), true)),
-	t(signature_struct_declared_later, (foreign_struct(late, [uint8, double]), late_sum([late, 3, 0.5], R7), R7 =:= 3.5, late_sum([pad, 1, 0.25], R8), R8 =:= 1.25)).
+	t(signature_struct_declared_later, (foreign_struct(late, [uint8, double]), late_sum([late, 3, 0.5], R7), R7 =:= 3.5, late_sum([pad, 1, 0.25], R8), R8 =:= 1.25)),
+	t(given_text_field, (give_msg(1, M1), M1 = [_, 1, T1], atom(T1), atom_string(T1, "given"))),
+	t(kept_text_field_not_freed, (keep_msg(2, M2), keep_msg(2, M3), M2 = [_, 2, T2], M3 = [_, 2, T3], T2 == T3, atom_string(T2, "kept"))),
+	t(null_text_field, (null_msg(3, M4), M4 = [_, 3, 0])),
+	t(nested_text_fields, (give_msgs(M5), M5 = [_, [_, 1, T5], [_, 2, 0]], atom_string(T5, "one"))),
+	t(text_field_unify_fails, \+ give_msg(1, [msg, 1, other])),
+	t(pointer_to_struct_frees_nothing, (held_msg(P), '$pointer_to_struct'(msg, P, M6), '$pointer_to_struct'(msg, P, M7), M6 == M7, M6 = [_, 7, T6], atom_string(T6, "held"))),
+	t(output_bound_by_earlier_output, (give_two(X, X), atom_string(X, "first"))).

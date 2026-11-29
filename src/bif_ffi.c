@@ -1406,6 +1406,9 @@ bool wrap_ffi_function(query *q, builtins *ptr)
 	cell tmp;
 	int made = ffi_scalar(ptr->ret_type) ? ffi_to_term(ptr->ret_type, &r.val, true, &tmp) : 0;
 
+	if (ptr->ret_type == FFI_TAG_C_STR)
+		free(r.val.val_ffi_pointer);			// copied, for is/2 to refuse as no number
+
 	if (made < 0)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
@@ -1596,9 +1599,34 @@ static bool ffi_pack_struct(query *q, const ffi_type *st, cell *l, pl_ctx l_ctx,
 	return true;
 }
 
+// Frees each cstr field of struct sptr, of type st, read from src, a nested struct's too: C gave them away.
+
+static void ffi_struct_free_text(query *q, const foreign_struct *sptr, const ffi_type *st, const uint8_t *src)
+{
+	size_t at = 0;
+
+	for (unsigned k = 0; st->elements[k]; k++) {
+		const ffi_type *e = st->elements[k];
+		at = FFI_ALIGN_UP(at, e->alignment);
+
+		if (e->type == FFI_TYPE_STRUCT) {
+			foreign_struct *inner = NULL;
+
+			if (sl_get(q->pl->fortab, sptr->names[k], (void*)&inner))
+				ffi_struct_free_text(q, inner, e, src + at);
+		} else if (sptr->types[k] == FFI_TAG_C_STR) {
+			void *text;
+			memcpy(&text, src + at, sizeof(text));
+			free(text);
+		}
+
+		at += e->size;
+	}
+}
+
 // The term [Name, Field, ...] for struct sptr, of type st, read from src at the offsets C lays its fields out at,
-// a nested struct as a list of the same form, written at out: the number of cells, or 0 for a field it can't
-// read. With out NULL it only counts them.
+// a nested struct as a list of the same form and a cstr or ccstr field as text, or 0 for NULL, written at out: the
+// number of cells, or 0 for a field it can't read. With out NULL it only counts them.
 
 static unsigned ffi_struct_term(query *q, const foreign_struct *sptr, const char *name, const ffi_type *st, const uint8_t *src, cell *out)
 {
@@ -1633,6 +1661,16 @@ static unsigned ffi_struct_term(query *q, const foreign_struct *sptr, const char
 				return 0;
 
 			n += m;
+		} else if ((sptr->types[k] == FFI_TAG_C_STR) || (sptr->types[k] == FFI_TAG_C_CSTR)) {
+			const char *text;
+			memcpy(&text, src + at, sizeof(text));
+
+			if (out && !text)
+				make_int(out+n, 0);
+			else if (out && !make_cstring(out+n, text))
+				return 0;
+
+			n++;
 		} else {
 			cell tmp;
 
@@ -1818,6 +1856,134 @@ static int fs_pack(query *q, const foreign_struct *sptr, cell *l, pl_ctx l_ctx, 
 	return FS_OK;
 }
 
+// Each output and the return turned into terms and unified, once the call is made. Frees none of the text C gave away.
+
+static bool ffi_take_results(query *q, builtins *ptr, unsigned arity, result *cells, ffi_ret *r, foreign_struct *ret_sptr, ffi_type *ffi_ret_type)
+{
+	GET_FIRST_ARG(p11, any);
+	cell *c = p11;
+	pl_ctx c_ctx = p11_ctx;
+
+	for (unsigned i = 0; i < arity; i++) {
+		// A -ptr(Type) output is a new handle, left unbound for NULL so the call's status still comes back.
+
+		if (is_var(c) && IS_OUT(ptr->types[i]) && (OUT_BASE(ptr->types[i]) == FFI_TAG_HANDLE) && cells[i].val_ffi_pointer) {
+			cell tmp;
+
+			if (!make_foreign(&tmp, cells[i].val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[i]))
+				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+			bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+			unshare_cell(&tmp);
+
+			if (ok != true) return ok;
+		}
+
+		// An output read back at its own C type.
+
+		if (is_var(c) && IS_OUT(ptr->types[i]) && ffi_scalar(OUT_BASE(ptr->types[i]))) {
+			uint8_t tag = OUT_BASE(ptr->types[i]);
+			cell tmp;
+			int made = ffi_to_term(tag, &cells[i], false, &tmp);
+
+			if (made < 0)
+				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+			if (!made)
+				return false;
+
+			bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+			unshare_cell(&tmp);					// a string or bigint, which unify() took its own hold on
+
+			if (ok != true) return ok;
+		}
+
+		GET_NEXT_ARG(p2, any);
+		c = p2;
+		c_ctx = p2_ctx;
+	}
+
+	// Read at uint8 width as any narrow return is, which on a big-endian machine is not the slot's first byte.
+
+	if (ptr->ret_type == FFI_TAG_BOOL) {
+		cell tmp;
+		ffi_to_term(FFI_TAG_UINT8, &r->val, true, &tmp);
+		return get_smallint(&tmp) != 0;
+	}
+
+	// A ptr(Type) return is a new handle, left unbound for NULL as an output is: failing undid the outputs with it.
+
+	if (ptr->ret_type == FFI_TAG_HANDLE) {
+		if (!r->val.val_ffi_pointer)
+			return true;
+
+		cell tmp;
+
+		if (!make_foreign(&tmp, r->val.val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[arity]))
+			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);
+		return ok;
+	}
+
+	if (ffi_scalar(ptr->ret_type)) {
+		cell tmp;
+		int made = ffi_to_term(ptr->ret_type, &r->val, true, &tmp);
+
+		if (made < 0)
+			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+		if (!made)
+			return false;
+
+		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);						// a string or bigint, which unify() took its own hold on
+
+		if (ok != true) return ok;
+	} else if (ptr->ret_type == FFI_TAG_STRUCT) {
+		unsigned n = ffi_struct_term(q, ret_sptr, ptr->ret_name, ffi_ret_type, r->bytes, NULL);
+
+		if (!n)
+			return false;
+
+		// Zeroed first, so that a name it ran out of memory for leaves no half-made term behind.
+
+		cell *tmp = alloc_heap(q, n);
+		CHECKED(tmp);
+		memset(tmp, 0, sizeof(cell) * n);
+
+		if (!ffi_struct_term(q, ret_sptr, ptr->ret_name, ffi_ret_type, r->bytes, tmp)) {
+			for (unsigned i = 0; i < n; i++)
+				unshare_cell(tmp + i);
+
+			memset(tmp, 0, sizeof(cell) * n);
+			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		}
+
+		if (!unify(q, c, c_ctx, tmp, q->st.cur_ctx))
+			return false;
+	}
+
+	return true;
+}
+
+// Frees the text C gave away, copied or dropped, whatever became of the call: each -cstr output, a cstr return and a
+// returned struct's cstr fields. It came from C's malloc(), so libc's free() releases it, not TPL_free(); ccstr is C's.
+
+static void ffi_free_given(query *q, const builtins *ptr, unsigned arity, const result *cells, const ffi_ret *r, const foreign_struct *ret_sptr, const ffi_type *ret_st)
+{
+	for (unsigned i = 0; i < arity; i++) {
+		if (IS_OUT(ptr->types[i]) && (OUT_BASE(ptr->types[i]) == FFI_TAG_C_STR))
+			free(cells[i].val_ffi_pointer);
+	}
+
+	if (ptr->ret_type == FFI_TAG_C_STR)
+		free(r->val.val_ffi_pointer);
+	else if (ptr->ret_type == FFI_TAG_STRUCT)
+		ffi_struct_free_text(q, ret_sptr, ret_st, r->bytes);
+}
+
 bool wrap_ffi_predicate(query *q, builtins *ptr)
 {
 	GET_FIRST_ARG(p1, any);
@@ -1989,131 +2155,13 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 	// A callback raised, failed or halted: what C handed back is dropped, a string of its own freed.
 
 	if (q->ffi_pending) {
-		for (unsigned i = 0; i < arity; i++) {
-			if (IS_OUT(ptr->types[i]) && (OUT_BASE(ptr->types[i]) == FFI_TAG_C_STR))
-				free(cells[i].val_ffi_pointer);
-		}
-
-		if (ptr->ret_type == FFI_TAG_C_STR)
-			free(r.val.val_ffi_pointer);
-
+		ffi_free_given(q, ptr, arity, cells, &r, ret_sptr, ffi_ret_type);
 		return ffi_raise_pending(q);
 	}
 
-	GET_FIRST_ARG(p11, any);
-	c = p11;
-	c_ctx = p11_ctx;
-
-	for (unsigned i = 0; i < arity; i++) {
-		// A -ptr(Type) output is a new handle, left unbound for NULL so the call's status still comes back.
-
-		if (is_var(c) && IS_OUT(ptr->types[i]) && (OUT_BASE(ptr->types[i]) == FFI_TAG_HANDLE) && cells[i].val_ffi_pointer) {
-			cell tmp;
-
-			if (!make_foreign(&tmp, cells[i].val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[i]))
-				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-			bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmp);
-
-			if (ok != true) return ok;
-		}
-
-		// An output read back at its own C type.
-
-		if (is_var(c) && IS_OUT(ptr->types[i]) && ffi_scalar(OUT_BASE(ptr->types[i]))) {
-			uint8_t tag = OUT_BASE(ptr->types[i]);
-			cell tmp;
-			int made = ffi_to_term(tag, &cells[i], false, &tmp);
-
-			if (tag == FFI_TAG_C_STR)
-				free(cells[i].val_ffi_pointer);		// the callee's to give away, as a cstr return is
-
-			if (made < 0)
-				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-			if (!made)
-				return false;
-
-			bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmp);					// a string or bigint, which unify() took its own hold on
-
-			if (ok != true) return ok;
-		}
-
-		GET_NEXT_ARG(p2, any);
-		c = p2;
-		c_ctx = p2_ctx;
-	}
-
-	// Read at uint8 width as any narrow return is, which on a big-endian machine is not the slot's first byte.
-
-	if (ptr->ret_type == FFI_TAG_BOOL) {
-		cell tmp;
-		ffi_to_term(FFI_TAG_UINT8, &r.val, true, &tmp);
-		return get_smallint(&tmp) != 0;
-	}
-
-	// A ptr(Type) return is a new handle, left unbound for NULL as an output is: failing undid the outputs with it.
-
-	if (ptr->ret_type == FFI_TAG_HANDLE) {
-		if (!r.val.val_ffi_pointer)
-			return true;
-
-		cell tmp;
-
-		if (!make_foreign(&tmp, r.val.val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[arity]))
-			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
-	}
-
-	// A cstr return came from C's malloc(), so libc's free() releases it once copied, not TPL_free(); ccstr is left alone.
-
-	if (ffi_scalar(ptr->ret_type)) {
-		cell tmp;
-		int made = ffi_to_term(ptr->ret_type, &r.val, true, &tmp);
-
-		if (made < 0)
-			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-		if (!made)
-			return false;
-
-		if (ptr->ret_type == FFI_TAG_C_STR)
-			free(r.val.val_ffi_pointer);
-
-		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);						// a string or bigint, which unify() took its own hold on
-
-		if (ok != true) return ok;
-	} else if (ptr->ret_type == FFI_TAG_STRUCT) {
-		unsigned n = ffi_struct_term(q, ret_sptr, ptr->ret_name, ffi_ret_type, r.bytes, NULL);
-
-		if (!n)
-			return false;
-
-		// Zeroed first, so that a name it ran out of memory for leaves no half-made term behind.
-
-		cell *tmp = alloc_heap(q, n);
-		CHECKED(tmp);
-		memset(tmp, 0, sizeof(cell) * n);
-
-		if (!ffi_struct_term(q, ret_sptr, ptr->ret_name, ffi_ret_type, r.bytes, tmp)) {
-			for (unsigned i = 0; i < n; i++)
-				unshare_cell(tmp + i);
-
-			memset(tmp, 0, sizeof(cell) * n);
-			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-		}
-
-		if (!unify(q, c, c_ctx, tmp, q->st.cur_ctx))
-			return false;
-	}
-
-	return true;
+	bool ok = ffi_take_results(q, ptr, arity, cells, &r, ret_sptr, ffi_ret_type);
+	ffi_free_given(q, ptr, arity, cells, &r, ret_sptr, ffi_ret_type);
+	return ok;
 }
 
 // A C function pointer that runs a Prolog goal: foreign_callback(:Closure, +ArgTypes, +RetType, -Ptr) makes one with

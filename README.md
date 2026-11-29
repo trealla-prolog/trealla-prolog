@@ -2374,9 +2374,11 @@ The allowed types are
 *float*, *double*,
 *bool*, (use integer 0/1 to align with C *bool* pseudo-type)
 *void* (a return type only),
-*cstr* (a char pointer; one returned, or written to a *-cstr* output, is the
-C side's to give away, and is freed with *free()* once copied),
-*ccstr* (a char pointer that is left alone, for a string the C side keeps),
+*cstr* (a char pointer; one returned, written to a *-cstr* output or in a
+field of a struct returned by value, is the C side's to give away, and is
+freed with *free()* once copied),
+*ccstr* (a *const* char pointer, copied and left alone, for a string the C
+side keeps),
 and *ptr* (for arbitrary pointers/handles).
 A NULL *cstr* or *ccstr*, returned or written to an output, makes the call
 fail, as for a lookup that found nothing; from an evaluable function it
@@ -2573,7 +2575,16 @@ usage including passing and returning structs by value.
 A struct passed by value is written `[Name, Field, ...]` and laid out as the
 struct the signature names. Name may be another struct with the same
 fields, as C's typedefs allow (raylib's *quaternion* for a *vector4*); one
-with other fields raises `domain_error(Struct, Name)`, as in Scryer.
+with other fields raises `domain_error(Struct, Name)`, as in Scryer. A
+struct returned by value gives its *cstr* and *ccstr* fields as text and
+NULL as 0, freeing a *cstr* one as a returned *cstr* is freed.
+
+Text C only lends is never freed, whichever type it is declared: what
+*'$pointer_to_struct'/3* and *'$pointer_to_array'/4* read, as the memory
+is still C's, and a callback's arguments. Text Prolog gives C, as an
+argument or a struct field, lasts the call, or until
+*'$free_struct_pointer'/1* for a block made for it; C must copy what it
+keeps and free none of it.
 
 See the *library/curl.pl* and *samples/test_curl.pl* for an example
 usage downloading a file.
@@ -2602,8 +2613,8 @@ the list standing for NULL. A struct C hands back is read with
 	'$pointer_to_struct'(+Name, +Pointer, -List)
 
 as `[Name, Field, ...]` for a struct declared with *foreign_struct/2*,
-each field where C lays it out: pointers as integers, `cstr` fields as
-text and NULL as 0. Nested structs aren't read. For a C buffer and its length, as text with a
+each field where C lays it out: pointers as integers, `cstr` and `ccstr`
+fields as text, neither freed, and NULL as 0. Nested structs aren't read. For a C buffer and its length, as text with a
 NUL in it can't go as a `cstr`,
 
 	'$text_to_pointer'(+Text, -Pointer, -Length)

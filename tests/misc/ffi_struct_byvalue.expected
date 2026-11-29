@@ -30,3 +30,10 @@ larger_struct_refused: ok
 undeclared_value_struct: ok
 undeclared_signature_struct: ok
 signature_struct_declared_later: ok
+given_text_field: ok
+kept_text_field_not_freed: ok
+null_text_field: ok
+nested_text_fields: ok
+text_field_unify_fails: ok
+pointer_to_struct_frees_nothing: ok
+output_bound_by_earlier_output: ok
