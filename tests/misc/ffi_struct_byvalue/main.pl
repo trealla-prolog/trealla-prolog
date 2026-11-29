@@ -6,6 +6,8 @@
 % 2^63 was packed from a bigint's address and read back negative. A scalar field took any cell unchecked, so a
 % float in an int field packed its bits, an atom its offset, an unbound one garbage and a bigint out of range 0;
 % each is now the error an argument of that type gives.
+% A struct argument was laid out as the struct its value named, not the signature's, so another struct's fields
+% reached C unchecked and a smaller one crashed it; the value may now name only a struct of the same fields.
 
 :- initialization(main).
 
@@ -27,7 +29,8 @@
 	'$register_predicate'(H, named_len, [named], sint32),
 	'$register_predicate'(H, named_len_or_null, [named], sint32),
 	'$register_predicate'(H, greeting, [], ptr),
-	'$register_predicate'(H, u64pair_swap, [u64pair], u64pair).
+	'$register_predicate'(H, u64pair_swap, [u64pair], u64pair),
+	'$register_predicate'(H, late_sum, [late], double).
 
 t(Label, Goal) :-
 	(   catch(Goal, E, true)
@@ -59,4 +62,12 @@ main :-
 	t(unbound_int_field, catch((pad_sum([pad, _, 0.5], _), fail), error(instantiation_error, _), true)),
 	t(nested_field_checked, catch((outer_sum([outer, 1, [inner, 2, 5], 4], 5, _), fail), error(type_error(float, 5), _), true)),
 	t(uint64_field_too_big, (B1 is 2^64, catch((u64pair_swap([u64pair, B1, 1], _), fail), error(type_error(integer, B2), _), true), B2 == B1)),
-	t(uint64_field_negative_bigint, (B3 is -(2^64), catch((u64pair_swap([u64pair, B3, 1], _), fail), error(type_error(integer, B4), _), true), B4 == B3)).
+	t(uint64_field_negative_bigint, (B3 is -(2^64), catch((u64pair_swap([u64pair, B3, 1], _), fail), error(type_error(integer, B4), _), true), B4 == B3)),
+	t(same_fields_other_name, (pad_sum([inner, 3, 0.5], R5), R5 =:= 3.5)),
+	t(nested_same_fields_other_name, (outer_sum([outer, 1, [pad, 2, 0.5], 4], 5, R6), R6 =:= 5007.5)),
+	t(other_fields_refused, catch((pad_sum([u64pair, 3, 4], _), fail), error(domain_error(pad, u64pair), _), true)),
+	t(smaller_struct_refused, catch((outer_sum([pad, 1, 0.5], 5, _), fail), error(domain_error(outer, pad), _), true)),
+	t(larger_struct_refused, catch((pad_then_int([outer, 1, [inner, 2, 0.5], 4], 7, _), fail), error(domain_error(pad, outer), _), true)),
+	t(undeclared_value_struct, catch((pad_sum([nosuch, 3, 0.5], _), fail), error(existence_error(foreign_struct, nosuch), _), true)),
+	t(undeclared_signature_struct, catch((late_sum([pad, 3, 0.5], _), fail), error(existence_error(foreign_struct, late), _), true)),
+	t(signature_struct_declared_later, (foreign_struct(late, [uint8, double]), late_sum([late, 3, 0.5], R7), R7 =:= 3.5, late_sum([pad, 1, 0.25], R8), R8 =:= 1.25)).

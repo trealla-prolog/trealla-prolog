@@ -841,7 +841,7 @@ typedef struct ffi_entry_ {
 	unsigned args_cap;
 	unsigned nfixed;					// C arguments before a '...', or MAX_FFI_ARGS for none
 	builtins *pl_atomic twin;			// a predicate's evaluable of the same name and arity, for an expression
-	pl_idx handle_types[MAX_FFI_ARGS];	// the type atom of each ptr(Type) or free(Type) slot, the return's last
+	pl_idx type_atoms[MAX_FFI_ARGS];	// the type atom of each ptr(Type), free(Type) or struct slot, the return's last
 	char name[];
 } ffi_entry;
 
@@ -942,10 +942,10 @@ static ffi_entry *find_ffi_entry(prolog *pl, pl_idx key, unsigned arity, bool ev
 }
 
 // types holds arity tags; a predicate's last is its return slot, which a void function drops from its own arity.
-// nfixed is how many arguments come before a '...' in the signature, or negative for none. handle_types, if given,
-// holds arity type atoms for the ptr(Type) and free(Type) slots.
+// nfixed is how many arguments come before a '...' in the signature, or negative for none. type_atoms, if given,
+// holds arity type atoms for the ptr(Type), free(Type) and struct slots.
 
-static bool register_ffi(prolog *pl, const char *name, unsigned arity, void *fn, uint8_t *types, uint8_t ret_type, const char *ret_name, bool evaluable, int nfixed, const pl_idx *handle_types)
+static bool register_ffi(prolog *pl, const char *name, unsigned arity, void *fn, uint8_t *types, uint8_t ret_type, const char *ret_name, bool evaluable, int nfixed, const pl_idx *type_atoms)
 {
 	unsigned own_arity = (!evaluable && FFI_RET_DROPPED(ret_type)) ? arity - 1 : arity;
 	pl_idx key = new_atom(pl, name);
@@ -978,10 +978,10 @@ static bool register_ffi(prolog *pl, const char *name, unsigned arity, void *fn,
 	builtins *ptr = &e->b;
 	ptr->fn = fn;
 	memcpy(ptr->types, types, arity);
-	memset(e->handle_types, 0, sizeof(e->handle_types));
+	memset(e->type_atoms, 0, sizeof(e->type_atoms));
 
-	if (handle_types)
-		memcpy(e->handle_types, handle_types, arity * sizeof(*handle_types));
+	if (type_atoms)
+		memcpy(e->type_atoms, type_atoms, arity * sizeof(*type_atoms));
 	e->nfixed = nfixed < 0 ? MAX_FFI_ARGS : (unsigned)nfixed;
 	unsigned nargs = (evaluable || FFI_RET_DROPPED(ret_type)) ? own_arity : own_arity - 1;
 
@@ -1182,7 +1182,7 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 	if (!func) return false;
 
 	uint8_t arg_types[MAX_FFI_ARGS], ret_type = 0;
-	pl_idx handle_types[MAX_FFI_ARGS] = {0};
+	pl_idx type_atoms[MAX_FFI_ARGS] = {0};
 	PROLOG_LIST_HANDLER(l);
 	int idx = 0, nfixed = -1;
 
@@ -1209,9 +1209,9 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 				}
 
 				nfixed = idx;
-			} else if (parse_ffi_handle(m, h, &t, &handle_types[idx]))
+			} else if (parse_ffi_handle(m, h, &t, &type_atoms[idx]))
 				arg_types[idx++] = t;
-			else if (!strcmp(src, "-") && parse_ffi_handle(m, h+1, &t, &handle_types[idx]) && (t == FFI_TAG_HANDLE))
+			else if (!strcmp(src, "-") && parse_ffi_handle(m, h+1, &t, &type_atoms[idx]) && (t == FFI_TAG_HANDLE))
 				arg_types[idx++] = MARK_OUT(t);
 			else if (!strcmp(src, "-") && parse_ffi_type(C_STR(m, h+1), &t))
 				arg_types[idx++] = MARK_OUT(t);
@@ -1219,6 +1219,10 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 				arg_types[idx++] = t;
 			else {
 				ffi_check_struct_name(m->pl, symbol, src);
+
+				if ((type_atoms[idx] = new_atom(m->pl, src)) == ERR_IDX)
+					return false;
+
 				arg_types[idx++] = FFI_TAG_STRUCT;
 			}
 		}
@@ -1234,7 +1238,7 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 
 	uint8_t t;
 
-	if (parse_ffi_handle(m, ret, &t, &handle_types[idx])) {
+	if (parse_ffi_handle(m, ret, &t, &type_atoms[idx])) {
 		if (t == FFI_TAG_HANDLE_FREE) {
 			fprintf(stderr, "Error: foreign predicate %s: free(Type) is an argument's type, not a return's\n", symbol);
 			return false;
@@ -1248,7 +1252,7 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 	arg_types[idx++] = MARK_OUT(t);
 	ret_type = t;
 
-	return register_ffi(m->pl, symbol, idx, (void*)func, arg_types, ret_type, src, false, nfixed, handle_types);
+	return register_ffi(m->pl, symbol, idx, (void*)func, arg_types, ret_type, src, false, nfixed, type_atoms);
 }
 
 bool bif_sys_register_predicate_4(query *q)
@@ -1486,6 +1490,33 @@ static ffi_type *build_struct_type(query *q, foreign_struct *sptr, nested_elemen
 	elements[sarity] = NULL;
 	ffi_layout(st);
 	return st;
+}
+
+// Whether structs a and b have the same field types, a nested struct's compared in turn when named differently.
+
+static bool same_struct_fields(prolog *pl, const foreign_struct *a, const foreign_struct *b, unsigned depth)
+{
+	if (a == b)
+		return true;
+
+	if ((a->arity != b->arity) || (depth >= MAX_FFI_ARGS))
+		return false;
+
+	for (unsigned k = 0; k < a->arity; k++) {
+		if (a->types[k] != b->types[k])
+			return false;
+
+		if ((a->types[k] != FFI_TAG_STRUCT) || !strcmp(a->names[k], b->names[k]))
+			continue;
+
+		foreign_struct *ia = NULL, *ib = NULL;
+
+		if (!sl_get(pl->fortab, a->names[k], (void*)&ia) || !sl_get(pl->fortab, b->names[k], (void*)&ib)
+			|| !same_struct_fields(pl, ia, ib, depth + 1))
+			return false;
+	}
+
+	return true;
 }
 
 // Packs list l, a struct's name then its fields, into bytes at *off as C lays out st: each field at its own
@@ -1850,7 +1881,7 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 			return throw_error(q, c, c_ctx, "type_error", ffi_err_of(ptr->types[i]));
 
 		if (ptr->types[i] == FFI_TAG_STRUCT) {
-			// Named by its list's head, which was read as a string whatever it was.
+			// Laid out as the signature's struct; the value may name another of the same fields, as a C typedef does.
 
 			if (is_var(c))
 				return throw_error(q, c, c_ctx, "instantiation_error", "list");
@@ -1864,11 +1895,21 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 			if (!is_atom(h))
 				return throw_error(q, h, h_ctx, "type_error", "atom");
 
-			const char *name = C_STR(q, h);
-			foreign_struct *sptr = NULL;
+			pl_idx want = ((const ffi_entry*)ptr)->type_atoms[i];
+			const char *name = C_STR(q, h), *want_name = GET_POOL(q, want);
+			foreign_struct *sptr = NULL, *vptr = NULL;
 
-			if (!sl_get(q->pl->fortab, name, (void*)&sptr))
+			if (!sl_get(q->pl->fortab, want_name, (void*)&sptr)) {
+				cell tmp;
+				make_atom(&tmp, want);
+				return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "foreign_struct");
+			}
+
+			if (strcmp(name, want_name) && !sl_get(q->pl->fortab, name, (void*)&vptr))
 				return throw_error(q, h, h_ctx, "existence_error", "foreign_struct");
+
+			if (vptr && !same_struct_fields(q->pl, sptr, vptr, 0))
+				return throw_error(q, h, h_ctx, "domain_error", want_name);
 
 			if (!(arg_types[i] = build_struct_type(q, sptr, nested, types, &pdepth)))
 				return false;
@@ -1884,7 +1925,7 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 				return false;
 			}
 
-			pl_idx type = ((const ffi_entry*)ptr)->handle_types[i];
+			pl_idx type = ((const ffi_entry*)ptr)->type_atoms[i];
 			int h = ffi_handle_arg(ptr->types[i], type, c, &cells[i], &arg_values[i]);
 
 			if (h == FFI_HANDLE_BAD)
@@ -1978,7 +2019,7 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 		if (is_var(c) && IS_OUT(ptr->types[i]) && (OUT_BASE(ptr->types[i]) == FFI_TAG_HANDLE) && cells[i].val_ffi_pointer) {
 			cell tmp;
 
-			if (!make_foreign(&tmp, cells[i].val_ffi_pointer, ((const ffi_entry*)ptr)->handle_types[i]))
+			if (!make_foreign(&tmp, cells[i].val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[i]))
 				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
 			bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
@@ -2030,7 +2071,7 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 
 		cell tmp;
 
-		if (!make_foreign(&tmp, r.val.val_ffi_pointer, ((const ffi_entry*)ptr)->handle_types[arity]))
+		if (!make_foreign(&tmp, r.val.val_ffi_pointer, ((const ffi_entry*)ptr)->type_atoms[arity]))
 			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
 		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);

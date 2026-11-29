@@ -2570,6 +2570,11 @@ See *library/gsl.pl*'s *integrate/4,5*, *deriv/3,4*, *root/4* and
 See the *library/raylib.pl* and *samples/test_raylib1.pl* for an example
 usage including passing and returning structs by value.
 
+A struct passed by value is written `[Name, Field, ...]` and laid out as the
+struct the signature names. Name may be another struct with the same
+fields, as C's typedefs allow (raylib's *quaternion* for a *vector4*); one
+with other fields raises `domain_error(Struct, Name)`, as in Scryer.
+
 See the *library/curl.pl* and *samples/test_curl.pl* for an example
 usage downloading a file.
 

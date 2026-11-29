@@ -1,3 +1,4 @@
+Warning: foreign predicate late_sum: late is no C type and no foreign_struct declared before it
 padded_argument: ok
 argument_after_struct: ok
 two_structs: ok
@@ -21,3 +22,11 @@ unbound_int_field: ok
 nested_field_checked: ok
 uint64_field_too_big: ok
 uint64_field_negative_bigint: ok
+same_fields_other_name: ok
+nested_same_fields_other_name: ok
+other_fields_refused: ok
+smaller_struct_refused: ok
+larger_struct_refused: ok
+undeclared_value_struct: ok
+undeclared_signature_struct: ok
+signature_struct_declared_later: ok
