@@ -1824,14 +1824,8 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 	cell *c = p1;
 	pl_ctx c_ctx = p1_ctx;
 
-	// nested[] is 64 x 64 pointers and types[] is 64 ffi_types: 34 KB
-	// between them. Zero-initialising both on every call cost more
-	// than the foreign call itself - 390ns/call became 210ns/call on
-	// a three-integer function just by not doing it.
-	//
-	// Both are only ever touched by build_struct_type() and
-	// ffi_pack_struct(), so a signature with no struct in it never
-	// reads them. Zero them only when there is one.
+	// nested[] (64 x 64 pointers) and types[] (64 ffi_types) are 34 KB, never zeroed as build_struct_type()
+	// writes each entry it hands out: zeroing them cost a struct call 145ns.
 
 	nested_elements nested[MAX_FFI_ARGS];
 	ffi_type types[MAX_FFI_ARGS];
@@ -1860,11 +1854,8 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 	for (unsigned i = 0; !uses_struct && (i < arity); i++)
 		uses_struct = ptr->types[i] == FFI_TAG_STRUCT;
 
-	if (uses_struct) {
-		memset(nested, 0, sizeof(nested));
-		memset(types, 0, sizeof(types));
-		memset(bytes, 0, sizeof(bytes));
-	}
+	if (uses_struct)
+		memset(bytes, 0, sizeof(bytes));			// a struct's padding and the fields a value leaves out
 
 	memset(arg_values, 0, arity * sizeof(*arg_values));
 	memset(s_args, 0, arity * sizeof(*s_args));
