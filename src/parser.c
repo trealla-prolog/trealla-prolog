@@ -4784,6 +4784,24 @@ static inline bool not_a_character(const char *src)
 	return ((unsigned char)*src >= 0x80) && (peek_char_utf8_strict(src) == UTF8_INVALID);
 }
 
+// Past the closing quote of a quoted item, so recovery from an error inside one resumes after it, not within it.
+
+static const char *past_quoted(const char *src, char quote)
+{
+	while (*src) {
+		if ((*src == '\\') && src[1])
+			src += 2;
+		else if (*src != quote)
+			src++;
+		else if (src[1] == quote)
+			src += 2;				// a doubled quote is one quote character
+		else
+			return src + 1;
+	}
+
+	return src;
+}
+
 // Skip a line comment to its newline, or to an ill-formed byte for
 // get_token() to report as not a character (issue #1099).
 
@@ -5037,7 +5055,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		p->error_desc = "character";
 		p->error_type = "representation_error";
 		p->error = true;
-		p->srcptr = (char*)src;
+		p->srcptr = (char*)src + 1;	// past the byte, or every later read stops on it again
 		return false;
 	}
 
@@ -5142,7 +5160,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 					p->error_desc = "character";
 					p->error_type = "representation_error";
 					p->error = true;
-					p->srcptr = (char*)src;
+					p->srcptr = (char*)past_quoted(src + 1, p->quote_char);
 					return false;
 				}
 
