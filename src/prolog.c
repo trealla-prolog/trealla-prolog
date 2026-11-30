@@ -74,7 +74,7 @@ int g_ac = 0, g_avc = 1, g_argvc = 0;
 char **g_av = NULL, **g_argv = NULL, *g_argv0 = NULL;
 pl_thread_local unsigned g_max_depth = 6000;	// default recursion limit (Linux), per thread as each has its own stack
 unsigned g_max_os_threads = 0;			// ditto; 0 means "none known"
-unsigned g_cpu_count = 1, g_cpu_count_performance = 1;
+unsigned g_cpu_count_performance = 1;
 
 bool is_multifile_in_db(prolog *pl, const char *mod, const char *name, unsigned arity)
 {
@@ -971,8 +971,8 @@ void load_builtins(prolog *pl)
 // numeric-MIB sysctl(), so there a name that resolves at runtime is not
 // on offer and the one MIB we want has to be named at compile time.
 
-// cpu_count is every online CPU, as SWI-Prolog's flag is; cpu_count_performance only the fast ones on a chip that
-// mixes performance and efficiency cores (Apple silicon, Intel hybrid, Arm big.LITTLE), and the same number elsewhere.
+// cpu_count_performance: the fast CPUs of a chip mixing performance and efficiency cores (Apple silicon, Intel hybrid,
+// Arm big.LITTLE), else every online CPU. No flag gives every CPU, as a pool that wide runs slower on such a chip.
 
 #if defined(__linux__) && !TPL_FREESTANDING
 static unsigned count_cpu_list(const char *s)
@@ -996,7 +996,7 @@ static unsigned count_cpu_list(const char *s)
 }
 #endif
 
-static void detect_cpu_counts(void)
+static void detect_cpu_count_performance(void)
 {
 	unsigned all = 1, fast = 0;
 
@@ -1057,7 +1057,6 @@ static void detect_cpu_counts(void)
 #endif
 #endif
 
-	g_cpu_count = all;
 	g_cpu_count_performance = fast && (fast <= all) ? fast : all;
 }
 
@@ -1230,7 +1229,7 @@ static bool g_init(prolog *pl)
 #endif
 
 	g_max_os_threads = detect_max_os_threads();
-	detect_cpu_counts();
+	detect_cpu_count_performance();
 
 	return error;
 }

@@ -1516,7 +1516,7 @@ extern bool tbl_answer_undefined(query *q);
 extern bool tbl_busy(query *q);
 
 extern unsigned g_max_os_threads;
-extern unsigned g_cpu_count, g_cpu_count_performance;
+extern unsigned g_cpu_count_performance;
 
 #define share_cell(c) if (is_managed(c)) share_cell_(c)
 

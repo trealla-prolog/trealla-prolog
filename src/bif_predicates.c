@@ -2968,10 +2968,6 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		else
 			make_atom(&tmp, new_atom(q->pl, "infinite"));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	} else if (!CMP_STRING_TO_CSTR(q, p1, "cpu_count")) {
-		cell tmp;
-		make_int(&tmp, g_cpu_count);
-		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "cpu_count_performance")) {
 		cell tmp;
 		make_int(&tmp, g_cpu_count_performance);
@@ -3399,7 +3395,6 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		|| !CMP_STRING_TO_CSTR(q, p1, "unix")
 		|| !CMP_STRING_TO_CSTR(q, p1, "os")
 		|| !CMP_STRING_TO_CSTR(q, p1, "rationals")
-		|| !CMP_STRING_TO_CSTR(q, p1, "cpu_count")
 		|| !CMP_STRING_TO_CSTR(q, p1, "cpu_count_performance")
 		|| !CMP_STRING_TO_CSTR(q, p1, "threads")
 #if USE_THREADS
@@ -8096,7 +8091,6 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "unix", host_is_unix()?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "os", host_os());
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "rationals", HAS_RATIONALS?"true":"false");
-	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "cpu_count", g_cpu_count);
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "cpu_count_performance", g_cpu_count_performance);
 #if USE_THREADS
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "threads", "true");
