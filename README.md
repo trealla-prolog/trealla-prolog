@@ -2871,6 +2871,13 @@ A *thread_local/1* predicate, as in *SWI-Prolog*, is dynamic with the
 clauses each thread asserts kept to itself: a thread starts with none of
 them, and they go when it ends.
 
+The read-only flag *cpu_count* is the number of online CPUs, as in
+*SWI-Prolog*. *cpu_count_performance* is how many of them are performance
+cores on a chip that mixes those with efficiency cores (Apple silicon,
+Intel hybrid, Arm big.LITTLE), and the same as *cpu_count* elsewhere. It
+is the size for a pool of busy threads, which the slower cores would only
+hold back.
+
 Where 'opts' can be *alias(+atom)*, *at_exit(:term)*, *detached(+boolean)*
 (the default is *NOT* detached, ie. joinable) and/or *stack_limit(+integer)*,
 a cap in bytes on what the thread's query may have in use, past which it

@@ -74,6 +74,7 @@ int g_ac = 0, g_avc = 1, g_argvc = 0;
 char **g_av = NULL, **g_argv = NULL, *g_argv0 = NULL;
 pl_thread_local unsigned g_max_depth = 6000;	// default recursion limit (Linux), per thread as each has its own stack
 unsigned g_max_os_threads = 0;			// ditto; 0 means "none known"
+unsigned g_cpu_count = 1, g_cpu_count_performance = 1;
 
 bool is_multifile_in_db(prolog *pl, const char *mod, const char *name, unsigned arity)
 {
@@ -970,6 +971,96 @@ void load_builtins(prolog *pl)
 // numeric-MIB sysctl(), so there a name that resolves at runtime is not
 // on offer and the one MIB we want has to be named at compile time.
 
+// cpu_count is every online CPU, as SWI-Prolog's flag is; cpu_count_performance only the fast ones on a chip that
+// mixes performance and efficiency cores (Apple silicon, Intel hybrid, Arm big.LITTLE), and the same number elsewhere.
+
+#if defined(__linux__) && !TPL_FREESTANDING
+static unsigned count_cpu_list(const char *s)
+{
+	unsigned n = 0;
+
+	while (*s >= '0' && *s <= '9') {
+		char *end;
+		unsigned long lo = strtoul(s, &end, 10), hi = lo;
+
+		if (*end == '-')
+			hi = strtoul(end + 1, &end, 10);
+
+		if (hi >= lo)
+			n += hi - lo + 1;
+
+		s = *end == ',' ? end + 1 : end;
+	}
+
+	return n;
+}
+#endif
+
+static void detect_cpu_counts(void)
+{
+	unsigned all = 1, fast = 0;
+
+#if TPL_FREESTANDING || defined(__wasi__)
+#elif defined(_WIN32)
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+
+	if (si.dwNumberOfProcessors > 0)
+		all = si.dwNumberOfProcessors;
+#else
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+
+	if (n > 0)
+		all = (unsigned)n;
+
+#if defined(__APPLE__)
+	int val = 0;
+	size_t len = sizeof(val);
+
+	if (!sysctlbyname("hw.perflevel0.logicalcpu", &val, &len, NULL, 0) && (val > 0))
+		fast = (unsigned)val;
+#elif defined(__linux__)
+	FILE *fp = fopen("/sys/devices/cpu_core/cpus", "r");	// Intel hybrid: its P-cores
+	char buf[256];
+
+	if (fp) {
+		if (fgets(buf, sizeof(buf), fp))
+			fast = count_cpu_list(buf);
+
+		fclose(fp);
+	}
+
+	unsigned max = 0, count = 0;
+
+	for (unsigned i = 0; !fast && (i < all); i++) {		// Arm: the CPUs of highest capacity
+		snprintf(buf, sizeof(buf), "/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
+
+		if (!(fp = fopen(buf, "r")))
+			break;
+
+		unsigned cap = 0;
+
+		if (fscanf(fp, "%u", &cap) != 1)
+			cap = 0;
+
+		fclose(fp);
+
+		if (cap > max) {
+			max = cap;
+			count = 1;
+		} else if (cap == max)
+			count++;
+	}
+
+	if (!fast)
+		fast = count;
+#endif
+#endif
+
+	g_cpu_count = all;
+	g_cpu_count_performance = fast && (fast <= all) ? fast : all;
+}
+
 static unsigned detect_max_os_threads(void)
 {
 #if !TPL_FEATURE_THREADS || defined(_WIN32) || defined(__wasi__)
@@ -1139,6 +1230,7 @@ static bool g_init(prolog *pl)
 #endif
 
 	g_max_os_threads = detect_max_os_threads();
+	detect_cpu_counts();
 
 	return error;
 }
