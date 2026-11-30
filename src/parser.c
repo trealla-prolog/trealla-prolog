@@ -2068,7 +2068,7 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
-		if (!do_use_foreign_module(p->m, c)) {
+		if (!do_use_foreign_module(p->m, c, true)) {
 			p->error = true;
 			return true;
 		}

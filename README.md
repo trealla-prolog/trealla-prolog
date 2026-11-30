@@ -2470,6 +2470,13 @@ For example...
 	]).
 ```
 
+A library that will not open is reported with the loader's reason. As a
+directive the reason is printed and loading stops there. Called as a goal,
+*use_foreign_module/2* prints nothing and raises
+`error(shared_object(open, Why), use_foreign_module/2)`, as *SWI-Prolog*'s
+loader does, so a program can test for an optional library: see
+*samples/gpt/model.pl*, which uses BLAS when it can and Prolog otherwise.
+
 A variadic C function takes `...` where its own prototype has it, followed
 by the types of the arguments it is to be called with: `printf([cstr, ...,
 sint, double], sint)`. Those arguments get C's default promotions, so a

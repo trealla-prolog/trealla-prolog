@@ -87,7 +87,7 @@ void make(module *m);
 
 #if USE_FFI
 bool do_foreign_struct(module *m, cell *p);
-bool do_use_foreign_module(module *m, cell *p);
+bool do_use_foreign_module(module *m, cell *p, bool report);
 #endif
 
 bool is_bif_overridden(module *m, cell *c);

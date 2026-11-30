@@ -2740,7 +2740,19 @@ static bool bif_use_foreign_module_2(query *q)
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, q->st.instr, q->st.cur_ctx, false);
 	CHECKED(tmp);
-	return do_use_foreign_module(q->st.m, tmp);
+
+	if (!do_use_foreign_module(q->st.m, tmp, false)) {
+		pl_idx why = new_atom(q->pl, do_dlopen_error());
+
+		if (why == ERR_IDX)
+			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+		cell reason;
+		make_atom(&reason, why);
+		return throw_error(q, &reason, q->st.cur_ctx, "shared_object", "open");
+	}
+
+	return true;
 }
 
 static bool bif_sys_struct_to_pointer_2(query *q)
