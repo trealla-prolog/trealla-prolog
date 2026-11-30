@@ -11,7 +11,7 @@ DIR=$(dirname "$0")
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
-# -lm for log() in random_level(). No other objects: skiplist.c is
-# #included by the test, which stubs the lock calls itself.
-$CC -O1 -o "$OUT/skiplist" "$DIR/skiplist.c" -lm
+# No other objects: skiplist.c is #included by the test, which stubs
+# the lock calls itself.
+$CC -O1 -o "$OUT/skiplist" "$DIR/skiplist.c"
 "$OUT/skiplist"

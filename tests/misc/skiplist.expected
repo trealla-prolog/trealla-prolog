@@ -23,8 +23,8 @@ rem_pair: ok
 rem_count: ok
 rem_kept_other: ok
 rem_kept_key2: ok
-max_level_reached: ok
 max_level_header_top_slot_null: ok
+max_level_reached: ok
 max_level_del: ok
 max_level_rem: ok
 max_level_del_gone: ok
