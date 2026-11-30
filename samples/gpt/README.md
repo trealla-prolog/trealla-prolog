@@ -4,6 +4,10 @@ The steps behind a large language model, small enough to read: a grammar writes
 the training stories, byte pair encoding turns them into tokens, a one-file
 transformer learns to continue them, and the same grammar judges what it writes.
 
+*Claude (Anthropic's Claude Opus 5.5, working in Claude Code) wrote this
+sample: the code, the training run and the weights. The maintainer picked the
+idea, ruled out Python, and asked for the pure-Prolog fallback.*
+
 | File | What it does |
 |---|---|
 | `grammar.pl` | A toy English grammar as a DCG. Run forwards it writes random stories; run on the model's output it says which sentences parse. |
