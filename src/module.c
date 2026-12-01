@@ -1597,8 +1597,13 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		    || !strcmp(name, "os")
 		    || !strcmp(name, "process")
 		    || !strcmp(name, "terms")
-		    )
+		    ) {
+			// Made real but empty on first use, so M:G finds them (clpz expands X in 1..9 to between:between/3)
+			if (strcmp(name, "loader") && !m && !module_create(cur_m->pl, name))
+				return false;
+
 			return true;
+		}
 
 		for (library *lib = g_libs; lib->name; lib++) {
 			if (strcmp(lib->name, name))

@@ -1,0 +1,4 @@
+   error(existence_error(module,nosuch),(:)/2).
+[5]
+retracted
+[1,2,3]
