@@ -1667,13 +1667,23 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	return true;
 }
 
-static bool bif_iso_sub_string_5(query *q)
+// For sub_string/5, nil_is_empty: [] is the empty string, where to sub_atom/5 it is the atom '[]', two characters.
+
+static bool do_sub_string_5(query *q, bool nil_is_empty)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer_or_var);		// before
 	GET_NEXT_ARG(p3,integer_or_var);		// len
 	GET_NEXT_ARG(p4,integer_or_var);		// after
 	GET_NEXT_ARG(p5,atom_or_var);
+	cell empty;
+	make_atom(&empty, g_empty_s);
+
+	if (nil_is_empty && is_nil(p1))
+		p1 = &empty;
+
+	if (nil_is_empty && is_nil(p5))
+		p5 = &empty;
 
 	if (is_integer(p2) && is_negative(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
@@ -1819,6 +1829,11 @@ static bool bif_iso_sub_string_5(query *q)
 	return false;
 }
 
+static bool bif_iso_sub_string_5(query *q)
+{
+	return do_sub_string_5(q, true);
+}
+
 static bool bif_iso_sub_atom_5(query *q)
 {
 	GET_FIRST_ARG(p1,iso_atom);
@@ -1827,7 +1842,7 @@ static bool bif_iso_sub_atom_5(query *q)
 	GET_NEXT_ARG(p4,integer_or_var);		// after
 	GET_NEXT_ARG(p5,iso_atom_or_var);
 
-	return bif_iso_sub_string_5(q);
+	return do_sub_string_5(q, false);
 }
 
 // NOTE: this just handles the mode(S,S,+) case...
@@ -5778,54 +5793,45 @@ static bool bif_atom_upper_2(query *q)
 	return ok;
 }
 
-static bool bif_string_lower_2(query *q)
+// Text case-mapped to a string: [] is the empty string, not the text "[]", and the result is as long as the mapped
+// text, which need not match the source (U+0131 upper-cases to the one-byte I).
+
+static bool do_string_case_2(query *q, bool upper)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
+	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
+	const char *end = src + (is_nil(p1) ? 0 : C_STRLEN(q, p1));
+	char *tmps = TPL_malloc(((end - src)*MAX_BYTES_PER_CODEPOINT)+1);
 	CHECKED(tmps);
 	char *dst = tmps;
 
-	while (len--) {
+	while (src < end) {
 		int ch = get_char_utf8(&src);
-		ch = towlower(ch);
-		dst += put_char_utf8(dst, ch);
+		dst += put_char_utf8(dst, upper ? towupper(ch) : towlower(ch));
 	}
 
-	*dst = '\0';
 	cell tmp;
-	make_stringn(&tmp, tmps, C_STRLEN(q, p1));
+
+	if (dst > tmps)
+		CHECKED(make_stringn(&tmp, tmps, dst - tmps), TPL_free(tmps));
+	else
+		make_atom(&tmp, g_nil_s);
+
 	TPL_free(tmps);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }
 
+static bool bif_string_lower_2(query *q)
+{
+	return do_string_case_2(q, false);
+}
+
 static bool bif_string_upper_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
-	CHECKED(tmps);
-	char *dst = tmps;
-
-	while (len--) {
-		int ch = get_char_utf8(&src);
-		ch = towupper(ch);
-		dst += put_char_utf8(dst, ch);
-	}
-
-	*dst = '\0';
-	cell tmp;
-	make_stringn(&tmp, tmps, C_STRLEN(q, p1));
-	TPL_free(tmps);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return do_string_case_2(q, true);
 }
 
 #define FNV_OFFSET_64 0xCBF29CE484222325ULL
