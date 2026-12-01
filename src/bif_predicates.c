@@ -1141,8 +1141,13 @@ static bool bif_string_codes_2(query *q)
 	if (is_iso_list(p2) && !check_list(q, p2, p2_ctx, &is_partial, NULL) && !is_partial)
 		return throw_error(q, p2, p2_ctx, "type_error", "list");
 
-	if (!is_cstring(p1) && !is_var(p1))
+	if (!is_var(p1) && !is_atom(p1) && !is_cstring(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+
+	// [] is the empty string, whose codes are none, not those of the text "[]".
+
+	if (is_nil(p1))
+		return unify(q, p2, p2_ctx, make_nil(), q->st.cur_ctx);
 
 	if (!is_var(p2) && is_nil(p2)) {
 		cell tmp;
