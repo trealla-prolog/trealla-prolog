@@ -2,8 +2,10 @@
 % stream's next. 0 meant none held, so a NUL was lost; read/1 and the line readers read past one, so the first
 % character of a file went missing and the stale one kept at_end_of_stream/1 from seeing the end; a peek into
 % the parser's line was read twice; and the properties held back a text stream's first byte, not its character.
+% get_n_chars/3 dropped one put back at the end of the file, taking the end already reached for its own.
 
 :- initialization(main).
+:- use_module(library(charsio)).
 
 bytes(F, Bs) :- open(F, write, W, [type(binary)]), maplist(put_byte(W), Bs), close(W).
 text(F, T) :- open(F, write, W), write(W, T), close(W).
@@ -51,5 +53,9 @@ main :-
 	t(line_loop_codes, (open(F, read, S16), lines(S16, rlc, L16), close(S16), maplist(atom_codes, A16, L16)), A16),
 	t(line_loop_getline, (open(F, read, S17), lines(S17, gl, L17), close(S17), maplist(atom_codes, A17, L17)), A17),
 	t(peek_then_line, (open(F, read, S18), peek_char(S18, _), rls(S18, C18), close(S18), atom_codes(A18, C18)), A18),
+	text(F, 'ab'),
+	t(get_n_chars_all_unget_at_end, (open(F, read, S19), chars(S19, 3, _), unget_char(S19, z), get_n_chars(S19, N19, L19), close(S19), atom_chars(A19, L19)), N19-A19),
+	t(get_n_chars_count_unget_at_end, (open(F, read, S20), chars(S20, 3, _), unget_char(S20, z), get_n_chars(S20, 2, L20), close(S20), atom_chars(A20, L20)), A20),
+	t(get_n_chars_unget_midway, (open(F, read, S21), get_char(S21, _), unget_char(S21, y), get_n_chars(S21, N21, L21), close(S21), atom_chars(A21, L21)), N21-A21),
 	delete_file(F),
 	halt.

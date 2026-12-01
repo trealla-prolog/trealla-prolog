@@ -6881,18 +6881,20 @@ static bool bif_sys_get_chars_3(query *q)
 		unsigned len = 0;
 
 		for (;;) {
-			// A binary stream yields octets, not code points.
+			// A binary stream yields octets, not code points. A held-back character was not read, so the end of
+			// file the stream may already be at is not its end: unget_char/1 there was dropped.
 
-			int ch = stream_has_unget(str) ? stream_unget_ch(str)
+			bool held = stream_has_unget(str);
+			int ch = held ? stream_unget_ch(str)
 				: str->binary ? tpl_getc(str)
 				: xgetc_utf8_lax(tpl_getc, str);
 
-			if (errno == EINTR) {
+			if (!held && (errno == EINTR)) {
 				stream_clearerr(str);
 				return throw_read_timeout(q, str);
 			}
 
-			if (stream_eof(str)) {
+			if (!held && stream_eof(str)) {
 				stream_clearerr(str);
 				break;
 			}
@@ -6951,18 +6953,19 @@ static bool bif_sys_get_chars_3(query *q)
 	char *dst = data;
 
 	while (len--) {
-		int ch = stream_has_unget(str) ? stream_unget_ch(str)
+		bool held = stream_has_unget(str);	// not read, so not ended by an end of file already reached
+		int ch = held ? stream_unget_ch(str)
 			: str->binary ? tpl_getc(str)
 			: xgetc_utf8_lax(tpl_getc, str);
 
 		stream_clear_unget(str);
 
-		if (errno == EINTR) {
+		if (!held && (errno == EINTR)) {
 			stream_clearerr(str);
 			return throw_read_timeout(q, str);
 		}
 
-		if (stream_eof(str)) {
+		if (!held && stream_eof(str)) {
 			stream_clearerr(str);
 			break;
 		}

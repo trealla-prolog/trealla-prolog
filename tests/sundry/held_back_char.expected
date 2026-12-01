@@ -16,3 +16,6 @@ line_loop_string-[one,two]
 line_loop_codes-[one,two]
 line_loop_getline-[one,two]
 peek_then_line-one
+get_n_chars_all_unget_at_end-(1-z)
+get_n_chars_count_unget_at_end-z
+get_n_chars_unget_midway-(2-yb)
