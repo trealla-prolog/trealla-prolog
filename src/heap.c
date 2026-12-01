@@ -936,10 +936,12 @@ cell *alloc_gheap(query *q, unsigned num_cells)
 	return c;
 }
 
+// As trim_heap(): a mark's ghp_num is one past the num of the page it was taken on.
+
 void trim_gheap(query *q)
 {
 	for (page *a = q->gheap_pages; a;) {
-		if (a->num <= q->st.ghp_num)
+		if (a->num < q->st.ghp_num)
 			break;
 
 		cell *c = a->cells;
