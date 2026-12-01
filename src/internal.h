@@ -685,6 +685,8 @@ struct frame_ {
 #define KEPT_CTX 1							// what a copied block is paired with: permanent, and not frame 0, whose query variables it would pass for
 
 static inline bool is_permanent_ctx(pl_ctx ctx) { return ctx < FIRST_STACK_FRAME; }
+static inline bool is_global_ctx(pl_ctx ctx) { return (ctx - 1) < MAX_GLOBAL_CHUNKS; }	// frames 1 to MAX_GLOBAL_CHUNKS, not frame 0
+static inline pl_idx global_index(pl_ctx ctx, unsigned var_num) { return GLOBAL_CHUNK_SLOTS * ((1U << (ctx - 1)) - 1) + var_num; }	// as counted by g_used
 static inline pl_idx stack_frames(pl_idx fp) { return fp > MAX_GLOBAL_CHUNKS ? fp - MAX_GLOBAL_CHUNKS : fp; }	// frame 0 and the stack
 
 struct run_state_ {

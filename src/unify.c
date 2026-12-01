@@ -368,10 +368,11 @@ void pin_refs(query *q, const cell *c, pl_idx num_cells, pl_ctx from)
 	}
 }
 
-// Only a variable in a frame older than the newest choicepoint needs its binding undone: backtracking discards any
-// frame made since. Once attributed variables are about, hooks walk every binding of a unification, so trail as before.
+// Only a variable older than the newest choicepoint needs its binding undone: backtracking discards any frame made
+// since, and any global slot taken since. Once attributed variables are about, hooks walk every binding of a
+// unification, so trail as before.
 
-static inline bool needs_trail(query *q, pl_ctx c_ctx)
+static inline bool needs_trail(query *q, pl_ctx c_ctx, unsigned var_num)
 {
 	if (c_ctx == q->st.fp)
 		return false;
@@ -379,7 +380,15 @@ static inline bool needs_trail(query *q, pl_ctx c_ctx)
 	if (q->attrs_used)
 		return true;
 
-	return q->st.cp && (c_ctx < GET_CURR_CHOICE()->st.fp);
+	if (!q->st.cp)
+		return false;
+
+	const choice *ch = GET_CURR_CHOICE();
+
+	if (is_global_ctx(c_ctx))
+		return global_index(c_ctx, var_num) < ch->st.g_used;
+
+	return c_ctx < ch->st.fp;
 }
 
 // Escape (docs/DESIGN-global-vars.md). A term bound into an older variable is copied to the global heap. An unbound frame
@@ -496,7 +505,7 @@ static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
 			pl_ctx g_ctx;
 			unsigned g_num;
 
-			if (needs_trail(q, ctx) && !add_trail(q, ctx, n, c->val_attrs))
+			if (needs_trail(q, ctx, n) && !add_trail(q, ctx, n, c->val_attrs))
 				return false;
 
 			if (!alloc_global(q, &g_ctx, &g_num))
@@ -715,7 +724,7 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 	slot *e = get_slot(q, f, c->var_num);
 	cell *c_attrs = e->c.val_attrs;
 
-	if (is_managed(v) || needs_trail(q, c_ctx)) {
+	if (is_managed(v) || needs_trail(q, c_ctx, c->var_num)) {
 		if (!add_trail(q, c_ctx, c->var_num, c_attrs))
 			return false;
 	}
