@@ -902,11 +902,14 @@ static bool bif_iso_number_chars_2(query *q)
 			if (!is_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
+			// != as char_code/2 has it: len_char_utf8() counts ''s terminating NUL, so < took '' for a character,
+			// and it then failed below as an illegal character, a syntax_error where ISO has a type_error.
+
 			if (is_atom(head)) {
 				const char *src = C_STR(q, head);
 				size_t len = len_char_utf8(src);
 
-				if (len < C_STRLEN(q, head))
+				if (len != C_STRLEN(q, head))
 					return throw_error(q, head, q->latest_ctx, "type_error", "character");
 			}
 
