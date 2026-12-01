@@ -472,13 +472,13 @@ static void emit_formatted(query *q, const char *src, int srclen, bool dq, bool 
 	format_into(&q->sb_buf, src, srclen, dq, json);
 }
 
-static size_t sprint_int_(char *dst, size_t dstlen, pl_int n, int pbase)
+static size_t sprint_uint_(char *dst, size_t dstlen, pl_uint n, int pbase)
 {
-	int base = abs(pbase);
+	pl_uint base = abs(pbase);
 	const char *save_dst = dst;
 
 	if ((n / base) > 0)
-		dst += sprint_int_(dst, dstlen, n / base, pbase);
+		dst += sprint_uint_(dst, dstlen, n / base, pbase);
 
 	int n2 = n % base;
 
@@ -496,46 +496,35 @@ static size_t sprint_int_(char *dst, size_t dstlen, pl_int n, int pbase)
 	return dst - save_dst;
 }
 
-size_t sprint_int(char *dst, size_t dstlen, pl_int n, int base)
+size_t sprint_uint(char *dst, size_t dstlen, pl_uint n, int base)
 {
 	const char *save_dst = dst;
-
-	if ((n < 0) && (base == 10)) {
-		if (dstlen)
-			*dst++ = '-';
-		else
-			dst++;
-
-		// NOTE: according to the man pages:
-		//
-		//		"Trying to take the absolute value of
-		// 		the most negative integer is not defined."
-		//
-
-		if (n == PL_INT_MIN)
-			n = imaxabs(n+1) - 1;
-		else
-			n = imaxabs(n);
-	}
 
 	if (n == 0) {
 		if (dstlen)
 			*dst++ = '0';
 		else
 			dst++;
-
-		if (dstlen)
-			*dst = '\0';
-
-		return dst - save_dst;
-	}
-
-	dst += sprint_int_(dst, dstlen, n, base);
+	} else
+		dst += sprint_uint_(dst, dstlen, n, base);
 
 	if (dstlen)
 		*dst = '\0';
 
 	return dst - save_dst;
+}
+
+// The magnitude is taken unsigned: negating PL_INT_MIN as a pl_int overflows.
+
+size_t sprint_int(char *dst, size_t dstlen, pl_int n, int base)
+{
+	if (n >= 0)
+		return sprint_uint(dst, dstlen, n, base);
+
+	if (dstlen)
+		*dst = '-';
+
+	return 1 + sprint_uint(dst + 1, dstlen ? dstlen - 1 : 0, -(pl_uint)n, base);
 }
 
 // For a C library that misprints a double outright, as mingw-w64's printf on aarch64 does subnormals: the same
