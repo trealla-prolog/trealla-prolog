@@ -1126,6 +1126,8 @@ struct query_ {
 	page *gheap_pages;					// the global heap, see alloc_gheap()
 	cell *esc_buf;						// where an escaping term is built before it goes to the global heap
 	pl_idx esc_len, esc_cap;
+	struct escape_frame_ *esc_frames;			// the compounds that build is inside, innermost last
+	pl_idx esc_depth, esc_frames_cap;
 	page *spare_page;					// a page trim_heap() let go, for alloc_heap() to take again
 	bool spare_taken;					// alloc_heap() took the spare since the last check_pressure()
 	trail_page *trail_pages, *trail_current;

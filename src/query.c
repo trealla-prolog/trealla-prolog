@@ -4401,6 +4401,7 @@ void query_destroy(query *q)
 		TPL_free(q->g_chunks[k]);
 
 	TPL_free(q->esc_buf);
+	TPL_free(q->esc_frames);
 
 	for (pl_idx i = 0; i < q->frame_pages_size; i++)
 		TPL_free(q->frame_pages[i]);

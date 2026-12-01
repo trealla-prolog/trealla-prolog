@@ -567,74 +567,100 @@ static bool escape_push(query *q, const cell *c)
 	return true;
 }
 
+// A compound escape_cells() is inside: where its copy starts and what of it is left. A list's run of '.' cells is one.
+
+typedef struct escape_frame_ { const cell *next; pl_idx start; unsigned left; bool list; } escape_frame;
+
+static bool escape_enter(query *q, const cell *next, pl_idx start, unsigned left, bool list)
+{
+	if (q->esc_depth == q->esc_frames_cap) {
+		pl_idx cap = q->esc_frames_cap ? q->esc_frames_cap * 2 : 64;
+		escape_frame *frames = TPL_realloc(q->esc_frames, sizeof(escape_frame) * cap);
+
+		if (!frames)
+			return false;
+
+		q->esc_frames = frames;
+		q->esc_frames_cap = cap;
+	}
+
+	q->esc_frames[q->esc_depth++] = (escape_frame){next, start, left, list};
+	return true;
+}
+
 // Term src into the scratch buffer, each variable in it a ref to global storage. Walked by structure, not copied cell
 // by cell: a list in a clause keeps its full size only in its first cell, so a tail taken from one has to be measured.
+// The walk keeps its own stack, as a term can nest deeper than the C stack would allow.
 
 static bool escape_cells(escape *x, const cell *src, pl_ctx ctx)
 {
 	query *q = x->q;
-	cell c;
+	q->esc_depth = 0;
 
-	if (is_var(src)) {
-		if (!escape_var(x, &c, is_ref(src) ? src->val_ctx : ctx, src->var_num))
-			return false;
+	for (;;) {
+		cell c;
 
-		return escape_push(q, &c);
-	}
-
-	if (is_indirect(src)) {
-		pl_idx gi;
-
-		if (!escape_value(x, &c, src->val_ptr, src->val_ctx, &gi))
-			return false;
-
-		return escape_push(q, &c);
-	}
-
-	if (!is_compound(src)) {
-		c = *src;
-		share_cell(&c);
-		return escape_push(q, &c);
-	}
-
-	const pl_idx start = q->esc_len;
-
-	if (is_iso_list(src)) {
-		while (is_iso_list(src)) {
-			if (!escape_push(q, src) || !escape_cells(x, src + 1, ctx))
+		if (is_var(src)) {
+			if (!escape_var(x, &c, is_ref(src) ? src->val_ctx : ctx, src->var_num) || !escape_push(q, &c))
 				return false;
+		} else if (is_indirect(src)) {
+			pl_idx gi;
 
-			src = src + 1;
-			src += src->num_cells;
-		}
+			if (!escape_value(x, &c, src->val_ptr, src->val_ctx, &gi) || !escape_push(q, &c))
+				return false;
+		} else if (!is_compound(src)) {
+			c = *src;
+			share_cell(&c);
 
-		if (!escape_cells(x, src, ctx))
+			if (!escape_push(q, &c))
+				return false;
+		} else if (is_iso_list(src)) {
+			if (!escape_enter(q, src, q->esc_len, 1, true))
+				return false;
+		} else if (!escape_enter(q, src + 1, q->esc_len, get_arity(src), false) || !escape_push(q, src))
 			return false;
 
-		cell *l = q->esc_buf + start;
-		pl_idx left = q->esc_len - start;
+		// Next, the innermost compound's next argument, or its list's next head or final tail. One walked to its end
+		// gets its size, every '.' cell of a list its own.
 
-		while (is_iso_list(l)) {
-			l->num_cells = left;
-			left -= 1 + l[1].num_cells;
-			l += 1 + l[1].num_cells;
+		for (src = NULL; !src;) {
+			if (!q->esc_depth)
+				return true;
+
+			escape_frame *f = &q->esc_frames[q->esc_depth - 1];
+
+			if (f->left && !f->list) {
+				src = f->next;
+				f->next += f->next->num_cells;
+				f->left--;
+			} else if (f->left && is_iso_list(f->next)) {
+				const cell *l = f->next;
+
+				if (!escape_push(q, l))
+					return false;
+
+				f->next = l + 1 + l[1].num_cells;
+				src = l + 1;
+			} else if (f->left) {
+				src = f->next;
+				f->left = 0;
+			} else if (!f->list) {
+				q->esc_buf[f->start].num_cells = q->esc_len - f->start;
+				q->esc_depth--;
+			} else {
+				cell *l = q->esc_buf + f->start;
+				pl_idx left = q->esc_len - f->start;
+
+				while (is_iso_list(l)) {
+					l->num_cells = left;
+					left -= 1 + l[1].num_cells;
+					l += 1 + l[1].num_cells;
+				}
+
+				q->esc_depth--;
+			}
 		}
-
-		return true;
 	}
-
-	if (!escape_push(q, src))
-		return false;
-
-	const cell *a = src + 1;
-
-	for (unsigned i = get_arity(src); i; i--, a += a->num_cells) {
-		if (!escape_cells(x, a, ctx))
-			return false;
-	}
-
-	q->esc_buf[start].num_cells = q->esc_len - start;
-	return true;
 }
 
 // A copy of term src on the global heap.
