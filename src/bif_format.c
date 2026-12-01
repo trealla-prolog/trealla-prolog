@@ -747,7 +747,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				q->quoted = 1;
 			}
 
-			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			size_t n2;
+			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
 			if (q->cycle_error || q->print_deep) {
@@ -756,9 +757,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
-			len = strlen(tmpbuf2);
+			len = n2;					// not strlen: an atom may hold a NUL
 			CHECK_BUF(len);
-			strcpy(dst, tmpbuf2);
+			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);
 			q->quoted = saveq;
@@ -816,7 +817,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 
-			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			size_t n2;
+			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
 			if (q->cycle_error || q->print_deep) {
@@ -825,9 +827,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
-			len = strlen(tmpbuf2);
+			len = n2;					// not strlen: an atom may hold a NUL
 			CHECK_BUF(len);
-			strcpy(dst, tmpbuf2);
+			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);
 			q->quoted = saveq;
@@ -925,7 +927,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		cell *c = deref(q, str+1, str_ctx);
 		cell tmp;
 
-		if (strlen(tmpbuf))
+		if (len)
 			CHECKED(make_stringn(&tmp, tmpbuf, len), TPL_free(tmpbuf));
 		else
 			make_atom(&tmp, g_nil_s);

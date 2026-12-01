@@ -2626,12 +2626,20 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 
 // Hand q->sb over as a fresh allocation (a spare byte for dcg_expansion), or NULL when out of memory for the caller to report
 
-static char *sb_take(query *q, bool ok)
-{
-	char *buf = ok ? TPL_malloc(SB_strlen(q->sb)+2+1) : NULL;	// room for the "\n." a reparse appends
+// Copied by length, not strcpy: the text holds a NUL wherever an atom it printed does.
 
-	if (buf)
-		strcpy(buf, SB_cstr(q->sb));
+static char *sb_take(query *q, bool ok, size_t *len)
+{
+	size_t n = SB_strlen(q->sb);
+	char *buf = ok ? TPL_malloc(n+2+1) : NULL;	// room for the "\n." a reparse appends
+
+	if (buf) {
+		memcpy(buf, SB_cstr(q->sb), n);
+		buf[n] = '\0';
+	}
+
+	if (len)
+		*len = buf ? n : 0;
 
 	SB_free(q->sb);
 	return buf;
@@ -2691,7 +2699,7 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 char *print_canonical_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 {
 	bool ok = print_to_sb(q, c, c_ctx, running, true, WAS_OTHER);
-	return sb_take(q, ok);
+	return sb_take(q, ok, NULL);
 }
 
 static bool throw_print_deep(query *q)
@@ -2719,7 +2727,15 @@ bool print_canonical(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running)
 char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 {
 	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_OTHER);
-	return sb_take(q, ok);
+	return sb_take(q, ok, NULL);
+}
+
+// The same, with the length in bytes, for a caller that keeps a NUL the text may hold.
+
+char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t *len)
+{
+	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_OTHER);
+	return sb_take(q, ok, len);
 }
 
 // A ball as the text it travels as to its catcher, which parse_to_heap() reads back: quoted, and its strings in
