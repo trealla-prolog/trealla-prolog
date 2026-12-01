@@ -1693,9 +1693,14 @@ static bool bif_iso_at_end_of_stream_0(query *q)
 	if (!str->ungetch && stream_is_tty(str, str->fp_in))
 		return false;
 
+	// EOF is not pushed back: a nonzero ungetch hides FEOF(), and get_char/2 then gave the character -1 as ''.
+	// A binary stream yields octets: decoded as UTF-8, bytes 195,169 came back from get_byte/2 as 233 alone.
+
 	if (!str->is_socket) {
-		int ch = str->ungetch ? str->ungetch : xgetc_utf8_lax(tpl_getc, str);
-		str->ungetch = ch;
+		int ch = str->ungetch ? str->ungetch
+			: str->binary ? tpl_getc(str)
+			: xgetc_utf8_lax(tpl_getc, str);
+		str->ungetch = ch != EOF ? ch : 0;
 	}
 
 	if (!stream_eof(str) && !stream_error(str))
@@ -1726,9 +1731,14 @@ static bool bif_iso_at_end_of_stream_1(query *q)
 	if (!str->ungetch && stream_is_tty(str, str->fp_in))
 		return false;
 
+	// EOF is not pushed back: a nonzero ungetch hides FEOF(), and get_char/2 then gave the character -1 as ''.
+	// A binary stream yields octets: decoded as UTF-8, bytes 195,169 came back from get_byte/2 as 233 alone.
+
 	if (!str->is_socket) {
-		int ch = str->ungetch ? str->ungetch : xgetc_utf8_lax(tpl_getc, str);
-		str->ungetch = ch;
+		int ch = str->ungetch ? str->ungetch
+			: str->binary ? tpl_getc(str)
+			: xgetc_utf8_lax(tpl_getc, str);
+		str->ungetch = ch != EOF ? ch : 0;
 	}
 
 	if (!stream_eof(str) && !stream_error(str))

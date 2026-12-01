@@ -1,0 +1,9 @@
+empty_get_char-end_of_file
+empty_peek_char-end_of_file
+empty_get_code- -1
+empty_twice-end_of_file
+empty_arity_0-end_of_file
+empty_get_byte- -1
+not_at_end_keeps_char-a
+after_last_char-end_of_file
+reset-end_of_file
