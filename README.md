@@ -3304,6 +3304,8 @@ That produces `janus_trealla.so`, which links `libtrealla.a`:
 
 	# apply appends the output as the last argument
 	list(janus.apply("user", "between", 1, 6))       # [1, 2, 3, 4, 5, 6]
+	janus.apply_once("user", "atom_length", "abc")   # 3, the first only
+	janus.apply_once("user", "between", 3, 2, fail=0)    # 0: no solution
 
 	with janus.query("between(1, 1000000, X)") as q:
 	    first = next(iter(q))["X"]       # closing releases the query
@@ -3314,7 +3316,8 @@ integers, floats, atoms as `str`, lists, `-/N` as tuples, `{k:v}` as
 dicts, `py_set/1` as sets, `@true`/`@false`/`@none`, and anything with no
 Python counterpart as its canonical text. A goal that will not parse
 raises `SyntaxError`, one that throws raises `RuntimeError`, and a goal
-that merely fails is `{'truth': False}`.
+that merely fails is `{'truth': False}`. `apply_once` with no solution
+returns its `fail=` value, and without one raises `RuntimeError`.
 
 `inputs` takes the same types in the other direction, including integers
 past CPython's 4300-digit limit on decimal conversion — those cross as

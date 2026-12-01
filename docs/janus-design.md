@@ -1238,7 +1238,10 @@ parse failure produces no query at all, and that absence is the signal. It raise
 `{'truth': False}`.
 
 `apply(module, pred, *args)` calls `Module:Pred(Args..., Out)` and yields each
-`Out`, which is the shape both reference systems give it.
+`Out`, which is the shape both reference systems give it. `apply_once` (added
+2026-12-01, as SWI's and XSB's test suites both call it) returns the first `Out`,
+or its `fail=` keyword when there is none, else raises `RuntimeError`. Both quote
+the predicate name, so an operator such as `=` works.
 
 **The construction side went in as text after all, and the reasoning is worth
 recording** because this document asked for the opposite. Binding built terms

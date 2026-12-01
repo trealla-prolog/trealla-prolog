@@ -181,6 +181,28 @@ def main():
         chk("unknown predicate raises", "no exception", "RuntimeError")
     except RuntimeError:
         chk("unknown predicate raises", "RuntimeError", "RuntimeError")
+    chk("an operator as the predicate", list(janus.apply("user", "=", 1)), [1])
+
+    print("\napply_once")
+    chk("atom_length", janus.apply_once("user", "atom_length", "hello"), 5)
+    chk("the first of several", janus.apply_once("user", "between", 1, 2), 1)
+    chk("no args at all", janus.apply_once("user", "answer"), 42)
+    chk("an operator as the predicate", janus.apply_once("user", "=", 1), 1)
+    chk("fail= when there is none",
+        janus.apply_once("user", "between", 3, 2, fail=0), 0)
+    chk("fail=None is a value too",
+        janus.apply_once("user", "between", 3, 2, fail=None), None)
+
+    for label, call, want in [
+            ("no solution raises", lambda: janus.apply_once("user", "between", 3, 2), RuntimeError),
+            ("unknown predicate raises", lambda: janus.apply_once("user", "no_such_pred_xyz"), RuntimeError),
+            ("an unknown keyword raises", lambda: janus.apply_once("user", "atom_length", "a", truth_vals=1), TypeError),
+            ("a module alone raises", lambda: janus.apply_once("user"), TypeError)]:
+        try:
+            call()
+            chk(label, "no exception", want.__name__)
+        except want:
+            chk(label, want.__name__, want.__name__)
 
     print("\ncallbacks: Python -> Prolog -> Python")
     # library(janus) is not built into this module, so it is loaded from

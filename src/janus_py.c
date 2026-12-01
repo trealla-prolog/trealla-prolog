@@ -831,6 +831,48 @@ static PyObject *m_query(PyObject *self, PyObject *args, PyObject *kwds)
 	return it;
 }
 
+// call(Module:Predicate, Arg..., PyOut) as goal text, for apply() and apply_once(); fn names the caller in errors.
+// The predicate is quoted like the module, or an operator such as = would run into the colon before it.
+
+static PyObject *apply_goal(PyObject *args, const char *fn)
+{
+	Py_ssize_t n = PyTuple_GET_SIZE(args);
+
+	if (n < 2) {
+		PyErr_Format(PyExc_TypeError, "%s() needs a module and a predicate", fn);
+		return NULL;
+	}
+
+	if (!check_engine())
+		return NULL;
+
+	if (!PyUnicode_Check(PyTuple_GET_ITEM(args, 1))) {
+		PyErr_SetString(PyExc_TypeError, "predicate must be a string");
+		return NULL;
+	}
+
+	PyObject *mod = prolog_text(PyTuple_GET_ITEM(args, 0));
+	PyObject *pred = mod ? quote_atom(PyTuple_GET_ITEM(args, 1)) : NULL;
+
+	if (!pred) {
+		Py_XDECREF(mod);
+		return NULL;
+	}
+
+	PyObject *rest = PyTuple_GetSlice(args, 2, n);
+	PyObject *arglist = rest ? join_texts(rest, ", ") : NULL;
+	Py_XDECREF(rest);
+	PyObject *goal = !arglist ? NULL
+		: (n > 2)
+		? PyUnicode_FromFormat("call(%U:%U, %U, PyOut)", mod, pred, arglist)
+		: PyUnicode_FromFormat("call(%U:%U, PyOut)", mod, pred);
+
+	Py_DECREF(mod);
+	Py_DECREF(pred);
+	Py_XDECREF(arglist);
+	return goal;
+}
+
 //   apply(module, predicate, *args) -> iterator
 //
 //   Calls Module:Predicate(Arg..., Out) and yields each Out, which is
@@ -839,44 +881,7 @@ static PyObject *m_query(PyObject *self, PyObject *args, PyObject *kwds)
 
 static PyObject *m_apply(PyObject *self, PyObject *args)
 {
-	Py_ssize_t n = PyTuple_GET_SIZE(args);
-
-	if (n < 2) {
-		PyErr_SetString(PyExc_TypeError,
-			"apply() needs a module and a predicate");
-		return NULL;
-	}
-
-	if (!check_engine())
-		return NULL;
-
-	PyObject *mod = prolog_text(PyTuple_GET_ITEM(args, 0));
-	PyObject *pred = mod ? PyTuple_GET_ITEM(args, 1) : NULL;
-
-	if (!mod)
-		return NULL;
-
-	if (!PyUnicode_Check(pred)) {
-		Py_DECREF(mod);
-		PyErr_SetString(PyExc_TypeError, "predicate must be a string");
-		return NULL;
-	}
-
-	PyObject *rest = PyTuple_GetSlice(args, 2, n);
-	PyObject *arglist = rest ? join_texts(rest, ", ") : NULL;
-	Py_XDECREF(rest);
-
-	if (!arglist) {
-		Py_DECREF(mod);
-		return NULL;
-	}
-
-	PyObject *goal = (n > 2)
-		? PyUnicode_FromFormat("call(%U:%U, %U, PyOut)", mod, pred, arglist)
-		: PyUnicode_FromFormat("call(%U:%U, PyOut)", mod, pred);
-
-	Py_DECREF(mod);
-	Py_DECREF(arglist);
+	PyObject *goal = apply_goal(args, "apply");
 
 	if (!goal)
 		return NULL;
@@ -886,6 +891,76 @@ static PyObject *m_apply(PyObject *self, PyObject *args)
 	Py_XDECREF(name);
 	Py_DECREF(goal);
 	return it;
+}
+
+//   apply_once(module, predicate, *args, fail=obj) -> value
+//
+//   The first Out of Module:Predicate(Arg..., Out), as in SWI and XSB: apply_once("user", "plus", 1, 2) is 3. With
+//   no solution it returns fail= if given, and otherwise raises RuntimeError, as an error in the goal does. Out left
+//   unbound comes back as None.
+
+static PyObject *m_apply_once(PyObject *self, PyObject *args, PyObject *kwds)
+{
+	PyObject *fail = NULL;
+
+	if (kwds) {
+		PyObject *key, *val;
+		Py_ssize_t pos = 0;
+
+		while (PyDict_Next(kwds, &pos, &key, &val)) {
+			if (!PyUnicode_Check(key) || PyUnicode_CompareWithASCIIString(key, "fail")) {
+				PyErr_Format(PyExc_TypeError, "apply_once() got an unexpected keyword argument %R", key);
+				return NULL;
+			}
+
+			fail = val;
+		}
+	}
+
+	PyObject *goal = apply_goal(args, "apply_once");
+
+	if (!goal)
+		return NULL;
+
+	pl_sub_query *q = NULL;
+	int ok = query_ok(PyUnicode_AsUTF8(goal), &q);
+
+	if (!ok) {
+		Py_DECREF(goal);
+		return NULL;
+	}
+
+	if (!get_status(g_pl)) {
+		if (q) pl_done(q);
+
+		if (fail) {
+			Py_DECREF(goal);
+			Py_INCREF(fail);
+			return fail;
+		}
+
+		PyErr_Format(PyExc_RuntimeError, "goal failed: %U", goal);
+		Py_DECREF(goal);
+		return NULL;
+	}
+
+	Py_DECREF(goal);
+	PyObject *answer = bindings_dict(q);
+
+	if (q)
+		pl_done(q);
+
+	if (!answer)
+		return NULL;
+
+	PyObject *out = PyDict_GetItemString(answer, "PyOut");	// borrowed
+	Py_XINCREF(out);
+	Py_DECREF(answer);
+
+	if (!out)
+		Py_RETURN_NONE;
+
+	return out;
 }
 
 static PyObject *m_version(PyObject *self, PyObject *unused)
@@ -900,6 +975,8 @@ static PyMethodDef module_methods[] = {
 	 "query_once(goal, inputs={}) -- first solution as a dict, with 'truth'."},
 	{"query",      (PyCFunction)(void(*)(void))m_query, METH_VARARGS|METH_KEYWORDS,
 	 "query(goal, inputs={}) -- iterator over solutions, each a dict."},
+	{"apply_once", (PyCFunction)(void(*)(void))m_apply_once, METH_VARARGS|METH_KEYWORDS,
+	 "apply_once(module, predicate, *args, fail=obj) -- the first output, or fail if none."},
 	{"apply",      m_apply,      METH_VARARGS,
 	 "apply(module, pred, *args) -- iterator over Module:pred(args..., Out)."},
 	{"prolog_version", m_version, METH_NOARGS,
