@@ -69,7 +69,7 @@ static inline trail *pop_trail(query *q)
 }
 
 char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen);
-char *url_decode(const char *src, char *dstbuf);
+size_t url_decode(const char *src, size_t len, char *dstbuf);
 bool query_redo(query *q);
 bool has_next_key(query *q);
 void cut(query *q);

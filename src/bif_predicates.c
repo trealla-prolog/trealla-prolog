@@ -5664,17 +5664,24 @@ char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen)
 	return dstbuf;
 }
 
-char *url_decode(const char *src, char *dstbuf)
+static int url_hex(int ch)
 {
+	return isdigit(ch) ? ch - '0' : tolower(ch) - 'a' + 10;
+}
+
+// The decoded length, as %00 decodes to a NUL. Only a % with two hex digits after it is an escape: anything else
+// stays as it is, as in SWI, where skipping two characters regardless ran past the end of "a%".
+
+size_t url_decode(const char *src, size_t len, char *dstbuf)
+{
+	const char *end = src + len;
 	char *dst = dstbuf;
 
-	while (*src) {
-		if (*src == '%') {
-			src++;
-			unsigned ch = 0;
-			sscanf(src, "%02X", &ch);
-			src += 2;
-			*dst++ = (unsigned char)ch;
+	while (src < end) {
+		if ((*src == '%') && ((end - src) >= 3)
+			&& isxdigit((unsigned char)src[1]) && isxdigit((unsigned char)src[2])) {
+			*dst++ = (char)((url_hex((unsigned char)src[1]) << 4) | url_hex((unsigned char)src[2]));
+			src += 3;
 		} else if (*src == '+') {
 			*dst++ = ' ';
 			src++;
@@ -5683,7 +5690,7 @@ char *url_decode(const char *src, char *dstbuf)
 	}
 
 	*dst = '\0';
-	return dstbuf;
+	return dst - dstbuf;
 }
 
 static bool do_urlencode_2(query *q)
@@ -5716,13 +5723,13 @@ static bool do_urldecode_2(query *q)
 	size_t len = C_STRLEN(q, p2);
 	char *dstbuf = TPL_malloc(len+1);
 	CHECKED(dstbuf);
-	url_decode(str, dstbuf);
+	size_t n = url_decode(str, len, dstbuf);
 	cell tmp;
 
 	if (is_string(p2))
-		make_string(&tmp, dstbuf);
+		make_stringn(&tmp, dstbuf, n);
 	else
-		make_cstring(&tmp, dstbuf);
+		make_cstringn(&tmp, dstbuf, n);
 
 	TPL_free(dstbuf);
 	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
