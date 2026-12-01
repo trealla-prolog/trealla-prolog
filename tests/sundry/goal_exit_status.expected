@@ -7,3 +7,7 @@
 -g foo(: 2
 -g fail -g halt(5): 1
 -g true -g halt(6): 6
+-g halt(4) -g halt(7): 4
+tmp_goal_exit_status.pl: 3
+tmp_goal_exit_status.pl no_such_file.pl: 3
+tmp_goal_exit_status.pl -g halt(8): 3
