@@ -1,0 +1,5 @@
+alone-type_error(character,'')
+inside-type_error(character,'')
+bound_atom-type_error(character,'')
+nul_char-[97,0,98]
+empty_list-''

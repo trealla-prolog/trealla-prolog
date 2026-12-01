@@ -785,11 +785,13 @@ static bool bif_iso_atom_chars_2(query *q)
 			if (!is_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
+			// '' is no character: len_char_utf8() counts its terminating NUL as one, so the NUL went into the atom.
+
 			if (is_atom(head)) {
 				const char *src = C_STR(q, head);
 				size_t len = len_char_utf8(src);
 
-				if (len < C_STRLEN(q, head))
+				if (!C_STRLEN(q, head) || (len < C_STRLEN(q, head)))
 					return throw_error(q, head, q->latest_ctx, "type_error", "character");
 			}
 
