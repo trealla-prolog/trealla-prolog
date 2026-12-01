@@ -26,6 +26,7 @@ const char *set_known(module *m, const char *filename);
 bool is_known(const module *m, const char *filename);
 void module_load_done(parser *p);
 void module_import_new_exports(module *into, module *from);
+void import_module_file(module *into, module *m);
 void set_unloaded(module *m, const char *filename);
 const char *get_loaded(const module *m, const char *filename);
 void set_parent(const module *m, const char *filename, const char *parent);

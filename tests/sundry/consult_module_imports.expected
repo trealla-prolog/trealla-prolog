@@ -1,0 +1,11 @@
+from_ensure_loaded_directive
+hello_from_cmi_m
+local_shadow
+from_ensure_loaded_goal
+reading_cmi_plain
+cmi_x(1)
+instantiation_error
+type_error(atom,1)
+source_sink
+from_module_qualified_consult
+not_in_user

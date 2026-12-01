@@ -1863,8 +1863,9 @@ static bool directive_term(parser *p, cell *c)
 		unsigned save_line_nbr = p->line_num;
 		const char *name = C_STR(p, p1);
 		char *filename = relative_to(loading_base(p->m), name);
+		module *loaded_m = load_file(p->m, filename, false, false);
 
-		if (!load_file(p->m, filename, false, false)) {
+		if (!loaded_m) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: not found: %s:%d\n", filename, p->line_num);
 
@@ -1874,6 +1875,7 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
+		import_module_file(p->m, loaded_m);
 		TPL_free(filename);
 		p->line_num = save_line_nbr;
 		p->saw_initialization |= p->m->run_init;

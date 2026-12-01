@@ -5236,20 +5236,22 @@ static bool bif_read_file_to_string_3(query *q)
 	return ok;
 }
 
-bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
+// consult/1 reads a file again, ensure_loaded/1 only if it is not yet loaded; either way a module file's exports come in
+
+static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 {
 	if (is_atom(p1)) {
 		char *src = DUP_STRING(q, p1);
 		char *filename = relative_to(loading_base(q->st.m), src);
-		unload_for_reload(q->st.m, filename);
 		TPL_free(src);
-
-		if (!reload_file(q->st.m, filename)) {
-			TPL_free(filename);
-			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
-		}
-
+		if (reload) unload_for_reload(q->st.m, filename);
+		module *m = reload ? reload_file(q->st.m, filename) : load_file(q->st.m, filename, false, true);
 		TPL_free(filename);
+
+		if (!m)
+			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
+
+		import_module_file(q->st.m, m);
 		return true;
 	}
 
@@ -5270,16 +5272,22 @@ bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
 	char *src = DUP_STRING(q, file);
 	char *filename = relative_to(loading_base(q->st.m), src);
 	TPL_free(src);
-	unload_for_reload(tmp_m, filename);
+	if (reload) unload_for_reload(tmp_m, filename);
+	module *m = reload ? reload_file(tmp_m, filename) : load_file(tmp_m, filename, false, true);
+	TPL_free(filename);
 
-	if (!reload_file(tmp_m, filename)) {
+	if (!m) {
 		module_destroy(tmp_m);
-		TPL_free(filename);
 		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 	}
 
-	TPL_free(filename);
+	import_module_file(tmp_m, m);
 	return true;
+}
+
+bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	return load_one_file(q, p1, p1_ctx, true);
 }
 
 static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
@@ -5320,7 +5328,7 @@ static bool bif_load_files_2(query *q)
 	GET_FIRST_ARG(p1,source_sink);
 	GET_NEXT_ARG(p2,list_or_nil);
 
-	if (is_atom(p1))
+	if (!is_iso_list(p1))		// a file or Module:File, which was taken as an empty list
 		return do_load_file(q, p1, p1_ctx);
 
 	PROLOG_LIST_HANDLER(p1);
@@ -5331,6 +5339,57 @@ static bool bif_load_files_2(query *q)
 		pl_ctx c_ctx = q->latest_ctx;
 
 		bool ok = do_load_file(q, c, c_ctx);
+
+		if (!ok || q->did_throw)		// a caught error comes back true
+			return ok;
+
+		p1 = PROLOG_LIST_TAIL(p1);
+		p1 = deref(q, p1, p1_ctx);
+		p1_ctx = q->latest_ctx;
+	}
+
+	return true;
+}
+
+// ensure_loaded/1 as a goal, as SWI has it: library(Name) as use_module/1, a file or M:File read only once
+
+static bool ensure_loaded_one(query *q, cell *c, pl_ctx c_ctx)
+{
+	if (is_var(c))
+		return throw_error(q, c, c_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (is_compound(c) && (get_arity(c) == 1) && !CMP_STRING_TO_CSTR(q, c, "library")) {
+		CHECKED(init_tmp_heap(q));
+		cell *tmp = alloc_tmp(q, 1);			// do_use_module_1() reads its argument after a functor
+		CHECKED(tmp);
+		make_atom(tmp, new_atom(q->pl, "use_module"));
+		CHECKED(append_to_tmp(q, c, c_ctx));
+		tmp = get_tmp_heap(q, 0);
+		tmp->num_cells = tmp_heap_used(q);
+		set_arity(tmp, 1);
+		return do_use_module_1(q->st.m, tmp);
+	}
+
+	return load_one_file(q, c, c_ctx, false);
+}
+
+static bool bif_ensure_loaded_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+
+	if (is_nil(p1))
+		return true;
+
+	if (!is_iso_list(p1))
+		return ensure_loaded_one(q, p1, p1_ctx);
+
+	PROLOG_LIST_HANDLER(p1);
+
+	while (is_iso_list(p1)) {
+		cell *h = PROLOG_LIST_HEAD(p1);
+		cell *c = deref(q, h, p1_ctx);
+		pl_ctx c_ctx = q->latest_ctx;
+		bool ok = ensure_loaded_one(q, c, c_ctx);
 
 		if (!ok || q->did_throw)		// a caught error comes back true
 			return ok;
@@ -8244,6 +8303,7 @@ builtins g_streams_bifs[] =
 	{"getlines", 3, bif_getlines_3, "+stream,-list,+list", false, false, BLAH},
 #if TPL_FEATURE_FILESYSTEM
 	{"load_files", 2, bif_load_files_2, "+atom,+list", false, false, BLAH},
+	{"ensure_loaded", 1, bif_ensure_loaded_1, "+term", false, false, BLAH},
 	{"unload_file", 1, bif_unload_file_1, "+source_sink", false, false, BLAH},
 	{"unload_files", 1, bif_unload_files_1, "+atom", false, false, BLAH},
 	{"make", 0, bif_make_0, NULL, false, false, BLAH},

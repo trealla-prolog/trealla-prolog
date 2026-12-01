@@ -1786,6 +1786,28 @@ void module_import_new_exports(module *into, module *from)
 	}
 }
 
+// A module file read by consult/1 or ensure_loaded/1 gives the loader its exports, as in SWI and Scryer, but not over its own
+
+void import_module_file(module *into, module *m)
+{
+	if (!m || (m == into) || m->error)
+		return;
+
+	bool found = false;
+
+	for (unsigned i = 0; i < into->idx_used; i++) {
+		if (into->used[i] == m) {
+			found = true;
+			break;
+		}
+	}
+
+	if (!found)
+		module_add_use(into, m);
+
+	module_import_new_exports(into, m);
+}
+
 // A module a module/2 directive in this parse switched to goes back to its name once its file is read
 
 void module_load_done(parser *p)
