@@ -51,6 +51,10 @@ The work also flushed out seven bugs, now fixed on main whatever happens to the 
    internally, so a program that parses JSON loses it too. `residue_used` does the same. This also means two memory
    models, pinning and copying, both have to stay correct, and the pinning path now runs less often, so it is tested
    less.
+   *Narrowed on 2026-12-02:* only an attributed variable stays put, pinning its own frame (see the design's "What
+   stays pinned"); the probe's loop runs in 8 frames after a `dif/2`, `freeze/2` or clpz constraint. `residue_used`
+   still switches it off during `call_residue_vars/2`. The JSON parser gains nothing, being held by its own
+   choicepoints rather than by attributes.
 4. **It moves the leak rather than removing it.** Copies are freed only by backtracking. A long deterministic run that
    keeps escaping terms still grows without bound; it grows more slowly than keeping frames did. Fixing that properly
    needs a garbage collector for the global heap. That's more feasible now the global heap is separate, but it's a

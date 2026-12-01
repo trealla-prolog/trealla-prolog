@@ -120,7 +120,8 @@ such as `is_cyclic_term()` follow a variable in an argument, not an indirect ter
 
 **Still open:**
 
-- Attribute code gets neither escapes, dropped frames nor tail-call copies.
+- An attributed variable never moves, so a term holding one pins its frame, and a tail call over the current frame's
+  own attributed variable is not made (see "What stays pinned").
 - A moved variable prints as `_G<n>`. The two tests whose output that renamed now name their variables.
 
 ## The problem
@@ -293,13 +294,19 @@ The heap is trimmed back to the restored `hp` as today.
 
 ## What stays pinned
 
-- **Everything, once attributes are about.** A move inside a unification that
-  runs attribute hooks is itself a trailed binding, so it lands in
-  `undo_lo_tp..undo_hi_tp`. `'$undo_trail'/2` would then take it back while
-  the hook runs, leaving the frame's variable and the global one as two
-  unbound variables where there is one. So while `q->attrs_used` is set,
-  `set_var()` and the stores pin as in fix 1. Lifting that needs moves kept
-  out of the hook range, and is left for later.
+- **Attributed variables.** A move is a binding, and `'$undo_trail'/2` takes
+  back an attributed variable's bindings while its hooks run: it would leave
+  the frame's variable and the global one as two unbound variables where
+  there is one. So an escape that meets an unbound attributed variable leaves
+  it in its frame and pins that frame, copying the rest of the term as usual.
+  A tail-call copy that meets one of the current frame's gives up the tail
+  call. The var-var case still pins the younger attributed variable's frame.
+  Plain variables move whatever else is attributed: since #1189 the hooks
+  undo no other binding. Until 2026-12-02 any attribute set `q->attrs_used`
+  and pinned everything for the rest of the query (7 frames became 100,015
+  after one `dif/2`); an attributed variable's binding is now trailed by
+  `set_var()` itself, the only thing the hooks read back, and frames are
+  dropped except while a hook is open (`q->hook_tp`).
 - **Residue scans.** `'$list_attributed'/2` reads trail entries by frame
   index, so `add_trail()` keeps pinning while `q->residue_used` is set.
 - **Tabling's own pin** in `src/bif_tabling.c`.

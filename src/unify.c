@@ -369,16 +369,13 @@ void pin_refs(query *q, const cell *c, pl_idx num_cells, pl_ctx from)
 }
 
 // Only a variable older than the newest choicepoint needs its binding undone: backtracking discards any frame made
-// since, and any global slot taken since. Once attributed variables are about, hooks walk every binding of a
-// unification, so trail as before.
+// since, and any global slot taken since. An attributed variable's binding is trailed regardless, by the caller, as the
+// hooks find it there; they undo no other binding (#1189).
 
 static inline bool needs_trail(query *q, pl_ctx c_ctx, unsigned var_num)
 {
 	if (c_ctx == q->st.fp)
 		return false;
-
-	if (q->attrs_used)
-		return true;
 
 	if (!q->st.cp)
 		return false;
@@ -406,6 +403,8 @@ typedef struct {
 	skiplist *seen;					// a bound frame variable -> the global slot its value went to, past the few
 	escape_item *todo;				// terms still to copy, and the global slot each goes in
 	unsigned n, cap;
+	bool tail;						// copying out of the current frame for a tail call to reuse it
+	bool refused;					// and met an attributed variable of that frame, which cannot move
 } escape;
 
 // The global slot a bound frame variable's value already went to in this escape. Most escapes meet a few at most.
@@ -499,6 +498,17 @@ static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
 			ctx = c->val_ctx;
 			n = c->var_num;
 			continue;
+		}
+
+		// A move is a binding, which a hook would undo while it runs and so split the variable in two: an attributed
+		// one stays where it is, its frame pinned as before escapes.
+
+		if (is_empty(c) && c->val_attrs) {
+			if (x->tail && (ctx == q->st.cur_ctx))
+				x->refused = true;
+
+			pin_frame(q, ctx);
+			break;
 		}
 
 		if (is_empty(c)) {
@@ -720,7 +730,7 @@ bool globalize_tail_call(query *q, unsigned num_vars)
 {
 	const pl_ctx cur = q->st.cur_ctx;
 	const frame *f_new = GET_NEW_FRAME();
-	escape x = {.q = q, .nfew = 0};
+	escape x = {.q = q, .nfew = 0, .tail = true};
 	bool ok = true;
 
 	for (unsigned i = 0; ok && (i < num_vars); i++) {
@@ -741,7 +751,9 @@ bool globalize_tail_call(query *q, unsigned num_vars)
 		}
 	}
 
-	return escape_done(&x, ok);
+	// The copy is finished either way, so every slot it took holds its value; a refusal only keeps the frame.
+
+	return escape_done(&x, ok) && !x.refused;
 }
 
 static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx)
@@ -750,7 +762,7 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 	slot *e = get_slot(q, f, c->var_num);
 	cell *c_attrs = e->c.val_attrs;
 
-	if (is_managed(v) || needs_trail(q, c_ctx, c->var_num)) {
+	if (is_managed(v) || c_attrs || needs_trail(q, c_ctx, c->var_num)) {
 		if (!add_trail(q, c_ctx, c->var_num, c_attrs))
 			return false;
 	}
@@ -792,36 +804,25 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 			return true;
 		}
 
-		// Without attributes about, a term that would pin a frame is copied out of it instead. A clause term of a frame
-		// no younger than the variable needs neither: its variables outlive the binding, and whatever they are bound to
-		// was copied out when it was bound. A heap term is copied whatever its context says; a copy, paired with the
-		// store, never is.
+		// A term that would pin a frame is copied out of it instead, bar the frames of attributed variables in it. A
+		// clause term of a frame no younger than the variable needs neither: its variables outlive the binding, and
+		// whatever they are bound to was copied out when it was bound. A heap term is copied whatever its context says;
+		// a copy, paired with the store, never is.
 
-		if (!q->attrs_used) {
-			if ((pin_v || pin_cur) && (on_heap || (pin_v && !is_permanent_ctx(v_ctx)))) {
-				cell *blk = globalize(q, v, v_ctx);
+		if ((pin_v || pin_cur) && (on_heap || (pin_v && !is_permanent_ctx(v_ctx)))) {
+			cell *blk = globalize(q, v, v_ctx);
 
-				if (!blk)
-					return false;
+			if (!blk)
+				return false;
 
-				// The term held this very variable and moved it: bind the global slot it moved to.
+			// The term held this very variable and moved it: bind the global slot it moved to.
 
-				cell *t = &e->c;
+			cell *t = &e->c;
 
-				if (is_ref(t))
-					t = &get_slot(q, GET_FRAME(t->val_ctx), t->var_num)->c;
+			if (is_ref(t))
+				t = &get_slot(q, GET_FRAME(t->val_ctx), t->var_num)->c;
 
-				make_indirect(t, blk, KEPT_CTX);
-				return true;
-			}
-
-			make_indirect(&e->c, v, v_ctx);
-
-			if (pin_query) {
-				q->no_tco = true;
-				q->total_no_recovs++;
-			}
-
+			make_indirect(t, blk, KEPT_CTX);
 			return true;
 		}
 
@@ -831,17 +832,6 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 			q->no_tco = true;
 			q->total_no_recovs++;
 		}
-
-		if (pin_cur) {
-			frame *fc = GET_CURR_FRAME();
-			fc->no_recov = true;
-			fc->heap_pinned = true;
-			q->no_recov = true;
-			q->total_no_recovs++;
-		}
-
-		if (pin_v)
-			pin_frame(q, v_ctx);
 	} else {
 		e->c = *v;
 		share_cell(v);

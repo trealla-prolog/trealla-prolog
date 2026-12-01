@@ -2092,7 +2092,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// this frame or the new one, and reuse would overwrite or drop it.
 
 	if (tail
-		&& !q->no_recov && (!vetoed || (!q->attrs_used && (f->tail_vetoes >= TAIL_COPY_AFTER)))
+		&& !q->no_recov && (!vetoed || (f->tail_vetoes >= TAIL_COPY_AFTER))
 		&& !q->run_hook
 		&& !f->heap_pinned
 		&& q->st.cur_ctx
@@ -2484,9 +2484,9 @@ static bool resume_any_choices(const query *q, const frame *f)
 
 static bool drop_frames(query *q, const frame *f)
 {
-	// Attribute hooks and residue scans hold trail positions, which dropping these frames' entries would move.
+	// An open attribute hook and residue scans hold trail positions, which dropping these frames' entries would move.
 
-	if (q->attrs_used || q->residue_depth || q->residue_sticky || q->undo_hi_tp)
+	if (q->hook_tp || q->residue_depth || q->residue_sticky)
 		return false;
 
 	for (pl_ctx i = q->st.cur_ctx + 1; i < q->st.fp; i++) {
