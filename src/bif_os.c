@@ -669,7 +669,7 @@ static bool bif_get_unbuffered_code_1(query *q)
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	str->ungetch = 0;
+	stream_clear_unget(str);
 
 	if ((ch == '\n') || (ch == EOF))
 		str->did_getc = false;
@@ -764,7 +764,7 @@ static bool bif_get_unbuffered_char_1(query *q)
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	str->ungetch = 0;
+	stream_clear_unget(str);
 
 	if ((ch == '\n') || (ch == EOF))
 		str->did_getc = false;

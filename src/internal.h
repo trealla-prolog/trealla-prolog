@@ -817,7 +817,8 @@ struct stream_ {
 	bool timed_out;						// the last read outlasted timeout_ms, for throw_read_timeout()
 	size_t data_len, alloc_nbytes, wbuf_len, wbuf_pos;
 	size_t str_pos;						// an open_string/2 stream's read offset into sb
-	int ungetch, srclen, chan, idx, port;
+	int unget_ch, srclen, chan, idx, port;	// unget_ch only while has_unget, see stream_unget()
+	bool has_unget;						// a plain bool, not a bitfield sharing a word with flags other code writes
 	unsigned gen;						// bumped each time the slot is opened, see stream_write()
 	unsigned rows, cols;
 	uint8_t level, eof_action;
@@ -869,6 +870,36 @@ static inline void stream_clearerr(stream *str)
 		clearerr(str->fp_in);
 		str->sock_eof = str->sock_error = false;
 	}
+}
+
+// One character read ahead and held back, a byte on a binary stream. Whether there is one is kept apart from
+// the character, since 0 is one: with 0 meaning none, a NUL read ahead by a peek or at_end_of_stream/1 was lost.
+
+static inline bool stream_has_unget(const stream *str)
+{
+	return str->has_unget;
+}
+
+static inline int stream_unget_ch(const stream *str)
+{
+	return str->unget_ch;
+}
+
+// The end is not held back: it would hide FEOF(), and the next get_char/2 took -1 for a character.
+
+static inline void stream_unget(stream *str, int ch)
+{
+	if (ch == EOF)
+		return;
+
+	str->unget_ch = ch;
+	str->has_unget = true;
+}
+
+static inline void stream_clear_unget(stream *str)
+{
+	str->has_unget = false;
+	str->unget_ch = 0;
 }
 
 static inline int stream_fileno(stream *str)
@@ -1315,6 +1346,7 @@ struct parser_ {
 	char *save_line, *srcptr, *error_desc;
 	const char *error_type;				// NULL means syntax_error
 	size_t token_size, n_line, pos_start;
+	size_t line_len;					// save_line's length as read: a NUL in it is a character, see buffered_left()
 	unsigned line_num, line_num_start;
 	unsigned read_term_slots, num_vars;
 	unsigned nesting_parens, nesting_braces, nesting_brackets;

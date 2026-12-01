@@ -4768,13 +4768,17 @@ inline static bool is_matching_pair(int ch, int next_ch, int lh, int rh)
 
 static ssize_t getline_interruptible(parser *p)
 {
+	ssize_t got;
+
 	if (p->strm)
-		return tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
+		got = tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
+	else if (p->is_socket && p->q)
+		got = tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
+	else
+		got = tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
 
-	if (p->is_socket && p->q)
-		return tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
-
-	return tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
+	p->line_len = got > 0 ? (size_t)got : 0;
+	return got;
 }
 
 // Only a byte of 0x80 or above can start an ill-formed sequence, so ASCII skips the decode.

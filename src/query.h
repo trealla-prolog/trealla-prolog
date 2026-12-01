@@ -268,7 +268,7 @@ bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard);
 int uuid_from_buf(const char *s, uuid *u);
 builtins *get_fn_ptr(void *fn);
 
-#define FEOF(str) (stream_eof(str) && !(str)->ungetch)
+#define FEOF(str) (stream_eof(str) && !stream_has_unget(str))
 
 #ifdef _WIN32
 #include <io.h>
