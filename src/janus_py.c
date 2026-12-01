@@ -117,6 +117,14 @@ static PyObject *py_from_compound(pl_term *t)
 		if (s && !strcmp(s, "none")) Py_RETURN_NONE;
 	}
 
+	// '()'(-), which the empty_args flag writes -(), is the empty tuple
+	if ((n == 1) && !strcmp(f, "()")) {
+		const char *s = pl_atom_text(pl_arg(t, 0));
+
+		if (s && !strcmp(s, "-"))
+			return PyTuple_New(0);
+	}
+
 	if ((n == 1) && !strcmp(f, "{}")) {
 		PyObject *dict = PyDict_New();
 
@@ -338,6 +346,7 @@ static PyObject *quote_atom(PyObject *s)
 		case '\n': esc = "\\n";  break;
 		case '\t': esc = "\\t";  break;
 		case '\r': esc = "\\r";  break;
+		case 0:    esc = "\\x0\\"; break;		// the goal text is a C string
 		}
 
 		PyObject *piece = esc
@@ -454,7 +463,7 @@ static PyObject *prolog_text(PyObject *v)
 
 	if (PyTuple_Check(v)) {
 		if (PyTuple_GET_SIZE(v) == 0)
-			return PyUnicode_FromString("-");	// no 0-arity compound
+			return PyUnicode_FromString("'()'(-)");	// -() under empty_args
 
 		return wrap("-(", join_texts(v, ","), ")");
 	}

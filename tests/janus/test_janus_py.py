@@ -45,6 +45,8 @@ def main():
     chk("nested list", janus.query_once("X = [1,[2,[3]]]")["X"], [1, [2, [3]]])
     chk("tuple",       janus.query_once("X = -(1,2,3)")["X"], (1, 2, 3))
     chk("1-tuple",     janus.query_once("X = -(1)")["X"], (1,))
+    chk("empty tuple", janus.query_once("X = '()'(-)")["X"], ())
+    chk("atom with a NUL", janus.query_once("X = 'a\\x0\\b'")["X"], "a\0b")
     chk("dict",        janus.query_once("X = {a:1, b:2}")["X"], {"a": 1, "b": 2})
     chk("empty dict",  janus.query_once("X = {}")["X"], {})
     chk("set",         janus.query_once("X = py_set([1,2])")["X"], {1, 2})
@@ -131,6 +133,8 @@ def main():
     chk("list in", janus.query_once("Y = X", {"X": [1, 2, 3]})["Y"], [1, 2, 3])
     chk("empty list in", janus.query_once("Y = X", {"X": []})["Y"], [])
     chk("tuple in", janus.query_once("Y = X", {"X": (1, 2)})["Y"], (1, 2))
+    chk("empty tuple in", janus.query_once("Y = X", {"X": ()})["Y"], ())
+    chk("NUL in", janus.query_once("atom_length(X, L)", {"X": "a\0b"})["L"], 3)
     chk("dict in", janus.query_once("Y = X", {"X": {"a": 1}})["Y"], {"a": 1})
     chk("empty dict in", janus.query_once("Y = X", {"X": {}})["Y"], {})
     chk("set in", janus.query_once("Y = X", {"X": {1, 2}})["Y"], {1, 2})
@@ -177,6 +181,26 @@ def main():
         chk("unknown predicate raises", "no exception", "RuntimeError")
     except RuntimeError:
         chk("unknown predicate raises", "RuntimeError", "RuntimeError")
+
+    print("\ncallbacks: Python -> Prolog -> Python")
+    # library(janus) is not built into this module, so it is loaded from
+    # the tree. Python is already running here, and py_init must leave
+    # its GIL alone: releasing it crashed the first call that came back.
+    lib = os.path.join(os.getcwd(), "library", "janus.pl")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "cb.pl")
+        with open(path, "w") as f:
+            f.write(":- use_module(%r).\n" % lib
+                    + "sq(X, Y) :- py_call(math:sqrt(X), Y).\n"
+                    + "cap(S, U) :- py_call(string:capwords(S), U).\n")
+        janus.consult(path)
+        chk("Prolog calls back into Python",
+            janus.query_once("sq(16.0, Y)")["Y"], 4.0)
+        chk("twice in one query",
+            janus.query_once("sq(16.0, A), sq(A, B)")["B"], 2.0)
+        chk("a string goes and comes back",
+            janus.query_once("cap(abc, U)")["U"], "Abc")
+        chk("Python is fine afterwards", sum(range(10)), 45)
 
     print()
     if fails:

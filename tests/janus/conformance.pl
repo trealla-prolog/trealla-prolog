@@ -149,7 +149,7 @@ set_conv :-
 tuple_conv :-
 	py_func(returnVal, returnVal(-(a,b,c)), -(a,b,c)),
 	py_func(tupletest, func(), R2),
-	R2 == -(5, -, hello, -(5,6,7)).
+	R2 == -(5, -(), hello, -(5,6,7)).
 
 % SWI expects its native py{...}; the agreed interface says {k:v}, which
 % is what this returns.

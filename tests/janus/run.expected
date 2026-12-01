@@ -10,6 +10,10 @@ scalars
   atom                     ok
   atom, UTF-8              ok
   empty atom               ok
+  atom holding a NUL       ok
+  a NUL alone              ok
+  NULs at the ends         ok
+  [] after a NUL           ok
 
 integers at and past the int64 edge
   2^63-1                   ok
@@ -36,6 +40,7 @@ containers, and the awkward ones
   1-tuple                  ok
   2-tuple                  ok
   3-tuple                  ok
+  empty tuple is -()       ok
   nested dict-in-list-in-tuple ok
   set                      ok
   empty set                ok
@@ -44,9 +49,13 @@ opaque fallback
   bytes stays opaque       ok
 
 errors
-instantiation_error  unbound                  
-type_error(python_term,foo(1))  unknown functor          
-domain_error(py_constant,maybe)  bad @ constant           
+  unbound                  instantiation_error
+  unknown functor          type_error(python_term,foo(1))
+  bad @ constant           domain_error(py_constant,maybe)
+  unhashable dict key      python_error TypeError
+  the next call is clean   ok
+  unhashable set element   python_error TypeError
+  the next call is clean   ok
 
 === phase 2: calling ===
 py_func
@@ -63,14 +72,14 @@ py_call and : chains
   dict round trip through Python ok
 
 py_dot on an object
-python_error('ModuleNotFoundError','No module named \'hello\'')  bare atom is a module        
+  bare atom is a module        python_error('ModuleNotFoundError','No module named \'hello\'')
   method on a handle           ok
 
 keyword arguments
   positional + keyword         ok
   keyword only                 ok
   two keywords                 ok
-domain_error(py_keyword_argument,3.14159)  positional after keyword     
+  positional after keyword     domain_error(py_keyword_argument,3.14159)
 
 py_setattr
   setattr then read back       ok
@@ -83,13 +92,13 @@ the Options argument
   dict, py_object(true)        ok, is a handle
   tuple, py_object(true)       ok
   XSB sizecheck accepted       ok
-domain_error(py_option,no_such_option(x))  unknown option               
-type_error(list,no_such_option)  options not a list           
+  unknown option               domain_error(py_option,no_such_option(x))
+  options not a list           type_error(list,no_such_option)
 
 errors
-python_error('ModuleNotFoundError','No module named \'no_such_module_xyz\'')  no such module               
-python_error('AttributeError','module \'math\' has no attribute \'no_such_attr\'')  no such attribute            
-instantiation_error  unbound call                 
+  no such module               python_error('ModuleNotFoundError','No module named \'no_such_module_xyz\'')
+  no such attribute            python_error('AttributeError','module \'math\' has no attribute \'no_such_attr\'')
+  unbound call                 instantiation_error
 
 the GIL: four threads into CPython at once
   1000 calls across 4 threads  ok
@@ -118,7 +127,7 @@ dict access, no Python involved
   values enumerates              ok
   values by path                 ok
   values, empty path             ok
-type_error(py_dict,notadict)  keys of a non-dict             
+  keys of a non-dict             type_error(py_dict,notadict)
 
 round trip through Python
   dict from Python then keys     ok
@@ -127,8 +136,8 @@ library paths
   py_lib_dirs is a list          ok
   add last                       ok
   add first                      ok
-domain_error(py_lib_dir_position,sideways)  bad position                   
-type_error(atom,123)  non-atom dir                   
+  bad position                   domain_error(py_lib_dir_position,sideways)
+  non-atom dir                   type_error(atom,123)
 
 === phase 4: lifetime ===
 py_is_object
@@ -148,9 +157,9 @@ py_free of the first handle
   releases one reference           ok
 
 errors
-instantiation_error  py_free of an unbound var        
-type_error(py_object,foo)  py_free of a non-object          
-type_error(py_object,[1,2])  py_free of a list                
+  py_free of an unbound var        instantiation_error
+  py_free of a non-object          type_error(py_object,foo)
+  py_free of a list                type_error(py_object,[1,2])
 
 the declared reference discipline
   every ptr return is classified   ok
@@ -158,7 +167,7 @@ the declared reference discipline
   every ccstr return is borrowed   ok
   nothing else claims a reference  ok
   every steals names a real entry  ok
-  45 entry points declared
+  49 entry points declared
 
 === phase 5: errors ===
 Python exceptions become Prolog exceptions
@@ -171,13 +180,13 @@ Python exceptions become Prolog exceptions
   raised from Python code      RuntimeError: deliberate
 
 Prolog faults stay on this side
-instantiation_error  unbound goal                 
-instantiation_error  unbound argument             
-type_error(python_term,foo(bar))  untranslatable argument      
-domain_error(py_option,nope(x))  bad option                   
-type_error(list,nope)  options not a list           
-domain_error(py_constant,maybe)  bad @ constant               
-type_error(py_object,hello)  py_free of a non-object      
+  unbound goal                 instantiation_error
+  unbound argument             instantiation_error
+  untranslatable argument      type_error(python_term,foo(bar))
+  bad option                   domain_error(py_option,nope(x))
+  options not a list           type_error(list,nope)
+  bad @ constant               domain_error(py_constant,maybe)
+  py_free of a non-object      type_error(py_object,hello)
   unknown module               ModuleNotFoundError: No module named 'no_such_module_qq'
 
 the interpreter is still usable afterwards
@@ -224,8 +233,8 @@ obj_dir and obj_dict
 py_next
   steps an iterator            ok
   fails when exhausted         ok
-type_error(py_object,hello)  py_next of a non-object      
-instantiation_error  py_next of an unbound var    
+  py_next of a non-object      type_error(py_object,hello)
+  py_next of an unbound var    instantiation_error
 
 === phase 0: startup and shutdown ===
 found libpython

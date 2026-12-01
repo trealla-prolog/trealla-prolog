@@ -251,6 +251,7 @@ this is implementation, not design. Translation is recursive on both sides.
 | `None` | `@none` | |
 | `list` | list | syntactically identical |
 | `tuple` of arity N | `-/N` compound | functor is a hyphen |
+| `tuple`, empty | `'()'(-)`, written `-()` | what the `empty_args` flag of §2a reads `-()` as, SWI's spelling; it was the atom `-`, which came back as the string `"-"` |
 | `dict`, non-empty | `{K:V, K:V}` | curly term wrapping a `:/2` comma-list |
 | `dict`, empty | `{}` — an **atom** | not a compound; special case both ways |
 | `set` | `py_set(List)` | element order not preserved |

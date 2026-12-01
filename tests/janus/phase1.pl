@@ -41,6 +41,10 @@ main :-
 	rt('atom', hello),
 	rt('atom, UTF-8', 'naïve — ünïcodé ☺'),
 	rt('empty atom', ''),
+	rt('atom holding a NUL', 'a\x0\b'),
+	rt('a NUL alone', '\x0\'),
+	rt('NULs at the ends', '\x0\x\x0\'),
+	rt('[] after a NUL', 'x\x0\[]'),
 
 	nl, write('integers at and past the int64 edge'), nl,
 	Max is 2^63-1,      rt_num('2^63-1', Max),
@@ -67,6 +71,7 @@ main :-
 	rt('1-tuple', -(1)),
 	rt('2-tuple', -(1,2)),
 	rt('3-tuple', -(1,2,3)),
+	rt('empty tuple is -()', '()'(-)),
 	rt('nested dict-in-list-in-tuple', -([{a:1}, {b:[2,3]}], x)),
 	rt('set', py_set([1,2,3])),
 	rt('empty set', py_set([])),
@@ -77,7 +82,20 @@ main :-
 	nl, write('errors'), nl,
 	err('unbound', _),
 	err('unknown functor', foo(1)),
-	err('bad @ constant', @maybe).
+	err('bad @ constant', @maybe),
+	err_type('unhashable dict key', {[1]:a, b:c}),
+	rt_num('the next call is clean', 7),
+	err_type('unhashable set element', py_set([q, [1]])),
+	rt_num('the next call is clean', 8).
+
+% Only the class is shown: the message wording changes between Pythons.
+err_type(Label, Term) :-
+	catch(( janus:py_round_trip(Term, _), R = none ),
+	      error(python_error(Type, _), _), R = Type),
+	(   R == none
+	->  format("  ~w~t~26| NO ERROR RAISED~n", [Label])
+	;   format("  ~w~t~26| python_error ~w~n", [Label, R])
+	).
 
 % bytes is a sequence but not in the table, so it must stay opaque and
 % not quietly become a list of integers.
