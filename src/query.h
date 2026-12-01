@@ -29,6 +29,8 @@ bool push_catcher(query *q, enum q_retry type);
 bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src);
 query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars);
+query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars);
+query *query_running(void);
 
 bool do_yield(query *q, int msecs);
 bool do_yield_on_stream(query *q, stream *str, bool is_write);
@@ -67,7 +69,7 @@ static inline trail *pop_trail(query *q)
 }
 
 char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen);
-char *url_decode(const char *src, char *dstbuf);
+size_t url_decode(const char *src, size_t len, char *dstbuf);
 bool query_redo(query *q);
 bool has_next_key(query *q);
 void cut(query *q);
@@ -89,7 +91,15 @@ bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);
 cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
+cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
+int bind_args_to_vars(query *q, cell *c, pl_ctx c_ctx);
+pl_idx shared_args_size(const cell *c);
+
+// A compound argument this big goes into a built goal or term as a variable bound to it: one costs what copying 12 cells does
+#define SHARE_ARG_CELLS 16
+#define is_shared_arg(a) ((a)->num_cells >= SHARE_ARG_CELLS)
 cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras);
+bool is_control_functor(pl_idx val_off, unsigned arity);
 bool is_control_pair(const cell *c);
 bool call_check(query *q, cell *tmp2, bool *status, bool calln);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
@@ -104,11 +114,15 @@ void gvar_undo(void *t, const char *key, uint64_t id);
 cell *gvar_peek(query *q, const char *key);
 bool gvar_b_set(query *q, const char *key, cell *v, pl_ctx v_ctx);
 void gvars_destroy(void *t);
+void gvar_store_destroy(gvar_store *s);
+void release_task_locks(query *task);
 bool undo_mmap_on_backtrack(query *q, void *addr, size_t len);
 void stream_unmap(void *addr, size_t len);
 bool unslice_cells(cell *c, pl_idx num_cells);
 
 bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected);
+bool foreign_usable(const cell *c, pl_idx type);
+bool throw_foreign_error(query *q, cell *c, pl_ctx c_ctx, pl_idx type);
 bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 bool throw_error2(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 
@@ -128,6 +142,9 @@ int new_stream(prolog *pl);
 int get_stream(query *q, cell *p1);
 int get_named_stream(prolog *pl, const char *name, size_t len);
 void do_cleanup(query *q, cell *p1, pl_ctx c_ctx);
+bool arm_leftover_cleanups(query *q);
+void release_slots(query *q);
+void raise_cleanup_ball(query *q);
 bool drop_barrier(query *q, pl_idx cp);
 void collect_vars(query *q, cell *p1, pl_ctx p1_ctx);
 void collect_vars_begin(query *q);
@@ -152,11 +169,13 @@ bool do_post_unify_hook(query *q, bool is_builtin);
 bool any_attributed(query *q);
 bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx);
 bool stream_close(query *q, int n);
+void engine_discard(query *q, int n);
 
 // Release a stream slot handed out by new_stream() but never finished
 // being built - see the comment on the definition in bif_streams.c.
 void unwind_stream(query *q, int n);
 bool throw_stream_gone(query *q, stream *str);
+bool flush_or_throw(query *q, stream *str);
 void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final);
 void leave_predicate_and_drop(query *q, predicate *pr, bool is_final);
 void reclaim_predicate(query *q, predicate *pr);
@@ -175,7 +194,10 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running);
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running);
 bool find_exception_handler(query *q, char *ball);
+bool find_exception_handler_(query *q, char *ball);
 char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running);
+char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t *len);
+char *print_ball_to_strbuf(query *q, cell *c, pl_ctx c_ctx);
 char *portray_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx);
 size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str);
 bool stream_mid_line(query *q, stream *str);
@@ -209,6 +231,7 @@ bool bif_iso_conjunction_2(query *q);
 bool bif_iso_qualify_2(query *q);
 bool bif_iso_cut_0(query *q);
 bool bif_iso_unify_2(query *q);
+bool bif_sys_unify_fresh_2(query *q);
 bool bif_iso_if_then_2(query *q);
 bool bif_soft_if_then_2(query *q);
 bool bif_sys_call_check_1(query *q);
@@ -249,7 +272,7 @@ bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard);
 int uuid_from_buf(const char *s, uuid *u);
 builtins *get_fn_ptr(void *fn);
 
-#define FEOF(str) (stream_eof(str) && !(str)->ungetch)
+#define FEOF(str) (stream_eof(str) && !stream_has_unget(str))
 
 #ifdef _WIN32
 #include <io.h>

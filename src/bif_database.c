@@ -50,6 +50,81 @@ static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, boo
 	return true;
 }
 
+// A tabled predicate's clauses are its worker's, as library(tabling)
+// renames them while loading (tbl_worker_of()). Once it is dynamic, as
+// in SWI, the database reaches them there.
+
+static predicate *assert_target(query *q, cell *h);
+static cell *get_db_head(cell *head);
+
+static void tbl_rename(cell *c, pl_idx worker)
+{
+	c->val_off = worker;
+	c->match = NULL;
+	c->flags &= ~(FLAG_INTERNED_BUILTIN | FLAG_INTERNED_EVALUABLE);
+	CLR_OP(c);
+}
+
+// An assert's own copy of the clause is renamed in place.
+
+static void tbl_worker_head(query *q, cell *head)
+{
+	if (!q->pl->tbl_dynamic)
+		return;
+
+	predicate *pr = assert_target(q, head);
+
+	if (pr && pr->is_tabled && pr->is_dynamic)
+		tbl_rename(get_db_head(head), pr->tbl_worker);
+}
+
+// For retract, retractall and clause, Head or (Head :- Body), with M:
+// stripped, is rebuilt on the heap with the worker's name, its
+// variables the caller's.
+
+static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
+{
+	if (!q->pl->tbl_dynamic || !is_interned(*p1))
+		return true;
+
+	cell *t = *p1;
+	pl_ctx t_ctx = *p1_ctx;
+	bool is_rule = (t->val_off == g_neck_s) && (get_arity(t) == 2);
+	cell *h = is_rule ? deref(q, t+1, t_ctx) : t;
+	pl_ctx h_ctx = is_rule ? q->latest_ctx : t_ctx;
+
+	if (!is_interned(h))
+		return true;
+
+	predicate *pr = m ? find_predicate(m, h) : search_predicate(q->st.m, h);
+
+	if (!pr || !pr->is_tabled || !pr->is_dynamic)
+		return true;
+
+	cell *b = is_rule ? deref(q, t+1+t[1].num_cells, t_ctx) : NULL;
+	pl_ctx b_ctx = q->latest_ctx;
+	pl_idx n = (is_rule ? 1 : 0) + h->num_cells + (b ? b->num_cells : 0);
+	cell *tmp = alloc_heap(q, n);
+	CHECKED(tmp);
+	cell *dst = tmp;
+
+	if (is_rule) {
+		*dst = *t;
+		dst->num_cells = n;
+		dst++;
+	}
+
+	dup_cells_by_ref(dst, h, h_ctx, h->num_cells);
+	tbl_rename(dst, pr->tbl_worker);
+
+	if (b)
+		dup_cells_by_ref(dst + h->num_cells, b, b_ctx, b->num_cells);
+
+	*p1 = tmp;
+	*p1_ctx = q->st.cur_ctx;
+	return true;
+}
+
 // A clause reference is that clause's creation generation, printed as an opaque hex handle:
 // dbgen is a global atomic counter bumped once per assert, so the stamp is unique and monotonic.
 // After it comes the clause's predicate, as ":Arity:ModuleLength:" then the module name and the
@@ -121,6 +196,8 @@ static bool bif_clause_3(query *q)
 
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, false))
 		return status;
+
+	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 
 	if (is_var(p1) && is_var(p2) && is_var(p3))
 		return throw_error(q, p3, p3_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
@@ -208,6 +285,7 @@ static bool do_clause_2(query *q, enum clause_type type)
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, false))
 		return status;
 
+	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	cell *body;
 
 	while (match_clause(q, m, p1, p1_ctx, &body, type)) {
@@ -450,8 +528,10 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 
 		cell *h = c + 1, *t = h + h->num_cells;
 
-		if (!do_thread_local(q, h, c_ctx, m))
-			return false;
+		bool ok = do_thread_local(q, h, c_ctx, m);
+
+		if (!ok || q->did_throw)		// a caught error comes back true
+			return ok;
 
 		c = t;
 	}
@@ -544,6 +624,7 @@ static bool bif_iso_retract_1(query *q)
 		|| !rule_head_context(q, &p1, &p1_ctx, &m, &status))
 		return status;
 
+	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	module *lm = m ? m : q->st.m;
 	prolog_lock_mod(q->pl, lm);
 	bool ok = do_retract(q, m, p1, p1_ctx, DO_RETRACT);
@@ -561,6 +642,7 @@ static bool bif_iso_retractall_1(query *q)
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, true))
 		return status;
 
+	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	module *lm = m ? m : q->st.m;
 	cell *head = deref(q, get_head(p1), p1_ctx);
 	predicate *pr = m ? find_predicate(m, head) : search_predicate(lm, head);	// see find_db_predicate()
@@ -569,9 +651,9 @@ static bool bif_iso_retractall_1(query *q)
 		pr = thread_local_shadow(pr);
 
 	if (!pr) {
-		bool found = false;
+		bool found = false, evaluable = false;
 
-		if (get_builtin_term(lm, head, &found, NULL), found)
+		if (get_builtin_term(lm, head, &found, &evaluable), found && !evaluable)
 			return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");
 
 		return true;
@@ -636,33 +718,25 @@ bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
 
 static bool abolish_pi(query *q, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p_name_ctx, cell *p_arity, pl_ctx p_arity_ctx, bool dcg, bool force)
 {
-	if (!is_atom(p_name))
-		return throw_error(q, p_name, p_name_ctx, "type_error", "atom");
+	cell *pn;
+	unsigned arity;
+	bool ok = check_name_arity(q, p_name, p_name_ctx, p_arity, p_arity_ctx, dcg, &pn, &arity);
 
-	if (!is_integer(p_arity))
-		return throw_error(q, p_arity, p_arity_ctx, "type_error", "integer");
+	// No procedure can have too large an arity, so there's nothing to abolish
 
-	if (is_negative(p_arity))
-		return throw_error(q, p_arity, p_arity_ctx, "domain_error", "not_less_than_zero");
+	if (!ok || q->did_throw || !pn)
+		return ok;
 
-	// No procedure can have such an arity, so there's nothing to abolish
+	// The key is interned, where a builtin's name built at run time got past this check and abolish succeeded
 
-	if (!is_smallint(p_arity) || ((get_smallint(p_arity) + (dcg ? 2 : 0)) > MAX_PROCEDURE_ARITY))
-		return true;
+	cell tmp = pi_key(q, pn, arity);
+	bool found = false, evaluable = false;
 
-	unsigned arity = get_smallint(p_arity) + (dcg ? 2 : 0);
-	bool found = false;
-
-	if (get_builtin_by_atom(q->pl, p_name->val_off, arity, &found, NULL), found)
+	if (get_builtin_by_atom(q->pl, tmp.val_off, arity, &found, &evaluable), found && !evaluable)
 		return throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
 
-	cell tmp;
-	tmp = *p_name;
-	CLR_OP(&tmp);
-	set_arity(&tmp, arity);
 	prolog_lock_mod(q->pl, q->st.m);
 	predicate *pr = force ? search_predicate(q->st.m, &tmp) : NULL;
-	bool ok = true;
 
 	if (pr && pr->is_builtin)
 		ok = throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
@@ -842,6 +916,11 @@ static bool bif_iso_asserta_1(query *q)
 	cell *tmp = copy_term_to_tmp(q, p1, p1_ctx, false);
 	CHECKED(tmp);
 
+	// A clause is stored flat, with nowhere to keep a cycle, so a copy that cut one is refused, as SWI does.
+
+	if (q->cycle_dropped)
+		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
+
 	cell *head = get_head(tmp);
 
 	if (is_var(head))
@@ -860,9 +939,11 @@ static bool bif_iso_asserta_1(query *q)
 	if (is_callable(db_head) && (get_arity(db_head) > MAX_PROCEDURE_ARITY))
 		return throw_error(q, db_head, q->st.cur_ctx, "representation_error", "max_procedure_arity");
 
-	bool found = false;
+	tbl_worker_head(q, head);
 
-	if (get_builtin_term(q->st.m, head, &found, NULL), found) {
+	bool found = false, evaluable = false;
+
+	if (get_builtin_term(q->st.m, head, &found, &evaluable), found && !evaluable) {
 		if (!GET_OP(head)) {
 			return throw_error(q, head, q->st.cur_ctx, "permission_error", "modify,static_procedure");
 		}
@@ -884,6 +965,9 @@ static bool do_assertz_1(query *q)
 	cell *tmp = copy_term_to_tmp(q, p1, p1_ctx, false);
 	CHECKED(tmp);
 
+	if (q->cycle_dropped)
+		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
+
 	cell *head = get_head(tmp);
 
 	if (is_var(head))
@@ -901,6 +985,8 @@ static bool do_assertz_1(query *q)
 
 	if (is_callable(db_head) && (get_arity(db_head) > MAX_PROCEDURE_ARITY))
 		return throw_error(q, db_head, q->st.cur_ctx, "representation_error", "max_procedure_arity");
+
+	tbl_worker_head(q, head);
 
 	bool found = false, evaluable = false;
 
@@ -942,9 +1028,9 @@ static bool do_asserta_2(query *q)
 	if (is_callable(db_head) && (get_arity(db_head) > MAX_PROCEDURE_ARITY))
 		return throw_error(q, db_head, q->latest_ctx, "representation_error", "max_procedure_arity");
 
-	bool found = false;
+	bool found = false, evaluable = false;
 
-	if (get_builtin_term(q->st.m, head, &found, NULL), found) {
+	if (get_builtin_term(q->st.m, head, &found, &evaluable), found && !evaluable) {
 		if (!GET_OP(head)) {
 			return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");
 		}
@@ -969,6 +1055,11 @@ static bool do_asserta_2(query *q)
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, p1, p1_ctx, false);
 	CHECKED(tmp);
+
+	if (q->cycle_dropped)
+		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
+
+	tbl_worker_head(q, get_head(tmp));
 
 	rule *r = NULL;
 	bool ok = assert_clause(q, tmp, true, &r);
@@ -1008,9 +1099,9 @@ static bool do_assertz_2(query *q)
 	if (is_callable(db_head) && (get_arity(db_head) > MAX_PROCEDURE_ARITY))
 		return throw_error(q, db_head, q->latest_ctx, "representation_error", "max_procedure_arity");
 
-	bool found = false;
+	bool found = false, evaluable = false;
 
-	if (get_builtin_term(q->st.m, head, &found, NULL), found) {
+	if (get_builtin_term(q->st.m, head, &found, &evaluable), found && !evaluable) {
 		if (!GET_OP(head)) {
 			return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");
 		}
@@ -1035,6 +1126,11 @@ static bool do_assertz_2(query *q)
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, p1, p1_ctx, false);
 	CHECKED(tmp);
+
+	if (q->cycle_dropped)
+		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
+
+	tbl_worker_head(q, get_head(tmp));
 
 	rule *r = NULL;
 	bool ok = assert_clause(q, tmp, false, &r);
@@ -1320,7 +1416,9 @@ static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arit
 	return any;
 }
 
-static bool bif_listing_1(query *q)
+// listing/1, '$xlisting'/1 and '$dlisting'/1, which differ only in how save_name() writes what they find.
+
+static bool do_listing(query *q, bool alt, bool dump)
 {
 	GET_FIRST_ARG(p1,callable);
 	pl_idx name = p1->val_off;
@@ -1350,15 +1448,27 @@ static bool bif_listing_1(query *q)
 		if (CMP_STRING_TO_CSTR(q, p1, "/") && CMP_STRING_TO_CSTR(q, p1, "//"))
 			return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
 
-		cell *p2 = p1 + 1;
+		// Both parts are deref'd: an indicator built from variables, as in Y = a, Z = 1, listing(Y/Z), holds var cells here.
+
+		cell *p2 = p1 + 1, *p3 = p2 + p2->num_cells;
+		p2 = deref(q, p2, p1_ctx);
+		pl_ctx p2_ctx = q->latest_ctx;
+		p3 = deref(q, p3, p1_ctx);
+		pl_ctx p3_ctx = q->latest_ctx;
 
 		if (!is_atom(p2))
-			return throw_error(q, p2, p1_ctx, "type_error", "atom");
-
-		cell *p3 = p2 + p2->num_cells;
+			return throw_error(q, p2, p2_ctx, "type_error", "atom");
 
 		if (!is_integer(p3))
-			return throw_error(q, p3, p1_ctx, "type_error", "integer");
+			return throw_error(q, p3, p3_ctx, "type_error", "integer");
+
+		// A bigint is no arity, and was read as a small integer; a negative one ran into -1, the any-arity mark.
+
+		if (is_bigint(p3))
+			return throw_error(q, p3, p3_ctx, "representation_error", "max_arity");
+
+		if (get_smallint(p3) < 0)
+			return throw_error(q, p3, p3_ctx, "domain_error", "not_less_than_zero");
 
 		name = new_atom(q->pl, C_STR(q, p2));
 		arity = get_smallint(p3);
@@ -1371,79 +1481,31 @@ static bool bif_listing_1(query *q)
 		cell tmp;
 		make_atom(&tmp, name);
 		set_arity(&tmp, arity);
-		bool found;
+		bool found, evaluable;
 
-		if (get_builtin_term(q->st.m, &tmp, &found, NULL), found)
+		if (get_builtin_term(q->st.m, &tmp, &found, &evaluable), found && !evaluable)
 			return throw_error(q, &tmp, p1_ctx, "permission_error", "access,private_procedure");
 	}
 
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
-	return save_name(str, q, m, name, arity, false, false);
+
+	if (!alt && !dump)
+		return save_name(str, q, m, name, arity, false, false);
+
+	save_name(str, q, m, name, arity, alt, dump);
+	fprintf(str->fp, "\n");
+	return true;
+}
+
+static bool bif_listing_1(query *q)
+{
+	return do_listing(q, false, false);
 }
 
 static bool bif_sys_xlisting_1(query *q)
 {
-	GET_FIRST_ARG(p1,callable);
-	pl_idx name = p1->val_off;
-	pl_int arity = -1;
-
-	module *m = NULL;
-
-	if (p1->val_off == g_colon_s) {
-		p1 = p1 + 1;
-		cell *cm = deref(q, p1, p1_ctx);
-
-		if (!is_atom(cm))
-			return throw_error(q, cm, p1_ctx, is_var(cm) ? "instantiation_error" : "type_error", "module");
-
-		m = find_module(q->pl, C_STR(q, cm));
-
-		if (!m)
-			return throw_error(q, cm, p1_ctx, "existence_error", "module");
-
-		p1 += p1->num_cells;
-		p1 = deref(q, p1, p1_ctx);
-		p1_ctx = q->latest_ctx;
-		name = p1->val_off;
-	}
-
-	if (get_arity(p1)) {
-		if (CMP_STRING_TO_CSTR(q, p1, "/") && CMP_STRING_TO_CSTR(q, p1, "//"))
-			return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-		cell *p2 = p1 + 1;
-
-		if (!is_atom(p2))
-			return throw_error(q, p2, p1_ctx, "type_error", "atom");
-
-		cell *p3 = p2 + p2->num_cells;
-
-		if (!is_integer(p3))
-			return throw_error(q, p3, p1_ctx, "type_error", "integer");
-
-		name = new_atom(q->pl, C_STR(q, p2));
-		arity = get_smallint(p3);
-
-		if (!CMP_STRING_TO_CSTR(q, p1, "//"))
-			arity += 2;
-	}
-
-	if (arity >= 0) {
-		cell tmp;
-		make_atom(&tmp, name);
-		set_arity(&tmp, arity);
-		bool found;
-
-		if (get_builtin_term(q->st.m, &tmp, &found, NULL), found)
-			return throw_error(q, &tmp, p1_ctx, "permission_error", "access,private_procedure");
-	}
-
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
-	save_name(str, q, m, name, arity, true, false);
-	fprintf(str->fp, "\n");
-	return true;
+	return do_listing(q, true, false);
 }
 
 static bool bif_sys_dump_term_2(query *q)
@@ -1458,66 +1520,7 @@ static bool bif_sys_dump_term_2(query *q)
 
 static bool bif_sys_dlisting_1(query *q)
 {
-	GET_FIRST_ARG(p1,callable);
-	pl_idx name = p1->val_off;
-	pl_int arity = -1;
-
-	module *m = NULL;
-
-	if (p1->val_off == g_colon_s) {
-		p1 = p1 + 1;
-		cell *cm = deref(q, p1, p1_ctx);
-
-		if (!is_atom(cm))
-			return throw_error(q, cm, p1_ctx, is_var(cm) ? "instantiation_error" : "type_error", "module");
-
-		m = find_module(q->pl, C_STR(q, cm));
-
-		if (!m)
-			return throw_error(q, cm, p1_ctx, "existence_error", "module");
-
-		p1 += p1->num_cells;
-		p1 = deref(q, p1, p1_ctx);
-		p1_ctx = q->latest_ctx;
-		name = p1->val_off;
-	}
-
-	if (get_arity(p1)) {
-		if (CMP_STRING_TO_CSTR(q, p1, "/") && CMP_STRING_TO_CSTR(q, p1, "//"))
-			return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-		cell *p2 = p1 + 1;
-
-		if (!is_atom(p2))
-			return throw_error(q, p2, p1_ctx, "type_error", "atom");
-
-		cell *p3 = p2 + p2->num_cells;
-
-		if (!is_integer(p3))
-			return throw_error(q, p3, p1_ctx, "type_error", "integer");
-
-		name = new_atom(q->pl, C_STR(q, p2));
-		arity = get_smallint(p3);
-
-		if (!CMP_STRING_TO_CSTR(q, p1, "//"))
-			arity += 2;
-	}
-
-	if (arity >= 0) {
-		cell tmp;
-		make_atom(&tmp, name);
-		set_arity(&tmp, arity);
-		bool found;
-
-		if (get_builtin_term(q->st.m, &tmp, &found, NULL), found)
-			return throw_error(q, &tmp, p1_ctx, "permission_error", "access,private_procedure");
-	}
-
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
-	save_name(str, q, m, name, arity, false, true);
-	fprintf(str->fp, "\n");
-	return true;
+	return do_listing(q, false, true);
 }
 
 builtins g_database_bifs[] =

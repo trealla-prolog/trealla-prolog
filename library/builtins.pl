@@ -1,4 +1,3 @@
-:- pragma(builtins, [once(true)]).
 :- use_module(library(error)).
 :- use_module(library(lists)).
 :- use_module(library(iso_ext)).
@@ -243,7 +242,7 @@ name(X, Cs) :-
 name(X, Cs) :-
 	(	number(X) -> number_codes(X, Codes)
 	;	atom(X) -> atom_codes(X, Codes)
-	;	string(X) -> atom_chars(A, X), atom_codes(A, Codes)
+	;	'$string'(X) -> atom_chars(A, X), atom_codes(A, Codes)
 	;	throw(error(type_error(atomic, X), name/2))
 	),
 	Cs = Codes.
@@ -263,7 +262,7 @@ atom_to_term(A, T, Bs) :-
 	(	var(A) -> throw(error(instantiation_error, atom_to_term/3))
 	;	atom(A) -> Text = A
 	;	number(A) -> format(atom(Text), "~w", [A])
-	;	string(A) -> atom_chars(Text, A)
+	;	'$string'(A) -> atom_chars(Text, A)
 	;	throw(error(type_error(string, A), atom_to_term/3))
 	),
 	atom_codes(Text, Codes),
@@ -285,8 +284,8 @@ bb_update(K, O, N) :-
 :- help(writeln(+term), [iso(false),deprecated(true)]).
 :- help(writeln(+stream,+term), [iso(false),deprecated(true)]).
 
-writeln(T) :- write_term(stdout,T,[nl(true)]).		% SWI-compatible
-writeln(S, T) :- write_term(S,T,[nl(true)]).		% SWI-compatible
+writeln(T) :- write_term(T,[nl(true),numbervars(true)]).		% SWI-compatible: write/1 then nl/0
+writeln(S, T) :- write_term(S,T,[nl(true),numbervars(true)]).		% SWI-compatible
 
 :- help(predicate_property(+callable,+term), [iso(true)]).
 
@@ -339,7 +338,7 @@ predicate_property(P, A) :-
 		discontiguous,private,static,
 		dynamic,foreign,multifile,thread_local,
 		meta_predicate(_),imported_from(_),template(_),
-		iso,visible,tabled,
+		iso,visible,tabled,tabled(_),incremental,
 		defined,interpreted,number_of_clauses(_),number_of_rules(_)
 		],
 	(	memberchk(A, Controls) ->
@@ -376,6 +375,9 @@ predicate_property(P, A) :-
 '$derived_property'(interpreted).
 '$derived_property'(number_of_clauses(_)).
 '$derived_property'(number_of_rules(_)).
+'$derived_property'(tabled).
+'$derived_property'(tabled(_)).
+'$derived_property'(incremental).
 
 '$derived_property'(defined, P) :-
 	once((	'$legacy_predicate_property'(P, built_in)
@@ -391,6 +393,25 @@ predicate_property(P, A) :-
 '$derived_property'(number_of_rules(N), P) :-
 	'$predicate_home'(P, H),
 	'$predicate_counts'(H, _, N).
+
+% Tabling's, as SWI's: tabled(variant) for every table, tabled(incremental)
+% and tabled(shared) as declared, and incremental for a dynamic one too.
+
+'$derived_property'(tabled, P) :-
+	'$tabling_modes'(P, _), !.
+'$derived_property'(tabled(Mode), P) :-
+	'$tabling_modes'(P, Modes),
+	member(Mode, Modes).
+'$derived_property'(incremental, P) :-
+	(	'$tabling_modes'(P, Modes), memberchk(incremental, Modes)
+	->	true
+	;	'$legacy_predicate_property'(P, incremental)
+	).
+
+'$tabling_modes'(P, Modes) :-
+	current_module(tabling),
+	strip_module(P, _, H),
+	tabling:'$tbl_pred_modes'(H, Modes).
 
 % The module that defines P, if imported, else the one it was asked in.
 
@@ -606,7 +627,6 @@ dump_attvars_(Any) :-
 % bagof(+Term, +Goal, -List)
 bagof(T, G0, L) :-
 	(var(L) -> true; must_be(L, list_or_partial_list, bagof/3, _)),
-	acyclic_term(G0),
 	% The meta-call hands over M:(V^G): free variables come from V^G, the rest is called in M.
 	(	nonvar(G0), G0 = M:G, atom(M) -> H = M:H0 ; G = G0, H = H0 ),
 	'$free_variable_set'(T^G, H0, W),
@@ -632,7 +652,6 @@ bagof(T, G0, L) :-
 % setof(+Term, +Goal, -List)
 setof(T, G0, L) :-
 	(var(L) -> true; must_be(L, list_or_partial_list, setof/3, _)),
-	acyclic_term(G0),
 	% The meta-call hands over M:(V^G): free variables come from V^G, the rest is called in M.
 	(	nonvar(G0), G0 = M:G, atom(M) -> H = M:H0 ; G = G0, H = H0 ),
 	'$free_variable_set'(T^G, H0, W),
@@ -689,6 +708,7 @@ tell(F) :- '$edin_stream'(F, output, write, tell/1, S), set_output(S).
 append(F) :- '$edin_stream'(F, output, append, append/1, S), set_output(S).
 
 % user, a stream or alias, or a file see/tell/append opened and has not closed, else open it, as in SWI.
+% Its files are kept in user:, where this file is, whatever the caller's context module.
 
 :- dynamic('$edin_file'/3).
 
@@ -699,15 +719,15 @@ append(F) :- '$edin_stream'(F, output, append, append/1, S), set_output(S).
 '$edin_stream'(F, Dir, _, _, S) :-
 	atom(F),
 	absolute_file_name(F, Abs),
-	'$edin_file'(S0, Abs, Dir),
+	user:'$edin_file'(S0, Abs, Dir),
 	(	is_stream(S0), stream_property(S0, file_name(F0)), absolute_file_name(F0, Abs)
 	->	!, S = S0
-	;	retract('$edin_file'(S0, Abs, Dir)), fail
+	;	retract(user:'$edin_file'(S0, Abs, Dir)), fail
 	).
 '$edin_stream'(F, Dir, Mode, _, S) :-
 	open(F, Mode, S),
 	(	atom(F)
-	->	absolute_file_name(F, Abs), assertz('$edin_file'(S, Abs, Dir))
+	->	absolute_file_name(F, Abs), assertz(user:'$edin_file'(S, Abs, Dir))
 	;	true
 	).
 
@@ -716,7 +736,8 @@ append(F) :- '$edin_stream'(F, output, append, append/1, S), set_output(S).
 
 % The recorded database, as in SWI. A key is an atom, an integer, or a compound
 % that counts only by name and arity. Each record is a clause of '$record'/2, so
-% its reference is a clause reference that erase/1 and instance/2 take.
+% its reference is a clause reference that erase/1 and instance/2 take. It is
+% qualified with user:, where this file is, so lists:recorda/2 records there too.
 
 :- help(recorda(+term,?term), [iso(false)]).
 :- help(recorda(+term,?term,-term), [iso(false)]).
@@ -729,12 +750,12 @@ append(F) :- '$edin_stream'(F, output, append, append/1, S), set_output(S).
 
 :- dynamic('$record'/2).
 
-recorda(K, V) :- '$record_id'(K, Id, recorda/2), asserta('$record'(Id, V)).
-recorda(K, V, R) :- '$record_ref'(R, recorda/3), '$record_id'(K, Id, recorda/3), asserta('$record'(Id, V), R).
-recordz(K, V) :- '$record_id'(K, Id, recordz/2), assertz('$record'(Id, V)).
-recordz(K, V, R) :- '$record_ref'(R, recordz/3), '$record_id'(K, Id, recordz/3), assertz('$record'(Id, V), R).
-recorded(K, V) :- var(K), !, '$record_ids'(Ids), member(Id, Ids), '$record_key'(Id, K), '$record'(Id, V).
-recorded(K, V) :- '$record_id'(K, Id, recorded/2), '$record'(Id, V).
+recorda(K, V) :- '$record_id'(K, Id, recorda/2), asserta(user:'$record'(Id, V)).
+recorda(K, V, R) :- '$record_ref'(R, recorda/3), '$record_id'(K, Id, recorda/3), asserta(user:'$record'(Id, V), R).
+recordz(K, V) :- '$record_id'(K, Id, recordz/2), assertz(user:'$record'(Id, V)).
+recordz(K, V, R) :- '$record_ref'(R, recordz/3), '$record_id'(K, Id, recordz/3), assertz(user:'$record'(Id, V), R).
+recorded(K, V) :- var(K), !, '$record_ids'(Ids), member(Id, Ids), '$record_key'(Id, K), user:'$record'(Id, V).
+recorded(K, V) :- '$record_id'(K, Id, recorded/2), user:'$record'(Id, V).
 recorded(K, V, R) :- '$recorded'(K, V, R, recorded/3).
 
 current_key(K) :- '$record_ids'(Ids), member(Id, Ids), '$record_key'(Id, K).
@@ -747,9 +768,9 @@ instance(R, T) :-
 	;	T = (H :- B)
 	).
 
-'$recorded'(K, V, R, _) :- nonvar(R), !, clause('$record'(Id, V), true, R), '$record_key'(Id, K).
-'$recorded'(K, V, R, _) :- var(K), !, '$record_ids'(Ids), member(Id, Ids), '$record_key'(Id, K), clause('$record'(Id, V), true, R).
-'$recorded'(K, V, R, PI) :- '$record_id'(K, Id, PI), clause('$record'(Id, V), true, R).
+'$recorded'(K, V, R, _) :- nonvar(R), !, clause(user:'$record'(Id, V), true, R), '$record_key'(Id, K).
+'$recorded'(K, V, R, _) :- var(K), !, '$record_ids'(Ids), member(Id, Ids), '$record_key'(Id, K), clause(user:'$record'(Id, V), true, R).
+'$recorded'(K, V, R, PI) :- '$record_id'(K, Id, PI), clause(user:'$record'(Id, V), true, R).
 
 '$record_id'(K, _, PI) :- var(K), !, throw(error(instantiation_error, PI)).
 '$record_id'(K, K, _) :- atom(K), !.
@@ -763,7 +784,7 @@ instance(R, T) :-
 '$record_ref'(R, PI) :- nonvar(R), !, throw(error(uninstantiation_error(R), PI)).
 '$record_ref'(_, _).
 
-'$record_ids'(Ids) :- findall(Id, clause('$record'(Id, _), true), L), sort(L, Ids).
+'$record_ids'(Ids) :- findall(Id, clause(user:'$record'(Id, _), true), L), sort(L, Ids).
 
 %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -824,7 +845,7 @@ print_message(Kind, Msg) :-
 '$error_kind'(V, 'an integer') :- integer(V), !.
 '$error_kind'(V, 'a float') :- float(V), !.
 '$error_kind'(V, 'an atom') :- atom(V), !.
-'$error_kind'(V, 'a string') :- string(V), !.
+'$error_kind'(V, 'a string') :- '$string'(V), !.
 '$error_kind'(V, 'a list') :- is_list(V), !.
 '$error_kind'(_, 'a compound').
 
@@ -857,7 +878,7 @@ downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 
 '$case_atom'(T, _, _, PI) :- var(T), !, throw(error(instantiation_error, PI)).
 '$case_atom'(T, U, Conv, PI) :-
-	(	(atom(T) ; number(T) ; string(T)) -> true ; throw(error(type_error(string, T), PI)) ),
+	(	(atom(T) ; number(T) ; '$string'(T)) -> true ; throw(error(type_error(string, T), PI)) ),
 	'$text_atom'(T, A, PI),
 	call(Conv, A, C),
 	(	var(U) -> U = C ; '$text_atom'(U, C, PI) ).
@@ -866,10 +887,18 @@ downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 
 '$text_atom'(T, A, _) :- atom(T), !, A = T.
 '$text_atom'(T, A, _) :- number(T), !, format(atom(A), "~w", [T]).
-'$text_atom'(T, A, _) :- string(T), !, atom_chars(A, T).
+'$text_atom'(T, A, _) :- '$string'(T), !, atom_chars(A, T).
 '$text_atom'([C|Cs], A, _) :- atom(C), !, atom_chars(A, [C|Cs]).
 '$text_atom'([C|Cs], A, _) :- integer(C), !, atom_codes(A, [C|Cs]).
 '$text_atom'(T, _, PI) :- throw(error(type_error(string, T), PI)).
+
+% must_be(atom, T) for a file, path or host name, which SWI takes as any text: A is T as an atom.
+
+'$must_be_text'(T, A) :-
+	(	nonvar(T), ('$string'(T) ; T = [_|_]), catch('$text_atom'(T, A0, _), _, fail)
+	->	A = A0
+	;	must_be(atom, T), A = T
+	).
 
 %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1164,7 +1193,7 @@ sre_match_all(Pat, Text, L) :-
 sre_match_all_(_, [], L, L) :- !.
 sre_match_all_(Reg, TextIn, L0, L) :-
 	sre_matchp(Reg, TextIn, Match, TextOut),
-	(	TextOut \= [] ->
+	(	Match \= [] ->		% [] for no match or an empty one, which would loop
 		sre_match_all_(Reg, TextOut, [Match|L0], L)
 	;	L = L0
 	).
@@ -1188,12 +1217,12 @@ sre_match_all_pos(Pat, Text, L) :-
 sre_match_all_pos_(_, [], _, L, L) :- !.
 sre_match_all_pos_(Reg, TextIn, Offset, L0, L) :-
 	sre_matchp(Reg, TextIn, Match, TextOut),
-	string_length(TextIn, N0),
-	string_length(Match, N1),
-	string_length(TextOut, N2),
-	Pos is N0 - (N1 + N2) + Offset,
-	Pos2 is Pos + 1,
-	( TextOut \= [] ->
+	(	Match \= [] ->
+		string_length(TextIn, N0),
+		string_length(Match, N1),
+		string_length(TextOut, N2),
+		Pos is N0 - (N1 + N2) + Offset,
+		Pos2 is Pos + N1,
 		sre_match_all_pos_(Reg, TextOut, Pos2, [Pos-N1|L0], L)
 	;	L = L0
 	).
@@ -1217,8 +1246,9 @@ sre_subst_all(Pat, Text, Subst, L) :-
 
 sre_subst_all_(_, [], _, L, L) :- !.
 sre_subst_all_(Reg, TextIn, Subst, L0, L) :-
+	sre_matchp(Reg, TextIn, Match, _),
 	sre_substp(Reg, TextIn, Prefix, TextOut),
-	(	TextOut \= [] ->
+	(	Match \= [] ->
 		sre_subst_all_(Reg, TextOut, Subst, [Subst,Prefix|L0], L)
 	;	L = [Prefix|L0]
 	).

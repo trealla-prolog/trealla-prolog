@@ -31,6 +31,13 @@ static skiplist *g_symtab = NULL;
 static size_t s_global_atoms_size = 64000, s_global_atoms_offset = 0;
 pl_atomic int g_tpl_count = 0;
 
+// While foreign callbacks exist, C may hold an atom's text across one that grows the pool, so a superseded buffer is
+// kept, not freed, until the last instance goes. g_atom_pins counts the callbacks.
+
+pl_atomic unsigned g_atom_pins = 0;
+static char **s_retired_atoms = NULL;
+static size_t s_retired_cnt = 0;
+
 #define MAX_PROLOGS 64
 
 prolog *g_prologs[MAX_PROLOGS] = {0};
@@ -54,7 +61,7 @@ pl_idx g_sys_succeed_on_retry_s, g_sys_fail_on_retry_s;
 pl_idx g_quad_s, g_sys_quad_s;
 pl_idx g_sys_call_check_s, g_ignore_s, g_sys_reset_handler_s;
 pl_idx g_reset_s, g_sys_get_level_s, g_sys_jump_s, g_if_s;
-pl_idx g_sys_call_s, g_sys_cut_s, g_notunify_s, g_sys_module_s;
+pl_idx g_sys_call_s, g_sys_cut_s, g_notunify_s, g_sys_module_s, g_nb_setarg_s;
 pl_idx g_sys_reunify_s, g_sys_jump_if_nil_s, g_sys_member_s;
 pl_idx g_sys_loop_s, g_sys_end_s;
 pl_idx g_sys_match_s, g_double_bar_s, g_sys_list_s, g_ge_s;
@@ -67,6 +74,7 @@ int g_ac = 0, g_avc = 1, g_argvc = 0;
 char **g_av = NULL, **g_argv = NULL, *g_argv0 = NULL;
 pl_thread_local unsigned g_max_depth = 6000;	// default recursion limit (Linux), per thread as each has its own stack
 unsigned g_max_os_threads = 0;			// ditto; 0 means "none known"
+unsigned g_cpu_count_performance = 1;
 
 bool is_multifile_in_db(prolog *pl, const char *mod, const char *name, unsigned arity)
 {
@@ -89,8 +97,18 @@ static pl_idx add_to_global_atoms(const char *name)
 
 	while ((offset+len+1+1) >= s_global_atoms_size) {
 		size_t nbytes = (size_t)s_global_atoms_size * 3 / 2;
-		void *tmp = TPL_realloc(g_global_atoms, nbytes);
-		if (!tmp) return ERR_IDX;
+		char *tmp;
+
+		if (g_atom_pins) {
+			char **r = TPL_realloc(s_retired_atoms, sizeof(char*) * (s_retired_cnt + 1));
+			if (!r) return ERR_IDX;
+			s_retired_atoms = r;
+			if (!(tmp = TPL_malloc(nbytes))) return ERR_IDX;
+			memcpy(tmp, g_global_atoms, s_global_atoms_size);
+			s_retired_atoms[s_retired_cnt++] = g_global_atoms;
+		} else if (!(tmp = TPL_realloc(g_global_atoms, nbytes)))
+			return ERR_IDX;
+
 		g_global_atoms = tmp;
 		memset(g_global_atoms + s_global_atoms_size, 0, nbytes - s_global_atoms_size);
 		s_global_atoms_size = nbytes;
@@ -502,12 +520,16 @@ bool pl_done(pl_sub_query *subq)
 
 bool pl_consult_fp(prolog *pl, FILE *fp, const char *filename)
 {
-	return load_fp(pl->user_m, fp, filename, false, true) != NULL;
+	module *m = load_fp(pl->user_m, fp, filename, false, true);
+	import_module_file(pl->user_m, m);
+	return m != NULL;
 }
 
 bool pl_consult(prolog *pl, const char *filename)
 {
-	return load_file(pl->user_m, filename, false, true);
+	module *m = load_file(pl->user_m, filename, false, true);
+	import_module_file(pl->user_m, m);
+	return m != NULL;
 }
 
 bool pl_consult_text(prolog *pl, const char *source, size_t source_len, const char *source_name)
@@ -525,6 +547,7 @@ bool pl_consult_text(prolog *pl, const char *source, size_t source_len, const ch
 	copy[source_len] = '\0';
 	module *m = load_text(pl->user_m, copy, source_name);
 	TPL_free(copy);
+	import_module_file(pl->user_m, m);
 	return m != NULL;
 }
 
@@ -533,6 +556,13 @@ static void g_destroy()
 	sl_destroy(g_symtab);
 	TPL_free(g_global_atoms);
 	TPL_free(g_tpl_lib);
+
+	for (size_t i = 0; i < s_retired_cnt; i++)
+		TPL_free(s_retired_atoms[i]);
+
+	TPL_free(s_retired_atoms);
+	s_retired_atoms = NULL;
+	s_retired_cnt = 0;
 
 	// A later pl_create() checks these, so leaving them dangling made
 	// create/destroy/create read freed memory.
@@ -558,6 +588,13 @@ void ptrfree(const void *key, const void *val, const void *p)
 void keyfree(const void *key, const void *val, const void *p)
 {
 	TPL_free((void*)key);
+}
+
+// A foreign_struct, one allocation that carries its own name and field names.
+
+static void valfree(const void *key, const void *val, const void *p)
+{
+	TPL_free((void*)val);
 }
 
 static void keyvalfree(const void *key, const void *val, const void *p)
@@ -592,7 +629,9 @@ builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bo
 	return NULL;
 }
 
-// Keyed on the interned name, so a caller holding a cell compares offsets, not strings.
+// Keyed on the interned name, so a caller holding a cell compares offsets, not strings. Where a foreign function
+// is registered as both a predicate and an evaluable of one name and arity, register_ffi() puts the predicate
+// first, so this gives it, for a goal; get_evaluable_by_atom() gives the other.
 
 builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *found, bool *evaluable)
 {
@@ -625,6 +664,31 @@ builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *foun
 
 	if (found) *found = false;
 	if (evaluable) *evaluable = false;
+	sl_done(iter);
+	return NULL;
+}
+
+// The evaluable of name/arity, for an expression, passing over a foreign predicate of the same name and arity.
+
+builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity)
+{
+	builtins *ptr;
+
+	if (!sl_get(pl->biftab, (void*)(size_t)off, (const void**)&ptr))
+		return NULL;
+
+	if ((ptr->arity == arity) && ptr->evaluable)
+		return ptr;
+
+	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)off);
+
+	while (sl_next_key(iter, (void**)&ptr)) {
+		if ((ptr->arity == arity) && ptr->evaluable) {
+			sl_done(iter);
+			return ptr;
+		}
+	}
+
 	sl_done(iter);
 	return NULL;
 }
@@ -912,6 +976,95 @@ void load_builtins(prolog *pl)
 // numeric-MIB sysctl(), so there a name that resolves at runtime is not
 // on offer and the one MIB we want has to be named at compile time.
 
+// cpu_count_performance: the fast CPUs of a chip mixing performance and efficiency cores (Apple silicon, Intel hybrid,
+// Arm big.LITTLE), else every online CPU. No flag gives every CPU, as a pool that wide runs slower on such a chip.
+
+#if defined(__linux__) && !TPL_FREESTANDING
+static unsigned count_cpu_list(const char *s)
+{
+	unsigned n = 0;
+
+	while (*s >= '0' && *s <= '9') {
+		char *end;
+		unsigned long lo = strtoul(s, &end, 10), hi = lo;
+
+		if (*end == '-')
+			hi = strtoul(end + 1, &end, 10);
+
+		if (hi >= lo)
+			n += hi - lo + 1;
+
+		s = *end == ',' ? end + 1 : end;
+	}
+
+	return n;
+}
+#endif
+
+static void detect_cpu_count_performance(void)
+{
+	unsigned all = 1, fast = 0;
+
+#if TPL_FREESTANDING || defined(__wasi__)
+#elif defined(_WIN32)
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+
+	if (si.dwNumberOfProcessors > 0)
+		all = si.dwNumberOfProcessors;
+#else
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+
+	if (n > 0)
+		all = (unsigned)n;
+
+#if defined(__APPLE__)
+	int val = 0;
+	size_t len = sizeof(val);
+
+	if (!sysctlbyname("hw.perflevel0.logicalcpu", &val, &len, NULL, 0) && (val > 0))
+		fast = (unsigned)val;
+#elif defined(__linux__)
+	FILE *fp = fopen("/sys/devices/cpu_core/cpus", "r");	// Intel hybrid: its P-cores
+	char buf[256];
+
+	if (fp) {
+		if (fgets(buf, sizeof(buf), fp))
+			fast = count_cpu_list(buf);
+
+		fclose(fp);
+	}
+
+	unsigned max = 0, count = 0;
+
+	for (unsigned i = 0; !fast && (i < all); i++) {		// Arm: the CPUs of highest capacity
+		snprintf(buf, sizeof(buf), "/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
+
+		if (!(fp = fopen(buf, "r")))
+			break;
+
+		unsigned cap = 0;
+
+		if (fscanf(fp, "%u", &cap) != 1)
+			cap = 0;
+
+		fclose(fp);
+
+		if (cap > max) {
+			max = cap;
+			count = 1;
+		} else if (cap == max)
+			count++;
+	}
+
+	if (!fast)
+		fast = count;
+#endif
+#endif
+
+	g_cpu_count_performance = fast && (fast <= all) ? fast : all;
+}
+
 static unsigned detect_max_os_threads(void)
 {
 #if !TPL_FEATURE_THREADS || defined(_WIN32) || defined(__wasi__)
@@ -994,6 +1147,7 @@ static bool g_init(prolog *pl)
 	CHECK_SENTINEL(g_braces_s = new_atom(pl, "braces"), ERR_IDX);
 	CHECK_SENTINEL(g_unify_s = new_atom(pl, "="), ERR_IDX);
 	CHECK_SENTINEL(g_notunify_s = new_atom(pl, "\\="), ERR_IDX);
+	CHECK_SENTINEL(g_nb_setarg_s = new_atom(pl, "nb_setarg"), ERR_IDX);
 	CHECK_SENTINEL(g_on_s = new_atom(pl, "on"), ERR_IDX);
 	CHECK_SENTINEL(g_off_s = new_atom(pl, "off"), ERR_IDX);
 	CHECK_SENTINEL(g_cut_s = new_atom(pl, "!"), ERR_IDX);
@@ -1072,7 +1226,7 @@ static bool g_init(prolog *pl)
 	// An unlimited stack has no size to go by, so assume what a thread gets
 	g_max_depth = rlp.rlim_cur == RLIM_INFINITY ? THREAD_STACK_SIZE / 1024 : rlp.rlim_cur / 1024;
 #elif defined(_WIN32)
-	// No limit to ask, only what the executable reserved (2MB by mingw's default), whose base VirtualQuery() finds
+	// No limit to ask, only what the executable reserved (8MB via the link's --stack), whose base VirtualQuery() finds
 	MEMORY_BASIC_INFORMATION mbi;
 
 	if (VirtualQuery(&mbi, &mbi, sizeof(mbi)))
@@ -1080,6 +1234,7 @@ static bool g_init(prolog *pl)
 #endif
 
 	g_max_os_threads = detect_max_os_threads();
+	detect_cpu_count_performance();
 
 	return error;
 }
@@ -1107,6 +1262,7 @@ void pl_destroy(prolog *pl)
 	}
 
 	thread_deinitialize(pl);
+	ffi_callbacks_destroy(pl);
 
 	// Before the modules: tables hold cells referencing module data.
 
@@ -1275,7 +1431,7 @@ prolog *pl_create()
 	thread_initialize(pl);
 
 	pl->help = sl_create((void*)fake_strcmp, (void*)ptrfree, NULL);
-	pl->fortab = sl_create((void*)fake_strcmp, NULL, NULL);
+	pl->fortab = sl_create((void*)fake_strcmp, (void*)valfree, NULL);
 	pl->flagtab = sl_create((void*)fake_strcmp, (void*)keyvalfree, NULL);
 	pl->biftab = sl_create(NULL, NULL, NULL);	// keyed on the interned name
 

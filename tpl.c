@@ -317,7 +317,8 @@ int main(int ac, char *av[], char * envp[])
 	int n_goals = 0;
 
 	for (i = 1; i < ac; i++) {
-		if (!strcmp(av[i], "--"))
+		// A halt while loading (say from initialization/1) stops here, as in SWI and Scryer.
+		if (get_halt(pl) || !strcmp(av[i], "--"))
 			break;
 
 #if 0
@@ -331,9 +332,9 @@ int main(int ac, char *av[], char * envp[])
 
 		if (!strcmp(av[i], "--consult")) {
 #ifdef _WIN32
-			if (!pl_consult_fp(pl, stdin, ".\\")) {
+			if (!pl_consult_fp(pl, stdin, ".\\") && !get_halt(pl)) {
 #else
-			if (!pl_consult_fp(pl, stdin, "./")) {
+			if (!pl_consult_fp(pl, stdin, "./") && !get_halt(pl)) {
 #endif
 				pl_destroy(pl);
 				return 1;
@@ -366,7 +367,7 @@ int main(int ac, char *av[], char * envp[])
 
 			goals[n_goals++] = av[i];
 		} else {
-			if (!pl_consult(pl, av[i])) {
+			if (!pl_consult(pl, av[i]) && !get_halt(pl)) {
 				fflush(stdout);
 				fprintf(stderr, "Error: error(existence_error(source_sink,'%s'),consult/1)\n", av[i]);
 				pl_destroy(pl);
@@ -375,22 +376,22 @@ int main(int ac, char *av[], char * envp[])
 		}
 	}
 
-	// As in SWI, a goal that raises an exception (or will not parse) exits 2 and one that fails exits 1, at once.
-
-	for (i = 0; i < n_goals; i++) {
-		bool ok = pl_eval(pl, goals[i], false) && !get_error(pl);
-
-		if (!ok || (!get_halt(pl) && !get_status(pl))) {
-			int halt_code = get_halt(pl) ? get_halt_code(pl) : !ok ? 2 : 1;
-			pl_destroy(pl);
-			return halt_code;
-		}
-	}
-
 	if (get_halt(pl)) {
 		int halt_code = get_halt_code(pl);
 		pl_destroy(pl);
 		return halt_code;
+	}
+
+	// As in SWI, a goal that raises an exception (or will not parse) exits 2, one that fails exits 1, and one that halts stops the rest.
+
+	for (i = 0; i < n_goals; i++) {
+		bool ok = pl_eval(pl, goals[i], false) && !get_error(pl);
+
+		if (get_halt(pl) || !ok || !get_status(pl)) {
+			int halt_code = get_halt(pl) ? get_halt_code(pl) : !ok ? 2 : 1;
+			pl_destroy(pl);
+			return halt_code;
+		}
 	}
 
 	if (version || (isatty(0) && !quiet))

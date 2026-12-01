@@ -1,9 +1,6 @@
-#include <assert.h>
-#include <math.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <stdio.h>
 #include <stdbool.h>
 #include <time.h>
 
@@ -66,11 +63,18 @@ struct skiplist_ {
 	lock guard;
 	int level;
 	unsigned seed;
-	bool is_tmp_list, is_destroyed;
+	bool is_tmp_list;
 };
 
-#define MAX_LEVELS 16
+// At P=0.5 a list past 2^MAX_LEVELS entries walks the top level linearly; 16 made that 65k atoms or clauses.
+
+#ifndef MAX_LEVELS
+#define MAX_LEVELS 32
+#endif
+
 #define MAX_LEVEL (MAX_LEVELS - 1)
+
+// A node whose top link is forward[x]: x+1 links.
 
 inline static slnode_t *new_node_of_level(unsigned x)
 {
@@ -92,7 +96,7 @@ skiplist *sl_create(int (*cmpkey)(const void*, const void*, const void*, void *)
 	if (!l) return NULL;
 
 	init_lock(&l->guard);
-	l->header = new_node_of_level(MAX_LEVELS);
+	l->header = new_node_of_level(MAX_LEVEL);
 	if (!l->header) {
 		TPL_free(l);
 		return NULL;
@@ -130,13 +134,9 @@ skiplist *sl_create(int (*cmpkey)(const void*, const void*, const void*, void *)
 		l->seed = 1;
 	l->level = 1;
 
-	// new_node_of_level(x) allocates x+1 forward slots, so the header
-	// has MAX_LEVELS+1 of them. Initialising only MAX_LEVELS left the
-	// top slot holding whatever the allocator last put there, and
-	// sl_del/sl_rem read exactly that slot once l->level reaches the
-	// MAX_LEVELS cap.
+	// Every header link starts NULL: forward[MAX_LEVEL] is read once l->level reaches the cap.
 
-	for (int i = 0; i <= MAX_LEVELS; i++)
+	for (int i = 0; i < MAX_LEVELS; i++)
 		l->header->forward[i] = NULL;
 
 	l->header->key = NULL;
@@ -175,7 +175,6 @@ void sl_destroy(skiplist *l)
 		TPL_free(iter);
 	}
 
-	l->is_destroyed = true;
 	deinit_lock(&l->guard);
 	TPL_free(l);
 }
@@ -219,7 +218,7 @@ static int random_level(unsigned *seedp)
 
 bool sl_get(skiplist *l, const void *key, const void **val)
 {
-	if (!l || l->is_destroyed)
+	if (!l)
 		return false;
 
 	slnode_t *p = l->header, *q = NULL;
@@ -244,17 +243,19 @@ bool sl_get(skiplist *l, const void *key, const void **val)
 	return true;
 }
 
-bool sl_set(skiplist *l, const void *key, const void *val)
+// Insert ahead of any entries with an equal key, or after them all if at_tail.
+
+static bool sl_insert(skiplist *l, const void *key, const void *val, bool at_tail)
 {
-	if (!l || l->is_destroyed)
+	if (!l)
 		return false;
 
-	slnode_t *update[MAX_LEVELS+1], *p = l->header, *q = NULL;
+	slnode_t *update[MAX_LEVELS], *p = l->header, *q = NULL;
 	slctx ctx = {false, true};
-	int k;
+	int k, c;
 
 	for (k = l->level - 1; k >= 0; k--) {
-		while ((q = p->forward[k]) && (l->cmpkey(q->key, key, l->p, &ctx) < 0))
+		while ((q = p->forward[k]) && (((c = l->cmpkey(q->key, key, l->p, &ctx)) < 0) || (at_tail && !c)))
 			p = q;
 
 		update[k] = p;
@@ -268,7 +269,7 @@ bool sl_set(skiplist *l, const void *key, const void *val)
 		update[k] = l->header;
 	}
 
-	q = new_node_of_level(k + 1);
+	q = new_node_of_level(k);
 	if (!q) return false;
 	q->key = (void *)key;
 	q->val = (void*)val;
@@ -287,55 +288,15 @@ bool sl_set(skiplist *l, const void *key, const void *val)
 	return true;
 }
 
-bool sl_app(skiplist *l, const void *key, const void *val)
-{
-	if (!l || l->is_destroyed)
-		return false;
-
-	slnode_t *update[MAX_LEVELS+1], *p = l->header, *q = NULL;
-	slctx ctx = {false, true};
-	int k;
-
-	for (k = l->level - 1; k >= 0; k--) {
-		while ((q = p->forward[k]) && (l->cmpkey(q->key, key, l->p, &ctx) <= 0))
-			p = q;
-
-		update[k] = p;
-	}
-
-	k = random_level(&l->seed);
-
-	if (k >= l->level) {
-		l->level++;
-		k = l->level - 1;
-		update[k] = l->header;
-	}
-
-	q = new_node_of_level(k + 1);
-	if (!q) return false;
-	q->key = (void *)key;
-	q->val = (void*)val;
-
-	// All of q's links before any reveals q: a reader that steps onto it at one level descends through it.
-
-	for (int i = k; i >= 0; i--)
-		q->forward[i] = update[i]->forward[i];
-
-	sl_publish_barrier();
-
-	for (; k >= 0; k--)
-		update[k]->forward[k] = q;
-
-	l->count++;
-	return true;
-}
+bool sl_set(skiplist *l, const void *key, const void *val) { return sl_insert(l, key, val, false); }
+bool sl_app(skiplist *l, const void *key, const void *val) { return sl_insert(l, key, val, true); }
 
 // Give the entry holding val under key a new key and value in place, the new key comparing equal
 // to the old. A reader finds the entry throughout, and either key or value it sees is usable.
 
 bool sl_replace(skiplist *l, const void *key, const void *val, const void *newkey, const void *newval)
 {
-	if (!l || l->is_destroyed)
+	if (!l)
 		return false;
 
 	slnode_t *p = l->header, *q = NULL;
@@ -361,10 +322,10 @@ bool sl_replace(skiplist *l, const void *key, const void *val, const void *newke
 
 bool sl_rem(skiplist *l, const void *key, const void *val)
 {
-	if (!l || l->is_destroyed || !key)
+	if (!l || !key)
 		return false;
 
-	slnode_t *update[MAX_LEVELS+1], *p = l->header, *q = NULL;
+	slnode_t *update[MAX_LEVELS], *p = l->header, *q = NULL;
 	slctx ctx = {false, true};
 	int k;
 
@@ -392,15 +353,15 @@ bool sl_rem(skiplist *l, const void *key, const void *val)
 	// Walk the equal-key run at level 0 for the exact pair, carrying
 	// update[] forward as nodes tall enough to matter go by. Level 0
 	// included - leaving update[0] behind strands the node in the
-	// bottom chain after it has been freed.
+	// bottom chain after it has been freed. A node is in levels 0 up
+	// to its height and no others, so the first level not linking to
+	// it ends each scan.
 
 	slnode_t *t = update[0]->forward[0];
 
 	while (t && (l->cmpkey(t->key, key, l->p, &ctx) == 0) && (t->val != val)) {
-		for (k = 0; k < l->level; k++) {
-			if (update[k]->forward[k] == t)
-				update[k] = t;
-		}
+		for (k = 0; (k < l->level) && (update[k]->forward[k] == t); k++)
+			update[k] = t;
 
 		t = t->forward[0];
 	}
@@ -411,10 +372,8 @@ bool sl_rem(skiplist *l, const void *key, const void *val)
 	if (l->delkey)
 		l->delkey(t->key, t->val, l->p);
 
-	for (k = 0; k < l->level; k++) {
-		if (update[k]->forward[k] == t)
-			update[k]->forward[k] = t->forward[k];
-	}
+	for (k = 0; (k < l->level) && (update[k]->forward[k] == t); k++)
+		update[k]->forward[k] = t->forward[k];
 
 	int m = l->level - 1;
 
@@ -429,10 +388,10 @@ bool sl_rem(skiplist *l, const void *key, const void *val)
 
 bool sl_del(skiplist *l, const void *key)
 {
-	if (!l || l->is_destroyed || !key)
+	if (!l || !key)
 		return false;
 
-	slnode_t *update[MAX_LEVELS+1], *p = l->header, *q = NULL;
+	slnode_t *update[MAX_LEVELS], *p = l->header, *q = NULL;
 	slctx ctx = {false, true};
 	int k;
 
@@ -474,28 +433,32 @@ bool sl_del(skiplist *l, const void *key)
 	return true;
 }
 
+// A temporary list's one iterator, or one off the list's free pool, or a new one.
+
+static sliter *new_iter(skiplist *l)
+{
+	if (l->is_tmp_list)
+		return &l->tmp_iter;
+
+	acquire_lock(&l->guard);
+	sliter *iter = l->iters;
+
+	if (iter)
+		l->iters = iter->next;
+
+	release_lock(&l->guard);
+	return iter ? iter : TPL_malloc(sizeof(sliter));
+}
+
 sliter *sl_first(skiplist *l)
 {
-	if (!l || l->is_destroyed)
+	if (!l)
 		return NULL;
 
-	sliter *iter;
+	sliter *iter = new_iter(l);
 
-	if (l->is_tmp_list)
-		iter = &l->tmp_iter;
-	else {
-		acquire_lock(&l->guard);
-
-		if (!l->iters) {
-			iter = TPL_malloc(sizeof(sliter));
-			if (!iter) { release_lock(&l->guard); return NULL; }
-		} else {
-			iter = l->iters;
-			l->iters = iter->next;
-		}
-
-		release_lock(&l->guard);
-	}
+	if (!iter)
+		return NULL;
 
 	iter->key = NULL;
 	iter->l = l;
@@ -544,7 +507,7 @@ void *sl_key(sliter *iter)
 
 sliter *sl_find_key(skiplist *l, const void *key)
 {
-	if (!l || l->is_destroyed)
+	if (!l)
 		return NULL;
 
 	slnode_t *p = l->header, *q = NULL;
@@ -556,25 +519,12 @@ sliter *sl_find_key(skiplist *l, const void *key)
 	}
 
 	if (!q)								// as in sl_get(), not p->forward[0] read again
-		return false;
+		return NULL;
 
-	sliter *iter;
+	sliter *iter = new_iter(l);
 
-	if (l->is_tmp_list)
-		iter = &l->tmp_iter;
-	else {
-		acquire_lock(&l->guard);
-
-		if (!l->iters) {
-			iter = TPL_malloc(sizeof(sliter));
-			if (!iter) { release_lock(&l->guard); return NULL; }
-		} else {
-			iter = l->iters;
-			l->iters = iter->next;
-		}
-
-		release_lock(&l->guard);
-	}
+	if (!iter)
+		return NULL;
 
 	iter->key = (void*)key;
 	iter->l = l;

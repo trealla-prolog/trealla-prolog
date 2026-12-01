@@ -1,0 +1,7 @@
+start: [representation_error(character),foo,end_of_file]
+after_end: [representation_error(character),bar,end_of_file]
+in_term: [representation_error(character),y,end_of_file]
+quoted: [representation_error(character),z,end_of_file]
+doubled_quote: [representation_error(character),z,end_of_file]
+string: [representation_error(character),z,end_of_file]
+two_bytes: [representation_error(character),ok,end_of_file]

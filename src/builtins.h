@@ -11,6 +11,7 @@
 #if USE_FFI
 bool wrap_ffi_function(query *q, builtins *bif_ptr);
 bool wrap_ffi_predicate(query *q, builtins *bif_ptr);
+builtins *ffi_evaluable_twin(const builtins *bif_ptr);
 #endif
 
 #define is_callable_or_var(c) (is_callable(c) || is_var(c))
@@ -39,7 +40,7 @@ bool wrap_ffi_predicate(query *q, builtins *bif_ptr);
 #define is_list_or_atom(c) (is_atom(c) || is_iso_list(c))
 #define is_atom_or_list(c) (is_atom(c) || is_iso_list(c))
 #define is_atom_or_list_or_var(c) (is_atom(c) || is_iso_list(c) || is_var(c))
-#define is_character(c) (is_iso_atom(c) && ((strlen_utf8(C_STR(q, c)) <= 1) || !CMP_STRING_TO_CSTR(q, c, "end_of_file")))
+#define is_character(c) (is_iso_atom(c) && (strlen_utf8(C_STR(q, c)) == 1))
 #define is_character_or_var(c) (is_in_character(c) || is_var(c))
 #define is_in_character(c) (is_atom(c) && ((strlen_utf8(C_STR(q, c)) <= 1) || !CMP_STRING_TO_CSTR(q, c, "end_of_file")))
 #define is_in_character_or_var(c) (is_in_character(c) || is_var(c))
@@ -69,6 +70,10 @@ bool wrap_ffi_predicate(query *q, builtins *bif_ptr);
 }
 
 bool call_builtin(query *q, cell *c, pl_ctx c_ctx);
+void clr_accum(cell *p);
+bool num_to_double(cell *c, pl_flt *d);
+cell pi_key(query *q, cell *pn, unsigned arity);
+bool check_name_arity(query *q, cell *pn, pl_ctx pn_ctx, cell *pa, pl_ctx pa_ctx, bool dcg, cell **name, unsigned *arity);
 bool call_userfun(query *q, cell *c, pl_ctx c_ctx);
 
 #define eval(q,c)														\
@@ -79,13 +84,12 @@ bool call_userfun(query *q, cell *c, pl_ctx c_ctx);
 	if (q->did_throw)													\
 		return true; 												\
 	if (is_var(c))													\
-		return throw_error(q, c, q->st.cur_ctx, "instantiation_error", "number"); \
-	if (is_builtin(c) && c->bif_ptr && (c->bif_ptr->fn != bif_iso_float_1) && (c->bif_ptr->fn != bif_iso_integer_1)) \
-		return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
+		return throw_error(q, c, q->st.cur_ctx, "instantiation_error", "number");
 
 bool bif_iso_add_2(query *q);
 bool bif_iso_float_1(query *q);
 bool bif_iso_integer_1(query *q);
+bool bif_rational_1(query *q);
 
 bool do_yield(query *q, int msecs);
 bool do_yield_on_stream(query *q, stream *str, bool is_write);
@@ -104,6 +108,12 @@ inline static void init_queuen(query *q)
 	b->queue = NULL;
 	b->qp = 0;
 	b->qcnt = 0;
+
+	if (b->cycles) {
+		TPL_free(b->cycles);
+		b->cycles = NULL;
+		b->cycles_cnt = b->cycles_size = 0;
+	}
 }
 
 // Returns false when the nesting limit is reached or the array cannot grow;
@@ -163,6 +173,18 @@ inline static cell *take_queuen(query *q)
 	cell *save = b->queue;
 	b->queue = NULL;
 	b->qp = 0;
+	return save;
+}
+
+// The queue's cycles, for close_queued_cycles() once its answers are a list: the caller frees them.
+
+inline static qcycle *take_queuen_cycles(query *q, pl_idx *cnt)
+{
+	qbuf *b = &q->queues[q->st.qnum];
+	qcycle *save = b->cycles;
+	*cnt = b->cycles_cnt;
+	b->cycles = NULL;
+	b->cycles_cnt = b->cycles_size = 0;
 	return save;
 }
 

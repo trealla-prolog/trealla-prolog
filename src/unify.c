@@ -190,11 +190,18 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_bigint(p1) && is_smallint(p2))
 		return mp_int_compare_value(&p1->val_bigint->ival, p2->val_int);
 
-	if (is_bigint(p1) && is_float(p2))
-		return 1;
+	if (is_bigint(p1) && is_rational(p2)) {
+		mpq_t tmp;
+		mp_int_init_copy(&tmp.num, &p1->val_bigint->ival);
+		mp_int_init_value(&tmp.den, 1);
+		int ok = mp_rat_compare(&tmp, &p2->val_bigint->irat);
+		mp_rat_clear(&tmp);
+		return ok;
+	}
 
+	// After a float and before anything not a number, where it came after both
 	if (is_bigint(p1))
-		return 1;
+		return is_float(p2) ? 1 : -1;
 
 	if (is_smallint(p1) && is_rational(p2))
 		return -mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int, 1);
@@ -227,23 +234,37 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_rational(p1) && is_smallint(p2))
 		return mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int, 1);
 
+	// After a float and before anything not a number, where it came after both
 	if (is_rational(p1))
-		return 1;
-
-	if (is_bigint(p1) && is_rational(p2)) {
-		mpq_t tmp;
-		mp_int_init_copy(&tmp.num, &p1->val_bigint->ival);
-		mp_int_init_value(&tmp.den, 1);
-		int ok = mp_rat_compare(&p2->val_bigint->irat, &tmp);
-		mp_rat_clear(&tmp);
-		return ok;
-	}
+		return is_float(p2) ? 1 : -1;
 
 	if (is_float(p1)) {
 		if (is_float(p2))
 			return p1->val_float < p2->val_float ? -1 : p1->val_float > p2->val_float ? 1 : 0;
 
 		return -1;
+	}
+
+	// A blob comes after the atoms, a handle by type name then address: compare_structs() misread it.
+
+	if (is_blob(p1) || is_blob(p2)) {
+		if (!is_blob(p2))
+			return is_number(p2) || is_iso_atom(p2) ? 1 : -1;
+
+		if (!is_blob(p1))
+			return is_iso_atom(p1) ? -1 : 1;
+
+		if (is_foreign(p1) != is_foreign(p2))
+			return is_foreign(p1) ? 1 : -1;
+
+		const blob *b1 = p1->val_blob, *b2 = p2->val_blob;
+
+		if (is_foreign(p1) && (b1->type != b2->type))
+			return strcmp(GET_POOL(q, b1->type), GET_POOL(q, b2->type)) < 0 ? -1 : 1;
+
+		const void *a1 = is_foreign(p1) ? (const void*)b1->ptr : (const void*)b1;
+		const void *a2 = is_foreign(p2) ? (const void*)b2->ptr : (const void*)b2;
+		return a1 < a2 ? -1 : a1 > a2 ? 1 : 0;
 	}
 
 	if (is_iso_atom(p1) && is_iso_atom(p2))
@@ -1121,7 +1142,17 @@ struct dispatch {
 static bool unify_blobs(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth)
 {
 	(void)q; (void)p1_ctx; (void)p2_ctx; (void)depth;
-	return is_blob(p2) && (p1->val_blob == p2->val_blob);
+
+	if (!is_blob(p2))
+		return false;
+
+	if (p1->val_blob == p2->val_blob)
+		return true;
+
+	// Two foreign handles of one type for one object are the same handle
+
+	return is_foreign(p1) && is_foreign(p2)
+		&& (p1->val_blob->type == p2->val_blob->type) && (p1->val_blob->ptr == p2->val_blob->ptr);
 }
 
 // deref() resolves indirects, so unify_internal() should never see one.

@@ -130,17 +130,24 @@ static bool bif_nb_setarg_3(query *q)
 	if ((arg_nbr == 0) || (arg_nbr > get_arity(p2)))
 		return false;
 
-	p2 = p2 + 1;
+	cell *c = p2 + 1;
 
-	for (unsigned i = 1; i <= arg_nbr; i++) {
-		if (i == arg_nbr) {
-			*p2 = *p3;
-			return true;
-		}
+	for (unsigned i = 1; i < arg_nbr; i++)
+		c += c->num_cells;
 
-		p2 += p2->num_cells;
-	}
+	// A compound argument is cells the term can't give up, and what is bound to it points at them: refuse, don't corrupt.
 
+	if (c->num_cells > 1)
+		return throw_error(q, c, p2_ctx, "permission_error", "modify,compound_argument");
+
+	// The term keeps the value past backtracking. Only a heap cell owns what it held: a compiled body borrows its clause's.
+
+	share_cell(p3);
+
+	if (is_managed(c) && is_on_heap(q, c))
+		unshare_cell(c);
+
+	*c = *p3;
 	return true;
 }
 
@@ -281,28 +288,32 @@ static bool bif_findnsols_4(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q);
+	pl_idx num_cells = queuen_used(q), cycles_cnt;
 	const pl_idx solns_cells = num_cells;
+	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
 	cell *solns = take_queuen(q);
 	drop_queuen(q);
 
 	// Now grab matching solutions with fresh variables for each...
 
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells));
+	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
 
 	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
 		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells));
+		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
 		make_instr(tmp, g_dot_s, NULL, 2, 0);
 		q->noderef = true;
 		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
 		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells));
+		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
 	}
 
 	cell *l = end_list(q);
 	free_solns(solns, solns_cells);
-	CHECKED(l);
+	CHECKED(l, TPL_free(cycles));
+	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
+	TPL_free(cycles);
+	CHECKED(ok);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -352,28 +363,32 @@ static bool bif_iso_findall_3(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q);
+	pl_idx num_cells = queuen_used(q), cycles_cnt;
 	const pl_idx solns_cells = num_cells;
+	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
 	cell *solns = take_queuen(q);
 	drop_queuen(q);
 
 	// Now grab matching solutions with fresh variables for each...
 
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells));
+	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
 
 	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
 		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells));
+		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
 		make_instr(tmp, g_dot_s, NULL, 2, 0);
 		q->noderef = true;
 		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
 		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells));
+		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
 	}
 
 	cell *l = end_list(q);
 	free_solns(solns, solns_cells);
-	CHECKED(l);
+	CHECKED(l, TPL_free(cycles));
+	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
+	TPL_free(cycles);
+	CHECKED(ok);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -563,6 +578,31 @@ bool bif_iso_unify_2(query *q)
 	return unify(q, p1, p1_ctx, p2, p2_ctx);
 }
 
+// =/2 in a clause that calls nb_setarg/3 (see process_clause()): a compound written as a side is copied before it is bound.
+
+static cell *fresh_written(query *q, cell *p, pl_ctx p_ctx, const cell *written)
+{
+	if ((p != written) || !is_interned(p) || !get_arity(p))
+		return p;
+
+	cell *tmp = alloc_heap(q, p->num_cells);
+
+	if (tmp)
+		dup_cells_by_ref(tmp, p, p_ctx, p->num_cells);
+
+	return tmp;
+}
+
+bool bif_sys_unify_fresh_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	const cell *a1 = q->st.instr + 1, *a2 = a1 + a1->num_cells;
+	CHECKED(p1 = fresh_written(q, p1, p1_ctx, a1));
+	CHECKED(p2 = fresh_written(q, p2, p2_ctx, a2));
+	return unify(q, p1, p1_ctx, p2, p2_ctx);
+}
+
 static bool bif_iso_repeat_0(query *q)
 {
 	CHECKED(push_choice(q));
@@ -606,10 +646,12 @@ static bool bif_iso_compound_1(query *q)
 	return is_structure(p1) ? 1 : 0;
 }
 
+// A blob, a foreign handle or a compiled regex, is atomic too: it was neither that nor compound.
+
 static bool bif_iso_atomic_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return is_iso_atomic(p1);
+	return is_iso_atomic(p1) || is_blob(p1);
 }
 
 static bool bif_iso_var_1(query *q)
@@ -743,11 +785,13 @@ static bool bif_iso_atom_chars_2(query *q)
 			if (!is_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
+			// '' is no character: len_char_utf8() counts its terminating NUL as one, so the NUL went into the atom.
+
 			if (is_atom(head)) {
 				const char *src = C_STR(q, head);
 				size_t len = len_char_utf8(src);
 
-				if (len < C_STRLEN(q, head))
+				if (!C_STRLEN(q, head) || (len < C_STRLEN(q, head)))
 					return throw_error(q, head, q->latest_ctx, "type_error", "character");
 			}
 
@@ -791,7 +835,7 @@ static bool bif_iso_atom_chars_2(query *q)
 		}					// rejects improper lists first
 
 		cell tmp;
-		make_cstring(&tmp, SB_cstr(pr));
+		make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
 		SB_free(pr);
 		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 		unshare_cell(&tmp);
@@ -858,11 +902,14 @@ static bool bif_iso_number_chars_2(query *q)
 			if (!is_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
+			// != as char_code/2 has it: len_char_utf8() counts ''s terminating NUL, so < took '' for a character,
+			// and it then failed below as an illegal character, a syntax_error where ISO has a type_error.
+
 			if (is_atom(head)) {
 				const char *src = C_STR(q, head);
 				size_t len = len_char_utf8(src);
 
-				if (len < C_STRLEN(q, head))
+				if (len != C_STRLEN(q, head))
 					return throw_error(q, head, q->latest_ctx, "type_error", "character");
 			}
 
@@ -1099,8 +1146,13 @@ static bool bif_string_codes_2(query *q)
 	if (is_iso_list(p2) && !check_list(q, p2, p2_ctx, &is_partial, NULL) && !is_partial)
 		return throw_error(q, p2, p2_ctx, "type_error", "list");
 
-	if (!is_cstring(p1) && !is_var(p1))
+	if (!is_var(p1) && !is_atom(p1) && !is_cstring(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+
+	// [] is the empty string, whose codes are none, not those of the text "[]".
+
+	if (is_nil(p1))
+		return unify(q, p2, p2_ctx, make_nil(), q->st.cur_ctx);
 
 	if (!is_var(p2) && is_nil(p2)) {
 		cell tmp;
@@ -1555,6 +1607,29 @@ inline static bool is_same_var(const cell *c1, pl_ctx c1_ctx, const cell *c2, pl
 	return (is_ref(c1) ? c1->val_ctx : c1_ctx) == (is_ref(c2) ? c2->val_ctx : c2_ctx);
 }
 
+// The first len bytes at needle within hay's haylen, by length: an atom may hold a NUL, which ends strstr's search.
+
+static const char *find_bytes(const char *hay, size_t haylen, const char *needle, size_t len)
+{
+	if (!len)
+		return hay;
+
+	while (haylen >= len) {
+		const char *p = memchr(hay, needle[0], haylen - len + 1);
+
+		if (!p)
+			return NULL;
+
+		if (!memcmp(p, needle, len))
+			return p;
+
+		haylen -= p + 1 - hay;
+		hay = p + 1;
+	}
+
+	return NULL;
+}
+
 static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx, cell *p5)
 {
 	if (!q->retry) {
@@ -1564,10 +1639,10 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	const char *src = C_STR(q, p1), *s = C_STR(q, p5);
 	const pl_int srclen = C_STRLEN(q, p1), len = C_STRLEN(q, p5);
 
-	if (q->retry && !srclen)
+	if ((q->retry && !srclen) || ((pl_int)q->st.v1 > srclen))
 		return false;
 
-	const char *src2 = strstr(src + q->st.v1, s);
+	const char *src2 = find_bytes(src + q->st.v1, srclen - q->st.v1, s, len);
 
 	if (!src2)
 		return false;
@@ -1582,7 +1657,7 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 
 	q->st.v1 = off + len_char_utf8(src2);
 
-	if (after && strstr(src2+1, s))
+	if (after && find_bytes(src2+1, srclen - off - 1, s, len))
 		CHECKED(push_choice(q));
 
 	// The scan works in bytes, these three count characters.
@@ -1597,13 +1672,23 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	return true;
 }
 
-static bool bif_iso_sub_string_5(query *q)
+// For sub_string/5, nil_is_empty: [] is the empty string, where to sub_atom/5 it is the atom '[]', two characters.
+
+static bool do_sub_string_5(query *q, bool nil_is_empty)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer_or_var);		// before
 	GET_NEXT_ARG(p3,integer_or_var);		// len
 	GET_NEXT_ARG(p4,integer_or_var);		// after
 	GET_NEXT_ARG(p5,atom_or_var);
+	cell empty;
+	make_atom(&empty, g_empty_s);
+
+	if (nil_is_empty && is_nil(p1))
+		p1 = &empty;
+
+	if (nil_is_empty && is_nil(p5))
+		p5 = &empty;
 
 	if (is_integer(p2) && is_negative(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
@@ -1749,6 +1834,11 @@ static bool bif_iso_sub_string_5(query *q)
 	return false;
 }
 
+static bool bif_iso_sub_string_5(query *q)
+{
+	return do_sub_string_5(q, true);
+}
+
 static bool bif_iso_sub_atom_5(query *q)
 {
 	GET_FIRST_ARG(p1,iso_atom);
@@ -1757,7 +1847,7 @@ static bool bif_iso_sub_atom_5(query *q)
 	GET_NEXT_ARG(p4,integer_or_var);		// after
 	GET_NEXT_ARG(p5,iso_atom_or_var);
 
-	return bif_iso_sub_string_5(q);
+	return do_sub_string_5(q, false);
 }
 
 // NOTE: this just handles the mode(S,S,+) case...
@@ -1825,10 +1915,7 @@ static bool do_atom_concat_3(query *q)
 	size_t len = len_char_utf8(s2);
 	size_t len1 = C_STRLEN(q, p1);
 	size_t len2 = C_STRLEN(q, p2);
-	bool done = false;
-
-	if (!*(s2+len))
-		done = true;
+	bool done = len >= len2;			// by length, not *(s2+len): the next byte may be a NUL
 
 	GET_RAW_ARG(1,p1_raw);
 	GET_RAW_ARG(2,p2_raw);
@@ -1869,7 +1956,7 @@ static bool bif_iso_atom_concat_3(query *q)
 		SB_strcatn(pr, C_STR(q, p1), C_STRLEN(q, p1));
 		SB_strcatn(pr, C_STR(q, p2), C_STRLEN(q, p2));
 		cell tmp;
-		make_cstring(&tmp, SB_cstr(pr));
+		make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
 		SB_free(pr);
 		bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 		unshare_cell(&tmp);
@@ -2082,16 +2169,24 @@ static bool bif_iso_univ_2(query *q)
 	}
 
 	if (is_var(p2)) {
+		// A big compound argument goes in as a new variable bound to it, as copying cost its size.
+		int var_num = (p1->num_cells < (get_arity(p1) + SHARE_ARG_CELLS)) ? 0 : bind_args_to_vars(q, p1, p1_ctx);
+		CHECKED(var_num >= 0);
 		cell tmp2 = *p1;
 		tmp2.num_cells = 1;
 		CLR_OP(&tmp2);
 		set_arity(&tmp2, 0);
-		allocate_list(q, &tmp2);
+		CHECKED(allocate_list(q, &tmp2));
 		unsigned arity = get_arity(p1);
 		p1++;
 
 		while (arity--) {
-			append_list(q, p1);
+			cell r;
+
+			if (is_shared_arg(p1))
+				make_ref(&r, var_num++, q->st.cur_ctx);
+
+			CHECKED(append_list(q, is_shared_arg(p1) ? &r : p1));
 			p1 += p1->num_cells;
 		}
 
@@ -2108,6 +2203,9 @@ static bool bif_iso_univ_2(query *q)
 		if (is_var(p22))
 			return throw_error(q, p2, p2_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
+		// A compound argument goes in as its variable, or a big one written in the list as a new variable bound to it,
+		// as copying cost its size. The name stays a copy, as an error shows it.
+
 		cell *tmp;
 		CHECKED(init_tmp_heap(q));
 		uint32_t arity = 0;
@@ -2117,10 +2215,26 @@ static bool bif_iso_univ_2(query *q)
 		PROLOG_LIST_HANDLER(l);
 
 		while (is_list(l)) {
-			cell *h = PROLOG_LIST_HEAD(l);
-			h = deref(q, h, l_ctx);
+			cell *h0 = PROLOG_LIST_HEAD(l);
+			cell *h = deref(q, h0, l_ctx);
 			pl_ctx h_ctx = q->latest_ctx;
-			cell *tmp = append_to_tmp(q, h, h_ctx);
+			cell *tmp;
+
+			if (!arity || (h->num_cells == 1) || (!is_var(h0) && !is_shared_arg(h))) {
+				tmp = append_to_tmp(q, h, h_ctx);
+			} else if (is_var(h0)) {
+				if ((tmp = alloc_tmp(q, 1)))
+					copy_cells_by_ref(tmp, h0, l_ctx, 1);
+			} else {
+				int var_num = create_vars(q, 1);
+				CHECKED(var_num >= 0);
+				make_indirect(&get_slot(q, GET_CURR_FRAME(), var_num)->c, h, h_ctx);
+
+				if ((tmp = alloc_tmp(q, 1)))
+					make_ref(tmp, var_num, q->st.cur_ctx);
+			}
+
+			CHECKED(tmp);
 
 			if (is_cstring(tmp) && is_string(save_p2))
 				convert_to_literal(q->st.m, tmp);
@@ -2203,7 +2317,7 @@ static bool bif_iso_univ_2(query *q)
 		pl_idx off = new_atom(q->pl, C_STR(q, p1));
 		CHECKED(off != ERR_IDX);
 		make_atom(&tmp, off);
-	} else {
+	} else if (is_interned(p1)) {
 		tmp = *p1;
 		tmp.num_cells = 1;
 		tmp.flags = 0;
@@ -2215,6 +2329,8 @@ static bool bif_iso_univ_2(query *q)
 
 		CLR_OP(&tmp);
 		set_arity(&tmp, 0);
+	} else {
+		tmp = *p1;							// a number, blob or stream, its flags kept, as for functor/3
 	}
 
 	allocate_list(q, &tmp);
@@ -2547,12 +2663,16 @@ static bool bif_iso_functor_3(query *q)
 		pl_idx off = new_atom(q->pl, C_STR(q, p1));
 		CHECKED(off != ERR_IDX);
 		make_atom(&tmp, off);
-	} else {
+	} else if (is_interned(p1)) {
 		tmp = *p1;
 		tmp.num_cells = 1;
 		tmp.flags = 0;
 		CLR_OP(&tmp);
 		set_arity(&tmp, 0);
+	} else {
+		// A number, blob or stream is its own functor, flags and all: cleared, a bigint read as its pointer's bits.
+
+		tmp = *p1;
 	}
 
 	if (!unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
@@ -2563,65 +2683,114 @@ static bool bif_iso_functor_3(query *q)
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
-static bool bif_iso_current_rule_1(query *q)
+// The key of Name/Arity, interned, since a name built at run time can be a cstring atom.
+
+cell pi_key(query *q, cell *pn, unsigned arity)
 {
-	GET_FIRST_ARG(p1,structure);
-	int add_two = 0;
-
-	if (!CMP_STRING_TO_CSTR(q, p1, "/"))
-		;
-	else if (!CMP_STRING_TO_CSTR(q, p1, "//"))
-		add_two = 2;
-	else
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *pf = deref(q, p1+1,p1_ctx);
-	cell *pa = deref(q, p1+2, p1_ctx);
-
-	if (!is_atom(pf))
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
-
-	if (!is_integer(pa))
-		return throw_error(q, p1, p1_ctx, "type_error", "integer");
-
-	const char *functor = C_STR(q, pf);
-	size_t functor_len = C_STRLEN(q, pf);
-	unsigned arity = get_smallint(pa) + add_two;
-
-	if (strchr(functor, ':')) {
-		char tmpbuf1[256], tmpbuf2[256];
-		tmpbuf1[0] = tmpbuf2[0] = '\0';
-		sscanf(functor, "%255[^:]:%255s", tmpbuf1, tmpbuf2);
-		tmpbuf1[sizeof(tmpbuf1)-1] = tmpbuf2[sizeof(tmpbuf2)-1] = '\0';
-		module *m = m = find_module(q->pl, tmpbuf1);
-		if (!m) return false;
-
-		if (find_functor(m, functor, arity))
-			return true;
-
-		return false;
-	}
-
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
-	tmp.val_off = new_atom(q->pl, functor);
+	tmp.val_off = is_interned(pn) ? pn->val_off : new_atom(q->pl, C_STR(q, pn));
 	set_arity(&tmp, arity);
+	return tmp;
+}
 
-	if (search_predicate(q->st.m, &tmp))
+// The name and arity of an indicator, deref'd, each checked and named in its error, with dcg as N/(A+2). *name is
+// left NULL for a bigint or an arity past MAX_PROCEDURE_ARITY, which no procedure has, for the caller to raise or fail on.
+
+bool check_name_arity(query *q, cell *pn, pl_ctx pn_ctx, cell *pa, pl_ctx pa_ctx, bool dcg, cell **name, unsigned *arity)
+{
+	*name = NULL;
+
+	if (is_var(pn))
+		return throw_error(q, pn, pn_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (is_var(pa))
+		return throw_error(q, pa, pa_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (!is_atom(pn))
+		return throw_error(q, pn, pn_ctx, "type_error", "atom");
+
+	if (!is_integer(pa))
+		return throw_error(q, pa, pa_ctx, "type_error", "integer");
+
+	if (is_negative(pa))
+		return throw_error(q, pa, pa_ctx, "domain_error", "not_less_than_zero");
+
+	if (is_bigint(pa) || ((get_smallint(pa) + (dcg ? 2 : 0)) > MAX_PROCEDURE_ARITY))
+		return true;
+
+	*name = pn;
+	*arity = get_smallint(pa) + (dcg ? 2 : 0);
+	return true;
+}
+
+// The name and arity of N/A or N//A, as check_name_arity() gives them.
+
+static bool pi_name_arity(query *q, cell *p1, pl_ctx p1_ctx, cell **name, unsigned *arity)
+{
+	const bool dcg = is_compound(p1) && (get_arity(p1) == 2) && !CMP_STRING_TO_CSTR(q, p1, "//");
+	*name = NULL;
+
+	if (!is_compound(p1) || (get_arity(p1) != 2) || ((p1->val_off != g_slash_s) && !dcg))
+		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+
+	cell *pn = deref(q, p1 + 1, p1_ctx);
+	pl_ctx pn_ctx = q->latest_ctx;
+	cell *pa = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
+	pl_ctx pa_ctx = q->latest_ctx;
+	return check_name_arity(q, pn, pn_ctx, pa, pa_ctx, dcg, name, arity);
+}
+
+// Whether N/A, N//A or M:PI is a predicate or builtin. Each part is now checked and named in its error, where an
+// unbound one was a type error naming the whole indicator, a negative or bigint arity was misread, and a module was
+// looked for inside the name atom.
+
+static bool bif_iso_current_rule_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	module *m = q->st.m;
+
+	if (is_var(p1))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (is_compound(p1) && (p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+		cell *pm = deref(q, p1 + 1, p1_ctx);
+		pl_ctx pm_ctx = q->latest_ctx;
+
+		if (is_var(pm))
+			return throw_error(q, pm, pm_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+		if (!is_atom(pm))
+			return throw_error(q, pm, pm_ctx, "type_error", "atom");
+
+		if (!(m = find_module(q->pl, C_STR(q, pm))))
+			return false;
+
+		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
+		p1_ctx = q->latest_ctx;
+	}
+
+	cell *pn;
+	unsigned arity;
+	bool ok = pi_name_arity(q, p1, p1_ctx, &pn, &arity);
+
+	if (!ok || q->did_throw || !pn)
+		return ok && pn;
+
+	cell key = pi_key(q, pn, arity);
+
+	if (search_predicate(m, &key))
 		return true;
 
 	bool found = false;
-
-	if (get_builtin_by_atom(q->pl, tmp.val_off, arity, &found, NULL), found)
-		return true;
-
-	return false;
+	get_builtin_by_atom(q->pl, key.val_off, arity, &found, NULL);
+	return found;
 }
 
-static bool search_functor(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 {
 	if (!q->retry)
-		q->st.tmp_iter = sl_first(q->st.m->index);
+		q->st.tmp_iter = sl_first(m->index);
 
 	CHECKED(push_choice(q));
 	predicate *pr = NULL;
@@ -2668,6 +2837,7 @@ static bool search_functor(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 static bool bif_iso_current_predicate_1(query *q)
 {
 	GET_FIRST_ARG(p_pi,any);
+	module *m = q->st.m;				// M:PI looks in M, but the caller stays in its own
 
 	if ((get_arity(p_pi) == 2) && !CMP_STRING_TO_CSTR(q, p_pi, ":")) {
 		cell *cm = deref(q, p_pi+1, p_pi_ctx);
@@ -2677,7 +2847,7 @@ static bool bif_iso_current_predicate_1(query *q)
 
 		module *tmp_m = find_module(q->pl, C_STR(q, cm));
 		if(!tmp_m) return false;
-		q->st.m = tmp_m;
+		m = tmp_m;
 		p_pi = deref(q, p_pi+2, p_pi_ctx);
 		p_pi_ctx = q->latest_ctx;
 	}
@@ -2700,7 +2870,7 @@ static bool bif_iso_current_predicate_1(query *q)
 			p_pi_ctx = q->latest_ctx;
 		}
 
-		bool ok = search_functor(q, p1, p1_ctx, p2, p2_ctx) ? true : false;
+		bool ok = search_functor(q, m, p1, p1_ctx, p2, p2_ctx) ? true : false;
 		cell *tmp = alloc_heap(q, 3);
 		make_instr(tmp, g_slash_s, NULL, 2, 2);
 		tmp[1] = *p1;
@@ -2730,7 +2900,7 @@ static bool bif_iso_current_predicate_1(query *q)
 		return throw_error(q, p_pi, p_pi_ctx, "type_error", "predicate_indicator");
 
 	if (is_var(p1) || is_var(p2))
-		return search_functor(q, p1, p1_ctx, p2, p2_ctx);
+		return search_functor(q, m, p1, p1_ctx, p2, p2_ctx);
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
@@ -2738,10 +2908,10 @@ static bool bif_iso_current_predicate_1(query *q)
 	set_arity(&tmp, get_smallint(p2));
 	predicate *pr;
 
-	if (q->st.m == q->pl->user_m)
-		pr = search_predicate(q->st.m, &tmp);
+	if (m == q->pl->user_m)
+		pr = search_predicate(m, &tmp);
 	else
-		pr = find_predicate(q->st.m, &tmp);
+		pr = find_predicate(m, &tmp);
 
 	if (!pr)
 		return false;
@@ -2818,6 +2988,10 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		cell tmp;
 		make_atom(&tmp, q->pl->float_concise ? g_true_s : g_false_s);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "task_time_slice")) {
+		cell tmp;
+		make_int(&tmp, __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED));
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_answer_size")) {
 		cell tmp;
 		if (q->pl->tbl_max_answer_size)
@@ -2838,6 +3012,10 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 			make_int(&tmp, q->pl->tbl_max_answers_for_subgoal);
 		else
 			make_atom(&tmp, new_atom(q->pl, "infinite"));
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "cpu_count_performance")) {
+		cell tmp;
+		make_int(&tmp, g_cpu_count_performance);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 #if USE_THREADS
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "threads")) {
@@ -3183,12 +3361,20 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		else {
 			return flag_value_error(q, p1, p2);
 		}
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "task_time_slice")) {
+		if (is_integer(p2) && is_negative(p2))
+			return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
+		else if (is_smallint(p2) && (get_smallint(p2) <= UINT_MAX))
+			__atomic_store_n(&q->pl->task_time_slice, (unsigned)get_smallint(p2), __ATOMIC_RELAXED);	// sched_run() reads it on other threads
+		else {
+			return flag_value_error(q, p1, p2);
+		}
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_answer_size")) {
 		if (is_atom(p2) && !CMP_STRING_TO_CSTR(q, p2, "infinite"))
 			q->pl->tbl_max_answer_size = 0;
-		else if (is_bigint(p2) || (is_integer(p2) && is_negative(p2)))
+		else if (is_integer(p2) && is_negative(p2))
 			return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
-		else if (is_smallint(p2))
+		else if (is_smallint(p2) && (get_smallint(p2) <= UINT_MAX))
 			q->pl->tbl_max_answer_size = (unsigned)get_smallint(p2);
 		else {
 			return flag_value_error(q, p1, p2);
@@ -3196,9 +3382,9 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_subgoal_size")) {
 		if (is_atom(p2) && !CMP_STRING_TO_CSTR(q, p2, "infinite"))
 			q->pl->tbl_max_subgoal_size = 0;
-		else if (is_bigint(p2) || (is_integer(p2) && is_negative(p2)))
+		else if (is_integer(p2) && is_negative(p2))
 			return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
-		else if (is_smallint(p2))
+		else if (is_smallint(p2) && (get_smallint(p2) <= UINT_MAX))
 			q->pl->tbl_max_subgoal_size = (unsigned)get_smallint(p2);
 		else {
 			return flag_value_error(q, p1, p2);
@@ -3206,9 +3392,9 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_answers_for_subgoal")) {
 		if (is_atom(p2) && !CMP_STRING_TO_CSTR(q, p2, "infinite"))
 			q->pl->tbl_max_answers_for_subgoal = 0;
-		else if (is_bigint(p2) || (is_integer(p2) && is_negative(p2)))
+		else if (is_integer(p2) && is_negative(p2))
 			return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
-		else if (is_smallint(p2))
+		else if (is_smallint(p2) && (get_smallint(p2) <= UINT_MAX))
 			q->pl->tbl_max_answers_for_subgoal = (unsigned)get_smallint(p2);
 		else {
 			return flag_value_error(q, p1, p2);
@@ -3254,6 +3440,7 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		|| !CMP_STRING_TO_CSTR(q, p1, "unix")
 		|| !CMP_STRING_TO_CSTR(q, p1, "os")
 		|| !CMP_STRING_TO_CSTR(q, p1, "rationals")
+		|| !CMP_STRING_TO_CSTR(q, p1, "cpu_count_performance")
 		|| !CMP_STRING_TO_CSTR(q, p1, "threads")
 #if USE_THREADS
 		|| !CMP_STRING_TO_CSTR(q, p1, "os_threads")
@@ -3302,9 +3489,14 @@ static cell *convert_to_list(query *q, cell *c, pl_idx num_cells)
 static bool bif_sys_list_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
+	pl_idx cycles_cnt;
+	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
 	cell *l = convert_to_list(q, q->queues[q->st.qnum].queue, q->queues[q->st.qnum].qp);
-	CHECKED(l);
+	CHECKED(l, TPL_free(cycles));
 	drop_queuen(q);
+	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
+	TPL_free(cycles);
+	CHECKED(ok);
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 }
 
@@ -3325,21 +3517,18 @@ bool bif_sys_queue_1(query *q)
 		cell *attrs = e->c.val_attrs;
 	}
 
-	// A cycle cannot survive being queued. The clone has no frame slots
-	// to hang one from, so it emits a fresh variable where the back-edge
-	// was and the term quietly stops being cyclic - see issue #989, where
-	// that produced answers that looked plausible and were wrong.
-	//
-	// Refusing is the same position library(builtins) already takes for
-	// bagof/3 and setof/3, which check acyclic_term(G) before they start.
-	// A solution that merely *references* a cyclic term still living in
-	// an outer frame would sometimes survive this, by accident of the
-	// reference outliving the copy; it is rejected too, rather than have
-	// findall/3 depend on which frame the cycle happens to sit in.
+	// A queue has no slots to hold a cycle, so the clone cuts each one to a fresh variable, which gave answers that
+	// looked plausible and were wrong (issue #989). Copied again, the cuts are left for the drain to rejoin.
 
 	if (q->cycle_dropped) {
-		q->st.qnum--;
-		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
+		bool cut;
+		tmp = clone_cyclic_for_queue(q, p1, p1_ctx, &q->queues[q->st.qnum], &cut);
+		CHECKED(tmp, q->st.qnum--);
+
+		if (cut) {
+			q->st.qnum--;
+			return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
+		}
 	}
 
 	cell *dst = alloc_queuen(q, q->st.qnum, tmp);
@@ -3522,34 +3711,27 @@ static bool bif_module_info_2(query *q)
 	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
 
+// The Name/Arity or Name//Arity that help/1,2, module_help/2,3 and source_info/2 take, checked as pi_name_arity()
+// does, where every bad part was type_error(predicate_indicator, PI), an unbound one included, and N//A was refused.
+// False when it threw, or for an arity no procedure has, which each of them takes as not found.
+
+static bool help_pi(query *q, cell *p1, pl_ctx p1_ctx, cell **name, unsigned *arity)
+{
+	return pi_name_arity(q, p1, p1_ctx, name, arity) && !q->did_throw && *name;
+}
+
 static bool bif_source_info_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,var);
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	cell *f;
+	unsigned arity;
 
-	if (get_arity(p1) != 2)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	if (!help_pi(q, p1, p1_ctx, &f, &arity))
+		return false;
 
-	if (p1->val_off != g_slash_s)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *f = p1 + 1;
-
-	if (!is_atom(f))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *a = p1 + 2;
-
-	if (!is_smallint(a))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell key = (cell){0};
-	key.tag = TAG_INTERNED;
-	key.val_off = f->val_off;
-	set_arity(&key, get_smalluint(a));
+	cell key = pi_key(q, f, arity);
 	predicate *pr = find_predicate(q->st.m, &key);
 
 	if (!pr || pr->is_dynamic)
@@ -3604,27 +3786,13 @@ static bool bif_help_1(query *q)
 		return true;
 	}
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	cell *f;
+	unsigned arity;
 
-	if (get_arity(p1) != 2)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	if (p1->val_off != g_slash_s)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *f = p1 + 1;
-
-	if (!is_atom(f))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *a = p1 + 2;
-
-	if (!is_smallint(a))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	if (!help_pi(q, p1, p1_ctx, &f, &arity))
+		return false;
 
 	const char *functor = C_STR(q, f);
-	unsigned arity = get_smallint(a);
 	builtins *fn = get_help(q->pl, functor, arity, &found, &evaluable);
 
 	if (!found || !fn)
@@ -3699,27 +3867,13 @@ static bool bif_help_2(query *q)
 		return true;
 	}
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	cell *f;
+	unsigned arity;
 
-	if (get_arity(p1) != 2)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	if (p1->val_off != g_slash_s)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *f = p1 + 1;
-
-	if (!is_atom(f))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *a = p1 + 2;
-
-	if (!is_smallint(a))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	if (!help_pi(q, p1, p1_ctx, &f, &arity))
+		return false;
 
 	const char *functor = C_STR(q, f);
-	unsigned arity = get_smallint(a);
 	builtins *fn = get_help(q->pl, functor, arity, &found, &evaluable);
 
 	if (!found || !fn)
@@ -3825,27 +3979,13 @@ static bool bif_module_help_2(query *q)
 		return true;
 	}
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	cell *f;
+	unsigned arity;
 
-	if (get_arity(p1) != 2)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	if (p1->val_off != g_slash_s)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *f = p1 + 1;
-
-	if (!is_atom(f))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *a = p1 + 2;
-
-	if (!is_smallint(a))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	if (!help_pi(q, p1, p1_ctx, &f, &arity))
+		return false;
 
 	const char *functor = C_STR(q, f);
-	unsigned arity = get_smallint(a);
 	builtins *fn = get_module_help(m, functor, arity, &found, &evaluable);
 
 	if (!found || !fn)
@@ -3894,27 +4034,13 @@ static bool bif_module_help_3(query *q)
 		return true;
 	}
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	cell *f;
+	unsigned arity;
 
-	if (get_arity(p1) != 2)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	if (p1->val_off != g_slash_s)
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *f = p1 + 1;
-
-	if (!is_atom(f))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
-
-	cell *a = p1 + 2;
-
-	if (!is_smallint(a))
-		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+	if (!help_pi(q, p1, p1_ctx, &f, &arity))
+		return false;
 
 	const char *functor = C_STR(q, f);
-	unsigned arity = get_smallint(a);
 	builtins *fn = get_module_help(m, functor, arity, &found, &evaluable);
 
 	if (!found || !fn)
@@ -4138,11 +4264,11 @@ static bool bif_statistics_2(query *q)
 	return throw_error(q, p1, p1_ctx, "domain_error", "statistics_key");
 }
 
-// True if ch is one of the characters in the UTF-8 set `set`.
+// True if ch is one of the characters in the UTF-8 set `set` of setlen bytes, taken by length as it may hold a NUL.
 
-static bool char_in_set(const char *set, int ch)
+static bool char_in_set(const char *set, size_t setlen, int ch)
 {
-	while (*set) {
+	for (const char *end = set + setlen; set < end; ) {
 		if (get_char_utf8(&set) == ch)
 			return true;
 	}
@@ -4175,7 +4301,9 @@ static bool bif_split_string_4(query *q)
 	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
 	const size_t srclen = is_nil(p1) ? 0 : C_STRLEN(q, p1);
 	const char *seps = is_nil(p2) ? "" : C_STR(q, p2);
+	const size_t seps_len = is_nil(p2) ? 0 : C_STRLEN(q, p2);
 	const char *pads = is_nil(p3) ? "" : C_STR(q, p3);
+	const size_t pads_len = is_nil(p3) ? 0 : C_STRLEN(q, p3);
 
 	CHECKED(init_tmp_heap(q));
 
@@ -4189,7 +4317,7 @@ static bool bif_split_string_4(query *q)
 		const int ch = get_char_utf8(&ptr);
 		off = (size_t)(ptr - src);
 
-		if (!char_in_set(pads, ch))
+		if (!char_in_set(pads, pads_len, ch))
 			end = off;
 	}
 
@@ -4201,7 +4329,7 @@ static bool bif_split_string_4(query *q)
 			while (i < end) {
 				const char *ptr = src + i;
 
-				if (!char_in_set(pads, peek_char_utf8(ptr)))
+				if (!char_in_set(pads, pads_len, peek_char_utf8(ptr)))
 					break;
 
 				get_char_utf8(&ptr);
@@ -4232,13 +4360,13 @@ static bool bif_split_string_4(query *q)
 			const char *ptr = src + i;
 			const int ch = peek_char_utf8(ptr);
 
-			if (char_in_set(seps, ch))
+			if (char_in_set(seps, seps_len, ch))
 				break;
 
 			get_char_utf8(&ptr);
 			i = (size_t)(ptr - src);
 
-			if (!char_in_set(pads, ch))
+			if (!char_in_set(pads, pads_len, ch))
 				field_end = i;
 		}
 
@@ -4261,8 +4389,8 @@ static bool bif_split_string_4(query *q)
 		const int sep_ch = get_char_utf8(&ptr);
 		i = (size_t)(ptr - src);
 
-		if (!char_in_set(pads, sep_ch)
-			&& (i < end) && char_in_set(seps, peek_char_utf8(src+i)))
+		if (!char_in_set(pads, pads_len, sep_ch)
+			&& (i < end) && char_in_set(seps, seps_len, peek_char_utf8(src+i)))
 			skip_padding = false;
 	}
 
@@ -4466,15 +4594,19 @@ static bool is_predicate_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool *has_
 	return !*has_var;
 }
 
-// A type is a name must_be/2 or can_be/2 checks, or list(Type).
+// A type is a name must_be/2 or can_be/2 checks, or list(Type). For one it isn't, the error is raised and
+// throw_error()'s result returned with *known false, for the builtin to return as it is: true once caught.
 
-static bool check_type(query *q, cell *p1, pl_ctx p1_ctx)
+static bool check_type(query *q, cell *p1, pl_ctx p1_ctx, bool *known)
 {
+	*known = false;
+
 	static const char *names[] = {
 		"acyclic", "assoc", "atom", "atomic", "boolean", "callable", "character",
-		"chars", "compound", "float", "ground", "integer", "list",
+		"chars", "compound", "float", "ground", "in_character", "integer", "list",
 		"list_or_partial_list", "nonvar", "not_less_than_zero", "number",
-		"pair", "predicate_indicator", "term", "var", NULL
+		"octet_character", "octet_chars", "pair", "predicate_indicator", "term",
+		"type", "var", NULL
 	};
 
 	cell *c = p1;
@@ -4488,16 +4620,47 @@ static bool check_type(query *q, cell *p1, pl_ctx p1_ctx)
 	if (is_var(c))
 		return throw_error(q, c, c_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-	if (is_atom(c)) {
+	if (is_iso_atom(c)) {
 		const char *src = C_STR(q, c);
 
 		for (const char **name = names; *name; name++) {
-			if (!strcmp(src, *name))
+			if (!strcmp(src, *name)) {
+				*known = true;
 				return true;
+			}
 		}
 	}
 
 	return throw_error(q, p1, p1_ctx, "type_error", "type");
+}
+
+// A character or end_of_file, what must_be(in_character, C) takes
+
+static bool is_char_or_eof(query *q, cell *c)
+{
+	return is_character(c) || (is_iso_atom(c) && !CMP_STRING_TO_CSTR(q, c, "end_of_file"));
+}
+
+// The first bound element of list or partial list l that is not a character, or with octet one past code 255, or NULL
+
+static cell *first_bad_char(query *q, cell *l, pl_ctx l_ctx, bool octet, pl_ctx *h_ctx)
+{
+	PROLOG_LIST_HANDLER(l);
+
+	while (is_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		h = deref(q, h, l_ctx);
+		*h_ctx = q->latest_ctx;
+
+		if (!is_var(h) && (!is_character(h) || (octet && (peek_char_utf8(C_STR(q, h)) > 255))))
+			return h;
+
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	return NULL;
 }
 
 static bool bif_must_be_4(query *q)
@@ -4538,9 +4701,9 @@ static bool bif_must_be_4(query *q)
 			return throw_error2(q, q->suspect, p1_ctx, "type_error", "character", p3);
 	} else if (!strcmp(src, "boolean") && !is_boolean(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "boolean", p3);
-	else if (!strcmp(src, "atom") && !is_atom(p1))
+	else if (!strcmp(src, "atom") && !is_iso_atom(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "atom", p3);
-	else if (!strcmp(src, "atomic") && !is_atomic(p1))
+	else if (!strcmp(src, "atomic") && !is_iso_atomic(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "atomic", p3);
 	else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "integer", p3);
@@ -4598,9 +4761,9 @@ static bool bif_must_be_4(query *q)
 				return throw_error(q, h, h_ctx, "type_error", "number");
 			else if (!strcmp(src, "not_less_than_zero" ) && is_negative(h))
 				return throw_error(q, h, h_ctx, "domain_error", "not_less_than_zero");
-			else if (!strcmp(src, "atom" ) && !is_atom(h))
+			else if (!strcmp(src, "atom" ) && !is_iso_atom(h))
 				return throw_error(q, h, h_ctx, "type_error", "atom");
-			else if (!strcmp(src, "atomic" ) && !is_atomic(h))
+			else if (!strcmp(src, "atomic" ) && !is_iso_atomic(h))
 				return throw_error(q, h, h_ctx, "type_error", "atomic");
 			else if (!strcmp(src, "ground" ) && has_vars(q, h, h_ctx))
 				return throw_error(q, h, h_ctx, "instantiation_error", "ground");
@@ -4625,10 +4788,6 @@ static bool bif_must_be_4(query *q)
 
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error2(q, p1, p1_ctx, "type_error", "list", p3);
-	} else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1)) {
-		return throw_error(q, p1, p2_ctx, "type_error", "number");
-	} else if (!strcmp(src, "not_less_than_zero") && is_negative(p1)) {
-		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 	} else if (!strcmp(src, "predicate_indicator")) {
 		bool has_var;
 
@@ -4669,27 +4828,44 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 	} else if (!strcmp(src, "character")) {
 		if (!is_character(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "character");
-	} else if (!strcmp(src, "chars")) {
+	} else if (!strcmp(src, "in_character")) {
+		if (!is_char_or_eof(q, p1))
+			return throw_error(q, p1, p1_ctx, "type_error", "in_character");
+	} else if (!strcmp(src, "octet_character")) {
+		if (!is_character(p1))
+			return throw_error(q, p1, p1_ctx, "type_error", "character");
+
+		if (peek_char_utf8(C_STR(q, p1)) > 255)
+			return throw_error(q, p1, p1_ctx, "domain_error", "octet_character");
+	} else if (!strcmp(src, "chars") || !strcmp(src, "octet_chars")) {
 		bool is_partial;
 
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p1, p1_ctx, "type_error", "list");
 
+		// As in Scryer, a type error outranks an instantiation error, which outranks a domain error
+		pl_ctx h_ctx;
+		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_ctx);
+
+		if (h)
+			return throw_error(q, h, h_ctx, "type_error", "character");
+
 		if (has_vars(q, p1, p1_ctx))
 			return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-		q->suspect = p1;
-
-		if (!is_chars(q, p1, p1_ctx))
-			return throw_error(q, q->suspect, p1_ctx, "type_error", "character");
+		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_ctx)))
+			return throw_error(q, h, h_ctx, "domain_error", "octet_character");
+	} else if (!strcmp(src, "type")) {
+		bool known;
+		return check_type(q, p1, p1_ctx, &known);
 	} else if (!strcmp(src, "boolean")) {
 		if (!is_boolean(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "boolean");
 	} else if (!strcmp(src, "atom")) {
-		if (!is_atom(p1))
+		if (!is_iso_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 	} else if (!strcmp(src, "atomic")) {
-		if (!is_atomic(p1))
+		if (!is_iso_atomic(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atomic");
 	} else if (!strcmp(src, "integer")) {
 		if (!is_integer(p1))
@@ -4701,8 +4877,8 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 		if (!is_number(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "number");
 	} else if (!strcmp(src, "not_less_than_zero")) {
-		if (!is_number(p1))
-			return throw_error(q, p1, p1_ctx, "type_error", "number");
+		if (!is_integer(p1))
+			return throw_error(q, p1, p1_ctx, "type_error", "integer");
 		if (is_negative(p1))
 			return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 	} else if (!strcmp(src, "ground")) {
@@ -4729,8 +4905,12 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 			h = deref(q, h, l_ctx);
 			pl_ctx h_ctx = q->latest_ctx;
 
-			if (!do_must_be_2(q, c, c_ctx, h, h_ctx))
-				return false;
+			// A caught error comes back true, so did_throw tells it from a good element
+
+			bool ok = do_must_be_2(q, c, c_ctx, h, h_ctx);
+
+			if (!ok || q->did_throw)
+				return ok;
 
 			l = PROLOG_LIST_TAIL(l);
 			l = deref(q, l, l_ctx);
@@ -4750,10 +4930,6 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p1, p1_ctx, "type_error", "list");
-	} else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1)) {
-		return throw_error(q, p1, p2_ctx, "type_error", "number");
-	} else if (!strcmp(src, "not_less_than_zero") && is_negative(p1)) {
-		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 	} else if (!strcmp(src, "predicate_indicator")) {
 		bool has_var;
 
@@ -4781,8 +4957,10 @@ static bool bif_must_be_2(query *q)
 	GET_FIRST_ARG(p2,any);
 	GET_NEXT_ARG(p1,any);
 
-	if (!check_type(q, p2, p2_ctx))
-		return false;
+	bool known, ok = check_type(q, p2, p2_ctx, &known);
+
+	if (!known)
+		return ok;
 
 	return do_must_be_2(q, p2, p2_ctx, p1, p1_ctx);
 }
@@ -4805,9 +4983,9 @@ static bool bif_can_be_4(query *q)
 		return throw_error2(q, p1, p1_ctx, "type_error", "character", p3);
 	else if (!strcmp(src, "boolean") && !is_boolean(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "boolean", p3);
-	else if (!strcmp(src, "atom") && !is_atom(p1))
+	else if (!strcmp(src, "atom") && !is_iso_atom(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "atom", p3);
-	else if (!strcmp(src, "atomic") && !is_atomic(p1))
+	else if (!strcmp(src, "atomic") && !is_iso_atomic(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "atomic", p3);
 	else if (!strcmp(src, "integer") && !is_integer(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "integer", p3);
@@ -4819,20 +4997,16 @@ static bool bif_can_be_4(query *q)
 		return throw_error2(q, p1, p1_ctx, "type_error", "compound", p3);
 	else if (!strcmp(src, "term") && is_cyclic_term(q, p1, p1_ctx))
 		return throw_error(q, p1, p1_ctx, "type_error", "term");
-	else if (!strcmp(src, "list")) {
+	else if (!strcmp(src, "list") || !strcmp(src, "list_or_partial_list")) {
 		bool is_partial;
 
-		if (!check_list(q, p1, p1_ctx, &is_partial, NULL))
-			return throw_error2(q, p1, p1_ctx, "type_error", "list", p3);
-	} else if (!strcmp(src, "list_or_partial_list")) {
-		bool is_partial;
-
+		// A partial list can still become a list, as can_be/2 has it
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error2(q, p1, p1_ctx, "type_error", "list", p3);
-	} else if (!strcmp(src, "not_less_than_zero") && !is_number(p1)) {
-		return throw_error(q, p1, p2_ctx, "type_error", "integer");
+	} else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1)) {
+		return throw_error2(q, p1, p1_ctx, "type_error", "integer", p3);
 	} else if (!strcmp(src, "not_less_than_zero") && is_negative(p1)) {
-		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
+		return throw_error2(q, p1, p1_ctx, "domain_error", "not_less_than_zero", p3);
 	} else if (!strcmp(src, "predicate_indicator")) {
 		bool has_var;
 
@@ -4848,13 +5022,21 @@ static bool bif_can_be_4(query *q)
 	return true;
 }
 
+// Scryer's can_be/2: Term is a variable, or can become Type once its variables are bound
+
 static bool bif_can_be_2(query *q)
 {
 	GET_FIRST_ARG(p2,any);
 	GET_NEXT_ARG(p1,any);
 
-	if (!check_type(q, p2, p2_ctx))
-		return false;
+	// list(Type) is must_be/2's, as SWI has it; Scryer's can_be/2 has no such type
+	if (is_compound(p2))
+		return throw_error(q, p2, p2_ctx, "type_error", "type");
+
+	bool known, ok = check_type(q, p2, p2_ctx, &known);
+
+	if (!known)
+		return ok;
 
 	if (is_var(p1))
 		return true;
@@ -4865,11 +5047,32 @@ static bool bif_can_be_2(query *q)
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	else if (!strcmp(src, "character") && !is_character(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "character");
-	else if (!strcmp(src, "boolean") && !is_boolean(p1))
+	else if (!strcmp(src, "in_character") && !is_char_or_eof(q, p1))
+		return throw_error(q, p1, p1_ctx, "type_error", "in_character");
+	else if (!strcmp(src, "octet_character") && !is_character(p1))
+		return throw_error(q, p1, p1_ctx, "type_error", "character");
+	else if (!strcmp(src, "octet_character") && (peek_char_utf8(C_STR(q, p1)) > 255))
+		return throw_error(q, p1, p1_ctx, "domain_error", "octet_character");
+	else if (!strcmp(src, "type")) {
+		cell *c = p1;
+		pl_ctx c_ctx = p1_ctx;
+
+		while (is_compound(c) && (get_arity(c) == 1) && !strcmp(C_STR(q, c), "list")) {
+			c = deref(q, FIRST_ARG(c), c_ctx);
+			c_ctx = q->latest_ctx;
+		}
+
+		// list(_) can still become a type
+		if (is_var(c))
+			return true;
+
+		bool known;
+		return check_type(q, p1, p1_ctx, &known);
+	} else if (!strcmp(src, "boolean") && !is_boolean(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "boolean");
-	else if (!strcmp(src, "atom") && !is_atom(p1))
+	else if (!strcmp(src, "atom") && !is_iso_atom(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
-	else if (!strcmp(src, "atomic") && !is_atomic(p1))
+	else if (!strcmp(src, "atomic") && !is_iso_atomic(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "atomic");
 	else if (!strcmp(src, "integer") && !is_integer(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "integer");
@@ -4881,22 +5084,34 @@ static bool bif_can_be_2(query *q)
 		return throw_error(q, p1, p1_ctx, "type_error", "compound");
 	else if (!strcmp(src, "term") && is_cyclic_term(q, p1, p1_ctx))
 		return throw_error(q, p1, p1_ctx, "type_error", "term");
-	else if (!strcmp(src, "term") && is_cyclic_term(q, p1, p1_ctx))
-		return throw_error(q, p1, p1_ctx, "type_error", "term");
-	else if (!strcmp(src, "list")) {
-		bool is_partial;
-
-		if (!check_list(q, p1, p1_ctx, &is_partial, NULL))
-			return throw_error(q, p1, p1_ctx, "type_error", "list");
-	} else if (!strcmp(src, "list_or_partial_list")) {
+	else if (!strcmp(src, "acyclic") && is_cyclic_term(q, p1, p1_ctx))
+		return throw_error(q, p1, p1_ctx, "domain_error", "acyclic_term");
+	else if (!strcmp(src, "var"))
+		return throw_error(q, p1, p1_ctx, "type_error", "var");
+	else if (!strcmp(src, "list") || !strcmp(src, "list_or_partial_list")) {
 		bool is_partial;
 
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p1, p1_ctx, "type_error", "list");
-	} else if (!strcmp(src, "not_less_than_zero") && !is_number(p1)) {
-		return throw_error(q, p1, p2_ctx, "type_error", "integer");
+	} else if (!strcmp(src, "chars") || !strcmp(src, "octet_chars")) {
+		bool is_partial;
+
+		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
+			return throw_error(q, p1, p1_ctx, "type_error", "list");
+
+		pl_ctx h_ctx;
+		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_ctx);
+
+		if (h)
+			return throw_error(q, h, h_ctx, "type_error", "character");
+
+		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_ctx)))
+			return throw_error(q, h, h_ctx, "domain_error", "octet_character");
+	} else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1)) {
+		// Not is_number: a float passed, so succ(X, 1.5) fell through to an instantiation error
+		return throw_error(q, p1, p1_ctx, "type_error", "integer");
 	} else if (!strcmp(src, "not_less_than_zero") && is_negative(p1)) {
-		return throw_error(q, p1, p2_ctx, "domain_error", "not_less_than_zero");
+		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 	} else if (!strcmp(src, "predicate_indicator")) {
 		bool has_var;
 
@@ -4997,8 +5212,10 @@ static bool bif_sys_flag_get_2(query *q)
 	GET_NEXT_ARG(p2,any);
 	char key[1024];
 
-	if (!flag_key(q, p1, p1_ctx, key, sizeof(key)))
-		return false;
+	bool ok = flag_key(q, p1, p1_ctx, key, sizeof(key));
+
+	if (!ok || q->did_throw)		// a caught error comes back true
+		return ok;
 
 	cell tmp, *val;
 	make_int(&tmp, 0);
@@ -5021,8 +5238,10 @@ static bool bif_sys_flag_cas_3(query *q)
 	GET_NEXT_ARG(p3,any);
 	char key[1024];
 
-	if (!flag_key(q, p1, p1_ctx, key, sizeof(key)))
-		return false;
+	bool ok = flag_key(q, p1, p1_ctx, key, sizeof(key));
+
+	if (!ok || q->did_throw)		// a caught error comes back true
+		return ok;
 
 	cell v;
 
@@ -5105,7 +5324,7 @@ static bool bif_sys_start_inference_limit_3(query *q)
 		limit = old;
 
 	q->inference_limit = limit;
-	q->goal_trap = q->inference_limit || q->stack_over;
+	q->goal_trap = q->inference_limit || q->stack_over || q->cancel_due;
 	cell tmp;
 	make_int(&tmp, (pl_int)limit);
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
@@ -5120,7 +5339,7 @@ static bool bif_sys_pause_inference_limit_2(query *q)
 	GET_NEXT_ARG(p2,var);
 	uint64_t rest = q->inference_limit > q->total_goals ? q->inference_limit - q->total_goals : 0;
 	q->inference_limit = (uint64_t)get_smallint(p1);
-	q->goal_trap = q->inference_limit || q->stack_over;
+	q->goal_trap = q->inference_limit || q->stack_over || q->cancel_due;
 	cell tmp;
 	make_int(&tmp, (pl_int)rest);
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
@@ -5138,7 +5357,7 @@ static bool bif_sys_restore_inference_limit_1(query *q)
 		old = q->total_goals + INFERENCE_LIMIT_TAIL;
 
 	q->inference_limit = old;
-	q->goal_trap = q->inference_limit || q->stack_over;
+	q->goal_trap = q->inference_limit || q->stack_over || q->cancel_due;
 	return true;
 }
 
@@ -5146,7 +5365,7 @@ static bool bif_sys_set_inference_limit_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	q->inference_limit = is_smallint(p1) && (get_smallint(p1) > 0) ? (uint64_t)get_smallint(p1) : 0;
-	q->goal_trap = q->inference_limit || q->stack_over;
+	q->goal_trap = q->inference_limit || q->stack_over || q->cancel_due;
 	return true;
 }
 
@@ -5450,17 +5669,24 @@ char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen)
 	return dstbuf;
 }
 
-char *url_decode(const char *src, char *dstbuf)
+static int url_hex(int ch)
 {
+	return isdigit(ch) ? ch - '0' : tolower(ch) - 'a' + 10;
+}
+
+// The decoded length, as %00 decodes to a NUL. Only a % with two hex digits after it is an escape: anything else
+// stays as it is, as in SWI, where skipping two characters regardless ran past the end of "a%".
+
+size_t url_decode(const char *src, size_t len, char *dstbuf)
+{
+	const char *end = src + len;
 	char *dst = dstbuf;
 
-	while (*src) {
-		if (*src == '%') {
-			src++;
-			unsigned ch = 0;
-			sscanf(src, "%02X", &ch);
-			src += 2;
-			*dst++ = (unsigned char)ch;
+	while (src < end) {
+		if ((*src == '%') && ((end - src) >= 3)
+			&& isxdigit((unsigned char)src[1]) && isxdigit((unsigned char)src[2])) {
+			*dst++ = (char)((url_hex((unsigned char)src[1]) << 4) | url_hex((unsigned char)src[2]));
+			src += 3;
 		} else if (*src == '+') {
 			*dst++ = ' ';
 			src++;
@@ -5469,7 +5695,7 @@ char *url_decode(const char *src, char *dstbuf)
 	}
 
 	*dst = '\0';
-	return dstbuf;
+	return dst - dstbuf;
 }
 
 static bool do_urlencode_2(query *q)
@@ -5502,13 +5728,13 @@ static bool do_urldecode_2(query *q)
 	size_t len = C_STRLEN(q, p2);
 	char *dstbuf = TPL_malloc(len+1);
 	CHECKED(dstbuf);
-	url_decode(str, dstbuf);
+	size_t n = url_decode(str, len, dstbuf);
 	cell tmp;
 
 	if (is_string(p2))
-		make_string(&tmp, dstbuf);
+		make_stringn(&tmp, dstbuf, n);
 	else
-		make_cstring(&tmp, dstbuf);
+		make_cstringn(&tmp, dstbuf, n);
 
 	TPL_free(dstbuf);
 	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
@@ -5579,60 +5805,53 @@ static bool bif_atom_upper_2(query *q)
 	return ok;
 }
 
-static bool bif_string_lower_2(query *q)
+// Text case-mapped to a string: [] is the empty string, not the text "[]", and the result is as long as the mapped
+// text, which need not match the source (U+0131 upper-cases to the one-byte I).
+
+static bool do_string_case_2(query *q, bool upper)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
+	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
+	const char *end = src + (is_nil(p1) ? 0 : C_STRLEN(q, p1));
+	char *tmps = TPL_malloc(((end - src)*MAX_BYTES_PER_CODEPOINT)+1);
 	CHECKED(tmps);
 	char *dst = tmps;
 
-	while (len--) {
+	while (src < end) {
 		int ch = get_char_utf8(&src);
-		ch = towlower(ch);
-		dst += put_char_utf8(dst, ch);
+		dst += put_char_utf8(dst, upper ? towupper(ch) : towlower(ch));
 	}
 
-	*dst = '\0';
 	cell tmp;
-	make_stringn(&tmp, tmps, C_STRLEN(q, p1));
+
+	if (dst > tmps)
+		CHECKED(make_stringn(&tmp, tmps, dst - tmps), TPL_free(tmps));
+	else
+		make_atom(&tmp, g_nil_s);
+
 	TPL_free(tmps);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }
 
+static bool bif_string_lower_2(query *q)
+{
+	return do_string_case_2(q, false);
+}
+
 static bool bif_string_upper_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
-	CHECKED(tmps);
-	char *dst = tmps;
-
-	while (len--) {
-		int ch = get_char_utf8(&src);
-		ch = towupper(ch);
-		dst += put_char_utf8(dst, ch);
-	}
-
-	*dst = '\0';
-	cell tmp;
-	make_stringn(&tmp, tmps, C_STRLEN(q, p1));
-	TPL_free(tmps);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return do_string_case_2(q, true);
 }
 
 #define FNV_OFFSET_64 0xCBF29CE484222325ULL
 #define FNV_PRIME_64  0x100000001B3ULL
 
+#ifdef __clang__
 __attribute__((no_sanitize("unsigned-integer-overflow")))
+#endif
 static uint64_t fnv1a_64(const void* data, size_t size)
 {
 	const unsigned char* bytes = (const unsigned char*)data;
@@ -5801,7 +6020,9 @@ static bool bif_octal_chars_2(query *q)
 	return ok;
 }
 
-static bool bif_string_1(query *q)
+// Whether a term is stored as a packed string: internal, as a list of characters equal to it is the same term (#1187)
+
+static bool bif_sys_string_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	return is_string(p1);
@@ -5826,13 +6047,14 @@ static bool bif_atomic_concat_3(query *q)
 	GET_FIRST_ARG(p1,atomic);
 	GET_NEXT_ARG(p2,atomic);
 	GET_NEXT_ARG(p3,atom_or_var);
-	char *src1 = print_term_to_strbuf(q, p1, p1_ctx, 1);
+	size_t n1, n2;		// by length: either may hold a NUL
+	char *src1 = print_term_to_strbufn(q, p1, p1_ctx, 1, &n1);
 	CHECKED(src1);
-	char *src2 = print_term_to_strbuf(q, p2, p2_ctx, 1);
+	char *src2 = print_term_to_strbufn(q, p2, p2_ctx, 1, &n2);
 	CHECKED(src2, TPL_free(src1));
 	SB(pr);
-	SB_strcat(pr, src1);
-	SB_strcat(pr, src2);
+	SB_strcatn(pr, src1, n1);
+	SB_strcatn(pr, src2, n2);
 	TPL_free(src1);
 	TPL_free(src2);
 	cell tmp;
@@ -5928,11 +6150,13 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 			return throw_error(q, h, q->latest_ctx, "type_error", "atomic");
 		}
 
+		// By length throughout: an element or the separator may hold a NUL.
+		size_t n;
 		q->parens = true;
-		char *dst = print_term_to_strbuf(q, h, q->latest_ctx, 1);
+		char *dst = print_term_to_strbufn(q, h, q->latest_ctx, 1, &n);
 		q->parens = false;
 		CHECKED(dst, SB_free(pr));
-		SB_strcat(pr, dst);
+		SB_strcatn(pr, dst, n);
 		TPL_free(dst);
 
 		p1 = PROLOG_LIST_TAIL(p1);
@@ -5941,16 +6165,16 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 
 		if (is_list(p1)) {
 			q->parens = true;
-			dst = print_term_to_strbuf(q, p2, p2_ctx, 1);
+			dst = print_term_to_strbufn(q, p2, p2_ctx, 1, &n);
 			q->parens = false;
 			CHECKED(dst, SB_free(pr));
-			SB_strcat(pr, dst);
+			SB_strcatn(pr, dst, n);
 			TPL_free(dst);
 		}
 	}
 
 	cell tmp;
-	make_cstring(&tmp, SB_cstr(pr));
+	make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
 	SB_free(pr);
 	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
@@ -5959,7 +6183,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 
 static bool bif_atomic_list_concat_2(query *q)
 {
-	GET_FIRST_ARG(p1,iso_list_or_nil_or_var);
+	GET_FIRST_ARG(p1,list_or_nil_or_var);
 	GET_NEXT_ARG(p2,atom_or_var);
 	bool is_partial;
 
@@ -5980,7 +6204,7 @@ static bool bif_atomic_list_concat_2(query *q)
 
 static bool bif_atomic_list_concat_3(query *q)
 {
-	GET_FIRST_ARG(p1,iso_list_or_nil_or_var);
+	GET_FIRST_ARG(p1,list_or_nil_or_var);
 	GET_NEXT_ARG(p2,atomic);
 	GET_NEXT_ARG(p3,atom_or_var);
 	bool is_partial;
@@ -6141,7 +6365,7 @@ static bool bif_sys_predicate_property_2(query *q)
 		// Properties a system predicate doesn't have, as against no property at all.
 
 		static const char *props[] = {"exported", "public", "multifile", "discontiguous",
-			"thread_local", "foreign", "private", "tabled", "choice_construct", "visible", NULL};
+			"thread_local", "foreign", "private", "tabled", "incremental", "choice_construct", "visible", NULL};
 
 		for (const char **pp = props; is_atom(p2) && *pp; pp++) {
 			if (!CMP_STRING_TO_CSTR(q, p2, *pp))
@@ -6197,8 +6421,24 @@ static bool bif_sys_predicate_property_2(query *q)
 			return true;
 	}
 
+	if (pr->is_incremental) {
+		make_atom(&tmp, new_atom(q->pl, "incremental"));
+
+		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
+			return true;
+	}
+
 	if (pr->is_multifile) {
 		make_atom(&tmp, new_atom(q->pl, "multifile"));
+
+		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
+			return true;
+	}
+
+	// Enumerating found it among the recorded properties, but asked for by name it failed
+
+	if (pr->is_discontiguous) {
+		make_atom(&tmp, new_atom(q->pl, "discontiguous"));
 
 		if (unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 			return true;
@@ -6354,6 +6594,7 @@ static bool bif_sys_evaluable_property_2(query *q)
 		if (!evaluable
 			&& CMP_STRING_TO_CSTR(q, p1, "integer")	// both evaluable & predicate
 			&& CMP_STRING_TO_CSTR(q, p1, "float")	// both evaluable & predicate
+			&& !get_evaluable_by_atom(q->pl, p1->val_off, get_arity(p1))	// a foreign function registered as both
 			)
 			return false;
 
@@ -6681,12 +6922,22 @@ static bool bif_string_concat_3(query *q)
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,atom_or_var);
+	// By length, as either may hold a NUL, and [] is the empty string, not the text "[]".
 	SB(pr);
-	SB_strcpy(pr, C_STR(q, p1));
-	SB_strcat(pr, C_STR(q, p2));
-	const char *src = SB_cstr(pr);
+
+	if (!is_nil(p1))
+		SB_strcatn(pr, C_STR(q, p1), C_STRLEN(q, p1));
+
+	if (!is_nil(p2))
+		SB_strcatn(pr, C_STR(q, p2), C_STRLEN(q, p2));
+
 	cell tmp;
-	make_string(&tmp, src);
+
+	if (SB_strlen(pr))
+		CHECKED(make_stringn(&tmp, SB_cstr(pr), SB_strlen(pr)), SB_free(pr));
+	else
+		make_atom(&tmp, g_nil_s);
+
 	SB_free(pr);
 	int ok  = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
@@ -6861,28 +7112,179 @@ static bool bif_use_module_2(query *q)
 	return do_use_module_2(q->st.m, tmp);
 }
 
+// The test create_predicate() refuses by: an ISO builtin, which nothing may declare.
+
+static bool iso_builtin_pi(query *q, module *m, cell *pn, unsigned arity)
+{
+	cell tmp = pi_key(q, pn, arity);
+	bool found = false, evaluable = false;
+	builtins *b = get_builtin_term(m, &tmp, &found, &evaluable);
+	return found && !evaluable && b && b->iso;
+}
+
+// An option of dynamic(Spec as Opts), taken as the directive takes it: only whether the predicates are incremental.
+
+static bool dynamic_option(query *q, cell *o, pl_ctx o_ctx, bool *incremental)
+{
+	if (is_var(o))
+		return throw_error(q, o, o_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (is_atom(o) && (!CMP_STRING_TO_CSTR(q, o, "incremental") || !CMP_STRING_TO_CSTR(q, o, "opaque"))) {
+		*incremental = !CMP_STRING_TO_CSTR(q, o, "incremental");
+		return true;
+	}
+
+	if (is_compound(o) && (get_arity(o) == 1)) {
+		cell *arg = deref(q, o + 1, o_ctx);
+
+		if (!CMP_STRING_TO_CSTR(q, o, "incremental") && is_atom(arg)
+			&& (!CMP_STRING_TO_CSTR(q, arg, "true") || !CMP_STRING_TO_CSTR(q, arg, "false"))) {
+			*incremental = !CMP_STRING_TO_CSTR(q, arg, "true");
+			return true;
+		}
+
+		if (!CMP_STRING_TO_CSTR(q, o, "abstract") && is_smallint(arg) && !get_smallint(arg))
+			return true;
+	}
+
+	return throw_error(q, o, o_ctx, "domain_error", "predicate_option");
+}
+
+typedef enum { DECL_DYNAMIC, DECL_MULTIFILE, DECL_DISCONTIGUOUS } decl_kind;
+
+// One Spec of dynamic/1, multifile/1 or discontiguous/1 in module m: N/A, N//A, M:Spec, a conjunction or list of them,
+// and for dynamic Spec as Opts, walked in a loop. A caught throw returns true, so each part's result is passed on as
+// soon as it fails or threw.
+
+static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind kind, bool incremental)
+{
+	for (;;) {
+		p1 = deref(q, p1, p1_ctx);
+		p1_ctx = q->latest_ctx;
+
+		if (is_var(p1))
+			return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+		if (is_nil(p1))
+			return true;
+
+		if (!is_compound(p1) || (get_arity(p1) != 2))
+			return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
+
+		cell *rhs = p1 + 1 + p1[1].num_cells;
+
+		if ((p1->val_off == g_conjunction_s) || (p1->val_off == g_dot_s)) {
+			bool ok = decl_spec(q, m, p1 + 1, p1_ctx, kind, incremental);
+
+			if (!ok || q->did_throw)
+				return ok;
+
+			p1 = rhs;
+			continue;
+		}
+
+		if (p1->val_off == g_colon_s) {
+			cell *pm = deref(q, p1 + 1, p1_ctx);
+			pl_ctx pm_ctx = q->latest_ctx;
+
+			if (is_var(pm))
+				return throw_error(q, pm, pm_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+			if (!is_atom(pm))
+				return throw_error(q, pm, pm_ctx, "type_error", "atom");
+
+			if (!(m = find_module(q->pl, C_STR(q, pm))) && !(m = module_create(q->pl, C_STR(q, pm))))
+				return throw_error(q, pm, pm_ctx, "resource_error", "memory");
+
+			p1 = rhs;
+			continue;
+		}
+
+		if ((kind == DECL_DYNAMIC) && !CMP_STRING_TO_CSTR(q, p1, "as")) {
+			cell *o = deref(q, rhs, p1_ctx);
+			pl_ctx o_ctx = q->latest_ctx;
+
+			while (is_compound(o) && (o->val_off == g_conjunction_s) && (get_arity(o) == 2)) {
+				cell *opt = deref(q, o + 1, o_ctx);
+				bool ok = dynamic_option(q, opt, q->latest_ctx, &incremental);
+
+				if (!ok || q->did_throw)
+					return ok;
+
+				o = deref(q, o + 1 + o[1].num_cells, o_ctx);
+				o_ctx = q->latest_ctx;
+			}
+
+			bool ok = dynamic_option(q, o, o_ctx, &incremental);
+
+			if (!ok || q->did_throw)
+				return ok;
+
+			p1 = p1 + 1;
+			continue;
+		}
+
+		cell *pn;
+		unsigned arity;
+		bool ok = pi_name_arity(q, p1, p1_ctx, &pn, &arity);
+
+		if (!ok || q->did_throw)
+			return ok;
+
+		if (!pn)
+			return throw_error(q, p1, p1_ctx, "representation_error", "max_procedure_arity");
+
+		if (iso_builtin_pi(q, m, pn, arity))
+			return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
+
+		if (kind != DECL_DYNAMIC) {
+			predicate *pr = kind == DECL_MULTIFILE ? set_multifile_in_db(m, C_STR(q, pn), arity)
+				: set_discontiguous_in_db(m, C_STR(q, pn), arity);
+
+			return pr ? true : throw_error(q, p1, p1_ctx, "resource_error", "memory");
+		}
+
+		// A static predicate with clauses stays static, as in the directive; a tabled one's clauses are its worker's
+
+		cell key = pi_key(q, pn, arity);
+		predicate *pr = find_predicate(m, &key);
+
+		if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled)
+			return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
+
+		if (!(pr = set_dynamic_in_db(m, C_STR(q, pn), arity)))
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+
+		if (incremental)
+			set_incremental_in_db(pr);
+
+		return true;
+	}
+}
+
+// multifile/1 as a goal takes what the directive takes, where conjunctions, lists and N//A failed, a negative or
+// too large arity succeeded having made nothing, and every bad part was type_error(predicate_indicator, Spec).
+
 static bool bif_multifile_1(query *q)
 {
-	GET_FIRST_ARG(p1,compound);
+	GET_FIRST_ARG(p1,any);
+	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_MULTIFILE, false);
+}
 
-	if (p1->val_off == g_colon_s) {
-		const char *mod = C_STR(q, p1+1);
-		p1 += 2;
-		const char *name = C_STR(q, p1+1);
-		unsigned arity = get_smalluint(p1+2);
+// dynamic/1 as a goal, as in SWI and Ciao, where only the directive was known and a call raised existence_error.
 
-		if (!is_multifile_in_db(q->pl, mod, name, arity)) {
-			//fprintf(stderr, "Error: not multifile %s:%s/%u\n", mod, name, arity);
-			//return true;
-		}
-	} else if (p1->val_off == g_slash_s) {
-		const char *name = C_STR(q, p1+1);
-		unsigned arity = get_smalluint(p1+2);
-		set_multifile_in_db(q->st.m, name, arity);
-	} else
-		return false;
+static bool bif_dynamic_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_DYNAMIC, false);
+}
 
-	return true;
+// discontiguous/1 as a goal, as in SWI, where only the directive was known and a call raised existence_error.
+
+static bool bif_discontiguous_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_DISCONTIGUOUS, false);
 }
 
 static bool bif_meta_predicate_1(query *q)
@@ -6896,12 +7298,36 @@ static bool bif_prolog_load_context_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
+	const char *key = C_STR(q, p1), *val = NULL;
+	pl_idx off;
 
-	if (CMP_STRING_TO_CSTR(q, p1, "module"))
+	// As in SWI, module and dialect hold at any time; the others only while a file loads
+
+	if (!strcmp(key, "module"))
+		val = q->st.m->name;
+	else if (!strcmp(key, "dialect"))
+		val = "trealla";
+	else if (!strcmp(key, "source"))
+		val = g_load_source;
+	else if (!strcmp(key, "file"))
+		val = g_load_file;
+
+	if (val) {
+		off = new_atom(q->pl, val);
+	} else if (!strcmp(key, "directory") && g_load_file) {
+		const char *sep = last_dir_sep(g_load_file);
+		size_t len = !sep ? 1 : (sep == g_load_file) ? 1 : (size_t)(sep - g_load_file);
+		char *dir = TPL_malloc(len + 1);
+		CHECKED(dir);
+		memcpy(dir, sep ? g_load_file : ".", len);
+		dir[len] = '\0';
+		off = new_atom(q->pl, dir);
+		TPL_free(dir);
+	} else
 		return false;
 
 	cell tmp;
-	make_atom(&tmp, new_atom(q->pl, q->st.m->name));
+	make_atom(&tmp, off);
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 }
 
@@ -7348,9 +7774,6 @@ static bool bif_between_3(query *q)
 
 void format_property(module *m, char *tmpbuf, size_t buflen, const char *name, unsigned arity, const char *type, bool function)
 {
-	tmpbuf[0] = '\0';
-	char *dst = tmpbuf;
-
 	// The key is Name/Arity in the first argument, and being ground the ordinary index
 	// discriminates on it. It used to be a template, Name(_,_), in the second, which only
 	// find_key() could reach, and only by matching this predicate's name.
@@ -7358,13 +7781,9 @@ void format_property(module *m, char *tmpbuf, size_t buflen, const char *name, u
 	// Canonical '/'(Name,Arity), because the first properties are pushed before the module
 	// has an op table, and an operator may not be an operand anyway, as in (\)/1.
 
-	{
-		char *dst2 = formatted(name, strlen(name), false, false);
-		dst += snprintf(dst, buflen-(dst-tmpbuf), "'$predicate_property'('/'('%s',%u)", dst2, arity);
-		TPL_free(dst2);
-	}
-
-	dst += snprintf(dst, buflen-(dst-tmpbuf), ", %s, (%s)).\n", function?"function":"predicate", type);
+	char *dst2 = formatted(name, strlen(name), false, false);
+	snprintf(tmpbuf, buflen, "'$predicate_property'('/'('%s',%u), %s, (%s)).\n", dst2, arity, function?"function":"predicate", type);
+	TPL_free(dst2);
 }
 
 void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, unsigned arity, const builtins *ptr, bool function, bool alt)
@@ -7457,7 +7876,7 @@ static void load_properties(module *m)
 #endif
 
 	for (int i = 2; i <= 7; i++) {
-		char metabuf[1024];
+		char metabuf[256];
 		char *dst2 = metabuf;
 		dst2 += snprintf(dst2, sizeof(metabuf), "meta_predicate(call(%d", i-1);
 
@@ -7470,7 +7889,7 @@ static void load_properties(module *m)
 	}
 
 	for (int i = 2; i <= 8; i++) {
-		char metabuf[1024];
+		char metabuf[256];
 		char *dst2 = metabuf;
 		dst2 += snprintf(dst2, sizeof(metabuf), "meta_predicate(task_call(%d", i-1);
 
@@ -7730,6 +8149,7 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "unix", host_is_unix()?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "os", host_os());
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "rationals", HAS_RATIONALS?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "cpu_count_performance", g_cpu_count_performance);
 #if USE_THREADS
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "threads", "true");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "os_threads", g_max_os_threads ? g_max_os_threads : MAX_ACTUAL_THREADS);
@@ -7740,6 +8160,8 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "tabling", q->pl->tabling?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "toplevel_list_wfs_residual_program", q->pl->tbl_list_residual?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "float_representation_concise", q->pl->float_concise?"true":"false");
+
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "task_time_slice", __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED));
 
 	if (q->pl->tbl_max_answer_size) {
 		SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "max_table_answer_size", q->pl->tbl_max_answer_size);
@@ -7883,6 +8305,8 @@ builtins g_other_bifs[] =
 	{"module_info", 2, bif_module_info_2, "+atom,-list", false, false, BLAH},
 	{"source_info", 2, bif_source_info_2, "+predicate_indicator,-list", false, false, BLAH},
 	{"multifile", 1, bif_multifile_1, "+term", false, false, BLAH},
+	{"dynamic", 1, bif_dynamic_1, "+term", false, false, BLAH},
+	{"discontiguous", 1, bif_discontiguous_1, "+term", false, false, BLAH},
 	{"meta_predicate", 1, bif_meta_predicate_1, "+term", false, false, BLAH},
 	{"findnsols", 4, bif_findnsols_4, "+integer,+term,:callable,?list", false, false, BLAH},
 
@@ -7895,7 +8319,6 @@ builtins g_other_bifs[] =
 
 	{"string_codes", 2, bif_string_codes_2, "+string,-list", false, false, BLAH},
 	{"term_singletons", 2, bif_term_singletons_2, "+term,-list", false, false, BLAH},
-	{"string", 1, bif_string_1, "+term", false, false, BLAH},
 	{"atomic_concat", 3, bif_atomic_concat_3, "+atomic,+atomic,?atomic", false, false, BLAH},
 	{"atomic_list_concat", 2, bif_atomic_list_concat_2, "+list,?atom", false, false, BLAH},
 	{"atomic_list_concat", 3, bif_atomic_list_concat_3, "?list,+atomic,?atom", false, false, BLAH},
@@ -7940,6 +8363,7 @@ builtins g_other_bifs[] =
 	{"between", 3, bif_between_3, "+integer,+integer,?integer", false, false, BLAH},
 	{"numlist", 3, bif_numlist_3, "+integer,+integer,?list", false, false, BLAH},
 	{"nb_setarg", 3, bif_nb_setarg_3, "+integer,+term,+integer", false, false, BLAH},
+	{"$unify_fresh", 2, bif_sys_unify_fresh_2, "+term,+term", false, false, BLAH},
 
 	{"must_be", 4, bif_must_be_4, "+term,+atom,+term,?any", false, false, BLAH},
 	{"must_be", 2, bif_must_be_2, "+atom,+term", false, false, BLAH},
@@ -7967,6 +8391,7 @@ builtins g_other_bifs[] =
 	{"$det_length_rundown", 2, bif_sys_det_length_rundown_2, "?list,+integer", false, false, BLAH},
 	{"$memberchk", 3, bif_sys_memberchk_3, "?term,?list,-term", false, false, BLAH},
 	{"$is_partial_string", 1, bif_sys_is_partial_string_1, "+string", false, false, BLAH},
+	{"$string", 1, bif_sys_string_1, "+term", false, false, BLAH},
 	{"$load_properties", 0, bif_sys_load_properties_0, NULL, false, false, BLAH},
 	{"$builtin_indicators", 1, bif_sys_builtin_indicators_1, "-list", false, false, BLAH},
 	{"$load_flags", 0, bif_sys_load_flags_0, NULL, false, false, BLAH},

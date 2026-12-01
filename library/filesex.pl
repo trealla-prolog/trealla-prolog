@@ -21,10 +21,20 @@
 	    themselves rather than their targets, as SWI documents. A link to
 	    a directory is removed, not descended into and emptied.
 
-	  * The posix_ layer is POSIX only, so on Windows and WASI the
-	    predicates that touch the filesystem raise
-	    resource_error(posix_files_unavailable). The path predicates work
-	    everywhere and accept both / and \ as separators.
+	  * On Windows every reparse point, junctions included, counts as a
+	    symlink, so a recursive delete removes the link and leaves its
+	    target alone. link_file/3 makes hard links only (symbolic raises
+	    resource_error(posix_files_unavailable)), chmod/2 can only
+	    set or clear read-only, set_time_file/3 keeps whole seconds and
+	    changed(_) is the creation time. copy_directory/2 copies what a
+	    link points at, since Windows links cannot be read back.
+
+	  * WASI has no posix_ layer. There the delete, copy and walk
+	    predicates fall back to the portable builtins and treat every
+	    entry as a plain file or directory; link_file/3, chmod/2 and
+	    set_time_file/3 raise resource_error(posix_files_unavailable).
+	    The path predicates work everywhere and accept both / and \ as
+	    separators.
 
 	  * chmod/2 takes an integer, a symbolic mode, or +Mode / -Mode to
 	    add or revoke. set_time_file/3 cannot set changed(_) - the kernel
@@ -82,8 +92,18 @@
 	atom_chars(A, Cs).
 
 '$fx_absolute'(Path) :-
-	'$fx_chars'(Path, [C|_]),
-	'$fx_sep'(C).
+	'$fx_chars'(Path, Cs),
+	(  Cs = [C|_], '$fx_sep'(C)
+	-> true
+	;  Cs = [D, ':'|_], '$fx_drive'([D, ':'])
+	).
+
+% A drive letter such as 'C:' only means one on Windows; elsewhere it is an ordinary name.
+
+'$fx_drive'(Seg) :-
+	current_prolog_flag(os, windows),
+	'$fx_chars'(Seg, [D, ':']),
+	(  D @>= 'a', D @=< 'z' -> true ; D @>= 'A', D @=< 'Z' ).
 
 '$fx_ends_sep'(Path) :-
 	'$fx_chars'(Path, Cs),
@@ -117,6 +137,8 @@ directory_file_path(Dir, File, Path) :-
 	-> Dir = ''
 	;  DirParts == ['']
 	-> Dir = ('/')
+	;  DirParts = [Drive], '$fx_drive'(Drive)
+	-> atom_concat(Drive, '/', Dir)
 	;  atomic_list_concat(DirParts, '/', Dir)
 	).
 directory_file_path(_, _, _) :-
@@ -133,13 +155,18 @@ relative_file_name(Path, RelTo, RelPath) :-
 	!,
 	'$fx_abs_segs'(Path, PSegs),
 	'$fx_reldir_segs'(RelTo, RSegs),
-	'$fx_drop_common'(PSegs, RSegs, P1, R1),
-	length(R1, N),
-	'$fx_ups'(N, Ups),
-	append(Ups, P1, All),
-	(  All == []
-	-> RelPath = '.'
-	;  atomic_list_concat(All, '/', RelPath)
+	'$fx_drive_key'(PSegs, PKey),
+	'$fx_drive_key'(RSegs, RKey),
+	(  PKey = [D1|_], RKey = [D2|_], D1 \== D2, '$fx_drive'(D1)
+	-> atomic_list_concat(PSegs, '/', RelPath)	% no relative path between drives
+	;  '$fx_drop_common'(PKey, RKey, P1, R1),
+	   length(R1, N),
+	   '$fx_ups'(N, Ups),
+	   append(Ups, P1, All),
+	   (  All == []
+	   -> RelPath = '.'
+	   ;  atomic_list_concat(All, '/', RelPath)
+	   )
 	).
 relative_file_name(Path, RelTo, RelPath) :-
 	nonvar(RelTo), nonvar(RelPath),
@@ -147,6 +174,9 @@ relative_file_name(Path, RelTo, RelPath) :-
 	'$fx_reldir_segs'(RelTo, RSegs),
 	(  RSegs == []
 	-> Base = ('/')
+	;  RSegs = [Drive|_], '$fx_drive'(Drive)
+	-> atomic_list_concat(RSegs, '/', Base0),
+	   atom_concat(Base0, '/', Base)
 	;  atomic_list_concat(RSegs, '/', Base0),
 	   atom_concat('/', Base0, Base)
 	),
@@ -154,6 +184,14 @@ relative_file_name(Path, RelTo, RelPath) :-
 	absolute_file_name(Joined, Path, []).
 relative_file_name(_, _, _) :-
 	throw(error(instantiation_error, relative_file_name/3)).
+
+% A drive letter compared in one case, since c: and C: are the same drive.
+
+'$fx_drive_key'([D|T], [U|T]) :-
+	'$fx_drive'(D),
+	!,
+	upcase_atom(D, U).
+'$fx_drive_key'(Segs, Segs).
 
 % Absolute, with '.' and '..' resolved, as a list of non-empty segments.
 
@@ -191,8 +229,8 @@ relative_file_name(_, _, _) :-
 %
 % Creates at most one directory, unlike make_directory_path/1.
 
-ensure_directory(Dir) :-
-	must_be(atom, Dir),
+ensure_directory(Dir0) :-
+	'$must_be_text'(Dir0, Dir),
 	(  exists_directory(Dir)
 	-> true
 	;  make_directory(Dir)
@@ -213,9 +251,9 @@ ensure_directory(Dir) :-
 % Copies the contents of From into To recursively, creating To if
 % needed. Symbolic links are recreated as links rather than followed.
 
-copy_directory(From, To) :-
-	must_be(atom, From),
-	must_be(atom, To),
+copy_directory(From0, To0) :-
+	'$must_be_text'(From0, From),
+	'$must_be_text'(To0, To),
 	(  exists_directory(From)
 	-> true
 	;  throw(error(existence_error(directory, From), copy_directory/2))
@@ -228,15 +266,15 @@ copy_directory(From, To) :-
 '$fx_copy_entries'([E|Es], From, To) :-
 	directory_file_path(From, E, Src),
 	directory_file_path(To, E, Dst),
-	posix_file_type(Src, Type),
+	'$fx_file_type'(Src, Type),
 	'$fx_copy_one'(Type, Src, Dst),
 	'$fx_copy_entries'(Es, From, To).
 
 '$fx_copy_one'(directory, Src, Dst) :- !,
 	copy_directory(Src, Dst).
 '$fx_copy_one'(symlink, Src, Dst) :- !,
-	posix_readlink(Src, Target),
-	posix_symlink(Target, Dst).
+	'$fx_posix'((posix_readlink(Src, Target), posix_symlink(Target, Dst)),
+		(exists_directory(Src) -> copy_directory(Src, Dst) ; copy_file(Src, Dst))).
 '$fx_copy_one'(_, Src, Dst) :-
 	copy_file(Src, Dst).
 
@@ -244,8 +282,8 @@ copy_directory(From, To) :-
 %
 % Empties Dir but keeps Dir itself.
 
-delete_directory_contents(Dir) :-
-	must_be(atom, Dir),
+delete_directory_contents(Dir0) :-
+	'$must_be_text'(Dir0, Dir),
 	(  exists_directory(Dir)
 	-> true
 	;  throw(error(existence_error(directory, Dir), delete_directory_contents/1))
@@ -256,7 +294,7 @@ delete_directory_contents(Dir) :-
 '$fx_delete_entries'([], _).
 '$fx_delete_entries'([E|Es], Dir) :-
 	directory_file_path(Dir, E, Path),
-	posix_file_type(Path, Type),
+	'$fx_file_type'(Path, Type),
 	'$fx_delete_one'(Type, Path),
 	'$fx_delete_entries'(Es, Dir).
 
@@ -266,13 +304,22 @@ delete_directory_contents(Dir) :-
 '$fx_delete_one'(directory, Path) :- !,
 	delete_directory_and_contents(Path).
 '$fx_delete_one'(_, Path) :-
-	posix_unlink(Path).
+	'$fx_posix'(posix_unlink(Path), delete_file(Path)).
 
 %% delete_directory_and_contents(+Dir).
 
 delete_directory_and_contents(Dir) :-
 	delete_directory_contents(Dir),
-	posix_rmdir(Dir).
+	delete_directory(Dir).
+
+% Runs Goal, or Fallback where the posix_ layer is unavailable.
+
+'$fx_posix'(Goal, Fallback) :-
+	catch(Goal, error(resource_error(posix_files_unavailable), _), Fallback).
+
+'$fx_file_type'(Path, Type) :-
+	'$fx_posix'(posix_file_type(Path, Type),
+		(exists_directory(Path) -> Type = directory ; Type = regular)).
 
 % --- walking ------------------------------------------------------------
 
@@ -304,7 +351,7 @@ directory_member(Dir, Member, Options) :-
 	'$fx_walk'(Path, E, Member, Options, Seen).
 
 '$fx_walk'(Path, E, Member, Options, Seen) :-
-	posix_file_type(Path, Type),
+	'$fx_file_type'(Path, Type),
 	(  '$fx_yields'(Path, E, Type, Options),
 	   Member = Path
 	;  Type == directory,
@@ -322,7 +369,7 @@ directory_member(Dir, Member, Options) :-
 % up the tree is entered once and not forever.
 
 '$fx_descend'(Path, Member, Options, Seen) :-
-	posix_realpath(Path, Real),
+	'$fx_posix'(posix_realpath(Path, Real), absolute_file_name(Path, Real, [])),
 	\+ memberchk(Real, Seen),
 	'$fx_member'(Path, Member, Options, [Real|Seen]).
 
@@ -459,9 +506,9 @@ directory_member(Dir, Member, Options) :-
 %
 % Type is `hard` or `symbolic`.
 
-link_file(Old, New, Type) :-
-	must_be(atom, Old),
-	must_be(atom, New),
+link_file(Old0, New0, Type) :-
+	'$must_be_text'(Old0, Old),
+	'$must_be_text'(New0, New),
 	(  Type == hard
 	-> posix_link(Old, New)
 	;  Type == symbolic
@@ -474,8 +521,8 @@ link_file(Old, New, Type) :-
 % Spec is an integer, a symbolic mode, +Mode to add permissions, or
 % -Mode to revoke them.
 
-chmod(File, Spec) :-
-	must_be(atom, File),
+chmod(File0, Spec) :-
+	'$must_be_text'(File0, File),
 	(  integer(Spec)
 	-> posix_chmod(File, Spec)
 	;  Spec = +(Add)
@@ -548,8 +595,8 @@ chmod(File, Spec) :-
 % changed(_) can be read but not set - the kernel owns it - so asking to
 % set it raises a permission_error rather than silently doing nothing.
 
-set_time_file(File, OldTimes, NewTimes) :-
-	must_be(atom, File),
+set_time_file(File0, OldTimes, NewTimes) :-
+	'$must_be_text'(File0, File),
 	must_be(list, NewTimes),
 	posix_file_times(File, Access, Modified, Changed),
 	'$fx_old_times'(OldTimes, Access, Modified, Changed),

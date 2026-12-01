@@ -1,37 +1,39 @@
 Trealla Prolog
 ==============
 
-A compact, efficient ISO Prolog interpreter. Written in plain old C
-and using a plain old Makefile.
+For programming logic. An ISO Prolog interpreter in C.
 
-	MIT licensed
-	Runs on Linux, Android, MacOS, *BSD, Windows, FreeRTOS, RISC/OS, Haiku, OpenIndiana, Solaris & Tribblix
-	Runs on many bare boards eg. RISC-V, ESP-32 (using FreeRTOS)
-	Integers & Rationals are unbounded
-	Atoms and strings are UTF-8 of unlimited length
-	The default double-quoted representation is *chars* list
-	Strings & slices are efficient (especially with mmap'd files)
-	Effectively unlimited arity for compounds
-	REPL with history
-	Builds for Cosmopolitan, WebAssembly (WASI) & Go
-	Cosmopolitan builds can also boot with no host OS (bare-metal)
-	API for calling from C (or by using WASM from Go & JS)
-	Foreign function interface (FFI) for calling out to user code
-	Access SQLITE databases using builtin module (uses FFI)
-	FFIs for Raylib & Raymath
-	Concurrency via threads / tasks / futures / engines (aka. generators) & actors
-	Definite Clause Grammar (DCGs)
-	Attributed variables with freeze/2, dif/2 & when/2
-	Constraints: CLP(B) & CLP(Z)
-	Blackboarding primitives
-	Delimited continuations
-	Tabling
-	Socket(s) library
-	...
-	Rational trees ##EXPERIMENTAL##
-	FFIs for GNU Scientific Library (GSL) ##EXPERIMENTAL##
-	FFIs for PLplot ##EXPERIMENTAL##
-	Bi-directional Python interface (Janus) ##EXPERIMENTAL##
+- MIT licensed
+- Runs on Linux, Android, MacOS, \*BSD, Windows, FreeRTOS, RISC/OS, Haiku, OpenIndiana, Solaris & Tribblix
+- Runs on many bare boards eg. RISC-V, ESP-32 (using FreeRTOS)
+- Integers & Rationals are unbounded
+- Atoms and strings are UTF-8 of unlimited length
+- The default double-quoted representation is *chars* list
+- Strings & slices are efficient (especially with mmap'd files)
+- Effectively unlimited arity for compounds
+- REPL with history
+- Builds for Cosmopolitan, WebAssembly (WASI) & Go
+- Cosmopolitan builds can also boot with no host OS (bare-metal)
+- API for calling from C (or by using WASM from Go & JS)
+- Foreign function interface (FFI) for calling out to user code
+- Access SQLITE databases using builtin module (uses FFI)
+- FFIs for Raylib & Raymath
+- Concurrency via threads / tasks / futures / engines (aka. generators) & actors
+- Definite Clause Grammar (DCGs)
+- Attributed variables with freeze/2, dif/2 & when/2
+- Constraints: CLP(B) & CLP(Z)
+- Blackboarding primitives
+- Delimited continuations
+- Tabling
+- Socket(s) library
+
+Experimental:
+
+- Rational trees
+- FFIs for GNU Scientific Library (GSL)
+- FFIs for PLplot
+- FFIs for GLPK, utf8proc, PCRE2 and cairo
+- Bi-directional Python interface (Janus)
 
 Trealla Prolog has reached a stable state and is feature-complete as
 much as is planned. Only bug fixes and incremental improvements are to
@@ -39,13 +41,16 @@ remain ongoing.
 
 Available from: [https://github.com/trealla-prolog/trealla](https://github.com/trealla-prolog/trealla).
 
+Website, with the docs and a playground that runs Trealla in the browser:
+[https://trealla-prolog.github.io/trealla-prolog/](https://trealla-prolog.github.io/trealla-prolog/).
+
 Runs with [Jupyter Notebooks](https://github.com/LogtalkDotOrg/logtalk-jupyter-kernel#readme).
 
 
 Logo
 ====
 
-![Trealla Logo: Trealla](trealla.png)
+<img src="site/src/assets/trealla-mark.svg" alt="The Trealla mark: the letters t, p and l on stacked glass panes, their colours adding where they overlap" width="160">
 
 
 Usage
@@ -55,22 +60,24 @@ Usage
 
 where options can be:
 
-	-O0, --noopt       - no optimization
-	-f                 - *.tplrc* not loaded
-	-l file            - load file
-	file               - load file
-	-g goal            - query goal (may be repeated; one that fails exits 1, one that throws exits 2)
-	--library path     - alt to TPL_LIBRARY_PATH env var
-	-t, --trace        - trace
-	-q, --quiet        - quiet mode (no banner)
-	-v, --version      - version
-	-h, --help         - help
-	-d, --daemonize    - daemonize
-	-w, --watchdog     - create watchdog
-	--autofail         - autofail queries at the toplevel
-	--consult          - consult from STDIN
-	--nolimit          - no memory limit
-	--index-check      - verify indexed lookups against a linear scan (debug, slow)
+| Option | Meaning |
+|---|---|
+| `-O0`, `--noopt` | no optimization |
+| `-f` | *.tplrc* not loaded |
+| `-l file` | load file |
+| `file` | load file |
+| `-g goal` | query goal (may be repeated; one that fails exits 1, one that throws exits 2) |
+| `--library path` | alt to TPL_LIBRARY_PATH env var |
+| `-t`, `--trace` | trace |
+| `-q`, `--quiet` | quiet mode (no banner) |
+| `-v`, `--version` | version |
+| `-h`, `--help` | help |
+| `-d`, `--daemonize` | daemonize |
+| `-w`, `--watchdog` | create watchdog |
+| `--autofail` | autofail queries at the toplevel |
+| `--consult` | consult from STDIN |
+| `--nolimit` | no memory limit |
+| `--index-check` | verify indexed lookups against a linear scan (debug, slow) |
 
 For example:
 
@@ -346,12 +353,12 @@ Acknowledgements
 This project (in current incarnation) started in March 2020 and it
 would not be where it is today without help from these people:
 
-	- [Xin Wang](https://github.com/dram)
-	- [Paulo Moura](https://github.com/pmoura)
-	- [Markus Triska](https://github.com/triska)
-	- [Jos De Roo](https://github.com/josd)
-	- [Ulrich Neumerkel](https://github.com/uwn)
-	- [Guregu](https://github.com/guregu)
+- [Xin Wang](https://github.com/dram)
+- [Paulo Moura](https://github.com/pmoura)
+- [Markus Triska](https://github.com/triska)
+- [Jos De Roo](https://github.com/josd)
+- [Ulrich Neumerkel](https://github.com/uwn)
+- [Guregu](https://github.com/guregu)
 
 
 Unbounded integers (Bigints) and Rationals
@@ -386,7 +393,8 @@ Double-quoted strings, when *set_prolog_flag(double_quotes,chars)* is set
 (which is the default) are stored as packed UTF-8 byte arrays. This is
 compact and efficient. Such strings emulate a list representation and
 from the programmer point of view are very much indistinguishable from
-lists.
+lists. As "abc" and [a,b,c] are the same term, there is no *string/1*
+type test.
 
 A good use of such strings is *open(filename,read,Str,[mmap(Ls))*
 which gives a memory-mapped view of a file as a string *Ls*. List
@@ -422,7 +430,7 @@ them unless declared otherwise.
 ```
 
 Such a table is frozen once complete: it will not notice later changes
-to *edge/2*, and each thread builds its own. Declaring it *incremental*
+to *edge/2*, and each thread or engine builds its own. Declaring it *incremental*
 lifts the first restriction. Both halves opt in — the table, and each
 dynamic predicate it consults — after which an assert or retract
 invalidates the table and the next call recomputes it, rather than
@@ -444,6 +452,12 @@ quietly serving stale answers.
 	?- assertz(edge(c,d)), findall(Y, path(a,Y), Ys).
 	Ys = [b,c,d]
 ```
+
+SWI's *:- dynamic edge/2 as incremental* and
+*:- dynamic([edge/2], [incremental(true)])* declare it too. A tabled
+predicate may itself be dynamic, declared before or after its table:
+assert and retract then change its clauses, and if both its table and
+the predicate are incremental the next call recomputes the table.
 
 Changing such a predicate from inside an incremental table that has
 already called it, while the table is still being computed, raises
@@ -468,7 +482,13 @@ rewrites a table, which is exactly what publication promises never
 happens.
 
 Tables are listed with *current_table/2* and dropped with
-*abolish_table/1* for one predicate or *abolish_all_tables/0* for all. *set_prolog_flag(tabling,false)* runs
+*abolish_table/1* for one predicate, *abolish_table_subgoals/1* for the
+calls that unify with a goal, or *abolish_all_tables/0* for all. As in
+SWI, *library(tables)* has XSB's predicates for the rest:
+*get_calls/3* and *get_call/3* find tables, *get_returns/2* (and its
+*_and_tvs/3* and *_and_dls/3* forms) reads their answers, *get_residual/2*
+the delay lists of undefined ones, and *abolish_table_call/1,2*,
+*abolish_table_pred/1* and *abolish_module_tables/1* drop them. *set_prolog_flag(tabling,false)* runs
 tabled predicates as plain calls, making an A/B comparison a one-liner.
 The flags *max_table_answer_size*, *max_table_subgoal_size* and
 *max_answers_for_subgoal* (all *infinite* by default) bound a runaway
@@ -597,7 +617,8 @@ refusal throws, leaving what was loaded so far, so load into a module of
 its own, as with *in_temporary_module/3*.
 
 As in *SWI-Prolog*, *predicate_property/2* also answers *defined*,
-*interpreted*, *number_of_clauses(N)* and *number_of_rules(N)*.
+*interpreted*, *number_of_clauses(N)* and *number_of_rules(N)*, and for
+tabling *tabled*, *tabled(Mode)* and *incremental*.
 
 	in_temporary_module/3		# in_temporary_module(?atom,:callable,:callable)
 	destroy_module/1			# destroy_module(+atom)
@@ -698,6 +719,7 @@ existence error.
 	gcd/2
 	uuid/1                      # uuid(-string)
 	load_files/[1,2]
+	ensure_loaded/1
 	module/1
 	line_count/2
 	atom_number/2				# *SWI-Prolog* compatible
@@ -726,7 +748,7 @@ existence error.
 	split_string/4				# *SWI-Prolog* compatible
 	option/2-3					# *SWI-Prolog* compatible (see library(option))
 	findnsols/4					# *SWI-Prolog* compatible
-	nb_setarg/3					# *SWI-Prolog* compatible (only with small integer values)
+	nb_setarg/3					# *SWI-Prolog* compatible (integer values only, not over a compound argument)
 	writeln/1					# *SWI-Prolog* compatible
 	writeln/2					# *SWI-Prolog* compatible
 	call_nth/2					# *SWI-Prolog* compatible
@@ -750,10 +772,12 @@ existence error.
 	exists_directory/1
 	make_directory/1
 	make_directory_path/1
+	delete_directory/1
 	working_directory/2
 	chdir/1
 	absolute_file_name/[2,3]	# expand(Bool) & relative_to(file) options
 	is_absolute_file_name/1
+	prolog_to_os_filename/2		# '/' <-> '\' on Windows, unify elsewhere
 	access_file/2
 	set_stream/2				# only supports alias/1 & type/1 property
 	alias/2						# alias(?integer,+atom)
@@ -832,7 +856,11 @@ empty line or not (default), this can be useful for loading a list
 of headers in an HTTP response.
 
 Note: consult/1 and load_files/2 support lists of files as args. Also
-support loading into modules eg. *consult(MOD:FILE-SPEC)*.
+support loading into modules eg. *consult(MOD:FILE-SPEC)*. Consulting a
+module file, on the command line or by consult/1 or ensure_loaded/1,
+imports its exports as use_module/1 does, except over a predicate the
+loader defines itself. ensure_loaded/1 is also a goal, as in *SWI-Prolog*,
+and reads a file only if it is not loaded yet.
 
 Use these *POSIX* system calls for interprocess creation and
 communication...
@@ -852,7 +880,7 @@ tpl -g "popen('ps -a',read,S,[]),getlines(S,Ls),pclose(S),maplist(println,Ls),ha
 	31647 pts/0    00:00:00 ps
 ```
 
-For general *POSIX* process creation use these *SWI-Prolog* compatible calls...
+For process creation, on POSIX systems and Windows, use these *SWI-Prolog* compatible calls...
 
 	process_create/3			# process_create(+cmd,+args,+opts)
 	process_wait/3				# process_wait(+pid,-status,+opts)
@@ -893,6 +921,11 @@ accepts type(text/binary) and encoding(+Encoding), matching what
 throughout, so encoding(_) is accepted but otherwise has no effect, the
 same as open/4's own encoding option).
 
+On Windows the arguments are quoted into one command line the way the C
+runtime reads it back, a text pipe turns CRLF into LF, and process_kill
+ends the process with TerminateProcess, process_wait then giving
+killed(Signal) as it does elsewhere.
+
 Note: read_term/[2,3] supports the positions(Start,End) and the
 line_counts(Start,End) property options to report file information.
 This is analogous to stream_property/2 use of position(Pos) and
@@ -902,13 +935,172 @@ Note: read_term, write_term & friends support the *json(Boolean)*
 option to make more sympathetic support for JSON using the builtin
 parsing and printing mechanisms.
 
+Note: write_term & friends support the *priority(P)* option of *SWI-Prolog*
+and *GNU Prolog*: the term is written in brackets when its operator's
+priority is above P, as an argument's is above 999.
+
+
+Library modules
+===============
+
+Load a module with *use_module(library(Name))*; only *library(lists)* is
+there from the start. Most follow SWI-Prolog's or Scryer Prolog's
+library of the same name. The foreign-library bindings need that C
+library installed, and fail to load without it. *library(builtins)* and
+*library(iso_ext)* are parts of the system, always loaded, and their
+predicates are in the reference below.
+
+Lists, sets and data structures:
+
+	lists        member/2, append/3, nth0/3, nth1/3, last/2, reverse/2, sum_list/2,
+	             max_list/2, permutation/2, maplist/2-8, foldl/4-6, include/3,
+	             exclude/3, transpose/2, list_to_set/2 and friends; always loaded
+	pairs        pairs_keys_values/3, pairs_keys/2, pairs_values/2,
+	             group_pairs_by_key/2, map_list_to_pairs/3
+	ordsets      ordered sets as sorted lists: ord_union/3, ord_subtract/3,
+	             ord_intersection/3, ord_memberchk/2, ord_subset/2 ...
+	assoc        AVL trees: list_to_assoc/2, put_assoc/4, get_assoc/3,
+	             del_assoc/4, assoc_to_list/2, max_assoc/3 ...
+	rbtrees      red-black trees: rb_new/1, rb_insert/4, rb_lookup/3, rb_delete/3,
+	             rb_visit/2, list_to_rbtree/2 ...
+	ugraphs      unweighted graphs as Vertex-Neighbours lists: vertices_edges_to_ugraph/3,
+	             add_edges/3, reachable/3, top_sort/2, transitive_closure/2 ...
+	aggregate    aggregate_all/3 and aggregate/3 for count, sum, max, min, bag, set
+	gensym       gensym/2 and reset_gensym/1, unique atoms by counter
+
+Constraints and coroutining:
+
+	clpz         integer constraints (Scryer's CLP(ℤ)): #=/2, #</2, in/2, ins/2,
+	             all_different/1, sum/3, tuples_in/2, label/1, labeling/2 ...
+	clpb         Boolean constraints: sat/1, taut/2, labeling/1, sat_count/2,
+	             weighted_maximum/3
+	dif          dif/2, sound disequality
+	freeze       freeze/2 and frozen/2, a goal delayed until a variable is bound
+	when         when/2, a goal delayed until nonvar/ground conditions hold
+	reif         reified if_/3, (=)/3, (;)/3, dif/3, tfilter/3, tpartition/4,
+	             memberd_t/3 for monotonic, deterministic list code
+	atts         put_attr/3, get_attr/3, del_attr/2 and the attribute/1 declaration,
+	             for writing attributed-variable constraints
+	si           sufficiently-instantiated type tests: atom_si/1, integer_si/1,
+	             list_si/1, chars_si/1, dif_si/2, when_si/2 ...
+
+Higher-order and control:
+
+	yall         lambdas: [X,Y]>>Goal and Free/[X]>>Goal, copied per call
+	lambda       Ulrich Neumerkel's lambdas: \X^Goal and Free+\X^Goal
+	tabling      the table/1 directive: memoized, left-recursion-safe predicates,
+	             answer subsumption modes, incremental tabling, well-founded
+	             negation with tnot/1 and undefined/0; see Tabling above
+	tables       XSB-style table maintenance and inspection: abolish_table_pred/1,
+	             get_calls/3, get_returns/2, tfindall/3 ...
+	concurrent   futures over tasks: future/3, await/2, future_all/2, future_any/2,
+	             future_cancel/1
+	threads      Erlang-style actors on threads: actor_spawn/2, actor_send/2,
+	             actor_recv/1, actor_link/1, supervisor_start/2
+	             (library(actors/threads))
+	tasks        the same actors on lightweight tasks: task_actor_spawn/2 ...
+	             (library(actors/tasks))
+	sandbox      safe_goal/1, safe_call/1-8, safe_load/2: run untrusted code
+	             with SWI-Prolog's safe_primitive hooks
+	error        must_be/2, can_be/2 and the error-throwing helpers type_error/2,
+	             domain_error/2, instantiation_error/0 ...
+	debug        Scryer's debugging aids: $Goal traces a call, $-Goal portrays its
+	             exceptions, *Goal generalizes it away
+	quads        run_quads/0: check "?- Goal. Answer" test quads in loaded source
+
+Text, grammars and I/O:
+
+	format       format_//2, format strings as a DCG, and portray_clause/1,
+	             listing/1 (Scryer's)
+	prolog_format  format_spec/2 and format_types/2: what a format string asks for
+	charsio      char_type/2, get_line_to_chars/3, get_n_chars/3, get_single_char/1
+	pio          phrase_from_file/2,3 and phrase_from_stream/2: DCGs over a file read
+	             lazily, where a grammar ending in Scryer's ...@ //0 leaves the rest
+	             unread; phrase_to_file/2,3 and phrase_to_stream/2
+	abnf         the RFC 5234 core rules as nonterminals: abnf_alpha//1,
+	             abnf_digit//1, abnf_crlf//0, abnf_wsp//0 ...
+	json         json_chars//1, JSON text to and from pairs/1, list/1, string/1 terms
+	sgml         XML and HTML as element/3 terms: load_xml/3, load_html/3, XPath
+	             queries with xml_xpath/3,4, xml_write/3; needs libxml2
+	unicode      normal forms (unicode_nfc/2 ...), case folding, unicode_map/3,
+	             character properties, atom_graphemes/2 and string_graphemes/2;
+	             needs utf8proc
+	pcre         Perl-compatible regular expressions: re_match/2,3, re_matchsub/3,4,
+	             re_foldl/6, re_split/3,4, re_replace/4,5; needs PCRE2
+	time         current_time/1 and format_time//2
+	tty          terminal control: tty_size/2, tty_goto/2, tty_clear/0, menu/3
+	arithmetic   lsb/2, msb/2, popcount/2, number_to_rational/2,
+	             rational_numerator_denominator/3
+	random       maybe/0-2, random_integer/3, set_random/1
+	uuid         uuidv4/1, uuidv4_string/1, uuid_string/2
+
+Files, networking and the system:
+
+	filesex      directory_file_path/3, relative_file_name/3, ensure_directory/1,
+	             copy_directory/2, delete_directory_and_contents/1, chmod/2 ...
+	syslog       openlog/3, syslog/2,3, closelog/0
+	socket       SWI-Prolog's sockets: tcp_socket/1, tcp_connect/2-4, tcp_bind/2,
+	             tcp_listen/2, tcp_accept/3, udp_send/4, udp_receive/4,
+	             host_address/3 ... (a subset on freestanding builds)
+	sockets      Scryer's: socket_client_open/3, socket_server_open/3,
+	             socket_server_accept/4
+	http         the HTTP client and server below together; see HTTP 1.1
+	http_open    http_open/3, a URL as a stream (library(http/http_open))
+	http_client  http_get/3, http_post/4, http_put/4, http_patch/4,
+	             http_delete/3, http_read_data/3 (library(http/http_client))
+	http_server  http_server/2 and http_stop_server/2, with routing from
+	             http_dispatch: http_handler/3, http_redirect/3, http_404/2,
+	             and http_switch_protocol/2 for websockets and the like
+	             (library(http/http_server), library(http/thread_httpd),
+	             library(http/http_dispatch))
+	uri          RFC 3986 URIs: uri_components/2, uri_resolve/3,
+	             uri_normalized/2, uri_encoded/3, uri_query_components/2 ...
+	url          www_form_encode/2
+	tftp         TFTP client and server: tftp_get/3,4, tftp_put/3,4, tftp_serve/2,3
+	llm          large language models over the OpenAI-style HTTP API of llama.cpp's
+	             llama-server, Ollama and hosted services: llm_ask/2,3, llm_chat/3,
+	             grammar and JSON-schema replies, embeddings
+	sqlite3      sqlite3_query/4 over SQLite; needs libsqlite3
+	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
+	             duck_open/2, duck_query/3,4 with typed rows, duck_transaction/2;
+	             needs libduckdb
+	postgres     PostgreSQL client: pg_connect/2, pg_query/3,4 with typed rows and
+	             $1 parameters, pg_transaction/2; needs libpq
+	zmq          ZeroMQ messaging: zmq_open/3, zmq_bind/2, zmq_connect/2,
+	             zmq_send/2,3, zmq_recv/2,3, multipart, pub-sub; needs libzmq
+	curl         curl_easy_* over libcurl, curlopt/3 for option numbers
+
+Numerics and graphics (foreign libraries):
+
+	gsl          the GNU Scientific Library: vectors, matrices, linear algebra,
+	             eigensystems, statistics, special functions, distributions,
+	             FFT, splines, and integrate/4,5, deriv/3,4, root/4, minimize/5
+	             over a closure; needs GSL
+	glpk         linear and mixed-integer programming: lp_solve/3,4 binds Prolog
+	             variables to an optimum, lp_solve_file/3 reads LP or MPS files;
+	             needs GLPK
+	nlopt        nonlinear optimization: nlopt_minimize/4,5 and nlopt_maximize/4,5 of a
+	             closure, bounds and constraints, local and global algorithms;
+	             needs NLopt
+	igraph       graph algorithms on edge lists and ugraphs: centrality, components,
+	             communities, shortest paths, flows, cliques, colouring,
+	             isomorphism, topological sort; needs igraph 1.0
+	graphviz     graph drawing: graphviz_render/4 to SVG and other text,
+	             graphviz_render_file/4 to PNG, PDF ..., graphviz_layout/3 for
+	             positions, graphviz_dot/3; needs Graphviz
+	plplot       2D and 3D scientific plots; needs PLplot
+	cairo        vector drawing to PNG, SVG and PDF: cairo_png/4, cairo_svg/4,
+	             cairo_pdf/4 around the cairo_* functions; needs cairo
+	raylib       games and interactive graphics, raylib and raymath; needs raylib
+	janus        call Python from Prolog: py_call/2,3, py_iter/2 ...; see
+	             Python interface (Janus) below
 
 <!-- BEGIN GENERATED PREDICATE REFERENCE -->
 
 Predicate reference
 ===================
 
-624 predicates — 182 ISO, 62 evaluable. Generated by
+633 predicates — 183 ISO, 63 evaluable. Generated by
 `util/gen_reference.py` from `help/0` in the built binary, so it cannot
 drift from the build. Regenerate on release rather than editing by hand.
 
@@ -917,10 +1109,11 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Core & terms
 
 <details markdown="1">
-<summary>98 predicates</summary>
+<summary>100 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
+| `:/2` | `:(+atom,:callable)` | ISO |
 | `=/2` | `=(+term,+term)` | ISO |
 | `=../2` | `=..(+term,?list)` | ISO |
 | `acyclic_term/1` | `acyclic_term(+term)` | ISO |
@@ -954,7 +1147,9 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `current_predicate/1` | `current_predicate(+predicate_indicator)` | ISO |
 | `current_rule/1` | `current_rule(-term)` | ISO |
 | `cyclic_term/1` | `cyclic_term(+term)` |  |
+| `discontiguous/1` | `discontiguous(+term)` |  |
 | `duplicate_term/2` | `duplicate_term(+term,?term)` |  |
+| `dynamic/1` | `dynamic(+term)` |  |
 | `end_of_file/0` | `end_of_file` | ISO |
 | `findall/3` | `findall(+term,:callable,-list)` | ISO |
 | `findnsols/4` | `findnsols(+integer,+term,:callable,?list)` |  |
@@ -998,7 +1193,6 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `split_string/4` | `split_string(+string,+atom,+atom,-list)` |  |
 | `statistics/0` | `statistics` |  |
 | `statistics/2` | `statistics(+atom,-term)` |  |
-| `string/1` | `string(+term)` |  |
 | `string_codes/2` | `string_codes(+string,-list)` |  |
 | `string_concat/3` | `string_concat(+string,+string,?string)` |  |
 | `string_length/2` | `string_length(+string,?integer)` |  |
@@ -1060,7 +1254,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Arithmetic
 
 <details markdown="1">
-<summary>80 predicates</summary>
+<summary>82 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
@@ -1074,6 +1268,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `-/2` | `-(+number,+number,-number)` | ISO evaluable |
 | `</2` | `<(+number,+number)` | ISO |
 | `<</2` | `<<(+integer,-integer)` | ISO evaluable |
+| `=:=/2` | `=:=(+number,+number)` | ISO |
 | `=</2` | `=<(+number,+number)` | ISO |
 | `==/2` | `==(+term,+term)` | ISO |
 | `>/2` | `>(+number,+number)` | ISO |
@@ -1130,6 +1325,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `random_float/0` | `random_float` | evaluable |
 | `random_integer/0` | `random_integer` | evaluable |
 | `rational/1` | `rational(+term)` |  |
+| `rationalize/1` | `rationalize(+number,-number)` | evaluable |
 | `rdiv/2` | `rdiv(+integer,+integer,-rational)` | evaluable |
 | `rem/2` | `rem(+integer,+integer,-integer)` | ISO evaluable |
 | `round/1` | `round(+float,-integer)` | ISO evaluable |
@@ -1150,7 +1346,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Streams & I/O
 
 <details markdown="1">
-<summary>105 predicates</summary>
+<summary>108 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
@@ -1166,8 +1362,10 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `current_error/1` | `current_error(--stream)` | ISO |
 | `current_input/1` | `current_input(--stream)` | ISO |
 | `current_output/1` | `current_output(--stream)` | ISO |
+| `delete_directory/1` | `delete_directory(+source_sink)` |  |
 | `delete_file/1` | `delete_file(+source_sink)` |  |
 | `directory_files/2` | `directory_files(+source_sink,-list)` |  |
+| `ensure_loaded/1` | `ensure_loaded(+term)` |  |
 | `exists_directory/1` | `exists_directory(+source_sink)` |  |
 | `exists_file/1` | `exists_file(+source_sink)` |  |
 | `flush_output/0` | `flush_output` | ISO |
@@ -1205,6 +1403,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `peek_code/2` | `peek_code(+stream,-integer)` | ISO |
 | `portray_clause/1` | `portray_clause(+term)` |  |
 | `portray_clause/2` | `portray_clause(+stream,+term)` |  |
+| `prolog_to_os_filename/2` | `prolog_to_os_filename(?atom,?atom)` |  |
 | `put_byte/1` | `put_byte(+integer)` | ISO |
 | `put_byte/2` | `put_byte(+stream,+integer)` | ISO |
 | `put_char/1` | `put_char(+integer)` | ISO |
@@ -1501,10 +1700,13 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Foreign function interface
 
 <details markdown="1">
-<summary>2 predicates</summary>
+<summary>5 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
+| `foreign_callback/4` | `foreign_callback(:callable,+list,+atom,-integer)` |  |
+| `foreign_callback_free/1` | `foreign_callback_free(+integer)` |  |
+| `foreign_handle/2` | `foreign_handle(@term,?atom)` |  |
 | `foreign_struct/2` | `foreign_struct(+atom,+list)` |  |
 | `use_foreign_module/2` | `use_foreign_module(+atom,+list)` |  |
 
@@ -1780,12 +1982,11 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 ### Other
 
 <details markdown="1">
-<summary>11 predicates</summary>
+<summary>10 predicates</summary>
 
 | Predicate | Template | |
 |---|---|---|
 | `/\/2` | `/\(+integer,+integer,-integer)` | ISO evaluable |
-| `=` | `=/2: =:=(+number,+number)` | ISO |
 | `=@=/2` | `=@=(+term,+term)` |  |
 | `=\=/2` | `=\=(+number,+number)` | ISO |
 | `?=/2` | `?=(+term,+term)` |  |
@@ -1818,8 +2019,9 @@ extension:
 
 	bb_b_put/2					# bb_b_put(:atom, +term)
 
-For state a thread keeps to itself, the *SWI-Prolog* global variables
-are each thread's own, and *b_setval/2* is undone on backtracking:
+For state a computation keeps to itself, the *SWI-Prolog* global
+variables are each thread's, engine's and task's own, starting with none,
+and *b_setval/2* is undone on backtracking:
 
 	b_setval/2					# b_setval(+atom, +term)
 	b_getval/2					# b_getval(+atom, ?term)
@@ -1910,7 +2112,7 @@ Where options can be:
 Examples...
 
 ```console
-	? L=[["1 1",12,'1 3'],[],['21','','23']], write_csv_file('x.csv',L,[]).
+	?- L=[["1 1",12,'1 3'],[],['21','','23']], write_csv_file('x.csv',L,[]).
 
 	$ cat x.csv
 	"1 1",12,1 3
@@ -2111,7 +2313,7 @@ For example...
 	   L = ["daf","dbf","dcf"].
 
 	?- sre_match_all_pos("d.f", "xdafydbfzdcf-", L).
-	   L = [1-3,2-3,3-3].
+	   L = [1-3,5-3,9-3].
 
 	?- sre_match_all("d[^c]f", "xdafydbfzdcfxddf-", L).
 	   L = ["daf","dbf","ddf"].
@@ -2139,6 +2341,10 @@ For example...
 Note: if no match is found the returned *match*, *text* (and *list*) is *[]*
 indicating an empty string.
 
+Note: patterns and text are UTF-8, so *.*, classes and ranges match whole
+characters and *sre_match_all_pos/3* gives character offsets, but *\s*, *\w*
+and *\d* match ASCII only.
+
 Note: if the input *text* arg is a string then the output *text* arg
 is a no-copy slice of the string. So if the input is a memory-mapped
 file then regex searches can be performed quickly and efficiently over
@@ -2152,6 +2358,14 @@ Allows the loading of dynamic libraries and calling of foreign functions
 written in C from within Prolog...
 
 	'$dlopen'/3 			# '$dlopen(+name, +flag, -handle)
+	'$dlsym'/3 			# '$dlsym'(+handle, +symbol, -address)
+	'$dlsym_deref'/3 		# '$dlsym_deref'(+handle, +symbol, -pointer)
+
+The last of those reads the pointer held *in* a pointer-typed global
+variable, rather than the address of the variable itself. Some libraries
+hand out their singletons that way and offer no function that returns
+one: GSL's interpolation types, which *library(gsl)* needs for
+*spline_new/4*, are an example.
 
 These predicates register a foreign function as a builtin and use a
 wrapper to validate arg types at call/runtime...
@@ -2160,13 +2374,25 @@ wrapper to validate arg types at call/runtime...
 	'$register_predicate'/4		# '$ffi_reg'(+handle,+symbol,+types,+ret_type)
 
 The allowed types are
-*sint8*, *sint16*, *sint32*, *sint64*, *sint* (native *signed int*),
+*sint8*, *sint16*, *sint32*, *sint64*, *sint* (native *signed int*, also *int*),
 *uint8*, *uint16*, *uint32*, *uint64*, *uint* (native *unsigned int*),
-*ushort*, *sshort*, *float*, *double*,
+*ushort*, *sshort* (also *short*), *ulong*, *slong* (also *long*),
+*float*, *double*,
 *bool*, (use integer 0/1 to align with C *bool* pseudo-type)
 *void* (a return type only),
-*cstr* (a char pointer),
+*cstr* (a char pointer; one returned, written to a *-cstr* output or in a
+field of a struct returned by value, is the C side's to give away, and is
+freed with *free()* once copied),
+*ccstr* (a *const* char pointer, copied and left alone, for a string the C
+side keeps),
 and *ptr* (for arbitrary pointers/handles).
+A NULL *cstr* or *ccstr*, returned or written to an output, makes the call
+fail, as for a lookup that found nothing; from an evaluable function it
+raises `evaluation_error(undefined)`. As an argument `[]` is an empty
+string, not NULL: to pass NULL, declare that argument *ptr* and give 0.
+Scryer's spellings are accepted too, so its declarations load unchanged:
+*i8*...*i64* and *u8*...*u64* for the fixed widths, *f32* and *f64*,
+*longlong*, *ulonglong*, and *char* (signed or not as the platform's C *char* is).
 
 Assuming the following C-code in *samples/foo.c*:
 
@@ -2222,7 +2448,14 @@ Register a builtin predicate...
 ```
 
 Note: the foreign function return value is passed as an extra argument
-to the predicate call, unless it was specified to be of type *void*.
+to the predicate call, unless it was specified to be of type *void* or
+*bool*. A *bool* return is a test, as in Scryer: the call succeeds if C
+returned true and fails if it returned false. An evaluable function
+returning *bool* still gives 0 or 1, and so does a *bool* output or callback.
+One function can be registered as both, a goal calling the predicate and
+an expression the evaluable of the same name and arity. One with the name
+and arity of a builtin of its own kind is reported, as the builtin is the
+one called.
 
 
 Foreign Module Interface (libffi)
@@ -2243,14 +2476,348 @@ For example...
 	]).
 ```
 
+A library that will not open is reported with the loader's reason. As a
+directive the reason is printed and loading stops there. Called as a goal,
+*use_foreign_module/2* prints nothing and raises
+`error(shared_object(open, Why), use_foreign_module/2)`, as *SWI-Prolog*'s
+loader does, so a program can test for an optional library: see
+*samples/gpt/model.pl*, which uses BLAS when it can and Prolog otherwise.
+
+A variadic C function takes `...` where its own prototype has it, followed
+by the types of the arguments it is to be called with: `printf([cstr, ...,
+sint, double], sint)`. Those arguments get C's default promotions, so a
+*float* is passed as a *double* and anything narrower than an *int* as an
+*int*. Without the `...` such a call can fail where the platform passes
+variadic arguments differently from fixed ones, as macOS on Apple silicon
+does.
+
+A pointer to one kind of C object can be given a type, written `ptr(Type)`
+in place of `ptr`, with `free(Type)` for the argument of the function that
+frees it:
+
+```prolog
+	:- use_foreign_module('libgsl.so', [
+		gsl_matrix_alloc([ulong, ulong], ptr(gsl_matrix)),
+		gsl_matrix_get([ptr(gsl_matrix), ulong, ulong], double),
+		gsl_matrix_free([free(gsl_matrix)], void)
+	]).
+```
+
+A *ptr(Type)* return, or an output *-ptr(Type)*, is a handle, printed as
+`'$gsl_matrix'(0x...)`; for NULL its variable is left unbound, so the call's
+status and other outputs still come back. A *ptr(Type)* argument raises a
+type error for a handle of another type, and an existence error for one a
+*free(Type)* call has freed, or any copy of it, rather than give C a
+dangling pointer or free it twice. A bare address is still taken, as a
+struct's or a view's is, and a handle passes as its address where a plain
+*ptr* is wanted: as an argument, a struct or array field, or the address
+*'$pointer_to_struct'/3* and the like read. Only *free(Type)* frees the
+object, never Prolog dropping the handle. A handle is atomic, two are equal
+when they are of one type and for one object, and in the standard order
+they come after the atoms.
+
+	foreign_handle(@Handle, ?Type)
+
+succeeds if Handle is a handle, of Type. An error's culprit comes back as
+`'$Type'(Address)`, as an error is passed as text. A library has three more
+for objects it doesn't get or free through a typed call:
+
+	'$foreign_wrap'(+Address, +Type, -Handle)
+	'$foreign_release'(+Handle, -Address)
+	'$foreign_live'(@Handle)
+
+*'$foreign_wrap'/3* makes a handle for memory the library allocated itself,
+*'$foreign_release'/2* marks a handle freed and gives back its address, for
+a destructor that takes the handle's address, raising an existence error
+the second time, and *'$foreign_live'/1* succeeds for a handle not freed,
+for a library's own argument checks. The libraries for GSL, SQLite, DuckDB,
+PostgreSQL, libcurl, ZeroMQ, GLPK, cairo, igraph, PCRE2, Graphviz, NLopt and
+libxml2 hand out typed handles this way.
+
+A C function that takes a function pointer can be given a Prolog goal:
+
+	foreign_callback(:Closure, +ArgTypes, +RetType, -Pointer)
+	foreign_callback_free(+Pointer)
+
+*foreign_callback/4* makes a C function with that signature and unifies
+Pointer with its address, to pass as a *ptr* argument or put in a struct's
+*ptr* field. Each time C calls it, `call(Closure, A1, ..., An, R)` runs once
+with the C arguments, and C gets back what R is bound to, an integer being
+taken for a float; a *void* callback has no R. Sorting a C array of ints
+with libc's qsort:
+
+```prolog
+	:- use_foreign_module('libc.so', [
+		qsort([ptr, ulong, ulong, ptr], void),
+		memcpy([-sint, ptr, ulong], ptr)
+	]).
+
+	peek(P, X) :- memcpy(X, P, 4, _).
+	ord(<, -1). ord(=, 0). ord(>, 1).
+	cmp(A, B, R) :- peek(A, X), peek(B, Y), compare(O, X, Y), ord(O, R).
+
+	sort_ints(P, N) :-
+		foreign_callback(cmp, [ptr, ptr], sint, F),
+		qsort(P, N, 4, F),
+		foreign_callback_free(F).
+```
+
+The types are those above but structs. A *cstr* or *ccstr* argument
+arrives as an atom, the text staying C's, and a NULL one as `[]`; an output
+*-T* of a number or pointer arrives as a variable, whose binding is written
+through the pointer C passed, and is left alone if unbound. A string can't
+be returned.
+
+The goal runs as a query of its own under the one making the foreign call,
+seeing the same database and output, and its bindings are not kept. If it
+raises an error, fails or halts, C gets zero, as from every callback after
+it until the foreign call returns, and then the error is raised, the call
+fails or the halt happens. A callback runs only inside a foreign call on
+the thread making it: from a thread C started, or a signal handler, it
+gives zero and prints a warning once. Each call costs about 1.5us.
+
+The closure is copied, so a callback lasts until *foreign_callback_free/1*,
+which it may call on itself. C must not call it after that.
+
+See *library/gsl.pl*'s *integrate/4,5*, *deriv/3,4*, *root/4* and
+*minimize/5*, each taking a closure called as `call(F, X, Y)` for y = f(x).
+
 See the *library/raylib.pl* and *samples/test_raylib1.pl* for an example
 usage including passing and returning structs by value.
+
+A struct passed by value is written `[Name, Field, ...]` and laid out as the
+struct the signature names. Name may be another struct with the same
+fields, as C's typedefs allow (raylib's *quaternion* for a *vector4*); one
+with other fields raises `domain_error(Struct, Name)`, as in Scryer. A
+struct returned by value gives its *cstr* and *ccstr* fields as text and
+NULL as 0, freeing a *cstr* one as a returned *cstr* is freed.
+
+Text C only lends is never freed, whichever type it is declared: what
+*'$pointer_to_struct'/3* and *'$pointer_to_array'/4* read, as the memory
+is still C's, and a callback's arguments. Text Prolog gives C, as an
+argument or a struct field, lasts the call, or until
+*'$free_struct_pointer'/1* for a block made for it; C must copy what it
+keeps and free none of it.
 
 See the *library/curl.pl* and *samples/test_curl.pl* for an example
 usage downloading a file.
 
 See the *library/plplot.pl* and *samples/test_plplot.pl* for an example
 usage passing lists as C arrays to draw plots with PLplot.
+
+A list of any length becomes a C array of one number or pointer type, each
+value checked as a struct field is, with
+
+	'$array_to_pointer'(+Type, +List, -Pointer)
+
+and the block is freed with *'$free_struct_pointer'/1*. The other way,
+
+	'$pointer_to_array'(+Type, +Pointer, +N, -List)
+
+reads N values of Type from an array C wrote or handed back, and
+
+	'$array_into_pointer'(+Type, +List, +Pointer)
+
+writes List into memory C owns, as a callback filling a buffer C passed
+it does. A Type of
+`cstr` makes an array of `char*` with the text in the same block, 0 in
+the list standing for NULL. A struct C hands back is read with
+
+	'$pointer_to_struct'(+Name, +Pointer, -List)
+
+as `[Name, Field, ...]` for a struct declared with *foreign_struct/2*,
+each field where C lays it out: pointers as integers, `cstr` and `ccstr`
+fields as text, neither freed, and NULL as 0. Nested structs aren't read. For a C buffer and its length, as text with a
+NUL in it can't go as a `cstr`,
+
+	'$text_to_pointer'(+Text, -Pointer, -Length)
+	'$pointer_to_text'(+Pointer, +Length, -String)
+
+copy Text's UTF-8 bytes to a block for *'$free_struct_pointer'/1* and read
+Length bytes back as a string.
+
+*library(glpk)* solves linear and mixed-integer programs with GLPK:
+
+```prolog
+	?- use_module(library(glpk)).
+	?- lp_solve(max(3*X + 2*Y), [X + Y =< 4, X + 3*Y =< 6, X =< 3, X >= 0, Y >= 0], V).
+	   X = 3.0, Y = 1.0, V = 11.0.
+```
+
+Constraints are `=<`, `>=` and `=:=` (or `=`) between linear expressions,
+with `integer(X)` and `binary(X)` for integer variables. An infeasible
+problem fails and an unbounded one raises `glpk_error(unbounded)`. Options
+of *lp_solve/4* are `write_lp(File)` and `messages(true)`, and
+*lp_solve_file/3* solves a CPLEX LP or MPS file.
+
+*library(unicode)* has SWI-Prolog's interface to utf8proc: *unicode_nfc/2*
+and the other normal forms, *unicode_casefold/2*, *unicode_map/3*,
+*unicode_property/2* (category, width, ambiguous_width and case mappings)
+and grapheme clusters with *atom_graphemes/2* and *string_graphemes/2*.
+
+*library(pcre)* has SWI-Prolog's interface to PCRE2: *re_match/2,3*,
+*re_matchsub/3,4*, *re_foldl/6*, *re_split/3,4*, *re_replace/4,5*,
+*re_compile/3* and *re_flush/0*, with submatches as a list of Key-Value
+pairs where SWI-Prolog has a dict:
+
+```prolog
+	?- re_matchsub("(?<y>\\d+)-(?<m>\\d+)", "on 2026-11 we", Sub).
+	   Sub = [0-"2026-11",y-"2026",m-"11"].
+```
+
+*library(cairo)* draws to PNG, SVG and PDF with cairo. *cairo_png/4*,
+*cairo_svg/4* and *cairo_pdf/4* call a goal with the drawing context and
+write the file, the cairo_* predicates are the C functions, taking floats
+for doubles, and *text_extents/3* and *font_extents/2* measure text.
+
+*library(nlopt)* minimizes or maximizes a closure over many variables with
+NLopt, picking up where GLPK's linear programs and GSL's one-variable
+*minimize/5* leave off:
+
+```prolog
+	?- nlopt_minimize([[X,Y],F]>>(F is (1-X)**2 + 100*(Y-X*X)**2), [-1.2, 1], Xs, V, []).
+	   Xs = [0.99998...,0.99997...], V = 2.2e-10.
+	?- nlopt_maximize([[W,H],A]>>(A is W*H), [1, 1], Xs, V,
+	                  [lower(0), inequality([[W,H],C]>>(C is 2*W + 2*H - 20))]).
+	   Xs = [4.99999...,5.00000...], V = 25.0.
+```
+
+The closure is called as `call(F, Xs, Y)` (lambdas need library(yall)).
+Options include
+`algorithm(A)` by NLopt's name in lower case (ln_cobyla by default, and
+ln_bobyqa, ld_lbfgs, ld_slsqp, gn_direct_l, auglag ...), `lower/1` and
+`upper/1` bounds, any number of `inequality(C)` (C(Xs) =< 0) and
+`equality(C)` constraints, `gradient(G)` for the gradient-based ld_
+algorithms (by central differences otherwise), `local(A)`, `xtol_rel/1`,
+`maxeval/1`, `seed/1` and `status(-S)`.
+
+*library(graphviz)* draws graphs with Graphviz, from the same edge lists
+and ugraphs as *library(igraph)* or from DOT source:
+
+```prolog
+	?- graphviz_render_file([a-b, b-c, c-a], svg, 'g.svg', [directed(true)]).
+	?- graphviz_render([a-b], svg, SVG, [node([shape=box])]).
+	?- graphviz_layout([a-b, b-c], Ps, [layout(neato)]).
+	   Ps = [a-point(27.0,143.47),b-point(71.02,86.16),c-point(95.13,18.0)].
+```
+
+An edge is `A-B`, or `edge(A, B, Attributes)` for its own attributes, and
+`dot(Text)` is DOT as it is. Options are `directed(Bool)`,
+`layout(Engine)` (dot, neato, fdp, sfdp, circo, twopi ...), `graph/1`,
+`node/1` and `edge/1` default attributes, and `nodes([V-Attributes ...])`
+for single vertices. Attributes are `Name=Value`, with `html(Text)` for
+an HTML-like label. *graphviz_render/4* returns text formats (svg, dot,
+json, plain ...) as a string, *graphviz_render_file/4* writes any format,
+*graphviz_layout/3* gives each vertex's position in points, and
+*graphviz_dot/3* gives the DOT source. Errors are `graphviz_error(Message)`.
+
+*library(igraph)* runs igraph 1.0's graph algorithms on an edge list of
+`A-B` pairs or a ugraph, its vertices any terms, and gives results back
+by vertex. A list with a list on the right of every pair is a ugraph:
+
+```prolog
+	?- igraph_betweenness([a-b, b-c, c-a, c-d], B).
+	   B = [a-0.0,b-0.0,c-2.0,d-0.0].
+	?- igraph_new([a-b, b-c, a-c], G, [weights([1, 1, 5])]),
+	   igraph_shortest_path(G, a, c, Path), igraph_free(G).
+	   G = ..., Path = [a,b,c].
+```
+
+*igraph_new/3* builds a handle once for many queries, directed or
+weighted; every other predicate also takes the list itself. Among them
+are degree, strength, betweenness, closeness, PageRank, eigenvector and
+hub and authority scores; components, louvain, leiden and label
+propagation communities and modularity; shortest paths, distances,
+diameter, spanning trees and maximum flow; cliques, colouring,
+isomorphism, DAGs and topological sorting, bridges and articulation
+points. Weights are lengths for paths, the diameter, spanning trees,
+betweenness and closeness, capacities for maximum flow, and strengths
+elsewhere. Distributions packaging igraph 0.10 aren't supported, as 1.0
+changed its API.
+
+*library(llm)* talks to a large language model over the OpenAI-style
+HTTP API that llama.cpp's `llama-server`, Ollama, LM Studio and hosted
+services all serve, so a local model needs no C binding:
+
+```prolog
+	?- llm_ask("Capital of France? One word.", R, [temperature(0)]).
+	   R = "Paris".
+	?- llm_ask("Pick a colour.", R, [grammar('root ::= "red" | "green"')]).
+	   R = "red".
+	?- llm_json("Ann is 30.", '{"type":"object","properties":{"age":{"type":"integer"}}}', J, []).
+	   J = pairs([string("age")-number(30)]).
+```
+
+The server is `http://127.0.0.1:8080/v1`, llama-server's default, unless
+the `base_url(URL)` option or `LLM_BASE_URL` says otherwise, and
+`LLM_API_KEY` or `api_key(Key)` gives a bearer token. *llm_chat/3* takes
+`Role-Content` messages, *llm_complete/3* continues a prompt, and
+*llm_embedding/3* returns a vector of floats. Options include `model/1`,
+`temperature/1`, `max_tokens/1`, `seed/1`, `stop/1`, `json_schema/1`,
+`grammar/1` (llama-server's GBNF) and `response(-JSON)` for the whole
+reply; *llm_set_options/1* sets defaults.
+
+*library(sgml)* reads XML and HTML with libxml2 into the
+`element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),
+text and attribute values as strings, and runs XPath over them:
+
+```prolog
+	?- load_xml("<a href='x'>hi <b>there</b></a>", DOM, []).
+	   DOM = [element(a,[href="x"],["hi ",element(b,[],["there"])])].
+	?- findall(H, xml_xpath(file('page.html'), '//a/@href', H, [dialect(html)]), Hs).
+```
+
+A source is `file(F)`, `stream(S)`, `string(Text)`, an atom naming a
+file, or the document's text itself. *load_html/3* recovers from what
+isn't well formed, as browsers do. Options include `space(remove)` to
+trim text and drop blank text, `cdata(atom)` and `attribute_value(atom)`
+for atoms instead of strings, and for *xml_xpath/4* `dialect(html)` and
+`namespaces([Prefix=URI ...])`. *xml_xpath/3,4* gives each element as a
+term, attributes as their values, and numbers, strings and booleans as
+they are. *xml_write/3* writes a document back, escaped and indented.
+External entities and DTDs are never fetched, and errors are
+`xml_error(Line, Message)`.
+
+*library(duckdb)* runs DuckDB, the embedded analytical database, which
+also queries CSV, Parquet and JSON files in place:
+
+```prolog
+	?- duck_open(':memory:', DB),
+	   duck_query(DB, 'select region, sum(amount) from \'sales.csv\' group by 1', Row).
+	   DB = ..., Row = row("north",1200.5) ; ...
+```
+
+A database is a file or `':memory:'`. Rows come back as `row(...)` typed
+by column, with dates as `date(Y,M,D)`, timestamps as
+`timestamp(Y,M,D,H,Mn,S)`, lists as lists, a DECIMAL past 15 digits as a
+string and NULL as `'$null$'`; other statements give `affected(N)`.
+Parameters go apart from the SQL with *duck_query/4*, *duck_transaction/2*
+rolls back on failure, an error, or a statement in it that failed, and
+errors are `duckdb_error(Message)`. STRUCT, MAP and other types it doesn't
+read are cast in the SQL, as `x::VARCHAR`.
+
+*library(postgres)* is a PostgreSQL client over libpq. Rows come back on
+backtracking as `row(...)`, typed by column, and other statements give
+`affected(N)`:
+
+```prolog
+	?- pg_connect('host=localhost dbname=test', C),
+	   pg_query(C, 'select id, name from people where id > $1', [10], Row).
+	   C = ..., Row = row(11,"Ann") ; ...
+```
+
+NULL is `'$null$'`, and a numeric past a float's 15 digits comes back as
+a string. *pg_transaction/2* runs a goal between BEGIN and COMMIT,
+rolling back if it fails or raises, or if a statement in it failed even
+where the goal caught the error. Errors are `pg_error(SQLSTATE,
+Message)`, and the server's notices are informational messages, which
+`-q` hides.
+
+*library(zmq)* is ZeroMQ messaging: *zmq_context/1*, *zmq_open/3* for a
+socket of a type (req, rep, pub, sub, push, pull, dealer, router ...),
+*zmq_bind/2* and *zmq_connect/2*, *zmq_send/2,3* and *zmq_recv/2,3* of
+text as UTF-8, *zmq_send_multipart/2*, *zmq_recv_multipart/2*,
+*zmq_subscribe/2* and *zmq_set_option/2*. A receive that times out fails.
 
 This is an example using SQLITE. Given the code in *samples/sqlite3.pl*...
 
@@ -2310,10 +2877,20 @@ A *thread_local/1* predicate, as in *SWI-Prolog*, is dynamic with the
 clauses each thread asserts kept to itself: a thread starts with none of
 them, and they go when it ends.
 
+The read-only flag *cpu_count_performance* is the number of performance
+cores on a chip that mixes those with efficiency cores (Apple silicon,
+Intel hybrid, Arm big.LITTLE), and of all online CPUs elsewhere. It is the
+size for a pool of busy threads, which the slower cores would only hold
+back. There is deliberately no *cpu_count* flag, as in *SWI-Prolog*,
+since a pool as wide as every CPU runs slower on such a chip.
+
 Where 'opts' can be *alias(+atom)*, *at_exit(:term)*, *detached(+boolean)*
 (the default is *NOT* detached, ie. joinable) and/or *stack_limit(+integer)*,
 a cap in bytes on what the thread's query may have in use, past which it
 gets *resource_error(stack)*, as in *SWI-Prolog*.
+As there, a goal that succeeds or calls `thread_exit/1` with choices left
+runs the `setup_call_cleanup/3` cleanups they hold before its `at_exit`
+goal, and the first exception one throws becomes the thread's status.
 Note: `thread_cancel/1` does not exist in some other Prologs and does not
 rightly belong in any standards proposal. It asks the thread to stop, as
 if it had been signalled with `thread_exit(cancelled)`: the thread stops
@@ -2369,7 +2946,11 @@ Create a stand-alone mutex...
 	mutex_unlock_all/0			# mutex_unlock_all
 
 Where 'opts' can be *alias(+atom)*. Use of mutexes other than
-*with_mutex/2* should generally be avoided.
+*with_mutex/2* should generally be avoided. A mutex is held by a task, or
+by a thread's own query, so the tasks of one thread exclude each other as
+threads do. A task that ends or is cancelled releases what it holds, and
+the thread's own query is refused a mutex a suspended task of that
+thread holds, as waiting for it there would never end.
 
 For example...
 
@@ -2401,6 +2982,21 @@ These, with *task_send/2* and *task_recv/1,2* below, were *call_task/N*,
 *wait/0*, *end_wait/0*, *yield/0*, *fork/0*, *send/2* and *recv/1,2*
 before taking the *task_* prefix. That leaves the plain names free for
 programs and libraries to define, an actor library's *send/2* for one.
+
+A task that never yields keeps its thread's other tasks waiting. Setting
+the flag *task_time_slice* to a number of milliseconds (0, the default,
+turns it off) makes a task that has run that long give way. The check is
+made every 100,000 goals, after a builtin, so one long builtin still runs to
+the end. With slices, code between two yields no longer runs in one piece:
+wrap a read followed by a write in *with_mutex/2*, or in *sig_atomic/1*,
+inside which a task is not preempted, as it is not in a
+*setup_call_cleanup/3* Setup or while its thread's tables are being
+completed. That covers only preemption: a goal inside *sig_atomic/1*
+that yields by itself, as *sleep/1*, a read that waits, *task_recv/2*
+or a mutex another task holds do, still lets the thread's other tasks
+run there. Each task has global variables of
+its own, as each thread and engine does: tasks share values through the
+blackboard, messages or the database.
 
 An example:
 
@@ -2464,7 +3060,11 @@ mailbox in place - a message that does not match stays where it is.
 `task_create/2` hands back the new task's qid immediately, unlike
 `task_self/1`, which only the task itself can call. `task_cancel/1`
 works across threads; being cooperative, it lands at the task's next
-scheduling checkpoint, not mid-instruction.
+scheduling checkpoint, not mid-instruction. It lands as `unwind(abort)`,
+thrown at the task's next goal, so `setup_call_cleanup/3` cleanups and
+`catch/3` recoveries run as for `abort/0`, and the task then ends.
+A task whose goal succeeds with choices left runs their cleanups first,
+as a thread does.
 
 Two actor libraries sit on top, same shape, different backend:
 
@@ -2528,7 +3128,9 @@ Engines						##EXPERIMENTAL##
 =======
 
 Inspired by [*SWI-Prolog*](https://www.swi-prolog.org/pldoc/man?section=engine-predicates)
-engines. Uses co-operative tasks.
+engines. Uses co-operative tasks. As in SWI, an engine has global
+variables of its own, starting with none, and `engine_destroy/1` runs
+the `setup_call_cleanup/3` cleanups its goal left open, as a cut would.
 
 	engine_create/[3,4]
 	engine_next/2
@@ -2708,6 +3310,8 @@ That produces `janus_trealla.so`, which links `libtrealla.a`:
 
 	# apply appends the output as the last argument
 	list(janus.apply("user", "between", 1, 6))       # [1, 2, 3, 4, 5, 6]
+	janus.apply_once("user", "atom_length", "abc")   # 3, the first only
+	janus.apply_once("user", "between", 3, 2, fail=0)    # 0: no solution
 
 	with janus.query("between(1, 1000000, X)") as q:
 	    first = next(iter(q))["X"]       # closing releases the query
@@ -2718,7 +3322,8 @@ integers, floats, atoms as `str`, lists, `-/N` as tuples, `{k:v}` as
 dicts, `py_set/1` as sets, `@true`/`@false`/`@none`, and anything with no
 Python counterpart as its canonical text. A goal that will not parse
 raises `SyntaxError`, one that throws raises `RuntimeError`, and a goal
-that merely fails is `{'truth': False}`.
+that merely fails is `{'truth': False}`. `apply_once` with no solution
+returns its `fail=` value, and without one raises `RuntimeError`.
 
 `inputs` takes the same types in the other direction, including integers
 past CPython's 4300-digit limit on decimal conversion — those cross as

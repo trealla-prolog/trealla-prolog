@@ -1,0 +1,9 @@
+get_code-(foo-[32,97,0,98,10])
+get_char-([0]-b)
+peek_code-(0-[0,98,10])
+peek_char-([0]-[0])
+at_end_of_stream-(not-[0,98,10])
+unget_then_codes-[32,97,0,98,10]
+end_of_stream_property-(not-[0,98,10])
+trailing_nul-[not,0,at]
+no_final_newline-[not,' ',x,at]

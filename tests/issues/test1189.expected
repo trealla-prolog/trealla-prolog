@@ -1,0 +1,8 @@
+issue ok
+issue_dif_last ok
+compound ok
+compound_swapped ok
+both_unbound ok
+residual_kept ok
+still_apart ok
+hook_sees_plain_binding ok

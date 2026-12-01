@@ -32,6 +32,9 @@ void *tpl_malloc(size_t n) { return poison_malloc(n); }
 void *tpl_calloc(size_t n, size_t size) { return calloc(n, size); }
 void tpl_free(void *p) { free(p); }
 
+// A cap test_max_level_delete can reach; the real 32 would take billions of entries.
+#define MAX_LEVELS 16
+
 #include "../../src/skiplist.c"
 
 // skiplist.c only takes the guard around its iterator freelist. These
@@ -167,12 +170,11 @@ static void test_rem(void)
 	sl_destroy(l);
 }
 
-// REGRESSION. sl_create allocates the header with MAX_LEVELS+1 forward
-// slots but used to initialise only MAX_LEVELS of them, and sl_del and
-// sl_rem began their descent at l->level instead of l->level-1. Once
-// l->level reached the MAX_LEVELS cap - a few tens of thousands of
-// entries in one list - a delete read that uninitialised top slot and
-// followed it.
+// REGRESSION. sl_create used to leave the header's top forward slot
+// uninitialised, and sl_del and sl_rem began their descent at l->level
+// instead of l->level-1. Once l->level reached the MAX_LEVELS cap - a
+// few tens of thousands of entries in one list - a delete read that
+// uninitialised top slot and followed it.
 //
 // Under the poisoning allocator the pre-fix code segfaults here.
 
@@ -181,13 +183,15 @@ static void test_max_level_delete(void)
 	skiplist *l = sl_create(NULL, NULL, NULL);
 	long i;
 
+	// Checked before any insert: once the list reaches the cap the top slot holds a node.
+	ok("max_level_header_top_slot_null", l->header->forward[MAX_LEVEL] == NULL);
+
 	for (i = 1; i <= 2000000 && l->level < MAX_LEVELS; i++)
 		sl_set(l, K(i), K(i));
 
 	// If this ever stops reaching the cap the test has gone stale and
 	// is no longer exercising what it claims to.
 	okv("max_level_reached", l->level, MAX_LEVELS);
-	ok("max_level_header_top_slot_null", l->header->forward[MAX_LEVELS] == NULL);
 
 	ok("max_level_del", sl_del(l, K(1234)));
 	ok("max_level_rem", sl_rem(l, K(5678), K(5678)));

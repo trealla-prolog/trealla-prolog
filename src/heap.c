@@ -278,6 +278,8 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 	if (!is_compound(p1))
 		return tmp;
 
+	const bool record = q->record_clone_defs;
+
 	if (is_iso_list(p1)) {
 		cell *save_p1 = p1;
 		pl_ctx save_p1_ctx = p1_ctx;
@@ -297,6 +299,9 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 				h_ctx = p1_ctx;
 				q->cycle_error = true;
 			}
+
+			if (record && e && is_compound(h))
+				record_clone_def(q, is_ref(p1 + 1) ? p1[1].val_ctx : p1_ctx, p1[1].var_num, tmp_heap_used(q));
 
 			cell *rec = clone_term_to_tmp_internal(q, h, h_ctx, depth+1);
 			if (!rec) return NULL;
@@ -320,7 +325,7 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 			// Slot is about to be flattened in for the first time: remember
 			// where, so a later back-edge to it (issue #1121) has something
 			// to bind to instead of coming out dangling.
-			if (q->close_cycles && t_was_var && !both && is_compound(t))
+			if (record && t_was_var && !both && is_compound(t))
 				record_clone_def(q, t_owning_ctx, t_var_num, tmp_heap_used(q));
 
 			if (both)
@@ -357,8 +362,13 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 			}
 		}
 
+		// Each inner '.' was copied with its source's size, which is only the whole rest of the list when the
+		// source was laid out in one piece: one whose tails were bound one by one, as maplist/3 makes, said 3,
+		// and =.., assert and the rest that skip by size cut the copy short.
+
 		tmp = get_tmp_heap(q, save_idx);
 		tmp->num_cells = tmp_heap_used(q) - save_idx;
+		fix_list(tmp);
 
 		if (!q->has_vars)
 			tmp->flags |= FLAG_INTERNED_GROUND;
@@ -420,6 +430,11 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 			c_ctx = n->p1_ctx;
 			q->cycle_error = true;
 		}
+
+		// As for a list tail: a cycle may close on an argument's slot as well as on the whole term.
+
+		if (record && e && is_compound(c))
+			record_clone_def(q, is_ref(n->p1) ? n->p1->val_ctx : n->p1_ctx, n->p1->var_num, tmp_heap_used(q));
 
 		n->p1 += n->p1->num_cells;
 
@@ -531,7 +546,7 @@ cell *append_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)
 	return tmp;
 }
 
-// close_cycles only (see internal.h): first-write-wins, so a slot keeps
+// A close_cycles copy's second pass only (see internal.h): first-write-wins, so a slot keeps
 // the offset of its own definition rather than some later revisit of it.
 
 static void record_clone_def(query *q, pl_ctx ctx, unsigned var_num, pl_idx tmp_offset)
@@ -717,7 +732,19 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 	pl_ctx save_root_ctx = q->clone_root_ctx;
 	q->clone_root = (from && to && is_compound(c)) ? c : NULL;
 	q->clone_root_ctx = c_ctx;
+	pl_idx save_tmphp = tmp_heap_used(q);
 	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+
+	// Closing a cycle below the root needs where each slot's value was copied to, a map entry per bound variable,
+	// so it is recorded only on a second pass, once the first has had to cut a cycle.
+
+	if (tmp && q->close_cycles && q->cycle_dropped) {
+		q->tmphp = save_tmphp;
+		q->record_clone_defs = true;
+		tmp = clone_term_to_tmp(q, c, c_ctx);
+		q->record_clone_defs = false;
+	}
+
 	q->clone_root = save_root;
 	q->clone_root_ctx = save_root_ctx;
 
@@ -768,17 +795,42 @@ cell *copy_term_to_tmp(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs)
 	return copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, NULL, 0, NULL, 0);
 }
 
+static void free_page(page *a)
+{
+	TPL_free(a->cells);
+	TPL_free(a);
+}
+
+void drop_spare_page(query *q)
+{
+	if (q->spare_page) free_page(q->spare_page);
+	q->spare_page = NULL;
+}
+
 cell *alloc_heap(query *q, unsigned num_cells)
 {
 	size_t page_size = q->heap_pages ? q->heap_pages->page_size*2 : q->heap_size;
 
 	if (!q->heap_pages || ((q->st.hp + num_cells) >= q->heap_pages->page_size))  {
-		page *a = TPL_calloc(1, sizeof(page));
-		if (!a) return NULL;
-		a->next = q->heap_pages;
 		unsigned n = MAX_OF(page_size, num_cells);
-		a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
-		if (!a->cells) { TPL_free(a); return NULL; }
+		page *a = q->spare_page;
+		q->spare_page = NULL;
+
+		// Pages double, so a loop that trims each new one would otherwise zero a page as big as the heap per pass
+
+		if (a && (a->page_size >= n)) {
+			memset(a->cells, 0, sizeof(cell)*a->idx);
+			q->spare_taken = true;
+		} else {
+			if (a) free_page(a);
+			a = TPL_calloc(1, sizeof(page));
+			if (!a) return NULL;
+			a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
+			if (!a->cells) { TPL_free(a); return NULL; }
+		}
+
+		a->next = q->heap_pages;
+		a->idx = 0;
 		a->num = q->st.hp_num++;
 		a->base = a->next ? a->next->base + a->next->idx : 0;
 		q->heap_pages = a;
@@ -796,10 +848,14 @@ cell *alloc_heap(query *q, unsigned num_cells)
 	return c;
 }
 
+// A mark's hp_num is one past the num of the page it was taken on, as alloc_heap() numbers a page before counting it.
+
 void trim_heap(query *q)
 {
+	page *keep = NULL;
+
 	for (page *a = q->heap_pages; a;) {
-		if (a->num <= q->st.hp_num)
+		if (a->num < q->st.hp_num)
 			break;
 
 		cell *c = a->cells;
@@ -809,8 +865,22 @@ void trim_heap(query *q)
 
 		page *save = a;
 		q->heap_pages = a = a->next;
-		TPL_free(save->cells);
-		TPL_free(save);
+
+		if (keep) free_page(keep);
+		keep = save;
+	}
+
+	// The oldest page let go is the size alloc_heap() asks for next, unless a big request made it bigger.
+	// Its idx stays as the count of cells used, unshared above, for alloc_heap() to zero when it takes it.
+
+	if (keep) {
+		size_t next_size = q->heap_pages ? q->heap_pages->page_size*2 : q->heap_size;
+
+		if (keep->page_size <= next_size) {
+			drop_spare_page(q);
+			q->spare_page = keep;
+		} else
+			free_page(keep);
 	}
 
 	if (!q->heap_pages)
@@ -830,7 +900,7 @@ bool is_heap_since(const query *q, const frame *f, const cell *c)
 {
 	const page *a = q->heap_pages;
 
-	for (; a && (a->num > f->hp_num); a = a->next) {
+	for (; a && (a->num >= f->hp_num); a = a->next) {
 		if ((c >= a->cells) && (c < (a->cells + a->idx)))
 			return true;
 	}
@@ -970,6 +1040,92 @@ static void close_clone_cycles(query *q, cell *tmp2)
 		sl_destroy(q->vars);
 		q->vars = NULL;
 	}
+}
+
+// A queued answer copied again because its first copy cut a cycle, this time recording where each slot's value went.
+// Each cut is then a variable naming a recorded slot: it becomes a placeholder atom, which no drain dereferences, and
+// a qcycle in b. NULL if out of memory; *cut if a variable names a bound slot never copied, so it stays cut.
+
+cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut)
+{
+	*cut = false;
+	const pl_idx placeholder = new_atom(q->pl, "$cycle");
+
+	if ((placeholder == ERR_IDX) || !init_tmp_heap(q))
+		return NULL;
+
+	q->record_clone_defs = true;
+	cell *tmp = clone_term_to_tmp(q, p1, p1_ctx);
+	q->record_clone_defs = false;
+	cell *c = tmp;
+
+	for (pl_idx i = 0; tmp && (i < tmp->num_cells); i++, c++) {
+		if (!is_var(c))
+			continue;
+
+		uint64_t buf;
+		const void *def;
+
+		if (!q->clone_defs || !sl_get(q->clone_defs, var_key(&buf, c->val_ctx, c->var_num), &def)) {
+			if (is_compound(deref(q, c, c->val_ctx)))
+				*cut = true;
+
+			continue;
+		}
+
+		if (b->cycles_cnt == b->cycles_size) {
+			pl_idx n = b->cycles_size ? b->cycles_size * 2 : 4;
+			qcycle *cycles = TPL_realloc(b->cycles, sizeof(qcycle)*n);
+
+			if (!cycles) {
+				tmp = NULL;
+				break;
+			}
+
+			b->cycles = cycles;
+			b->cycles_size = n;
+		}
+
+		b->cycles[b->cycles_cnt++] = (qcycle){ .soln = b->qcnt, .at = i, .def = (pl_idx)(size_t)def };
+		make_atom(c, placeholder);
+	}
+
+	if (q->clone_defs) {
+		sl_destroy(q->clone_defs);
+		q->clone_defs = NULL;
+	}
+
+	return tmp;
+}
+
+// Rejoins the cycles clone_cyclic_for_queue() cut, in l, the list its queue's answers were drained into: each
+// placeholder becomes a new variable bound to the subterm it named, bound directly so the occurs check cannot refuse it.
+
+bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l)
+{
+	pl_idx i = 0;
+
+	for (pl_idx soln = 0; (i < cnt) && is_iso_list(l); soln++) {
+		cell *h = l + 1;
+
+		for (; (i < cnt) && (cycles[i].soln == soln); i++) {
+			int var_num = create_vars(q, 1);
+
+			if (var_num < 0)
+				return false;
+
+			slot *e = get_slot(q, GET_CURR_FRAME(), var_num);
+			make_indirect(&e->c, h + cycles[i].def, q->st.cur_ctx);
+			make_ref(h + cycles[i].at, var_num, q->st.cur_ctx);
+
+			if (!add_trail(q, q->st.cur_ctx, var_num, NULL))
+				return false;
+		}
+
+		l = h + h->num_cells;
+	}
+
+	return true;
 }
 
 cell *clone_term_to_heap(query *q, cell *p1, pl_ctx p1_ctx)

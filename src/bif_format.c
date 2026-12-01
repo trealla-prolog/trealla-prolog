@@ -7,65 +7,52 @@
 #include "network.h"
 #include "query.h"
 
+// The digits in radix |radix|, letters upper case when it is negative, after a '-' for a negative value. The last
+// decimals digits go after a '.', zero-padded to leave one before it, and sep goes every grouping digits left of it.
+// dst needs room for the digits, the padding and the separators.
+
 int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int radix)
 {
-	char *tmpbuf1 = NULL, *tmpbuf2 = NULL;
-	char xtmpbuf1[256], xtmpbuf2[256];
+	char sbuf[80], *digits = sbuf, *heap = NULL;
+	bool neg;
 
 	if (is_smallint(c)) {
 		pl_int v = get_smallint(c);
-
-		if (v < 0) {
-			xtmpbuf1[0] = '-';
-			sprint_int(xtmpbuf1+1, sizeof(xtmpbuf1)-1, llabs(v), radix);
-		} else
-			sprint_int(xtmpbuf1, sizeof(xtmpbuf1), v, radix);
-
-		tmpbuf1 = xtmpbuf1;
-		tmpbuf2 = xtmpbuf2;
+		neg = v < 0;
+		sprint_uint(sbuf, sizeof(sbuf), neg ? -(pl_uint)v : (pl_uint)v, radix);
 	} else {
-		size_t len = mp_int_string_len(&c->val_bigint->ival, abs(radix)) - 1;
-		tmpbuf1 = TPL_malloc(len+1);
-		check_error(tmpbuf1);
-		mp_int_to_string(&c->val_bigint->ival, abs(radix), tmpbuf1, len+1);
-		len *= 2;
-		tmpbuf2 = TPL_malloc(len+1);
-		check_error(tmpbuf2);
+		size_t len = mp_int_string_len(&c->val_bigint->ival, abs(radix));
+		heap = TPL_malloc(len);
+		check_error(heap);
+		mp_int_to_string(&c->val_bigint->ival, abs(radix), heap, len);
+		neg = *heap == '-';
+		digits = heap + neg;
+
+		for (char *s = digits; *s; s++)
+			*s = radix < 0 ? toupper((unsigned char)*s) : tolower((unsigned char)*s);
 	}
 
-	const char *src = tmpbuf1 + strlen(tmpbuf1) - 1;	// start from back
-	char *dst2 = tmpbuf2;
-	int i = 1, j = 1;
+	size_t nd = strlen(digits), fd = decimals > 0 ? decimals : 0;
+	size_t pad = (fd && (nd <= fd)) ? fd + 1 - nd : 0, intlen = nd + pad - fd;
+	char *d = dst;
 
-	while (src > tmpbuf1) {
-		*dst2++ = *src--;
+	if (neg)
+		*d++ = '-';
 
-		if (grouping && !decimals && !(i++ % grouping) && *src)
-			*dst2++ = sep;
+	for (size_t i = 0; i < nd + pad; i++) {
+		if (i == intlen)
+			*d++ = '.';
 
-		if (decimals && (j++ == decimals)) {
-			*dst2++ = '.';
-			decimals = 0;
-			i = 1;
-		}
+		*d++ = i < pad ? '0' : digits[i - pad];
+		size_t left = intlen - 1 - i;
+
+		if ((grouping > 0) && (i < intlen) && left && !(left % grouping))
+			*d++ = sep;
 	}
 
-	*dst2++ = *src;
-	*dst2 = '\0';
-	src = tmpbuf2 + (strlen(tmpbuf2) - 1);
-	dst2 = dst;
-
-	while (src >= tmpbuf2)
-		*dst2++ = *src--;
-
-	*dst2 = '\0';
-
-	if (!is_smallint(c)) {
-		TPL_free(tmpbuf1);
-		TPL_free(tmpbuf2);
-	}
-
-	return dst2 - dst;
+	*d = '\0';
+	TPL_free(heap);
+	return d - dst;
 }
 
 typedef struct {
@@ -162,10 +149,9 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 	tmpbuf_free -= len;										\
 }
 
-// eval(q,c) LOOKS like an assignment but the macro body ends in three
-// bare return statements - q->did_throw, is_var, and the is_builtin
-// check in builtins.h. Inside do_format that returns past every
-// TPL_free(tmpbuf), leaking the 8 KB format buffer on any arithmetic
+// eval(q,c) LOOKS like an assignment but the macro body ends in two
+// bare return statements - q->did_throw and is_var. Inside do_format
+// that returns past every TPL_free(tmpbuf), leaking the 8 KB format buffer on any arithmetic
 // error: format("~d", [X]) with X unbound leaked 8192 bytes per call,
 // as did ~c ~e ~E ~f ~g ~G ~D ~r ~R with a non-evaluable argument.
 //
@@ -185,10 +171,6 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 	if (is_var(c)) {														\
 		TPL_free(tmpbuf);													\
 		return throw_error(q, c, q->st.cur_ctx, "instantiation_error", "number"); \
-	}																		\
-	if (is_builtin(c) && c->bif_ptr && (c->bif_ptr->fn != bif_iso_float_1) && (c->bif_ptr->fn != bif_iso_integer_1)) { \
-		TPL_free(tmpbuf);													\
-		return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");	\
 	}
 
 bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
@@ -274,7 +256,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -518,7 +500,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -539,88 +521,57 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			break;
 		}
 		case 'e':
-		case 'E': {
-			FMT_EVAL(p1, c);
-			c = &p1;
-
-			if (!is_float(c)) {
-				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
-			}
-
-			len = argval < 4096 ? 4096 : argval;
-			CHECK_BUF(len);
-
-			if (argval || argval_specified) {
-				if (ch == 'e')
-					//len = snprintf(dst, len, "%.*e", argval?argval:1, is_float(c) ? (argval?get_float(c):floor(get_float(c))) : get_smallint(c));
-					len = snprintf(dst, len, "%.*e", argval, is_float(c) ? get_float(c) : get_smallint(c));
-				else
-					//len = snprintf(dst, len, "%.*", argval?argval:1, is_float(c) ? (argval?get_float(c):floor(get_float(c))) : get_smallint(c));
-					len = snprintf(dst, len, "%.*E", argval, is_float(c) ? get_float(c) : get_smallint(c));
-			} else {
-				if (ch == 'e')
-					len = snprintf(dst, len, "%e", is_float(c) ? get_float(c) : get_smallint(c));
-				else
-					len = snprintf(dst, len, "%E", is_float(c) ? get_float(c) : get_smallint(c));
-			}
-
-			break;
-		}
+		case 'E':
 		case 'g':
-		case 'G': {
-			FMT_EVAL(p1, c);
-			c = &p1;
-
-			if (!is_float(c)) {
-				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
-			}
-
-			len = argval < 4096 ? 4096 : argval;
-			CHECK_BUF(len);
-
-			if (argval || argval_specified) {
-				if (ch == 'g')
-					//len = snprintf(dst, len, "%.*g", argval?argval:1, is_float(c) ? (argval?get_float(c):floor(get_float(c))) : get_smallint(c));
-					len = snprintf(dst, len, "%.*g", argval, is_float(c) ? get_float(c) : get_smallint(c));
-				else
-					//len = snprintf(dst, len, "%.*G", argval?argval:1, is_float(c) ? (argval?get_float(c):floor(get_float(c))) : get_smallint(c));
-					len = snprintf(dst, len, "%.*G", argval, is_float(c) ? get_float(c) : get_smallint(c));
-			} else {
-				if (ch == 'g')
-					len = snprintf(dst, len, "%g", is_float(c) ? get_float(c) : get_smallint(c));
-				else
-					len = snprintf(dst, len, "%G", is_float(c) ? get_float(c) : get_smallint(c));
-			}
-
-			break;
-		}
+		case 'G':
 		case 'f': {
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (!is_float(c)) {
+			if (!is_number(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
 			}
 
-			len = argval < 4096 ? 4096 : argval;
+			const int places = argval || argval_specified ? argval : 6;
+
+			// Any number, as SWI and Scryer take (#100); ~f prints an integer exactly, as SWI does, not through a double
+			if ((ch == 'f') && is_integer(c)) {
+				char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+				CHECKED(tmpbuf2, TPL_free(tmpbuf));
+				len = strlen(tmpbuf2);
+				CHECK_BUF(len + places + 2);
+				memcpy(dst, tmpbuf2, len);
+				TPL_free(tmpbuf2);
+
+				if (places > 0) {
+					dst[len++] = '.';
+					memset(dst + len, '0', places);
+					len += places;
+				}
+
+				dst[len] = '\0';
+				break;
+			}
+
+			pl_flt d;
+
+			if (!num_to_double(c, &d)) {
+				TPL_free(tmpbuf);
+				return throw_error(q, c, q->st.cur_ctx, "evaluation_error", "float_overflow");
+			}
+
+			len = (places > 0 ? places : 0) + 512;		// a double's 309 digits and more, where 4096 let ~4096f of 1.0e300 run past
 			CHECK_BUF(len);
-
-			if (argval || argval_specified)
-				//len = snprintf(dst, len, "%.*f", argval?argval:1, is_float(c) ? (argval?get_float(c):floor(get_float(c))) : get_smallint(c));
-				len = snprintf(dst, len, "%.*f", argval, is_float(c) ? get_float(c) : get_smallint(c));
-			else
-				len = snprintf(dst, len, "%f", is_float(c) ? get_float(c) : get_smallint(c));
-
+			const char *spec =ch == 'e' ? "%.*e" : ch == 'E' ? "%.*E" : ch == 'g' ? "%.*g" : ch == 'G' ? "%.*G" : "%.*f";
+			len = snprintf(dst, len, spec, places, d);
 			break;
 		}
 		case 'I': {
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -642,7 +593,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -656,7 +607,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
-			CHECK_BUF(len*2+1);
+			CHECK_BUF((len+(noargval?0:argval))*2+3);
 			len = format_integer(dst, c, 0, ',', noargval?0:argval, 10);
 			break;
 		}
@@ -664,7 +615,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -679,7 +630,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			CHECKED(tmpbuf2, TPL_free(tmpbuf));
 			len = strlen(tmpbuf2);
 			TPL_free(tmpbuf2);
-			CHECK_BUF(len*2+1);
+			CHECK_BUF((len+(noargval?0:argval))*2+3);
 			len = format_integer(dst, c, 3, ',', noargval?0:argval, 10);
 			break;
 		}
@@ -692,7 +643,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -719,7 +670,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FMT_EVAL(p1, c);
 			c = &p1;
 
-			if (is_float(c)) {
+			if (is_float(c) || is_rational(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
@@ -762,7 +713,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				break;
 			}
 		}
-		// fallthrough: no portray/1, so print as ~q does
+		// fallthrough - no portray/1, so print as ~q does
 
 		case 'k':
 		case 'q':
@@ -796,7 +747,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				q->quoted = 1;
 			}
 
-			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			size_t n2;
+			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
 			if (q->cycle_error || q->print_deep) {
@@ -805,9 +757,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
-			len = strlen(tmpbuf2);
+			len = n2;					// not strlen: an atom may hold a NUL
 			CHECK_BUF(len);
-			strcpy(dst, tmpbuf2);
+			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);
 			q->quoted = saveq;
@@ -865,7 +817,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 
-			char *tmpbuf2 = print_term_to_strbuf(q, c, c_ctx, 1);
+			size_t n2;
+			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
 			if (q->cycle_error || q->print_deep) {
@@ -874,9 +827,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
 			}
 
-			len = strlen(tmpbuf2);
+			len = n2;					// not strlen: an atom may hold a NUL
 			CHECK_BUF(len);
-			strcpy(dst, tmpbuf2);
+			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);
 			q->quoted = saveq;
@@ -952,8 +905,11 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			tmpsrc += tmpbuf_free;
 		}
 
-		if (fflush(str->fp))
-			return throw_stream_gone(q, str);
+		// fp_out, not fp: NetBSD refuses to flush a read-only FILE such as a socket's fp.
+		if (str->fp_out && !flush_or_throw(q, str)) {
+			TPL_free(tmpbuf);
+			return false;
+		}
 	} else if (is_compound(str)
 		&& ((CMP_STRING_TO_CSTR(q, str, "atom")
 		&& CMP_STRING_TO_CSTR(q, str, "chars")
@@ -971,7 +927,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		cell *c = deref(q, str+1, str_ctx);
 		cell tmp;
 
-		if (strlen(tmpbuf))
+		if (len)
 			CHECKED(make_stringn(&tmp, tmpbuf, len), TPL_free(tmpbuf));
 		else
 			make_atom(&tmp, g_nil_s);
@@ -1019,8 +975,10 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			tmpsrc += tmpbuf_free;
 		}
 
-		if (fflush(str->fp))
-			return throw_stream_gone(q, str);
+		if (str->fp_out && !flush_or_throw(q, str)) {
+			TPL_free(tmpbuf);
+			return false;
+		}
 	} else {
 		TPL_free(tmpbuf);
 		return throw_error(q, str, str_ctx, "domain_error", "stream_or_alias");

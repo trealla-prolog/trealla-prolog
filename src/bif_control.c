@@ -108,8 +108,16 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 				p1->flags &= ~FLAG_INTERNED_BUILTIN;
 			}
 		} else if ((p1->match = search_predicate(q->st.m, p1)) != NULL) {
-			p1->flags &= ~FLAG_INTERNED_BUILTIN;
-			if (e) *e = (lookup_entry){ .m = q->st.m, .match = p1->match, .gen = gen, .arity = arity, .val_off = p1->val_off };
+			builtins *b = builtin_behind(p1->match);
+
+			if (b) {
+				p1->bif_ptr = b;
+				p1->flags |= FLAG_INTERNED_BUILTIN;
+				if (e) *e = (lookup_entry){ .m = q->st.m, .bif_ptr = b, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
+			} else {
+				p1->flags &= ~FLAG_INTERNED_BUILTIN;
+				if (e) *e = (lookup_entry){ .m = q->st.m, .match = p1->match, .gen = gen, .arity = arity, .val_off = p1->val_off };
+			}
 		} else if ((p1->bif_ptr = get_builtin_term(q->st.m, p1, &found, NULL)), found) {
 			p1->flags |= FLAG_INTERNED_BUILTIN;
 			if (e) *e = (lookup_entry){ .m = q->st.m, .bif_ptr = p1->bif_ptr, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
@@ -160,9 +168,9 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;
 	} else {
-		tmp = prepare_call(q, CALL_SKIP, p1, p1_ctx, 3);
+		tmp = prepare_goal(q, CALL_SKIP, p1, p1_ctx, 3);
 		CHECKED(tmp);
-		num_cells = p1->num_cells;
+		num_cells = tmp->num_cells;
 	}
 
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
@@ -175,6 +183,7 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 
 static bool bif_iso_call_n(query *q)
 {
+	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
@@ -198,12 +207,49 @@ static bool bif_iso_call_n(query *q)
 	}
 
 	uint32_t arity = get_arity(p1), args = 1, xarity = get_arity(q->st.instr);
+	const uint32_t goal_arity = arity + xarity - 1;
+
+	// A control construct's goals, and M:G's, are run as its own cells (see call_check()), so only another goal shares
+
+	const bool share = !is_cstring(p1)
+		&& !is_control_functor(p1->val_off, goal_arity)
+		&& !((goal_arity == 2) && (p1->val_off == g_colon_s));
+
 	CHECKED(init_tmp_heap(q));
-	CHECKED(append_to_tmp(q, p1, p1_ctx));
+
+	// The closure's own big compound arguments go in as bound variables too, as one built by =../2 can hold a big term
+
+	if (share && get_arity(p1) && (p1->num_cells >= (get_arity(p1) + SHARE_ARG_CELLS))) {
+		int var_num = bind_args_to_vars(q, p1, p1_ctx);
+		CHECKED(var_num >= 0);
+		cell *c = alloc_tmp(q, shared_args_size(p1));
+		CHECKED(c);
+		copy_cells_by_ref(c, p1, p1_ctx, 1);
+		cell *dst = c + 1;
+
+		for (cell *a = p1 + 1, *end = p1 + p1->num_cells; a < end; a += a->num_cells) {
+			if (is_shared_arg(a)) {
+				make_ref(dst++, var_num++, q->st.cur_ctx);
+			} else {
+				copy_cells_by_ref(dst, a, p1_ctx, a->num_cells);
+				dst += a->num_cells;
+			}
+		}
+	} else
+		CHECKED(append_to_tmp(q, p1, p1_ctx));
 
 	while (args++ < xarity) {
 		GET_NEXT_ARG(p2,any);
-		CHECKED(append_to_tmp(q, p2, p2_ctx));
+
+		// A variable bound to a compound goes in as itself, as in a direct call: a copy cost the term's size each call
+
+		if (share && is_compound(p2) && is_var(q->last_arg)) {
+			cell *c = alloc_tmp(q, 1);
+			CHECKED(c);
+			copy_cells_by_ref(c, q->last_arg, q->st.cur_ctx, 1);
+		} else
+			CHECKED(append_to_tmp(q, p2, p2_ctx));
+
 		arity++;
 	}
 
@@ -230,6 +276,7 @@ static bool bif_iso_call_n(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	tmp[num_cells].mid = ret_m->id;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
@@ -256,8 +303,8 @@ static cell *prepare_checked_call(query *q, cell *clone, cell *p1, pl_ctx p1_ctx
 		tmp = prepare_call(q, CALL_NOSKIP, clone, q->st.cur_ctx, extras);
 		*num_cells = clone->num_cells;
 	} else {
-		tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, extras);
-		*num_cells = p1->num_cells;
+		tmp = prepare_goal(q, CALL_NOSKIP, p1, p1_ctx, extras);
+		if (tmp) *num_cells = tmp->num_cells;
 	}
 
 	return tmp;
@@ -265,6 +312,7 @@ static cell *prepare_checked_call(query *q, cell *clone, cell *p1, pl_ctx p1_ctx
 
 bool bif_iso_call_1(query *q)
 {
+	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
@@ -310,6 +358,7 @@ bool bif_iso_call_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	tmp[num_cells].mid = ret_m->id;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
@@ -323,6 +372,7 @@ bool bif_iso_call_1(query *q)
 
 static bool bif_iso_once_1(query *q)
 {
+	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
@@ -369,6 +419,7 @@ static bool bif_iso_once_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	tmp[num_cells].mid = ret_m->id;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
@@ -382,6 +433,7 @@ static bool bif_iso_once_1(query *q)
 
 static bool bif_ignore_1(query *q)
 {
+	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	// As call/1: check a clone, run through prepare_checked_call().
@@ -426,6 +478,7 @@ static bool bif_ignore_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	tmp[num_cells].mid = ret_m->id;
 	CHECKED(push_succeed_on_retry_with_barrier(q, 0));
 	q->st.instr = tmp;
 	return true;
@@ -667,6 +720,21 @@ bool bif_sys_block_catcher_1(query *q)
 
 static bool bif_sys_abort_0(query *q);
 
+// An abort's Recovery runs over a choice whose retry is $abort, so Recovery failing goes on unwinding too, as in SWI.
+
+static bool push_abort_on_fail(query *q)
+{
+	cell *tmp = alloc_heap(q, 2);
+	CHECKED(tmp);
+	make_instr(tmp, g_sys_abort_s, bif_sys_abort_0, 0, 0);
+	make_call(q, tmp+1);
+	cell *save = q->st.instr;
+	q->st.instr = tmp;
+	bool ok = push_choice(q);
+	q->st.instr = save;
+	return ok;
+}
+
 static bool bif_iso_catch_3(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -703,6 +771,8 @@ static bool bif_iso_catch_3(query *q)
 		if (is_abort) make_instr(tmp+num_cells++, g_sys_abort_s, bif_sys_abort_0, 0, 0);
 		make_call(q, tmp+num_cells);
 		if (!push_catcher(q, QUERY_EXCEPTION))
+			return false;
+		if (is_abort && !push_abort_on_fail(q))
 			return false;
 
 		// NOT q->oom: see throw_error(). An oom still set here was never
@@ -767,6 +837,7 @@ bool bif_sys_catch_3(query *q)
 		cell tmp;
 		make_int(&tmp, is_abort ? -(pl_int)q->st.cp-1 : (pl_int)q->st.cp);
 		CHECKED(push_catcher(q, QUERY_EXCEPTION));
+		if (is_abort) CHECKED(push_abort_on_fail(q));
 		CHECKED(unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx));
 
 		// NOT q->oom: see bif_iso_catch_3().
@@ -1121,9 +1192,9 @@ bool bif_sys_call_cleanup_3(query *q)
 		return false;
 	}
 
-	// Second time through? Try the recover goal...
+	// Second time through? Try the recover goal, which rethrows, so an abort runs the cleanup too...
 
-	if (q->retry == QUERY_EXCEPTION) {
+	if ((q->retry == QUERY_EXCEPTION) || (q->retry == QUERY_ABORT)) {
 		GET_NEXT_ARG(p2,any);
 		GET_NEXT_ARG(p3,callable);
 		q->retry = QUERY_OK;
@@ -1450,6 +1521,8 @@ static cell *parse_to_heap(query *q, const char *src)
 	frame *f = GET_CURR_FRAME();
 	p2->read_term_slots = f->actual_slots;
 	p2->skip = true;
+	p2->flags.double_quote_chars = true;				// as print_ball_to_strbuf() wrote its strings
+	p2->flags.double_quote_codes = p2->flags.double_quote_atom = false;
 	p2->srcptr = SB_cstr(s);
 	tokenize(p2, false, false);
 	process_clause(p2->m, p2->cl);
@@ -1493,7 +1566,9 @@ static bool is_sentinel_control(query *q, cell *ball, const char *name)
 		&& !strcmp(C_STR(q, ball+1), name);
 }
 
-bool find_exception_handler(query *q, char *ball)
+// Called through find_exception_handler() in query.c, which holds back the frees an unwind would make
+
+bool find_exception_handler_(query *q, char *ball)
 {
 	errno = 0;
 
@@ -1503,8 +1578,23 @@ bool find_exception_handler(query *q, char *ball)
 		return false;
 	}
 
+	q->cleanup_due = false;
+
 	while (retry_choice(q)) {
 		const choice *ch = GET_CHOICE(q->st.cp);
+
+		// Unwinding to a cleanup noretry is to run: the ball, a cleanup's, waits for the older ones, as in SWI.
+
+		if (q->cleanup_due) {
+			if (!q->cleanup_ball)
+				q->cleanup_ball = TPL_strdup(ball);
+
+			q->cleanup_due = q->error = false;
+			q->retry = QUERY_RETRY;
+			bool ok = bif_sys_register_cleanup_1(q);
+			q->retry = QUERY_OK;
+			return ok;
+		}
 
 		if (ch->block_catcher)
 			continue;
@@ -1526,19 +1616,26 @@ bool find_exception_handler(query *q, char *ball)
 
 		q->ball_ctx = q->st.cur_ctx;
 
-		if (is_sentinel_control(q, q->ball, "$abort")) {
-			break;
-		} else if (is_sentinel_control(q, q->ball, "unwind")) {
-			q->retry = QUERY_ABORT;
-		} else {
-			q->retry = QUERY_EXCEPTION;
-		}
-
 		// Use the catcher's own builtin (catch/3 or $call_cleanup/3).
 		// Hardcoding bif_iso_catch_3 breaks $call_cleanup's rethrow path.
 
 		builtins *bif = q->st.instr->bif_ptr;
 		bool (*fn)(query *) = (bif && bif->fn) ? bif->fn : bif_iso_catch_3;
+
+		// An abort already caught once skips catch/3 but still runs cleanups, as in SWI.
+
+		if (is_sentinel_control(q, q->ball, "$abort")) {
+			if (fn != bif_sys_call_cleanup_3) {
+				q->ball = NULL;
+				continue;
+			}
+
+			q->retry = QUERY_ABORT;
+		} else if (is_sentinel_control(q, q->ball, "unwind")) {
+			q->retry = QUERY_ABORT;
+		} else {
+			q->retry = QUERY_EXCEPTION;
+		}
 
 		if (!fn(q)) {
 			q->ball = NULL;
@@ -1558,6 +1655,11 @@ bool find_exception_handler(query *q, char *ball)
 		return true;
 	}
 
+	// The first of several cleanups' exceptions is the one that ends the query.
+
+	if (q->cleanup_ball)
+		ball = q->cleanup_ball;
+
 	cell *e = parse_to_heap(q, ball);
 	pl_ctx e_ctx = q->st.cur_ctx;
 	q->did_unhandled_exception = true;
@@ -1568,7 +1670,7 @@ bool find_exception_handler(query *q, char *ball)
 	}
 
 	if (is_sentinel_control(q, e, "unwind") || is_sentinel_control(q, e, "$abort")) {
-		if (!q->is_thread && !q->is_task)
+		if (!q->is_thread && !q->is_task && !q->is_callback)
 			fprintf(stdout, "%% Execution aborted\n");
 
 		q->pl->did_dump_vars = true;
@@ -1583,10 +1685,11 @@ bool find_exception_handler(query *q, char *ball)
 		rebase_term(q, q->ball, 0, false);
 	}
 
-	// An engine keeps the ball for engine_next/2 to rethrow in its caller, printing it only if it can't.
+	// An engine keeps the ball for engine_next/2 to rethrow in its caller, printing it only if it can't, and a
+	// foreign callback for its foreign call to.
 
 	TPL_free(q->engine_ball);
-	q->engine_ball = q->is_engine ? TPL_strdup(ball) : NULL;
+	q->engine_ball = q->is_engine || q->is_callback ? TPL_strdup(ball) : NULL;
 
 	if (!q->thread_ptr && !q->engine_ball) {
 		prolog_lock(q->pl);
@@ -1630,13 +1733,8 @@ static bool bif_iso_throw_1(query *q)
 	// generally, an explicit throw can itself happen under memory pressure.
 
 	release_oom_reserve(q);
-	q->fullstop = q->nl = false;
-	q->parens = q->numbervars = true;
-	//q->is_dump_vars = true;
-	q->quoted = true;
-	char *ball = print_term_to_strbuf(q, p1, p1_ctx, 1);
+	char *ball = print_ball_to_strbuf(q, p1, p1_ctx);
 	CHECKED(ball);
-	clear_write_options(q);
 
 	if (!find_exception_handler(q, ball)) {
 		TPL_free(ball);
@@ -1647,7 +1745,7 @@ static bool bif_iso_throw_1(query *q)
 	return true;
 }
 
-bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
+static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
 {
 	if (/*g_tpl_interrupt ||*/ q->halt || q->pl->halt)
 		return false;
@@ -1718,7 +1816,8 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 
 	// These take Name/Arity, which their errors report as it is.
 
-	if (!strcmp(C_STR(q, instr), "abolish") || !strcmp(C_STR(q, instr), "thread_local"))
+	if (!strcmp(C_STR(q, instr), "abolish") || !strcmp(C_STR(q, instr), "thread_local") || !strcmp(C_STR(q, instr), "multifile")
+		|| !strcmp(C_STR(q, instr), "dynamic") || !strcmp(C_STR(q, instr), "discontiguous"))
 		is_abolish = true;
 
 	if (!strcmp(C_STR(q, instr), "$call_check"))
@@ -1948,13 +2047,7 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 		}
 	}
 
-	// See bif_iso_throw_1: clear leftover portray_clause fullstop/nl so the
-	// ball is a single term, not "error(...).\n." (#948).
-	q->fullstop = q->nl = false;
-	q->parens = q->numbervars = true;
-	q->quoted = true;
-	char *ball = print_term_to_strbuf(q, tmp, c_ctx, 1);
-	clear_write_options(q);
+	char *ball = print_ball_to_strbuf(q, tmp, c_ctx);
 
 	if (find_exception_handler(q, ball)) {
 		TPL_free(ball);
@@ -1965,6 +2058,18 @@ bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const c
 	TPL_free(ball);
 	q->in_throw = false;
 	return false;
+}
+
+// A big number fresh from arithmetic has refcnt 0, owned by the evaluator's cell: hold it while the error term
+// shares it, where unwinding unshared it back to 0 and freed it under that cell
+
+bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
+{
+	bigint *held = c && (is_bigint(c) || is_rational(c)) && is_managed(c) && c->val_bigint && !c->val_bigint->refcnt ? c->val_bigint : NULL;
+	if (held) held->refcnt++;
+	bool ok = throw_error3_(q, c, c_ctx, err_type, expected, goal);
+	if (held) held->refcnt--;
+	return ok;
 }
 
 bool throw_error2(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
@@ -2009,6 +2114,25 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 
 	q->max_depth = 10;
 	return throw_error3(q, c, c_ctx, err_type, expected, q->st.instr);
+}
+
+// Whether foreign handle c can be used where type (0 for any) is wanted: of that type, and its object not freed.
+
+bool foreign_usable(const cell *c, pl_idx type)
+{
+	const blob *b = c->val_blob;
+	return (!type || (b->type == type)) && !b->dead;
+}
+
+// The error for a handle foreign_usable() refused, returned as a throw is; the name is copied, as throwing can grow the pool.
+
+bool throw_foreign_error(query *q, cell *c, pl_ctx c_ctx, pl_idx type)
+{
+	const blob *b = c->val_blob;
+	const bool wrong = type && (b->type != type);
+	char name[256];
+	snprintf(name, sizeof(name), "%s", GET_POOL(q, wrong ? type : b->type));
+	return throw_error(q, c, c_ctx, wrong ? "type_error" : "existence_error", name);
 }
 
 static bool bif_abort_0(query *q)

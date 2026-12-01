@@ -1,0 +1,2 @@
+served again after the error
+% tftp_serve: error(tftp_error(0,stop),tftp/4) from ip(127,0,0,1):PORT

@@ -354,6 +354,23 @@ predicate *search_predicate(module *m, cell *c)
 	return NULL;
 }
 
+// Exporting a builtin leaves an empty entry (and its importers' aliases) that must not hide it
+
+builtins *builtin_behind(const predicate *pr)
+{
+	if (pr->alias)
+		pr = pr->alias;
+
+	if (pr->head || pr->is_dynamic || pr->is_multifile || pr->is_discontiguous || pr->is_builtin)
+		return NULL;
+
+	// An entry with no clauses has nothing to prefer over the builtin of that name, C or foreign (#1183).
+
+	bool found = false, evaluable = false;
+	builtins *b = get_builtin_by_atom(pr->m->pl, pr->key.val_off, get_arity(&pr->key), &found, &evaluable);
+	return found && !evaluable ? b : NULL;
+}
+
 // The current thread's own predicate behind a thread_local/1 one: dynamic,
 // named for the thread and the original, made on first use. Its clauses
 // keep the original head, so they match the goal as it is.
@@ -420,7 +437,7 @@ static void free_buried(module *m);
 
 // An abolished header for c made like new once nothing reads or waits in it, so lookups don't walk past one per abolish; last_modified and db_id carry on.
 
-static predicate *revive_abolished(module *m, const cell *c)
+static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 {
 	cell tmp = *c;
 	tmp.tag = TAG_INTERNED;
@@ -461,11 +478,12 @@ static predicate *revive_abolished(module *m, const cell *c)
 	pr->drain_old = 0;
 	pr->is_reload = pr->is_builtin = pr->is_public = pr->is_dynamic = pr->is_thread_local = false;
 	pr->is_meta_predicate = pr->is_multifile = pr->is_discontiguous = false;
-	pr->needs_index = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
+	pr->needs_index = pr->has_rules = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
 	pr->is_var_in_head = pr->is_var_in_first_arg = pr->is_open_first_arg = pr->is_var_in_idx2_arg = false;
 	pr->is_iso = pr->is_dirty = pr->is_incremental = pr->sig_custom = pr->is_static_noted = pr->is_bif_override = false;
 	pr->sig_chosen = false;
 	pr->is_revived = is_revived;
+	pr->is_dynamic = is_dynamic;
 	pr->filename = m->filename;
 	pr->is_noindex = m->pl->noindex || !get_arity(&pr->key);
 	list_remove(&m->predicates, pr);
@@ -476,7 +494,7 @@ static predicate *revive_abolished(module *m, const cell *c)
 	return pr;
 }
 
-predicate *create_predicate(module *m, cell *c, bool *created)
+static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_dynamic)
 {
 	if (created) *created = false;
 	bool found, evaluable;
@@ -494,7 +512,7 @@ predicate *create_predicate(module *m, cell *c, bool *created)
 		return NULL;
 	}
 
-	predicate *pr = revive_abolished(m, c);
+	predicate *pr = revive_abolished(m, c, is_dynamic);
 
 	if (pr) {
 		if (created)
@@ -521,9 +539,23 @@ predicate *create_predicate(module *m, cell *c, bool *created)
 	pr->key.match = NULL;
 	set_arity(&pr->key, get_arity(c));
 	pr->is_noindex = m->pl->noindex || !get_arity(&pr->key);
+	pr->is_dynamic = is_dynamic;
+	pl_publish_barrier();
 	sl_app(m->index, &pr->key, pr);
 	m->pl->pred_gen++;
 	return pr;
+}
+
+predicate *create_predicate(module *m, cell *c, bool *created)
+{
+	return create_predicate_(m, c, created, false);
+}
+
+// Dynamic from the moment another thread can find it, or a lock-free reader sees it static (private_procedure).
+
+predicate *create_dynamic_predicate(module *m, cell *c, bool *created)
+{
+	return create_predicate_(m, c, created, true);
 }
 
 bool is_bif_overridden(module *m, cell *c)
@@ -557,6 +589,7 @@ void detach_clauses(predicate *pr)
 	pr->cnt = 0;
 	index_free(pr);
 	pr->needs_index = false;
+	pr->has_rules = false;
 	pr->no_idx3 = false;
 	pr->idx3_want = 0;
 	pr->is_var_in_head = false;
@@ -609,6 +642,7 @@ static void destroy_predicate(module *m, predicate *pr)
 	pr->head = pr->tail = NULL;
 	index_free(pr);
 	pr->needs_index = false;
+	pr->has_rules = false;
 	pr->is_var_in_head = false;
 	pr->is_var_in_first_arg = false;
 	pr->is_open_first_arg = false;
@@ -1328,11 +1362,11 @@ void push_template(module *m, const char *name, unsigned arity, const builtins *
 	note_property(m, name, arity);
 }
 
-void set_discontiguous_in_db(module *m, const char *name, unsigned arity)
+predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 {
 	if (arity > MAX_PROCEDURE_ARITY) {
 		m->error = true;
-		return;
+		return NULL;
 	}
 
 	cell tmp = (cell){0};
@@ -1348,13 +1382,15 @@ void set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 		pr->is_discontiguous = true;
 	} else if (!pr)
 		m->error = true;
+
+	return pr;
 }
 
-void set_multifile_in_db(module *m, const char *name, pl_idx arity)
+predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 {
 	if (arity > MAX_PROCEDURE_ARITY) {
 		m->error = true;
-		return;
+		return NULL;
 	}
 
 	cell tmp = (cell){0};
@@ -1370,13 +1406,15 @@ void set_multifile_in_db(module *m, const char *name, pl_idx arity)
 		pr->is_multifile = true;
 	} else if (!pr)
 		m->error = true;
+
+	return pr;
 }
 
-void set_dynamic_in_db(module *m, const char *name, unsigned arity)
+predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 {
 	if (arity > MAX_PROCEDURE_ARITY) {
 		m->error = true;
-		return;
+		return NULL;
 	}
 
 	cell tmp = (cell){0};
@@ -1385,13 +1423,64 @@ void set_dynamic_in_db(module *m, const char *name, unsigned arity)
 	ENSURE(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
 	predicate *pr = find_predicate(m, &tmp);
-	if (!pr) pr = create_predicate(m, &tmp, NULL);
+	bool created = false;
+	if (!pr) pr = create_dynamic_predicate(m, &tmp, &created);
 
-	if (pr && !pr->is_dynamic) {
+	if (pr && (created || !pr->is_dynamic)) {
 		push_property(m, name, arity, "dynamic");
 		pr->is_dynamic = true;
 	} else if (!pr)
 		m->error = true;
+
+	predicate *w = pr ? tbl_worker_of(pr) : NULL;
+
+	if (w) {
+		if (!w->is_dynamic) {
+			push_property(w->m, C_STR(w->m, &w->key), arity, "dynamic");
+			w->is_dynamic = true;
+		}
+
+		m->pl->tbl_dynamic = true;
+	}
+
+	return pr;
+}
+
+// A tabled predicate's clauses are its worker's, Name+" tabled", which
+// library(tabling) renames them to as they load. A dynamic or
+// incremental tabled predicate makes its worker so, and the database
+// operations on it go there (see bif_database.c).
+
+predicate *tbl_worker_of(predicate *pr)
+{
+	if (!pr->is_tabled)
+		return NULL;
+
+	cell tmp = (cell){0};
+	tmp.tag = TAG_INTERNED;
+	tmp.val_off = pr->tbl_worker;
+	set_arity(&tmp, get_arity(&pr->key));
+	predicate *w = find_predicate(pr->m, &tmp);
+	return w ? w : create_predicate(pr->m, &tmp, NULL);
+}
+
+void set_incremental_in_db(predicate *pr)
+{
+	pr->is_incremental = true;
+	predicate *w = tbl_worker_of(pr);
+	if (w) w->is_incremental = true;
+}
+
+void set_tabled_in_db(predicate *pr, pl_idx worker)
+{
+	pr->is_tabled = true;
+	pr->tbl_worker = worker;
+
+	if (pr->is_dynamic)
+		set_dynamic_in_db(pr->m, C_STR(pr->m, &pr->key), get_arity(&pr->key));
+
+	if (pr->is_incremental)
+		set_incremental_in_db(pr);
 }
 
 void set_meta_predicate_in_db(module *m, cell *c)
@@ -1476,7 +1565,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 
 		module *m;
 
-		if ((m = find_module(cur_m->pl, name)) != NULL) {
+		if (((m = find_module(cur_m->pl, name)) != NULL) && !module_is_implicit(cur_m->pl, m)) {
 			if (m != cur_m) {
 				bool found = false;
 
@@ -1505,10 +1594,16 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		    || !strcmp(name, "ffi")
 		    || !strcmp(name, "files")
 		    || !strcmp(name, "loader")
+		    || !strcmp(name, "os")
 		    || !strcmp(name, "process")
 		    || !strcmp(name, "terms")
-		    )
+		    ) {
+			// Made real but empty on first use, so M:G finds them (clpz expands X in 1..9 to between:between/3)
+			if (strcmp(name, "loader") && !m && !module_create(cur_m->pl, name))
+				return false;
+
 			return true;
+		}
 
 		for (library *lib = g_libs; lib->name; lib++) {
 			if (strcmp(lib->name, name))
@@ -1542,7 +1637,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 
 	module *m;
 
-	if ((m = find_module(cur_m->pl, name)) != NULL) {
+	if (((m = find_module(cur_m->pl, name)) != NULL) && !module_is_implicit(cur_m->pl, m)) {
 		if (m != cur_m)
 			module_add_use(cur_m, m);
 
@@ -1620,7 +1715,9 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 		return true;
 
 	SB(pr);
-	SB_sprintf(pr, "meta_predicate(%s(", C_STR(m, as));
+	char *qname = formatted(C_STR(m, as), C_STRLEN(m, as), false, false);
+	SB_sprintf(pr, "meta_predicate('%s'(", qname);		// quoted, or 't not' reads as an operator
+	TPL_free(qname);
 	cell *key = pr->meta_args + 1;
 
 	for (unsigned i = 0; i < get_arity(&pr->key); i++, key++) {
@@ -1692,6 +1789,28 @@ void module_import_new_exports(module *into, module *from)
 		if (pr->is_public && !find_predicate(into, &pr->key))
 			do_import_predicate(into, from, pr, &pr->key);
 	}
+}
+
+// A module file read by consult/1 or ensure_loaded/1 gives the loader its exports, as in SWI and Scryer, but not over its own
+
+void import_module_file(module *into, module *m)
+{
+	if (!m || (m == into) || m->error)
+		return;
+
+	bool found = false;
+
+	for (unsigned i = 0; i < into->idx_used; i++) {
+		if (into->used[i] == m) {
+			found = true;
+			break;
+		}
+	}
+
+	if (!found)
+		module_add_use(into, m);
+
+	module_import_new_exports(into, m);
 }
 
 // A module a module/2 directive in this parse switched to goes back to its name once its file is read
@@ -1773,7 +1892,9 @@ bool do_foreign_struct(module *m, cell *p)
 	return true;
 }
 
-bool do_use_foreign_module(module *m, cell *p)
+// A load-time directive prints why a library won't open; a goal leaves it to the caller, which raises shared_object(open, Why).
+
+bool do_use_foreign_module(module *m, cell *p, bool report)
 {
 	cell *p1 = p + 1;
 	cell *p2 = p1 + p1->num_cells;
@@ -1783,8 +1904,11 @@ bool do_use_foreign_module(module *m, cell *p)
 	void *handle = do_dlopen(name, 0);
 
 	if (!handle) {
-		fprintf(stderr, "Error: foreign module creation failed: %s, %s\n", name, get_loaded(m, m->filename));
-		m->error = true;
+		if (report) {
+			fprintf(stderr, "Error: foreign module creation failed: %s, %s: %s\n", name, get_loaded(m, m->filename), do_dlopen_error());
+			m->error = true;
+		}
+
 		return false;
 	}
 
@@ -1793,8 +1917,7 @@ bool do_use_foreign_module(module *m, cell *p)
 		const char *symbol = C_STR(m, h);
 		cell *l = h + 1;
 		cell *r = l + l->num_cells;
-		const char *ret_type = C_STR(m, r);
-		do_register_predicate(m, NULL, handle, symbol, l, 0, ret_type);
+		do_register_predicate(m, NULL, handle, symbol, l, 0, r);
 		p2 = PROLOG_LIST_TAIL(p2);
 	}
 
@@ -1890,6 +2013,7 @@ static bool op_visible(const op_table *ptr, op_mode mode, bool is_default)
 
 static bool set_op_internal(module *m, const char *name, unsigned specifier, unsigned priority)
 {
+	m->pl->ops_gen++;
 	sliter *iter = sl_find_key(m->ops, name);
 	op_table *ptr;
 
@@ -2392,24 +2516,49 @@ static void check_unique(module *m, rule *r_orig)
 		r_orig->cl.is_unique = true;
 }
 
-static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, bool is_directive, pl_idx *next_var)
+// What process_cell() looks up for a name and arity, kept for the rest of the clause: a big term
+// read as data, a list of pairs say, repeats a few, and each was a table search a cell.
+
+typedef struct {
+	pl_idx val_off;
+	unsigned arity, specifier;
+	builtins *bif;
+	predicate *match;
+	bool valid, op_done, is_op, bif_done, found, evaluable, match_done;
+} cell_lookup;
+
+#define CELL_LOOKUPS 16
+
+static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, bool is_directive, pl_idx *next_var, cell_lookup *lookups)
 {
 	cell *body = cl->cells;
-	unsigned specifier;
+	unsigned arity = get_arity(c);
+	cell_lookup *e = &lookups[(c->val_off + arity) % CELL_LOOKUPS];
 
-	if ((get_arity(c) == 2)
+	if (!e->valid || (e->val_off != c->val_off) || (e->arity != arity))
+		*e = (cell_lookup){ .valid = true, .val_off = c->val_off, .arity = arity };
+
+	if ((arity == 2)
 		&& !GET_OP(c)
-		&& (c->val_off != g_braces_s)
-		&& search_op(m, C_STR(m, c), &specifier, false)) {
-		if (IS_INFIX(specifier))
-			SET_OP(c, specifier);
+		&& (c->val_off != g_braces_s)) {
+		if (!e->op_done) {
+			e->is_op = search_op(m, C_STR(m, c), &e->specifier, false);
+			e->op_done = true;
+		}
+
+		if (e->is_op && IS_INFIX(e->specifier))
+			SET_OP(c, e->specifier);
 	}
 
-	bool found = false, evaluable = false;
-	c->bif_ptr = get_builtin_term(m, c, &found, &evaluable);
+	if (!e->bif_done) {
+		e->bif = get_builtin_term(m, c, &e->found, &e->evaluable);
+		e->bif_done = true;
+	}
 
-	if (found) {
-		if (evaluable)
+	c->bif_ptr = e->bif;
+
+	if (e->found) {
+		if (e->evaluable)
 			c->flags |= FLAG_INTERNED_EVALUABLE;
 		else
 			c->flags |= FLAG_INTERNED_BUILTIN;
@@ -2419,8 +2568,14 @@ static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, boo
 	} else {
 		c->flags &= ~FLAG_INTERNED_BUILTIN;		// bound before a user definition overrode it
 
-		if (last_was_colon < 1)
-			c->match = search_predicate(m, c);
+		if (last_was_colon < 1) {
+			if (!e->match_done) {
+				e->match = search_predicate(m, c);
+				e->match_done = true;
+			}
+
+			c->match = e->match;
+		}
 	}
 
 	if (!is_directive && ((c+c->num_cells) >= (body + cl->cidx-1)))
@@ -2495,6 +2650,24 @@ static void mark_tail_positions(cell *body)
 	}
 }
 
+// A clause runs from its own cells, so nb_setarg/3 on a term written in it changed the clause for every later run.
+// Where the clause calls nb_setarg/3, its =/2 goals copy a compound written in them, as SWI builds each run's own.
+
+static void fresh_unify_goals(clause *cl)
+{
+	static builtins *s_fresh = NULL;
+
+	if (!s_fresh)
+		s_fresh = get_fn_ptr(bif_sys_unify_fresh_2);
+
+	cell *c = cl->cells;
+
+	for (pl_idx i = 0; i < cl->cidx; i++, c++) {
+		if (is_builtin(c) && (c->val_off == g_unify_s) && (get_arity(c) == 2))
+			c->bif_ptr = s_fresh;
+	}
+}
+
 void process_clause(module *m, clause *cl)
 {
 	cl->is_unique = false;
@@ -2506,21 +2679,29 @@ void process_clause(module *m, clause *cl)
 	bool is_directive = is_check_directive(c);
 	int last_was_colon = 0;
 	pl_idx next_var = 0;	// first var after the cell last checked for groundness
+	bool has_setarg = false;
+	cell_lookup lookups[CELL_LOOKUPS] = {0};
 
 	for (pl_idx i = 0; i < cl->cidx; i++, c++) {
 		if (!is_interned(c))
 			continue;
 
+		if (c->val_off == g_nb_setarg_s)
+			has_setarg = true;
+
 		// Don't want to match on module qualified predicates
 
 		if (c->val_off == g_colon_s) {
-			process_cell(m, cl, c, 0, is_directive, &next_var);
+			process_cell(m, cl, c, 0, is_directive, &next_var, lookups);
 			last_was_colon = 3;
 		} else {
 			last_was_colon--;
-			process_cell(m, cl, c, last_was_colon, is_directive, &next_var);
+			process_cell(m, cl, c, last_was_colon, is_directive, &next_var, lookups);
 		}
 	}
+
+	if (has_setarg)
+		fresh_unify_goals(cl);
 
 	if (!is_directive) {
 		cell *body = get_body(cl->cells);
@@ -2549,6 +2730,7 @@ static void process_predicate(predicate *pr)
 
 	for (rule *r = pr->head; r; r = r->next) {
 		check_unique(pr->m, r);
+		pr->has_unique |= r->cl.is_unique;
 		cell *body = get_body(r->cl.cells);
 
 		if (body)
@@ -2718,7 +2900,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 	if (!pr) {
 		bool created = false;
-		pr = create_predicate(m, c, &created);
+		pr = consulting ? create_predicate(m, c, &created) : create_dynamic_predicate(m, c, &created);
 
 		if (!pr && consulting)
 			fprintf(stderr, "Error: permission error modifying %s:(%s)/%u\n", m->name, C_STR(m, c), get_arity(c));
@@ -3095,16 +3277,23 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 	pr->db_id++;
 	pr->cnt++;
 
+	if (get_body(r->cl.cells))
+		pr->has_rules = true;
+
 	// Note: indexing here refers to the dynamic index...
 
 	if (pr->is_noindex)
 		return;
 
 	if (!pr->idx1) {
-		unsigned INDEX_THRESHOLD = 500;
+		// Rules wait longer, as wanting an index stops process_predicate() compiling their bodies.
 
-		if (pr->cnt < INDEX_THRESHOLD)
+		const unsigned INDEX_THRESHOLD = pr->has_rules ? 500 : 50;
+
+		if (pr->cnt < INDEX_THRESHOLD) {
+			pr->needs_index = false;	// facts may have asked for one before a rule came
 			return;
+		}
 
 		// Past the threshold this predicate wants an index, but building it here charges
 		// every assert for one nobody may ever look up. find_key() builds it on demand,
@@ -3219,6 +3408,17 @@ rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
 
 	r->prev = pr->tail;
 
+	// check_unique() compared each clause only with those after it, and
+	// ran at load: r may match one marked unique, which a call would then
+	// take as its last and leave no choicepoint for r.
+
+	if (pr->has_unique) {
+		for (rule *r2 = pr->head; r2; r2 = r2->next)
+			r2->cl.is_unique = false;
+
+		pr->has_unique = false;
+	}
+
 	pl_publish_barrier();		// before r is reachable
 
 	if (pr->tail)
@@ -3293,10 +3493,14 @@ static void run_initialization_goals(parser *p)
 	p->is_command = true;
 	SB(src);
 	SB_sprintf(src, "sys_forall(%s:retract(('$directive'(initialization(__G_)))), (once(__G_); format('Error: ~w~n', [__G_])))", p->m->name);
+	const char *save_source = g_load_source, *save_file = g_load_file;
+	g_load_source = g_load_file = NULL;
 
 	if (run(p, SB_cstr(src), false, NULL, 0))
 		p->pl->status = false;
 
+	g_load_source = save_source;
+	g_load_file = save_file;
 	SB_free(src);
 	p->m->run_init = false;
 }
@@ -3306,8 +3510,8 @@ module *load_text(module *m, const char *src, const char *filename)
 	parser *p = parser_create(m);
 	check_error(p);
 	const char *save_filename = p->m->filename;
-	const char *save_base = g_load_base;
-	g_load_base = p->m->filename = set_known(m, filename);
+	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
+	g_load_base = g_load_source = g_load_file = p->m->filename = set_known(m, filename);
 	p->is_consulting = true;
 	p->srcptr = (char*)src;
 	tokenize(p, false, false);
@@ -3338,6 +3542,8 @@ module *load_text(module *m, const char *src, const char *filename)
 	module_load_done(p);
 	m->filename = save_filename;
 	g_load_base = save_base;
+	g_load_source = save_source;
+	g_load_file = save_file;
 	parser_destroy(p);
 	return save_m;
 }
@@ -3558,6 +3764,7 @@ static const char *g_src_suffixes[] = {
 };
 
 pl_thread_local const char *g_load_base;
+pl_thread_local const char *g_load_source, *g_load_file;
 
 #if TPL_FEATURE_FILESYSTEM
 // The real path of the source file a consulted name means, ~ expanded and the suffixes tried in order, or NULL
@@ -3679,9 +3886,9 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 	if (!p) return NULL;
 	p->is_reconsult = reload;
 	const char *save_filename = m->filename;
-	const char *save_base = g_load_base;
-	if (!including) m->filename = set_known(m, filename);
-	g_load_base = filename;
+	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
+	if (!including) m->filename = g_load_source = set_known(m, filename);
+	g_load_base = g_load_file = filename;
 	p->is_consulting = true;
 	p->fp = fp;
 	bool ok = false;
@@ -3708,6 +3915,8 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 		module_load_done(p);
 		m->filename = save_filename;
 		g_load_base = save_base;
+		g_load_source = save_source;
+		g_load_file = save_file;
 		return NULL;
 	}
 
@@ -3738,6 +3947,8 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 	parser_destroy(p);
 	m->filename = save_filename;
 	g_load_base = save_base;
+	g_load_source = save_source;
+	g_load_file = save_file;
 
 	if (!ok)
 		unload_realfile(m, filename, false);
@@ -3934,6 +4145,7 @@ bool save_file(module *m, const char *filename)
 
 void module_destroy(module *m)
 {
+	m->pl->ops_gen++;
 	sliter *iter = sl_first(m->defops);
 	op_table *opptr;
 
@@ -4002,6 +4214,7 @@ static void keyval_free(const void *key, const void *val, const void *p);
 
 void module_clear_tables(module *m)
 {
+	m->pl->ops_gen++;
 	sliter *iter = sl_first(m->ops);
 	op_table *opptr;
 
@@ -4242,8 +4455,16 @@ static void free_buried(module *m)
 	}
 }
 
+// Made only by a call or assert to M:G, so a file declaring M takes it over (#3507 asserts clpz:monotonic first)
+
+bool module_is_implicit(prolog *pl, const module *m)
+{
+	return !m->from_file && !m->prebuilt && !m->orig && (m != pl->user_m) && (m != pl->system_m);
+}
+
 module *module_create(prolog *pl, const char *name)
 {
+	pl->ops_gen++;
 	module *m = module_reuse(pl);
 
 	if (!m) {

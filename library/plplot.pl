@@ -693,8 +693,11 @@ text_(T, A) :- atom_chars(A, T).
 floats_([], []).
 floats_([X|Xs], [F|Fs]) :- F is float(X), floats_(Xs, Fs).
 
+% An integer as it is and a float rounded, as SWI's integer/1 does: it is no evaluable here, and round/1
+% takes only a float, so every int array used to raise type_error.
+
 ints_([], []).
-ints_([X|Xs], [I|Is]) :- I is integer(X), ints_(Xs, Is).
+ints_([X|Xs], [I|Is]) :- ( integer(X) -> I = X ; I is round(X) ), ints_(Xs, Is).
 
 % Arrays is a list of f(Floats,Ptr), i(Ints,Ptr) or m(Rows,Ptr): each Ptr is
 % bound to a C array for the duration of Goal, and freed however it exits.
@@ -703,11 +706,10 @@ with_arrays_(Arrays, Goal) :-
 	setup_call_cleanup(arrays_(Arrays, Ptrs), Goal, free_all_(Ptrs)).
 
 % Everything is converted before anything is allocated, so a bad element
-% throws with nothing to free. '$struct_to_pointer' reads list cells
-% without dereferencing, so it needs the fresh copies findall/3 makes.
+% throws with nothing to free.
 
 arrays_(Arrays, Ptrs) :-
-	findall(Ss, structs_(Arrays, Ss), [Structs]),
+	structs_(Arrays, Structs),
 	pointers_(Arrays, Structs, [], Ptrs).
 
 structs_([], []).
@@ -728,8 +730,7 @@ pointers_([A|As], [S|Ss], Ptrs0, Ptrs) :-
 pointer_(m(_, Ptr), Vs, Ptrs0, [Ptr|Ptrs]) :-
 	!,
 	row_pointers_(Vs, Ps, Ptrs0, Ptrs),
-	findall([plptr_vector|Ps], true, [V]),
-	'$struct_to_pointer'(V, Ptr).
+	'$struct_to_pointer'([plptr_vector|Ps], Ptr).
 pointer_(A, S, Ptrs, [Ptr|Ptrs]) :-
 	arg(2, A, Ptr),
 	'$struct_to_pointer'(S, Ptr).

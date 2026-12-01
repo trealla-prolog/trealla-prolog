@@ -5,6 +5,7 @@
 
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l);
 module *module_create(prolog *pl, const char *name);
+bool module_is_implicit(prolog *pl, const module *m);
 void module_duplicate(prolog *pl, module *m, const char *name, unsigned arity);
 void module_destroy(module *m);
 
@@ -25,6 +26,7 @@ const char *set_known(module *m, const char *filename);
 bool is_known(const module *m, const char *filename);
 void module_load_done(parser *p);
 void module_import_new_exports(module *into, module *from);
+void import_module_file(module *into, module *m);
 void set_unloaded(module *m, const char *filename);
 const char *get_loaded(const module *m, const char *filename);
 void set_parent(const module *m, const char *filename, const char *parent);
@@ -38,7 +40,9 @@ void visit_ops(module *m, const char *name, void (*fn)(void*, const op_table*), 
 predicate *find_functor(module *m, const char *name, unsigned arity);
 predicate *find_predicate(module *m, cell *c);
 predicate *search_predicate(module *m, cell *c);
+builtins *builtin_behind(const predicate *pr);
 predicate *create_predicate(module *m, cell *c, bool *created);
+predicate *create_dynamic_predicate(module *m, cell *c, bool *created);
 predicate *thread_local_shadow(predicate *pr);
 void module_clear_tables(module *m);
 void module_bury_predicates(module *m);
@@ -73,15 +77,18 @@ rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *find_in_db(module *m, uint64_t ref);
 void set_meta_predicate_in_db(module *m, cell *c);
-void set_discontiguous_in_db(module *m, const char *name, unsigned arity);
-void set_dynamic_in_db(module *m, const char *name, unsigned arity);
-void set_multifile_in_db(module *m, const char *name, pl_idx arity);
+predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity);
+predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity);
+predicate *tbl_worker_of(predicate *pr);
+void set_incremental_in_db(predicate *pr);
+void set_tabled_in_db(predicate *pr, pl_idx worker);
+predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity);
 void set_det_in_db(module *m, const char *name, pl_idx arity);
 void make(module *m);
 
 #if USE_FFI
 bool do_foreign_struct(module *m, cell *p);
-bool do_use_foreign_module(module *m, cell *p);
+bool do_use_foreign_module(module *m, cell *p, bool report);
 #endif
 
 bool is_bif_overridden(module *m, cell *c);

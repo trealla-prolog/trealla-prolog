@@ -50,7 +50,9 @@ static SSL_CTX *g_ctx = NULL;
 
 #ifdef _WIN32
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <io.h>
 //#define close closesocket
 //#define ioctl ioctlsocket
 #ifdef errno
@@ -85,15 +87,94 @@ static SSL_CTX *g_ctx = NULL;
 #endif
 #endif
 
+// Windows sockets are made non-overlapped, since only those read and write through the C runtime once
+// _open_osfhandle() makes them descriptors, which is how every stream holds a socket. Each Winsock call gets
+// the SOCKET back from the descriptor, and a Winsock error is turned into the errno the callers read. Reads
+// through the C runtime block whatever FIONBIO says, so a non-blocking socket's reads recv() past it.
+
+#if defined(_WIN32)
+typedef SOCKET tpl_sock;
+#define TPL_NO_SOCK INVALID_SOCKET
+#define SOCK_OF(fd) ((SOCKET)_get_osfhandle(fd))
+#define TPL_SOCK_ERRNO() (errno = tpl_wsa_errno())
+
+static bool tpl_wsa_start(void)
+{
+	static bool started = false;
+	WSADATA wsa_data;
+
+	if (!started && !WSAStartup(MAKEWORD(2, 2), &wsa_data))
+		started = true;
+
+	return started;
+}
+
+static int tpl_wsa_errno(void)
+{
+	switch (WSAGetLastError()) {
+	case WSAEADDRINUSE: return EADDRINUSE;
+	case WSAEADDRNOTAVAIL: return EADDRNOTAVAIL;
+	case WSAEAFNOSUPPORT: return EAFNOSUPPORT;
+	case WSAEACCES: return EACCES;
+	case WSAECONNREFUSED: return ECONNREFUSED;
+	case WSAECONNRESET: return ECONNRESET;
+	case WSAECONNABORTED: return ECONNABORTED;
+	case WSAEHOSTUNREACH: return EHOSTUNREACH;
+	case WSAENETUNREACH: return ENETUNREACH;
+	case WSAETIMEDOUT: return ETIMEDOUT;
+	case WSAEWOULDBLOCK: return EAGAIN;
+	case WSAEINTR: return EINTR;
+	case WSAEINVAL: return EINVAL;
+	case WSAEMFILE: return EMFILE;
+	case WSAEISCONN: return EISCONN;
+	case WSAHOST_NOT_FOUND: return ENOENT;
+	default: return EIO;
+	}
+}
+
+static tpl_sock tpl_sock_new(int family, int type, int protocol)
+{
+	if (!tpl_wsa_start())
+		return INVALID_SOCKET;
+
+	return WSASocketW(family, type, protocol, NULL, 0, 0);
+}
+
+#define tpl_sock_close(s) closesocket(s)
+#define TPL_SOCK_START() do { if (!tpl_wsa_start()) { errno = EIO; return -1; } } while (0)
+
+static int tpl_sock_fd(tpl_sock s)
+{
+	int fd = _open_osfhandle((intptr_t)s, 0);
+
+	if (fd < 0)
+		closesocket(s);
+
+	return fd;
+}
+#elif !defined(__wasi__)
+typedef int tpl_sock;
+#define TPL_NO_SOCK (-1)
+#define SOCK_OF(fd) (fd)
+#define TPL_SOCK_ERRNO() ((void)0)
+#define tpl_sock_new socket
+#define tpl_sock_close close
+#define tpl_sock_fd(s) (s)
+#define TPL_SOCK_START() do { } while (0)
+#endif
+
 
 int get_local_port(int clientSock) {
-#if !defined(_WIN32) && !defined(__wasi__)
-    struct sockaddr_in sin;
-    socklen_t addrlen = sizeof(sin);
+#if !defined(__wasi__)
+	// Room for an IPv6 address, which localhost may bind: POSIX truncates a short one, but Winsock refuses it.
+	struct sockaddr_storage ss;
+	socklen_t addrlen = sizeof(ss);
 
-    if (getsockname(clientSock, (struct sockaddr *)&sin, &addrlen) == 0) {
-         int local_port = ntohs(sin.sin_port);
-         return local_port;
+	if (getsockname(SOCK_OF(clientSock), (struct sockaddr *)&ss, &addrlen) == 0) {
+		if (ss.ss_family == AF_INET6)
+			return ntohs(((struct sockaddr_in6*)&ss)->sin6_port);
+
+		return ntohs(((struct sockaddr_in*)&ss)->sin_port);
 	}
 #endif
 
@@ -109,6 +190,12 @@ const char *get_local_hostname(char *hostname_buffer, size_t buffer_size) {
     }
     hostname_buffer[buffer_size - 1] = '\0';
     return hostname_buffer;
+#elif defined(_WIN32)
+	if (!tpl_wsa_start() || gethostname(hostname_buffer, (int)buffer_size))
+		return NULL;
+
+	hostname_buffer[buffer_size - 1] = '\0';
+	return hostname_buffer;
 #else
 	(void) hostname_buffer;
 	(void) buffer_size;
@@ -185,10 +272,12 @@ int tpl_domain_server(const char *name, bool udp)
 
 int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 	NET_CHECK_METAL();
+	TPL_SOCK_START();
 	struct addrinfo hints, *result, *rp;
-	int fd, status, save_errno = ECONNREFUSED;
+	tpl_sock fd = TPL_NO_SOCK;
+	int status, save_errno = ECONNREFUSED;
 
 	memset(&hints, 0, sizeof(struct addrinfo));
 	hints.ai_family = AF_UNSPEC;
@@ -203,15 +292,15 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 	}
 
 	for (rp = result; rp != NULL; rp = rp->ai_next) {
-		fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+		fd = tpl_sock_new(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
 
-		if (fd == -1) {
+		if (fd == TPL_NO_SOCK) {
 			perror("socket");
 			continue;
 		}
 
 		int flag = 1;
-		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof(flag));
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char*)&flag, sizeof(flag));
 		//setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &flag, sizeof(flag));
 
 		if (connect(fd, rp->ai_addr, rp->ai_addrlen) != -1)
@@ -219,8 +308,9 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 
 		// Saved before the cleanup below, which may clobber it.
 
+		TPL_SOCK_ERRNO();
 		save_errno = errno;
-		close(fd);
+		tpl_sock_close(fd);
 	}
 
 	freeaddrinfo(result);
@@ -238,7 +328,7 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char*)&flag, sizeof(flag));
 	flag = nodelay;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char*)&flag, sizeof(flag));
-	return fd;
+	return tpl_sock_fd(fd);
 #else
 	return -1;
 #endif
@@ -246,10 +336,12 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 
 int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfile, const char *certfile)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 	NET_CHECK_METAL();
+	TPL_SOCK_START();
 	struct addrinfo hints, *result, *rp;
-	int fd, status, save_errno = EADDRNOTAVAIL;
+	tpl_sock fd = TPL_NO_SOCK;
+	int status, save_errno = EADDRNOTAVAIL;
 
 	memset(&hints, 0, sizeof(struct addrinfo));
 	hints.ai_family = AF_UNSPEC;
@@ -274,16 +366,24 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 	}
 
 	for (rp = result; rp != NULL; rp = rp->ai_next) {
-		fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+		fd = tpl_sock_new(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
 
-		if (fd == -1) {
+		if (fd == TPL_NO_SOCK) {
 			perror("socket");
 			continue;
 		}
 
 		int flag = 1;
-		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof(flag));
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char*)&flag, sizeof(flag));
 		//setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &flag, sizeof(flag));
+
+#if defined(IPV6_V6ONLY)
+		// An IPv6 socket takes IPv4 peers too, as by default on Linux and macOS; Windows, FreeBSD and NetBSD make it IPv6 only.
+		if (rp->ai_family == AF_INET6) {
+			flag = 0;
+			setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (char*)&flag, sizeof(flag));
+		}
+#endif
 
 		if (bind(fd, rp->ai_addr, rp->ai_addrlen) == 0)
 			break;
@@ -292,8 +392,9 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 		// below are both free to clobber errno, so it is saved here
 		// rather than read at the return.
 
+		TPL_SOCK_ERRNO();
 		save_errno = errno;
-		close(fd);
+		tpl_sock_close(fd);
 	}
 
 	freeaddrinfo(result);
@@ -304,7 +405,7 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 	}
 
 	if (udp)
-		return fd;
+		return tpl_sock_fd(fd);
 
 #if USE_OPENSSL
 	if (keyfile) {
@@ -317,14 +418,14 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 		if (!SSL_CTX_use_PrivateKey_file(g_ctx, keyfile, SSL_FILETYPE_PEM)) {
 			printf("SSL load private key failed: %s\n", keyfile);
 			ERR_print_errors_fp(stderr);
-			close(fd);
+			tpl_sock_close(fd);
 			return 0;
 		}
 
 		if (!SSL_CTX_use_certificate_file(g_ctx, !certfile?keyfile:certfile, SSL_FILETYPE_PEM)) {
 			printf("SSL load certificate failed: %s\n", !certfile?keyfile:certfile);
 			ERR_print_errors_fp(stderr);
-			close(fd);
+			tpl_sock_close(fd);
 			return 0;
 		}
 
@@ -340,7 +441,7 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 		perror("listen");
 	}
 
-	return fd;
+	return tpl_sock_fd(fd);
 #else
 	return -1;
 #endif
@@ -348,16 +449,18 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 
 int tpl_accept(stream *str, char **addr, int *port)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 	NET_CHECK_METAL();
 	struct sockaddr_storage ss = {0};
 	socklen_t len = sizeof(ss);
-	int fd = accept(fileno(str->fp_in), (struct sockaddr*)&ss, &len);
+	tpl_sock fd = accept(SOCK_OF(fileno(str->fp_in)), (struct sockaddr*)&ss, &len);
 
 	// FIX 9: any accept() failure leaves fd == -1; bail before touching it so
 	// setsockopt() is never called on an invalid descriptor.
-	if (fd == -1)
+	if (fd == TPL_NO_SOCK) {
+		TPL_SOCK_ERRNO();
 		return -1;
+	}
 
 	// A dual-stack listener is IPv6: give its IPv4 peers, which arrive as
 	// ::ffff:a.b.c.d, in their plain IPv4 form.
@@ -393,60 +496,167 @@ int tpl_accept(stream *str, char **addr, int *port)
 	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char*)&flag, sizeof(flag));
 	flag = str->nodelay;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char*)&flag, sizeof(flag));
-	return fd;
+	return tpl_sock_fd(fd);
 #else
 	return -1;
 #endif
 }
 
 
+// A non-blocking socket reads with recv() into the stream's own buffer (srcbuf, which SSL_read() fills for TLS)
+// rather than through stdio, where EAGAIN was a sticky error that looked like end of file, and where Windows'
+// CRT blocks whatever FIONBIO says. Writes stay with stdio, which on Windows blocks regardless.
+
 void tpl_set_nonblocking(stream *str)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
-	unsigned long flag = 1;
+#if defined(_WIN32)
+	u_long flag = 1;
+	ioctlsocket(SOCK_OF(fileno(str->fp_in)), FIONBIO, &flag);
+	str->sock_nb = true;
+#elif !defined(__wasi__)
+	int flag = 1;	// an int, as FIONBIO reads: an unsigned long's first bytes are 0 on 64-bit big-endian
 	ioctl(fileno(str->fp_in), FIONBIO, &flag);
+	str->sock_nb = true;
 #endif
 }
 
-// FIONBIO's flag lives on the open file description, not the individual
-// fd number, so this also covers a dup()'d str->fp_out - see
-// tpl_set_nonblocking()'s own call sites in bif_net.c.
+// FIONBIO's flag lives on the open file description (the socket, on
+// Windows), not the individual fd number, so this also covers a dup()'d
+// str->fp_out - see tpl_set_nonblocking()'s own call sites in bif_net.c.
 static void tpl_set_blocking(stream *str)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
-	unsigned long flag = 0;
+#if defined(_WIN32)
+	u_long flag = 0;
+	ioctlsocket(SOCK_OF(fileno(str->fp_in)), FIONBIO, &flag);
+#elif !defined(__wasi__)
+	int flag = 0;
 	ioctl(fileno(str->fp_in), FIONBIO, &flag);
 #endif
 }
 
-// A TLS socket stays blocking under SSL_read(), so its timeout(_) is the
-// kernel's receive timeout rather than tpl_wait_fd()'s deadline. There a
-// zero means none, so a timeout of 0 becomes the shortest it can say.
-
-void tpl_set_read_timeout(stream *str)
+#if USE_OPENSSL
+// A TLS call on a non-blocking socket that has to wait for it does so here, as on a blocking socket.
+static void ssl_wait(stream *str, bool for_write)
 {
-#if USE_OPENSSL && !defined(__wasi__)
-	if (!str->ssl || !str->fp_in)
-		return;
-
-	int ms = str->timeout_ms;
+	int fd = fileno(str->fp_in);
 #if defined(_WIN32)
-	DWORD tv = ms < 0 ? 0 : ms ? (DWORD)ms : 1;
-	setsockopt((SOCKET)fileno(str->fp_in), SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
-#else
-	struct timeval tv = { 0, 0 };
+	// Polled, as tpl_wait_fd() is, so another thread's send() on the socket isn't held up.
+	SOCKET sock = SOCK_OF(fd);
 
-	if (ms > 0) {
-		tv.tv_sec = ms / 1000;
-		tv.tv_usec = (ms % 1000) * 1000;
-	} else if (!ms)
-		tv.tv_usec = 1;
+	for (;;) {
+		fd_set fds;
+		FD_ZERO(&fds);
+		FD_SET(sock, &fds);
+		struct timeval tv = { 0, 0 };
 
-	setsockopt(fileno(str->fp_in), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#endif
+		if (select(0, for_write ? NULL : &fds, for_write ? &fds : NULL, NULL, &tv) != 0)
+			return;
+
+		Sleep(1);
+	}
 #else
-	(void)str;
+	struct pollfd pfd = { .fd = fd, .events = for_write ? POLLOUT : POLLIN };
+
+	while ((poll(&pfd, 1, -1) < 0) && (errno == EINTR))
+		;
 #endif
+}
+#endif
+
+// One recv() (or SSL_read()) into dst: the bytes read, 0 at end of file, or -1 with errno set (EAGAIN when
+// nothing is waiting yet). End of file and errors but EINTR are marked on the stream, as feof()/ferror() would be.
+static int sock_recv(stream *str, char *dst, size_t len)
+{
+	int max = len > INT_MAX ? INT_MAX : (int)len;
+
+#if USE_OPENSSL
+	if (str->ssl) {
+		for (;;) {
+			int n = SSL_read((SSL*)str->sslptr, dst, max);
+
+			if (n > 0)
+				return n;
+
+			int err = SSL_get_error((SSL*)str->sslptr, n);
+
+			if (err == SSL_ERROR_WANT_WRITE) {
+				ssl_wait(str, true);
+				continue;
+			}
+
+			if (err == SSL_ERROR_WANT_READ) {
+				str->sock_error = true;
+				errno = EAGAIN;
+				return -1;
+			}
+
+			if ((err == SSL_ERROR_SYSCALL) && (errno == EINTR))
+				return -1;
+
+			// A close_notify, a peer gone without one, or a failure: end of file, as it always read here.
+			ERR_clear_error();
+			str->sock_eof = true;
+			return 0;
+		}
+	}
+#endif
+
+#if !defined(__wasi__)
+	int n = recv(SOCK_OF(fileno(str->fp_in)), dst, max, 0);
+
+	if (n > 0)
+		return n;
+
+	if (!n) {
+		str->sock_eof = true;
+		return 0;
+	}
+
+	TPL_SOCK_ERRNO();
+	str->sock_error = errno != EINTR;
+	return -1;
+#else
+	(void)dst; (void)max;
+	str->sock_eof = true;
+	return 0;
+#endif
+}
+
+static int sock_getc(stream *str)
+{
+	if (str->srclen <= 0) {
+		int n = sock_recv(str, str->srcbuf, MAX_STREAM_BUFLEN);
+
+		if (n <= 0)
+			return EOF;
+
+		str->src = str->srcbuf;
+		str->srclen = n;
+	}
+
+	str->srclen--;
+	return (unsigned char)*str->src++;
+}
+
+// Appends str's buffered bytes up to and including a newline to *lineptr at *pos: true once the newline is in.
+static bool sock_take_line(char **lineptr, size_t *n, size_t *pos, stream *str)
+{
+	const char *nl = memchr(str->src, '\n', str->srclen);
+	size_t take = nl ? (size_t)(nl - str->src) + 1 : (size_t)str->srclen;
+
+	if ((*pos + take + 1) > *n) {
+		size_t new_size = *pos + take + 128;
+		char *ptr = TPL_realloc(*lineptr, new_size);
+		ENSURE(ptr);
+		*lineptr = ptr;
+		*n = new_size;
+	}
+
+	memcpy(*lineptr + *pos, str->src, take);
+	*pos += take;
+	str->src += take;
+	str->srclen -= (int)take;
+	return nl != NULL;
 }
 
 #if USE_OPENSSL
@@ -474,6 +684,12 @@ static SSL *client_ssl(int fd, const char *hostname, bool verify, const char *ca
 			*reason = "cacert_load_failed";
 			return NULL;
 		}
+
+#if defined(_WIN32) && (OPENSSL_VERSION_NUMBER >= 0x30200000L)
+		// OpenSSL on Windows has no CA bundle of its own, so trust what Windows does, as its other programs do.
+		if (!cafile && !SSL_CTX_load_verify_store(ctx, "org.openssl.winstore://"))
+			ERR_clear_error();
+#endif
 
 		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
 	}
@@ -505,7 +721,7 @@ static SSL *client_ssl(int fd, const char *hostname, bool verify, const char *ca
 	if (!is_ip)
 		SSL_set_tlsext_host_name(ssl, hostname);
 
-	SSL_set_fd(ssl, fd);
+	SSL_set_fd(ssl, (int)SOCK_OF(fd));
 
 	if (SSL_connect(ssl) <= 0) {
 		long v = SSL_get_verify_result(ssl);
@@ -538,11 +754,11 @@ void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, 
 	}
 
 	SSL *ssl = SSL_new(g_ctx);
-	SSL_set_fd(ssl, fd);
+	SSL_set_fd(ssl, (int)SOCK_OF(fd));
 
-	if (SSL_accept(ssl) == -1) {
-		fprintf(stderr, "SSL_accept failed\n");
-		ERR_print_errors_fp(stderr);
+	// A client that refuses the certificate is no error of ours to print: the accept just fails.
+	if (SSL_accept(ssl) <= 0) {
+		ERR_clear_error();
 		SSL_free(ssl);
 		return NULL;
 	}
@@ -563,7 +779,7 @@ const char *tpl_servername(stream *str)
 {
 	// FIX 2: guard on USE_OPENSSL (the macro the rest of this file uses and that
 	// internal.h always #defines to 0/1) rather than the never-defined USE_SSL.
-#if USE_OPENSSL && !defined(_WIN32) && !defined(__wasi__)
+#if USE_OPENSSL && !defined(__wasi__)
 	return SSL_get_servername((SSL*)str->sslptr, TLSEXT_NAMETYPE_host_name);
 #else
 	(void) str;
@@ -575,8 +791,19 @@ size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
 #if USE_OPENSSL
 	if (str->ssl) {
-		int ok = SSL_write((SSL*)str->sslptr, ptr, nbytes);
-		return ok < 0 ? 0 : (size_t)ok;
+		for (;;) {
+			int ok = SSL_write((SSL*)str->sslptr, ptr, nbytes);
+
+			if (ok > 0)
+				return (size_t)ok;
+
+			int err = SSL_get_error((SSL*)str->sslptr, ok);
+
+			if ((err != SSL_ERROR_WANT_WRITE) && (err != SSL_ERROR_WANT_READ))
+				return 0;
+
+			ssl_wait(str, err == SSL_ERROR_WANT_WRITE);
+		}
 	}
 #endif
 
@@ -588,35 +815,6 @@ size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 	return len;
 }
 
-#if USE_OPENSSL
-// An SSL_read() that the receive timeout above cut short reports as a
-// timed-out wait does: errno = EINTR, with str->timed_out marked.
-
-static void ssl_check_timeout(stream *str, int rlen)
-{
-	if (str->timeout_ms < 0)
-		return;
-
-	int err = SSL_get_error((SSL*)str->sslptr, rlen);
-
-	if ((err != SSL_ERROR_WANT_READ) && (err != SSL_ERROR_SYSCALL))
-		return;
-
-#if defined(_WIN32)
-	int wsa = WSAGetLastError();
-
-	if ((wsa != WSAETIMEDOUT) && (wsa != WSAEWOULDBLOCK))
-		return;
-#else
-	if ((errno != EAGAIN) && (errno != EWOULDBLOCK))
-		return;
-#endif
-
-	str->timed_out = true;
-	errno = EINTR;
-}
-#endif
-
 int tpl_getc(stream *str)
 {
 	if (str->is_string)
@@ -624,40 +822,12 @@ int tpl_getc(stream *str)
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-#if USE_OPENSSL
-	if (str->ssl) {
-		size_t len = 1;
-		char ptr[2];
-		char *dst = ptr;
 
-		while (len && str->srclen) {
-			*dst++ = *str->src++;
-			str->srclen--;
-			len--;
-		}
-
-		if (dst != ptr)
-			return (unsigned char)ptr[0];		// FIX 6: don't sign-extend 0xFF into EOF
-
-		int rlen = SSL_read((SSL*)str->sslptr, ptr, len);
-
-		// FIX 6: 0 == clean shutdown, <0 == error; either way return EOF rather
-		// than an uninitialised byte.
-		if (rlen <= 0) {
-			ssl_check_timeout(str, rlen);
-
-			if (errno == EINTR)
-				clearerr(str->fp_in);
-
-			return EOF;
-		}
-
-		return (unsigned char)ptr[0];
-	}
-#endif
-
-	if (str->is_socket && str->fp_out)
+	if (str->is_socket && !str->ssl && str->fp_out)
 		fflush(str->fp_out);
+
+	if (str->sock_nb)
+		return sock_getc(str);
 
 	int ok = fgetc(str->fp_in);
 
@@ -676,37 +846,23 @@ size_t tpl_read(void *ptr, size_t len, stream *str)
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-#if USE_OPENSSL
-	if (str->ssl) {
-		char *dst = ptr;
 
-		while (len && str->srclen) {
-			*dst++ = *str->src++;
-			str->srclen--;
-			len--;
-		}
-
-		if (dst != ptr)
-			return dst - (char*)ptr;
-
-		int ok = SSL_read((SSL*)str->sslptr, ptr, len);
-
-		if (ok <= 0)
-			ssl_check_timeout(str, ok);
-
-		// Nothing read, not EOF, which as a size_t would be a huge length.
-
-		if (errno == EINTR) {
-			clearerr(str->fp_in);
-			return 0;
-		}
-
-		return ok < 0 ? 0 : (size_t)ok;			// avoid returning a huge size_t on error
-	}
-#endif
-
-	if (str->is_socket && str->fp_out)
+	if (str->is_socket && !str->ssl && str->fp_out)
 		fflush(str->fp_out);
+
+	// What the buffer holds, else one recv() straight into ptr: short, as fread() on a non-blocking FILE was.
+	if (str->sock_nb) {
+		if (str->srclen > 0) {
+			size_t got = len < (size_t)str->srclen ? len : (size_t)str->srclen;
+			memcpy(ptr, str->src, got);
+			str->src += got;
+			str->srclen -= (int)got;
+			return got;
+		}
+
+		int got = sock_recv(str, ptr, len);
+		return got > 0 ? (size_t)got : 0;
+	}
 
 	size_t ok = fread(ptr, 1, len, str->fp_in);
 
@@ -827,16 +983,13 @@ static uint64_t read_deadline(stream *str)
 }
 
 #if defined(_WIN32)
-// select() rather than WSAPoll(): the fd here came from fileno() on a
-// stream fdopen()'d over a socket the way the rest of this file already
-// treats Windows sockets (see tpl_connect()/tpl_server()), and select()
-// needs no extra header beyond winsock2.h, already included above.
+// select() rather than WSAPoll(), on the SOCKET under the stream's descriptor (see tpl_sock_fd()).
 static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 {
 	if (fd < 0)
 		return true;
 
-	SOCKET sock = (SOCKET)fd;
+	SOCKET sock = SOCK_OF(fd);
 	uint64_t deadline = read_deadline(str);
 
 	for (;;) {
@@ -857,9 +1010,9 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 		FD_ZERO(&fds);
 		FD_SET(sock, &fds);
 
-		struct timeval tv;
-		tv.tv_sec = wait_ms / 1000;
-		tv.tv_usec = (wait_ms % 1000) * 1000;
+		// A select() that waits holds a non-overlapped socket for as long, and a send() from another thread
+		// (a linda server answering one client from another's thread) queues behind it: poll, and sleep outside.
+		struct timeval tv = { 0, 0 };
 
 		int n = for_write
 			? select(0, NULL, &fds, NULL, &tv)	// nfds ignored on Windows
@@ -867,6 +1020,8 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 
 		if (n != 0)
 			return true;	// ready, or select() itself errored - let the real call report it
+
+		Sleep(wait_ms < 1 ? 0 : 1);
 	}
 }
 
@@ -929,7 +1084,9 @@ bool tpl_wait_fd_writable(query *q, int fd)
 
 static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 {
-	FILE *fp = str->fp_in;
+	if (!str->sock_nb)
+		return tpl_getline_fp(lineptr, n, str->fp_in);
+
 	size_t pos = str->line_part_len;
 
 	if (!*lineptr || (*n < pos + 128)) {
@@ -947,37 +1104,35 @@ static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 	str->line_part_len = 0;
 
 	for (;;) {
-		errno = 0;
-		int ch = fgetc(fp);
+		if (str->srclen <= 0) {
+			errno = 0;
+			int got = sock_recv(str, str->srcbuf, MAX_STREAM_BUFLEN);
 
-		if (ch == EOF) {
-			if (errno == EINTR) {
-				clearerr(fp);
+			if (!got)
+				break;
+
+			if (got < 0) {
+				if (errno == EINTR)
+					return EOF;
+
+				if ((errno != EAGAIN) && (errno != EWOULDBLOCK))
+					break;
+
+				if (pos) {
+					str->line_part = TPL_malloc(pos);
+					ENSURE(str->line_part);
+					memcpy(str->line_part, *lineptr, pos);
+					str->line_part_len = pos;
+				}
+
 				return EOF;
 			}
 
-			if (pos && ferror(fp) && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
-				str->line_part = TPL_malloc(pos);
-				ENSURE(str->line_part);
-				memcpy(str->line_part, *lineptr, pos);
-				str->line_part_len = pos;
-				return EOF;
-			}
-
-			break;
+			str->src = str->srcbuf;
+			str->srclen = got;
 		}
 
-		if ((pos + 1) >= *n) {
-			size_t new_size = *n + (*n >> 1);
-			char *ptr = TPL_realloc(*lineptr, new_size);
-			ENSURE(ptr);
-			*lineptr = ptr;
-			*n = new_size;
-		}
-
-		(*lineptr)[pos++] = (char)ch;
-
-		if (ch == '\n')
+		if (sock_take_line(lineptr, n, &pos, str))
 			break;
 	}
 
@@ -995,61 +1150,6 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-#if USE_OPENSSL
-	if (str->ssl) {
-		if (!*lineptr) {
-			*lineptr = TPL_malloc(*n=1024);
-			ENSURE(*lineptr);
-		}
-
-		char *dst = *lineptr;
-		size_t dstlen = *n;
-		int done = 0;
-
-		while (!done) {
-			if (str->srclen <= 0) {
-				// FIX 7: srcbuf is char[MAX_STREAM_BUFLEN]; read at most BUFLEN-1 so the
-				// NUL terminator below never writes one byte past the end.
-				int rlen = SSL_read((SSL*)str->sslptr, str->srcbuf, MAX_STREAM_BUFLEN - 1);
-
-				if (rlen <= 0) {
-					ssl_check_timeout(str, rlen);
-
-					if (errno == EINTR)
-						return EOF;
-
-					return -1;
-				}
-
-				str->srcbuf[rlen] = '\0';
-				str->src = str->srcbuf;
-				str->srclen = rlen;
-			}
-
-			while (str->srclen-- > 0) {
-				int ch = *str->src++;
-				*dst++ = ch;
-
-				if (dstlen-- <= 1) {
-					size_t savelen = dst - *lineptr;
-					*n *= 2;
-					*lineptr = TPL_realloc(*lineptr, *n);
-					ENSURE(*lineptr);
-					dst = *lineptr + savelen;
-					dstlen = *n - savelen;
-				}
-
-				if (ch == '\n') {
-					*dst = '\0';
-					done = 1;
-					break;
-				}
-			}
-		}
-
-		return dst - *lineptr;
-	}
-#endif
 
 	if (str->is_socket && str->fp_out)
 		fflush(str->fp_out);
@@ -1068,26 +1168,24 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 		return ok;
 	}
 
-	// A non-task query's socket is non-blocking too now, so a mid-line
-	// EAGAIN is not EOF - tpl_getline_fp() has no way to tell the two
-	// apart and would silently return whatever was accumulated so far as
-	// though the line were complete. Accumulate byte-by-byte instead
-	// so only a genuine EAGAIN waits (alarm/interrupt-aware, via
-	// tpl_wait_fd_readable()) rather than either corrupting the read or
-	// blocking the OS thread the way a blocking-mode fd's getc() would.
+	// A non-task query's socket is non-blocking too, so a line may arrive in pieces:
+	// wait for the rest (alarm/interrupt-aware, via tpl_wait_fd_readable()).
 	return tpl_getline_nb(lineptr, n, q, str->fp_in, str->fp_out, str);
 }
 
-// The EAGAIN-aware line read above, over a plain FILE* so the tokenizer
-// can use it too: once a term crosses the end of the first line, every
-// further line of it comes from the parser's own getline_interruptible()
-// (parser.c) rather than from here, and that path must not mistake a
-// mid-line EAGAIN for end of line either. fp_flush is the write side to
-// push before each read attempt, as tpl_getc() does, or NULL for none.
-// str, if any, is the stream whose timeout(_) bounds each wait.
+// The EAGAIN-aware line read above, for the tokenizer too: once a term
+// crosses the end of the first line, every further line of it comes from
+// the parser's own getline_interruptible() (parser.c) rather than from
+// here, and that path must not take a line that is still arriving for a
+// whole one either. fp_flush is the write side to push before each wait,
+// as tpl_getc() does, or NULL for none. str is the socket stream, whose
+// timeout(_) bounds each wait; a blocking one reads as any file does.
 
 int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str)
 {
+	if (!str || !str->sock_nb)
+		return tpl_getline_fp(lineptr, n, fp);
+
 	if (!*lineptr) {
 		*lineptr = TPL_malloc(*n = 128);
 		ENSURE(*lineptr);
@@ -1096,53 +1194,37 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 	size_t pos = 0;
 
 	for (;;) {
-		errno = 0;
+		if (str->srclen <= 0) {
+			if (fp_flush)
+				fflush(fp_flush);
 
-		if (fp_flush)
-			fflush(fp_flush);
+			errno = 0;
+			int got = sock_recv(str, str->srcbuf, MAX_STREAM_BUFLEN);
 
-		int ch = fgetc(fp);
-
-		if (errno == EINTR) {
-			clearerr(fp);
-			ch = EOF;
-		}
-
-		if (ch != EOF) {
-			if ((pos + 1) >= *n) {
-				size_t new_size = *n ? *n + (*n >> 1) : 128;
-				char *new_ptr = TPL_realloc(*lineptr, new_size);
-
-				if (!new_ptr) {
-					errno = ENOMEM;
-					return -1;
-				}
-
-				*lineptr = new_ptr;
-				*n = new_size;
-			}
-
-			(*lineptr)[pos++] = (char)ch;
-
-			if (ch == '\n')
+			if (!got)
 				break;
 
-			continue;
+			if (got < 0) {
+				if (errno == EINTR)
+					return -1;
+
+				if ((errno != EAGAIN) && (errno != EWOULDBLOCK))
+					break;	// the error stays marked for the caller
+
+				str->sock_error = false;
+
+				if (!tpl_wait_fd_readable(q, fileno(str->fp_in), str))
+					return -1;	// errno == EINTR, set by tpl_wait_fd_readable()
+
+				continue;
+			}
+
+			str->src = str->srcbuf;
+			str->srclen = got;
 		}
 
-		if (errno == EINTR)
-			return -1;
-
-		if (feof(fp) || !ferror(fp))
+		if (sock_take_line(lineptr, n, &pos, str))
 			break;
-
-		if ((errno != EAGAIN) && (errno != EWOULDBLOCK))
-			break;
-
-		clearerr(fp);
-
-		if (!tpl_wait_fd_readable(q, fileno(fp), str))
-			return -1;	// errno == EINTR, set by tpl_wait_fd_readable()
 	}
 
 	if (!pos)
@@ -1158,6 +1240,7 @@ int tpl_close(stream *str)
 	if (str->ssl) {
 		// Only server-side streams hold a count on the shared server context.
 		bool is_client = str->sslptr && !SSL_is_server((SSL*)str->sslptr);
+		tpl_set_blocking(str);
 		SSL_shutdown((SSL*)str->sslptr);
 		SSL_free((SSL*)str->sslptr);
 
@@ -1183,7 +1266,10 @@ int tpl_close(stream *str)
 			str->is_closing = true;
 			tpl_set_blocking(str);
 			fflush(str->fp_out);
-#if !defined(_WIN32) && !defined(__wasi__)
+#if defined(_WIN32)
+			// Winsock knows the SOCKET only by its first handle, not fp_out's _dup() of it.
+			shutdown(SOCK_OF(fileno(str->fp_in)), SD_BOTH);
+#elif !defined(__wasi__)
 			shutdown(fileno(str->fp_in), SHUT_RD);
 			shutdown(fileno(str->fp_out), SHUT_WR);
 #endif
@@ -1217,10 +1303,16 @@ int tpl_close(stream *str)
 
 ssize_t tpl_udp_recv(stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 	struct sockaddr_storage from;
 	socklen_t fromlen = sizeof(from);
-	ssize_t len = recvfrom(fileno(str->fp_in), buf, buflen, 0, (struct sockaddr*)&from, &fromlen);
+	ssize_t len = recvfrom(SOCK_OF(fileno(str->fp_in)), (char*)buf, buflen, 0, (struct sockaddr*)&from, &fromlen);
+
+#if defined(_WIN32)
+	// Winsock fills the buffer with what fits of a longer datagram and then fails; POSIX just truncates.
+	if ((len < 0) && (WSAGetLastError() == WSAEMSGSIZE))
+		len = (ssize_t)buflen;
+#endif
 
 	if (len < 0)
 		return -1;
@@ -1285,6 +1377,13 @@ int tpl_udp_wait(stream *str, int timeout_ms)
 
 		timeout_ms = (int)((deadline - now) / 1000);
 	}
+#elif defined(_WIN32)
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(SOCK_OF(fileno(str->fp_in)), &fds);
+	struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+	int rc = select(0, &fds, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
+	return rc > 0 ? 1 : !rc ? 0 : -1;
 #else
 	(void)str; (void)timeout_ms;
 	return -1;
@@ -1296,19 +1395,15 @@ int tpl_udp_wait(stream *str, int timeout_ms)
 
 ssize_t tpl_udp_send(stream *str, const void *buf, size_t len, const char *host, int port)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
-	int fd = fileno(str->fp_out);
+#if !defined(__wasi__)
+	tpl_sock fd = SOCK_OF(fileno(str->fp_in));	// the same socket as fp_out's, and on Windows the handle Winsock knows
 
-	// Resolve in the SOCKET's address family, not whatever getaddrinfo
-	// prefers. tpl_server() binds the wildcard address - it passes NULL
-	// as the host to getaddrinfo - and with AF_UNSPEC that comes back
-	// IPv6 first, so a server socket is typically AF_INET6. Resolving
-	// the destination independently then yields AF_INET for something
-	// like 127.0.0.1, and sendto() rejects the mismatch with EINVAL.
-	//
-	// AI_V4MAPPED|AI_ALL lets an IPv4 destination still be reached from
-	// a v6 socket, as a v4-mapped address. Some systems, notably OpenBSD,
-	// deliberately do not support v4-mapped addresses or these flags.
+	// Send in the SOCKET's address family. tpl_server() binds the
+	// wildcard address, which typically comes back IPv6 first, so an
+	// unbound socket is usually AF_INET6, and sendto() rejects an AF_INET
+	// destination like 127.0.0.1 there with EINVAL. Such a destination
+	// is sent as its v4-mapped ::ffff:a.b.c.d form instead, built here
+	// since NetBSD and OpenBSD getaddrinfo() refuse AI_V4MAPPED.
 
 	struct sockaddr_storage me;
 	socklen_t melen = sizeof(me);
@@ -1319,27 +1414,46 @@ ssize_t tpl_udp_send(stream *str, const void *buf, size_t len, const char *host,
 
 	struct addrinfo hints, *result, *rp;
 	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = family;
+	hints.ai_family = family == AF_INET ? AF_INET : AF_UNSPEC;
 	hints.ai_socktype = SOCK_DGRAM;
-
-#if defined(AI_V4MAPPED) && defined(AI_ALL)
-	if (family == AF_INET6)
-		hints.ai_flags = AI_V4MAPPED | AI_ALL;
-#endif
-
 	char svc[20];
 	snprintf(svc, sizeof(svc), "%d", port);
+	int status;
 
-	if (getaddrinfo(host, svc, &hints, &result) != 0)
+	if ((status = getaddrinfo(host, svc, &hints, &result)) != 0) {
+		errno = (status == EAI_NONAME) ? ENOENT : EADDRNOTAVAIL;
 		return -1;
+	}
 
 	ssize_t sent = -1;
+	errno = EAFNOSUPPORT;	// should no address be in the socket's family
 
 	for (rp = result; rp != NULL; rp = rp->ai_next) {
-		sent = sendto(fd, buf, len, 0, rp->ai_addr, rp->ai_addrlen);
+		const struct sockaddr *to = rp->ai_addr;
+		socklen_t tolen = (socklen_t)rp->ai_addrlen;
+		struct sockaddr_in6 mapped;
+
+		if ((family == AF_INET6) && (rp->ai_family == AF_INET)) {
+			const struct sockaddr_in *v4 = (const struct sockaddr_in*)rp->ai_addr;
+			memset(&mapped, 0, sizeof(mapped));
+#ifdef SIN6_LEN
+			mapped.sin6_len = sizeof(mapped);
+#endif
+			mapped.sin6_family = AF_INET6;
+			mapped.sin6_port = v4->sin_port;
+			mapped.sin6_addr.s6_addr[10] = mapped.sin6_addr.s6_addr[11] = 0xff;
+			memcpy(&mapped.sin6_addr.s6_addr[12], &v4->sin_addr, 4);
+			to = (const struct sockaddr*)&mapped;
+			tolen = sizeof(mapped);
+		} else if ((family != AF_UNSPEC) && (rp->ai_family != family))
+			continue;
+
+		sent = sendto(fd, (const char*)buf, len, 0, to, tolen);
 
 		if (sent >= 0)
 			break;
+
+		TPL_SOCK_ERRNO();
 
 		// '$client' with udp(true) calls connect(), and BSD/macOS reject
 		// sendto() with an explicit destination on a connected socket.
@@ -1348,7 +1462,7 @@ ssize_t tpl_udp_send(stream *str, const void *buf, size_t len, const char *host,
 		// the right call and gives the same result.
 
 		if (errno == EISCONN) {
-			sent = send(fd, buf, len, 0);
+			sent = send(fd, (const char*)buf, len, 0);
 
 			if (sent >= 0)
 				break;
@@ -1368,7 +1482,11 @@ ssize_t tpl_udp_send(stream *str, const void *buf, size_t len, const char *host,
 
 bool tpl_host_address(const char *hostname, char *ip, size_t iplen)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
+#if defined(_WIN32)
+	if (!tpl_wsa_start())
+		return false;
+#endif
 	struct addrinfo hints, *result;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
@@ -1391,7 +1509,11 @@ bool tpl_host_address(const char *hostname, char *ip, size_t iplen)
 
 unsigned tpl_host_addresses(const char *hostname, char ips[][64], unsigned max)
 {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
+#if defined(_WIN32)
+	if (!tpl_wsa_start())
+		return 0;
+#endif
 	struct addrinfo hints, *result;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
@@ -1432,7 +1554,7 @@ unsigned tpl_host_addresses(const char *hostname, char ips[][64], unsigned max)
 const char *tpl_socket_errname(int err)
 {
 	switch (err) {
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(__wasi__)
 	case EADDRINUSE: return "eaddrinuse";
 	case EADDRNOTAVAIL: return "eaddrnotavail";
 	case EAFNOSUPPORT: return "eafnosupport";

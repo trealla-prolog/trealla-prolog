@@ -1,0 +1,9 @@
+alone-type_error(character,'')
+inside-type_error(character,'')
+bound_atom-type_error(character,'')
+nul_char-[97,0,98]
+empty_list-''
+number_chars_alone-type_error(character,'')
+number_chars_inside-type_error(character,'')
+number_chars_nul_is_a_char-syntax_error(illegal_character)
+number_chars_ok-12

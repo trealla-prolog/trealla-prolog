@@ -4,6 +4,7 @@
 
 builtins *get_builtin(prolog *pl, const char *name, size_t len, unsigned arity, bool *found, bool *evaluable);
 builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *found, bool *evaluable);
+builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity);
 builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bool *evaluable);
 module *find_module(prolog *pl, const char *name);
 pl_idx new_atom(prolog *pl, const char *name);
@@ -35,7 +36,7 @@ extern pl_idx g_cont_s, g_sys_set_if_var_s, g_is_s, g_maplist_s;
 extern pl_idx g_sys_succeed_on_retry_s, g_sys_fail_on_retry_s;
 extern pl_idx g_sys_call_check_s, g_ignore_s, g_sys_reset_handler_s;
 extern pl_idx g_reset_s, g_sys_get_level_s, g_sys_jump_s, g_if_s;
-extern pl_idx g_sys_call_s, g_sys_cut_s, g_notunify_s, g_sys_module_s;
+extern pl_idx g_sys_call_s, g_sys_cut_s, g_notunify_s, g_sys_module_s, g_nb_setarg_s;
 extern pl_idx g_sys_reunify_s, g_sys_jump_if_nil_s, g_sys_member_s;
 extern pl_idx g_sys_loop_s, g_sys_end_s;
 extern pl_idx g_sys_match_s, g_double_bar_s, g_sys_list_s, g_ge_s;
@@ -55,6 +56,9 @@ extern builtins g_csv_bifs[];
 extern builtins g_evaluable_bifs[];
 extern builtins g_format_bifs[];
 extern builtins g_ffi_bifs[];
+const void *ffi_registered_first(void);
+const char *ffi_registered_next(const void **cursor);
+void ffi_callbacks_destroy(prolog *pl);
 extern builtins g_iso_bifs[];
 extern builtins g_misc_bifs[];
 extern builtins g_net_bifs[];
@@ -75,6 +79,7 @@ extern builtins g_uri_bifs[];
 
 extern prolog *g_prologs[];
 extern pl_atomic int g_tpl_count;
+extern pl_atomic unsigned g_atom_pins;
 
 extern thread *find_thread_by_id(prolog *pl, int chan);
 extern void threads_destroy(prolog *pl);

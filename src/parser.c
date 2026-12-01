@@ -59,7 +59,7 @@ cell *list_head(cell *l, cell *tmp)
 		tmp->val_int = is_bytes(l) ? (unsigned char)*src : peek_char_utf8(src);
 	} else {
 		size_t char_len = is_bytes(l)
-			? put_char_utf8(tmp->val_chr, (unsigned char)*src)
+			? (size_t)put_char_utf8(tmp->val_chr, (unsigned char)*src)
 			: len_char_utf8(src);
 
 		if (char_len <= MAX_SMALL_STRING) {
@@ -317,6 +317,26 @@ void make_blob(cell *tmp, void *ptr)
 	tmp->val_blob->refcnt = 0;
 }
 
+// A foreign handle for v, of the type named by atom type, made in tmp for the caller to unshare: false for no memory.
+
+bool make_foreign(cell *tmp, void *v, pl_idx type)
+{
+	blob *b = TPL_calloc(1, sizeof(blob));
+
+	if (!b)
+		return false;
+
+	b->refcnt = 1;
+	b->ptr = v;
+	b->type = type;
+	*tmp = (cell){0};
+	tmp->tag = TAG_BLOB;
+	tmp->flags = FLAG_MANAGED | FLAG_BLOB_FOREIGN;
+	tmp->num_cells = 1;
+	tmp->val_blob = b;
+	return true;
+}
+
 void share_cells(cell *src, pl_idx num_cells)
 {
 	for (pl_idx i = 0; i < num_cells; i++, src++)
@@ -430,6 +450,58 @@ void parser_destroy(parser *p)
 // parser, so aborting here turned a catchable resource_error(memory)
 // into a crash -- the tail of issue #801. Every caller checks.
 
+// search_op() for the tokenizer, which asks about the same few names over and over: a short name's answer is
+// kept until an op table changes anywhere, as ops_gen counts, or the parser's module does
+
+static unsigned parser_search_op(parser *p, const char *name, unsigned *specifier, bool prefer_unifix)
+{
+	size_t len = strlen(name);
+
+	if (!len || (len >= sizeof(p->op_lookups[0].name)))
+		return search_op(p->m, name, specifier, prefer_unifix);
+
+	unsigned gen = p->pl->ops_gen;
+	unsigned h = ((unsigned char)name[0] + (unsigned char)name[len-1] + (unsigned)len * 7 + prefer_unifix) % (sizeof(p->op_lookups) / sizeof(p->op_lookups[0]));
+	op_lookup *e = &p->op_lookups[h];
+
+	if ((e->m != p->m) || (e->gen != gen) || (e->prefer_unifix != prefer_unifix) || strcmp(e->name, name)) {
+		e->m = p->m;
+		e->gen = gen;
+		e->prefer_unifix = prefer_unifix;
+		memcpy(e->name, name, len+1);
+		e->specifier = 0;
+		e->priority = search_op(p->m, name, &e->specifier, prefer_unifix);
+	}
+
+	if (specifier) *specifier = e->specifier;
+	return e->priority;
+}
+
+// new_atom() for the tokenizer: an atom's offset never changes, so a short name's is kept, and the global
+// symtab's lock and search skipped for the few names a big term repeats
+
+static pl_idx parser_new_atom(parser *p, const char *name)
+{
+	size_t len = strlen(name);
+
+	if (!len || (len >= sizeof(p->atom_lookups[0].name)))
+		return new_atom(p->pl, name);
+
+	atom_lookup *e = &p->atom_lookups[((unsigned char)name[0] + (unsigned char)name[len-1] + (unsigned)len * 7) % (sizeof(p->atom_lookups) / sizeof(p->atom_lookups[0]))];
+
+	if (e->off && !strcmp(e->name, name))
+		return e->off;
+
+	pl_idx off = new_atom(p->pl, name);
+
+	if (off != ERR_IDX) {
+		memcpy(e->name, name, len+1);
+		e->off = off;
+	}
+
+	return off;
+}
+
 parser *parser_create(module *m)
 {
 	return parser_create_sized(m, INITIAL_NBR_CELLS);
@@ -493,7 +565,7 @@ static bool is_dir_sep(int ch)
 #endif
 }
 
-static const char *last_dir_sep(const char *s)
+const char *last_dir_sep(const char *s)
 {
 	const char *last = NULL;
 
@@ -505,7 +577,7 @@ static const char *last_dir_sep(const char *s)
 	return last;
 }
 
-static bool is_absolute_path(const char *s)
+bool is_absolute_path(const char *s)
 {
 #ifdef _WIN32
 	if (isalpha((unsigned char)s[0]) && (s[1] == ':'))
@@ -518,13 +590,7 @@ static bool is_absolute_path(const char *s)
 // A relative name - bare, ./, ../ or with directories - is taken
 // relative to the file doing the consulting, as SWI and Scryer do. Like
 // SWI, a name found only relative to the working directory still loads.
-//
-// basefile is whatever realpath() handed back, and on Windows that is
-// backslash-separated. Scanning for '/' alone found no separator there
-// at all, so the directory was truncated away and the name was left to
-// resolve against the working directory instead of against the
-// consulting file. Consulting a bare name from a file in a
-// subdirectory could only work if the two happened to coincide.
+// Either separator ends the directory on Windows, since a name given there may still use '\'.
 
 char *relative_to(const char *basefile, const char *relfile)
 {
@@ -597,7 +663,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 			char *name = DUP_STRING(p, h);
 
 			unsigned tmp_optype = 0;
-			unsigned tmp_pri = search_op(p->m, name, &tmp_optype, get_arity(p3));
+			unsigned tmp_pri = parser_search_op(p, name, &tmp_optype, get_arity(p3));
 
 			if (IS_INFIX(specifier) && IS_POSTFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 				if (!p->do_read_term)
@@ -645,7 +711,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 	if (is_atom(p3) && !is_nil(p3)) {
 		char *name = DUP_STRING(p, p3);
 		unsigned tmp_optype = 0;
-		unsigned tmp_pri = search_op(p->m, name, &tmp_optype, get_arity(p3));
+		unsigned tmp_pri = parser_search_op(p, name, &tmp_optype, get_arity(p3));
 
 		if (IS_INFIX(specifier) && IS_POSTFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 			if (!p->do_read_term)
@@ -699,6 +765,34 @@ static void report_unknown_directive(parser *p, const char *severity, const char
 
 	fflush(stdout);
 	fprintf(stderr, "%s: unknown directive: %s/%u\n", severity, dirname, arity);
+}
+
+// The test create_predicate() refuses by: an ISO builtin, which nothing may define, declare or export.
+
+static bool is_iso_builtin_pi(parser *p, cell *key)
+{
+	bool found = false, evaluable = false;
+	builtins *b = get_builtin_term(p->m, key, &found, &evaluable);
+	return found && !evaluable && b && b->iso;
+}
+
+// dynamic, discontiguous or multifile for an ISO builtin is refused as SWI does, and the load goes on. It used to
+// set the error the loader takes as the end of the file, so everything after it was dropped without a word.
+
+static bool declares_iso_builtin(parser *p, cell *c_name, unsigned arity)
+{
+	cell tmp = *c_name;
+	set_arity(&tmp, arity);
+
+	if (!is_iso_builtin_pi(p, &tmp))
+		return false;
+
+	if (!p->do_read_term) {
+		fflush(stdout);
+		fprintf(stderr, "Error: no permission to modify static procedure %s/%u, %s:%d\n", C_STR(p, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
+	}
+
+	return true;
 }
 
 // Runs a directive's goal, distinguishing a goal that raised from one
@@ -1367,7 +1461,7 @@ static bool is_declaration_name(const char *name)
 		"dynamic", "elif", "else", "encoding", "endif", "ensure_loaded",
 		"export", "foreign_struct", "help", "if", "include", "info",
 		"initialization", "meta_predicate", "module", "multifile", "op",
-		"pragma", "public", "reexport", "set_prolog_flag",
+		"public", "reexport", "set_prolog_flag",
 		"use_foreign_module", "use_module",
 		NULL
 	};
@@ -1456,6 +1550,122 @@ static bool directives(parser *p, cell *d)
 	CLR_OP(d);
 
 	return directive_term(p, c);
+}
+
+// SWI's ':- dynamic Spec as Opts', where any conjunct may carry its own
+// `as`, and ':- dynamic(Specs, OptList)'. The options can only say
+// whether the predicates are incremental; others are refused, not ignored.
+
+static bool has_as(parser *p, cell *c)
+{
+	while (is_interned(c) && (c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+		cell *lhs = c + 1;
+
+		if (has_as(p, lhs))
+			return true;
+
+		c = lhs + lhs->num_cells;
+	}
+
+	return is_interned(c) && (get_arity(c) == 2) && !strcmp(C_STR(p, c), "as");
+}
+
+static bool dynamic_option(parser *p, cell *o, bool *incremental)
+{
+	const char *name = is_interned(o) ? C_STR(p, o) : "";
+	cell *arg = o + 1;
+
+	if (is_atom(o) && (!strcmp(name, "incremental") || !strcmp(name, "opaque")))
+		*incremental = !strcmp(name, "incremental");
+	else if (is_compound(o) && (get_arity(o) == 1) && !strcmp(name, "incremental")
+		&& is_atom(arg) && (!strcmp(C_STR(p, arg), "true") || !strcmp(C_STR(p, arg), "false")))
+		*incremental = !strcmp(C_STR(p, arg), "true");
+	else if (!(is_compound(o) && (get_arity(o) == 1) && !strcmp(name, "abstract")
+		&& is_smallint(arg) && !get_smallint(arg))) {
+		if (!p->do_read_term && !p->pl->quiet)
+			fprintf(stderr, "Error: dynamic option %s, %s:%d\n", *name ? name : "?", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error = true;
+		return false;
+	}
+
+	return true;
+}
+
+static bool dynamic_specs(parser *p, cell *c, cell *spec, bool incremental)
+{
+	while (is_interned(spec) && (spec->val_off == g_conjunction_s) && (get_arity(spec) == 2)) {
+		cell *lhs = spec + 1;
+
+		if (!dynamic_specs(p, c, lhs, incremental))
+			return false;
+
+		spec = lhs + lhs->num_cells;
+	}
+
+	if (is_interned(spec) && (get_arity(spec) == 2) && !strcmp(C_STR(p, spec), "as")) {
+		cell *o = spec + 1 + spec[1].num_cells;
+
+		while (is_interned(o) && (o->val_off == g_conjunction_s) && (get_arity(o) == 2)) {
+			if (!dynamic_option(p, o + 1, &incremental))
+				return false;
+
+			o = o + 1 + o[1].num_cells;
+		}
+
+		if (!dynamic_option(p, o, &incremental))
+			return false;
+
+		return dynamic_specs(p, c, spec + 1, incremental);
+	}
+
+	// Anything else goes through the ordinary dynamic/1, as dynamic(Spec)
+
+	cell *tmp = TPL_malloc(sizeof(cell) * (1 + spec->num_cells));
+
+	if (!tmp) {
+		p->error = true;
+		return false;
+	}
+
+	tmp[0] = *c;
+	set_arity(tmp, 1);
+	tmp->num_cells = 1 + spec->num_cells;
+	memcpy(tmp + 1, spec, sizeof(cell) * spec->num_cells);
+	p->dyn_incremental = incremental;
+	directive_term(p, tmp);
+	p->dyn_incremental = false;
+	TPL_free(tmp);
+	return !p->error;
+}
+
+static bool dynamic_with_options(parser *p, cell *c)
+{
+	cell *p1 = c + 1;
+	bool incremental = false;
+
+	if (get_arity(c) == 2) {
+		cell *l = p1 + p1->num_cells;
+		PROLOG_LIST_HANDLER(l);
+
+		while (is_iso_list(l)) {
+			if (!dynamic_option(p, PROLOG_LIST_HEAD(l), &incremental))
+				return true;
+
+			l = PROLOG_LIST_TAIL(l);
+		}
+
+		if (!is_nil(l)) {
+			if (!p->do_read_term && !p->pl->quiet)
+				fprintf(stderr, "Error: dynamic options not a list, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+			p->error = true;
+			return true;
+		}
+	}
+
+	dynamic_specs(p, c, p1, incremental);
+	return true;
 }
 
 // Handles one directive. A conjunction of declarations is the same as
@@ -1653,8 +1863,9 @@ static bool directive_term(parser *p, cell *c)
 		unsigned save_line_nbr = p->line_num;
 		const char *name = C_STR(p, p1);
 		char *filename = relative_to(loading_base(p->m), name);
+		module *loaded_m = load_file(p->m, filename, false, false);
 
-		if (!load_file(p->m, filename, false, false)) {
+		if (!loaded_m) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: not found: %s:%d\n", filename, p->line_num);
 
@@ -1664,68 +1875,10 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
+		import_module_file(p->m, loaded_m);
 		TPL_free(filename);
 		p->line_num = save_line_nbr;
 		p->saw_initialization |= p->m->run_init;
-		return true;
-	}
-
-	if (!strcmp(dirname, "pragma") && (get_arity(c) == 2)) {
-		cell *p2 = c + 2;
-		const char *name = "";
-		char tmpbuf[1024];
-
-		if (is_var(p1)) {
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s", p->m->filename);
-			char *ptr = tmpbuf + strlen(tmpbuf) - 1;
-
-			while (*ptr && (*ptr != '.') && (ptr != tmpbuf))
-				ptr--;
-
-			if (*ptr == '.')
-				*ptr = '\0';
-
-			name = tmpbuf;
-		} else if (!is_atom(p1)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: pragma name not an atom, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error = true;
-			return true;
-		} else
-			name = C_STR(p, p1);
-
-		module *tmp_m;
-
-		if ((tmp_m = find_module(p->pl, name)) != NULL) {
-			//if (!p->do_read_term)
-			//	fprintf(stderr, "Error: module already loaded: %s, %s:%d\n", name, get_loaded(p->m, p->m->filename), p->line_num);
-			//
-			p->already_loaded_error = true;
-			p->m = tmp_m;
-			return true;
-		}
-
-		tmp_m = module_create(p->pl, name);
-		if (tmp_m) tmp_m->from_file = true;
-		if (!tmp_m) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: module creation failed: %s, %s:%d\n", name, get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error = true;
-			return true;
-		}
-
-		if (tmp_m != p->m)
-			module_add_use(p->m, tmp_m);
-
-		PROLOG_LIST_HANDLER(p2);
-
-		while (is_iso_list(p2)) {
-			PROLOG_LIST_HEAD(p2);
-			p2 = PROLOG_LIST_TAIL(p2);
-		}
-
 		return true;
 	}
 
@@ -1799,12 +1952,12 @@ static bool directive_term(parser *p, cell *c)
 
 		if (reload) {
 			unload_for_reload(tmp_m, file);		// what the old copy put there, not what was asserted since
-		} else if (tmp_m) {
+		} else if (tmp_m && !module_is_implicit(p->pl, tmp_m)) {
 			p->already_loaded_error = true;
 			p->m = tmp_m;
 			return true;
 		} else {
-			tmp_m = module_create(p->pl, name);
+			if (!tmp_m) tmp_m = module_create(p->pl, name);
 			if (tmp_m) tmp_m->from_file = true;
 
 			if (!tmp_m) {
@@ -1848,14 +2001,24 @@ static bool directive_term(parser *p, cell *c)
 						set_arity(&tmp, get_arity(&tmp) + 2);
 
 					predicate *pr = find_predicate(p->m, &tmp);
+
+					// Exporting an ISO builtin is let be, as SWI does: there is nothing to make, and callers
+					// reach the builtin anyway. Making it failed, which destroyed the module and then read the
+					// destroyed module for the message, so use_module/1 of such a file crashed.
+
+					if (!pr && is_iso_builtin_pi(p, &tmp)) {
+						p2 = PROLOG_LIST_TAIL(p2);
+						continue;
+					}
+
 					if (!pr) pr = create_predicate(p->m, &tmp, NULL);
 
 					if (!pr) {
-						module_destroy(p->m);
-						p->m = NULL;
 						if (!p->do_read_term)
 							fprintf(stderr, "Error: predicate creation failed, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
+						module_destroy(p->m);
+						p->m = NULL;
 						p->error = true;
 						return true;
 					}
@@ -1907,7 +2070,7 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
-		if (!do_use_foreign_module(p->m, c)) {
+		if (!do_use_foreign_module(p->m, c, true)) {
 			p->error = true;
 			return true;
 		}
@@ -1999,6 +2162,12 @@ static bool directive_term(parser *p, cell *c)
 		return true;
 	}
 
+	// A second argument that is not a list is left to warn, as it did
+
+	if (!strcmp(dirname, "dynamic")
+		&& (((get_arity(c) == 2) && is_iso_list_or_nil(p1 + p1->num_cells)) || has_as(p, p1)))
+		return dynamic_with_options(p, c);
+
 	if (is_iso_list(p1)) {
 		PROLOG_LIST_HANDLER(p1);
 
@@ -2038,10 +2207,18 @@ static bool directive_term(parser *p, cell *c)
 				cell tmp = *c_name;
 				set_arity(&tmp, arity);
 
+				if ((!strcmp(dirname, "dynamic") || !strcmp(dirname, "discontiguous") || !strcmp(dirname, "multifile"))
+					&& declares_iso_builtin(p, c_name, arity)) {
+					p1 = PROLOG_LIST_TAIL(p1);
+					continue;
+				}
+
 				if (!strcmp(dirname, "dynamic")) {
 					predicate * pr = find_predicate(p->m, &tmp);
 
-					if (pr && !pr->is_dynamic && pr->head) {
+					// A tabled one's clause is its wrapper; its own are its worker's
+
+					if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled) {
 						if (!p->do_read_term)
 							fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", p->m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -2049,7 +2226,8 @@ static bool directive_term(parser *p, cell *c)
 						return true;
 					}
 
-					set_dynamic_in_db(p->m, C_STR(p, c_name), arity);
+					pr = set_dynamic_in_db(p->m, C_STR(p, c_name), arity);
+					if (pr && p->dyn_incremental) set_incremental_in_db(pr);
 					p->error = p->m->error;
 				} else if (!strcmp(dirname, "encoding")) {
 				} else if (!strcmp(dirname, "public")) {
@@ -2172,6 +2350,12 @@ static bool directive_term(parser *p, cell *c)
 			if (!strcmp(C_STR(p, c_id), "//"))
 				arity += 2;
 
+			if ((!strcmp(dirname, "dynamic") || !strcmp(dirname, "discontiguous") || !strcmp(dirname, "multifile"))
+				&& declares_iso_builtin(p, c_name, arity)) {
+				p1 += p1->num_cells;
+				continue;
+			}
+
 			if (!strcmp(dirname, "multifile")) {
 				set_multifile_in_db(m, C_STR(p, c_name), arity);
 				p->error = m->error;
@@ -2185,7 +2369,7 @@ static bool directive_term(parser *p, cell *c)
 			else if (!strcmp(dirname, "dynamic")) {
 				predicate * pr = find_predicate(p->m, &tmp);
 
-				if (pr && !pr->is_dynamic && pr->head) {
+				if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled) {
 					if (!p->do_read_term)
 						fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -2193,7 +2377,8 @@ static bool directive_term(parser *p, cell *c)
 					return true;
 				}
 
-				set_dynamic_in_db(m, C_STR(p, c_name), arity);
+				pr = set_dynamic_in_db(m, C_STR(p, c_name), arity);
+				if (pr && p->dyn_incremental) set_incremental_in_db(pr);
 				p->error = m->error;
 			} else {
 				report_unknown_directive(p, "Error", dirname, get_arity(c));
@@ -2754,7 +2939,6 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 		memmove(lhs, rhs, (p->cl->cidx-(rhs-p->cl->cells))*sizeof(cell));
 		p->cl->cidx -= 2;  // lhs + ||
 	} else {
-		char *src = C_STR(p, lhs);
 		query *q = query_create(p->m);
 
 		if (!q) {
@@ -2763,32 +2947,42 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 		}
 
 		cell *l = string_to_chars_list(q, lhs);
-		unshare_cells(lhs, lhs->num_cells);
-		cell *tmp = TPL_calloc((l->num_cells-1)+rhs->num_cells+1, sizeof(cell));
-		cell *tmp2 = tmp;
-		tmp2 += copy_cells(tmp, l, l->num_cells-1);
-		tmp->num_cells -= 1;
-		tmp2 += dup_cells(tmp2, rhs, rhs->num_cells);
-		tmp->num_cells += rhs->num_cells;
-		*tmp2 = *make_nil();
-		tmp->num_cells += 1;
+		unsigned spine_cells = l ? l->num_cells - 1 : 0;		// all but the closing []
+		unsigned new_cells = spine_cells + rhs->num_cells;
+		cell *tmp = l ? TPL_calloc(new_cells, sizeof(cell)) : NULL;
 
-		// Make room then copy
+		if (!tmp) {
+			query_destroy(q);
+			p->error = true;
+			return;
+		}
+
+		copy_cells(tmp, l, spine_cells);
+		copy_cells(tmp + spine_cells, rhs, rhs->num_cells);		// moved, not shared: the memmove below overwrites rhs
+
+		// Each cons cell now runs to the end of rhs, not of a stray [] after it (a list tail checks that)
+		for (cell *s = tmp; (s < tmp + spine_cells) && is_iso_list(s); s += 1 + (s+1)->num_cells)
+			s->num_cells = new_cells - (s - tmp);
+
+		// Make room then copy. Until then the clause still owns lhs and rhs, so a failure frees only tmp and q.
 
 		unsigned tot_cells = lhs->num_cells+c->num_cells+rhs->num_cells;
-		unsigned extra_cells = tmp->num_cells - tot_cells;
-		//printf("*** tot_cells = %u, extra_cells = %u\n", tot_cells, extra_cells);
+		unsigned extra_cells = new_cells - tot_cells;
 
-		if (!make_room(p, extra_cells))
+		if (!make_room(p, extra_cells)) {
+			TPL_free(tmp);
+			query_destroy(q);
 			return;
+		}
 
 		c = p->cl->cells + i;
 		lhs = p->cl->cells + last_idx;
 		rhs = c + 1;
 
+		unshare_cells(lhs, lhs->num_cells);
 		cell *end = rhs + rhs->num_cells;
 		memmove(end+extra_cells, end, (p->cl->cidx - (end - p->cl->cells))*sizeof(cell));
-		memmove(lhs, tmp, tmp->num_cells*sizeof(cell));
+		memmove(lhs, tmp, new_cells*sizeof(cell));
 
 		p->cl->cidx += extra_cells;
 		TPL_free(tmp);
@@ -3011,6 +3205,10 @@ static bool reduce(parser *p, pl_idx start_idx, bool last_op)
 			}
 
 			replace_double_bar(p, i, last_idx);
+
+			if (p->error)		// out of memory: the || is still there, so reducing again would loop
+				return false;
+
 			break;
 		}
 
@@ -3123,9 +3321,10 @@ static bool analyze_one(parser *p, pl_idx start_idx, bool last_op)
 	return true;
 }
 
-static bool term_expansion(parser *p);
+// One term_expansion/2 step on p's clause: true if the hook applied and its result replaced the clause, with
+// *fixpoint set when that result reads the same as the input, both printed after the call, so any bindings agree.
 
-static bool term_expansion(parser *p)
+static bool term_expansion_once(parser *p, bool *fixpoint)
 {
 	if (p->error || p->internal || !is_interned(p->cl->cells))
 		return false;
@@ -3175,7 +3374,13 @@ static bool term_expansion(parser *p)
 	make_end(tmp+num_cells);
 	execute(q, tmp, p->cl->num_vars+1);
 
-	if (q->retry != QUERY_OK) {
+	// A builtin's error leaves retry at QUERY_OK, so it was taken as an expansion to an unbound term, and the load
+	// stopped with an instantiation error
+
+	if ((q->retry != QUERY_OK) || q->did_throw || q->error) {
+		if (q->did_throw || q->error)
+			p->expansion_raised = true;
+
 		query_destroy(q);
 		return false;
 	}
@@ -3191,6 +3396,10 @@ static bool term_expansion(parser *p)
 		p->error = true;
 		return false;
 	}
+
+	char *in = print_canonical_to_strbuf(q, arg1, 0, 1);
+	*fixpoint = in && !strcmp(in, src);
+	TPL_free(in);
 
 	//fprintf(stderr, "+++ term_expansion %s/%u ==> ", C_STR(p, h), get_arity(h));
 
@@ -3221,8 +3430,34 @@ static bool term_expansion(parser *p)
 	parser_destroy(p2);
 	//DUMP_TERM("old", get_head(p->cl->cells), 0, 1);
 	query_destroy(q);
+	return true;
+}
 
-	return term_expansion(p);
+// As in Scryer, a result is expanded again until the hook stops applying or returns its input unchanged; one that
+// never settles fails the load like goal_expansion/2's limit. Repeating is a loop, so its bound only caps the time;
+// a list result's members are expanded by recursion that keeps each level's sub-parser (about 28KB) and C frame, so
+// that bound is lower. tests/issues/test1009.pl runs a busy beaver about 110 levels deep through it.
+
+#define MAX_TERM_EXPANSIONS 100000
+#define MAX_TERM_EXPANSION_DEPTH 1000
+
+static bool term_expansion_limit(parser *p)
+{
+	p->error_desc = "term_expansion_limit";
+	p->error = true;
+	return false;
+}
+
+static bool term_expansion(parser *p)
+{
+	bool fixpoint = false;
+
+	for (unsigned n = 0; !fixpoint && term_expansion_once(p, &fixpoint); ) {
+		if (++n >= MAX_TERM_EXPANSIONS)
+			return term_expansion_limit(p);
+	}
+
+	return !p->error;
 }
 
 static void fixup_expansion_var_collisions(cell *goal, unsigned num_vars_before, parser *p2)
@@ -3333,6 +3568,8 @@ static void report_expansion_error(parser *p)
 
 	if (desc && !strcmp(desc, "goal_expansion_limit"))
 		fprintf(stderr, "Error: goal_expansion/2 did not terminate, %s:%d\n", filename, p->line_num);
+	else if (desc && !strcmp(desc, "term_expansion_limit"))
+		fprintf(stderr, "Error: term_expansion/2 did not terminate, %s:%d\n", filename, p->line_num);
 	else if (desc && !strcmp(desc, "instantiation_error"))
 		fprintf(stderr, "Error: instantiation error, goal_expansion/2, %s:%d\n", filename, p->line_num);
 	else if (!desc || !strcmp(desc, "memory"))
@@ -4120,7 +4357,21 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 	else if ((base == 16) && !isxdigit((unsigned char)src[-1]))
 		src--;
 
-	mp_int_read_cstring(v2, base, (char*)SB_cstr(p->token), NULL);
+	// Up to 18 decimal digits fit an mp_small, set without the bignum parse and its allocation
+
+	const char *digits = SB_cstr(p->token);
+	size_t len = SB_strlen(p->token);
+
+	if ((base == 10) && (len <= 18)) {
+		mp_small val = 0;
+
+		for (size_t i = 0; i < len; i++)
+			val = (val * 10) + (digits[i] - '0');
+
+		mp_int_set_value(v2, val);
+	} else
+		mp_int_read_cstring(v2, base, (char*)digits, NULL);
+
 	SB_free(p->token);
 	*srcptr = src;
 }
@@ -4164,7 +4415,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if ((s[0] == '0') && (s[1] == '\'') && (s[2] == '\'')
 		&& (isspace((unsigned char)s[3]) || (s[3] == '.') || (s[3] == ',') || (s[3] == ';') || !s[3])
-		&& !search_op(p->m, "", NULL, false)) {
+		&& !parser_search_op(p, "", NULL, false)) {
 		if (!p->do_read_term)
 			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -4212,7 +4463,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	}
 
 	if ((s[0] == '0') && (s[1] == '\'') && !((s[2] == '\\') && (s[3] == '\n'))
-		&& (!search_op(p->m, "", NULL, false) || ((s[2] == '\'') && (s[3] == '\'')))) {
+		&& (!parser_search_op(p, "", NULL, false) || ((s[2] == '\'') && (s[3] == '\'')))) {
 		if (!s[2] || (s[2] == '\n')) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
@@ -4508,25 +4759,28 @@ inline static bool is_matching_pair(int ch, int next_ch, int lh, int rh)
 }
 
 // Same as getline(), but for a socket-backed parser reads the line with
-// tpl_getline_nb() rather than tpl_getline_fp(): a socket fd is
-// non-blocking now, and getc()'s EOF on EAGAIN is indistinguishable
-// there from a real end of file, so the plain version silently returns a
+// tpl_getline_nb() rather than tpl_getline_fp(): a socket is non-blocking,
+// so a line can arrive in pieces, and a plain read would return a
 // half-arrived line as though it were whole. Everything past a term's
 // first line is read here, so a term whose closing ".\n" lands in a
 // later packet than its body used to be truncated into a syntax error -
 // see the linda library's tests. tpl_getline_nb() waits only on EAGAIN,
 // in alarm-aware poll() slices - see tpl_wait_fd_readable(); polling the
-// fd before reading would miss a line already in the FILE's buffer.
+// fd before reading would miss a line already in the stream's buffer.
 
 static ssize_t getline_interruptible(parser *p)
 {
+	ssize_t got;
+
 	if (p->strm)
-		return tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
+		got = tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
+	else if (p->is_socket && p->q)
+		got = tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
+	else
+		got = tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
 
-	if (p->is_socket && p->q)
-		return tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
-
-	return tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
+	p->line_len = got > 0 ? (size_t)got : 0;
+	return got;
 }
 
 // Only a byte of 0x80 or above can start an ill-formed sequence, so ASCII skips the decode.
@@ -4534,6 +4788,24 @@ static ssize_t getline_interruptible(parser *p)
 static inline bool not_a_character(const char *src)
 {
 	return ((unsigned char)*src >= 0x80) && (peek_char_utf8_strict(src) == UTF8_INVALID);
+}
+
+// Past the closing quote of a quoted item, so recovery from an error inside one resumes after it, not within it.
+
+static const char *past_quoted(const char *src, char quote)
+{
+	while (*src) {
+		if ((*src == '\\') && src[1])
+			src += 2;
+		else if (*src != quote)
+			src++;
+		else if (src[1] == quote)
+			src += 2;				// a doubled quote is one quote character
+		else
+			return src + 1;
+	}
+
+	return src;
 }
 
 // Skip a line comment to its newline, or to an ill-formed byte for
@@ -4761,7 +5033,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 	const char *src = p->srcptr;
 
-	SB_init(p->token);
+	SB_free(p->token);		// not SB_init: that drops a buffer a long previous token grew
 	release_token_value(p);
 	p->v.tag = TAG_INTERNED;
 	p->v.flags = 0;
@@ -4789,7 +5061,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		p->error_desc = "character";
 		p->error_type = "representation_error";
 		p->error = true;
-		p->srcptr = (char*)src;
+		p->srcptr = (char*)src + 1;	// past the byte, or every later read stops on it again
 		return false;
 	}
 
@@ -4894,7 +5166,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 					p->error_desc = "character";
 					p->error_type = "representation_error";
 					p->error = true;
-					p->srcptr = (char*)src;
+					p->srcptr = (char*)past_quoted(src + 1, p->quote_char);
 					return false;
 				}
 
@@ -5043,7 +5315,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 			{
 				if (SB_strlen(p->token) && contains_null(SB_cstr(p->token), SB_strlen(p->token))) {
 					p->quote_char = -1;
-				} else if (search_op(p->m, SB_cstr(p->token), NULL, false)) {
+				} else if (parser_search_op(p, SB_cstr(p->token), NULL, false)) {
 					p->is_op = true;
 
 					if (!SB_strcmp(p->token, ","))
@@ -5102,7 +5374,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		if ((!p->flags.var_prefix && !p->flags.json && iswupper(ch_start)) || (ch_start == '_')) {
 			if (!p->is_number_chars) p->is_var = true;
-		} else if (search_op(p->m, SB_cstr(p->token), NULL, false)) {
+		} else if (parser_search_op(p, SB_cstr(p->token), NULL, false)) {
 			if (!p->is_number_chars) p->is_op = true;
 		}
 
@@ -5126,7 +5398,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		if (!src || !*src) {
 			SB_putchar(p->token, ch);
-			p->is_op = search_op(p->m, SB_cstr(p->token), NULL, false);
+			p->is_op = parser_search_op(p, SB_cstr(p->token), NULL, false);
 			p->srcptr = (char*)src;
 			return true;
 		}
@@ -5201,7 +5473,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	}
 	 while (ch);
 
-	p->is_op = search_op(p->m, SB_cstr(p->token), NULL, false);
+	p->is_op = parser_search_op(p, SB_cstr(p->token), NULL, false);
 	p->srcptr = (char*)src;
 	ch = peek_char_utf8(src);
 
@@ -5301,7 +5573,9 @@ static bool process_term(parser *p, cell *p1)
 	return true;
 }
 
-bool expand_term(parser *p, cell *c)
+// depth: how many list results this one is nested in (see term_expansion())
+
+static bool expand_term(parser *p, cell *c, unsigned depth)
 {
 	PROLOG_LIST_HANDLER(c);
 	bool tail = false;
@@ -5317,10 +5591,23 @@ bool expand_term(parser *p, cell *c)
 		p2->cl->num_allocated_cells = h->num_cells;
 		p2->cl->cidx = h->num_cells;
 		p2->cl->num_vars = p->cl->num_vars;
-		term_expansion(p2);
+
+		bool ok = term_expansion(p2);
+
+		if (ok && is_iso_list(p2->cl->cells) && (depth + 1 >= MAX_TERM_EXPANSION_DEPTH))
+			ok = term_expansion_limit(p2);
+
+		if (!ok) {
+			p->error_desc = p2->error_desc;
+			p->error = true;
+			parser_destroy(p2);
+			return false;
+		}
 
 		if (is_iso_list(p2->cl->cells)) {
-			if (!expand_term(p2, p2->cl->cells)) {
+			if (!expand_term(p2, p2->cl->cells, depth + 1)) {
+				p->error_desc = p2->error_desc;
+				p->error = p2->error;
 				parser_destroy(p2);
 				return false;
 			}
@@ -5681,7 +5968,25 @@ next_token:
 				}
 
 				if (p->is_consulting && !p->skip) {
-					term_expansion(p);
+					if (!term_expansion(p)) {
+						if (!strcmp(p->error_desc ? p->error_desc : "", "term_expansion_limit"))
+							report_expansion_error(p);
+
+						return 0;
+					}
+
+					// A hook that raised has had its error reported, and as in SWI the term is dropped. It was
+					// loaded as it was, so a bad ':- table Spec' then ran as an undefined table/1 goal as well.
+
+					if (p->expansion_raised) {
+						p->expansion_raised = false;
+						p->end_of_term = true;
+						last_op = true;
+						last_num = false;
+						p->cl->cidx = 0;
+						continue;
+					}
+
 					cell *p1 = p->cl->cells;
 
 					if (!get_arity(p1) && !strcmp(C_STR(p, p1), "begin_of_file")) {
@@ -5708,8 +6013,12 @@ next_token:
 				if (p->is_consulting && !p->skip) {
 					cell *c = p->cl->cells;
 
-					if (!expand_term(p, c))
+					if (!expand_term(p, c, 0)) {
+						if (!strcmp(p->error_desc ? p->error_desc : "", "term_expansion_limit"))
+							report_expansion_error(p);
+
 						return 0;
+					}
 
 					if (p->already_loaded_error)
 						return 0;
@@ -5812,7 +6121,7 @@ next_token:
 			&& SB_strcmp(p->token, "|")
  			&& SB_strcmp(p->token, ",")
  			) {
-			unsigned priority = search_op(p->m, SB_cstr(p->token), NULL, false);
+			unsigned priority = parser_search_op(p, SB_cstr(p->token), NULL, false);
 
 			if (!last_op && (priority > 999)) {
 				if (!p->do_read_term)
@@ -5854,12 +6163,18 @@ next_token:
 				break;
 			}
 
+			// Reduce each element as it ends, or reduce() rescans the whole list per operator
+
+			if (!analyze(p, st.arg_idx, last_op))
+				break;
+
 			cell *c = make_interned(p, g_dot_s);
 
 			if (!c)
 				break;
 
 			set_arity(c, 2);
+			st.arg_idx = p->cl->cidx;
 			p->start_term = last_op = true;
 			last_num = false;
 			p->last_close = false;
@@ -6073,7 +6388,7 @@ next_token:
 
 			// A postfix operator completes an operand, so what follows it is read as infix where it can be
 
-			priority = search_op(p->m, SB_cstr(p->token), &specifier, last_op && !st.last_postfix);
+			priority = parser_search_op(p, SB_cstr(p->token), &specifier, last_op && !st.last_postfix);
 		}
 
 		const int op_priority = priority;
@@ -6262,7 +6577,7 @@ next_token:
 			}
 
 			if (!p->is_number_chars) {
-				c->val_off = new_atom(p->pl, SB_cstr(p->token));
+				c->val_off = parser_new_atom(p, SB_cstr(p->token));
 				ENSURE(c->val_off != ERR_IDX);
 			}
 		} else {

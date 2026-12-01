@@ -7,7 +7,6 @@
 	await/2
 	]).
 
-:- use_module(library(apply)).
 :- dynamic('$concurrent_count'/1).
 :- dynamic('$future'/1).
 :- dynamic('$future_result'/2).
@@ -26,13 +25,13 @@
 % each task calls it as it finishes, either way, and the waiters below
 % loop over task_wait/0 until they see what they are after.
 
+% sig_atomic/1 keeps a task_time_slice slice from splitting a read and its write.
+
 future(Template, Goal, F) :-
-	retract('$concurrent_count'(N)),
-	N1 is N + 1,
-	assertz('$concurrent_count'(N1)),
+	sig_atomic((retract('$concurrent_count'(N)), N1 is N + 1, assertz('$concurrent_count'(N1)))),
 	F = '$future'(N),
 	assertz(F),
-	Task0 = ((Goal -> (retract(F), assertz('$future_result'(F,Template)), task_end_wait) ; (retract(F), task_end_wait, fail))),
+	Task0 = ((Goal -> (sig_atomic((retract(F), assertz('$future_result'(F,Template)))), task_end_wait) ; (retract(F), task_end_wait, fail))),
 	copy_term(Task0, Task),
 	task_call(callgoal_, Task, F).
 
@@ -50,7 +49,7 @@ future_any(Fs, any(Fs)).
 % records a result, and the old repeat/0 form hung on exactly that.
 %
 % A cancelled future still hangs a waiter, because '$cancel_future'/1
-% reaps the task before its body can retract '$future'(N), so it never
+% unwinds the task before its body can retract '$future'(N), so it never
 % reads as done. That was true of the message-queue version too.
 
 await(all(Fs), Templates) :-

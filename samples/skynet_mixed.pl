@@ -11,9 +11,10 @@
 % cooperatively scheduled. This is the middle: a few threads, each with
 % its own scheduler (a task inherits the thread of whoever spawned it,
 % so the queues never cross), and everything under a thread is tasks.
-% It runs four of them, which is what run/2 does; run/3 takes an
-% explicit count if you want to try others, but four is the answer on
-% this machine and the last section of this header says why.
+% run/2 runs one per performance core, as the cpu_count_performance
+% flag counts them (four on this machine); run/3 takes an explicit
+% count if you want to try others, and a section below says why the
+% performance cores are the answer.
 %
 % It pays off now, and what it took to get there is worth more than the
 % sample. At size=1000000 div=10 on an Apple M4 (4 performance + 6
@@ -61,14 +62,14 @@
 % sized to the performance cores: the same loop across four threads is
 % 2112ms, across ten 16728ms. This benchmark at ten threads is 2185ms
 % against four threads' 2216ms - level, never better, and it was 6213ms
-% against 3569ms before the two fixes above. That is what retired the
-% cpu_count flag, which reported a number whose only obvious use was
-% the one that makes things slower. Four is hardcoded rather than
-% probed because there is
-% no portable way to ask for the performance-core count: sysctlbyname
+% against 3569ms before the two fixes above. So a pool as wide as the
+% CPU count is the wrong one, and run/2 asks cpu_count_performance
+% instead. That flag probes for the performance cores - sysctlbyname
 % hw.perflevel0.logicalcpu on macOS, /sys/devices/cpu_core/cpus or
-% cpu_capacity on Linux depending on the vendor, EfficiencyClass from
-% GetSystemCpuSetInformation on Windows.
+% cpu_capacity on Linux depending on the vendor - and reports every
+% core where it finds no split, Windows included for now
+% (EfficiencyClass from GetSystemCpuSetInformation would tell it). A
+% Trealla too old to have the flag gets four.
 %
 % The split is by subtree, at the shallowest level of the tree with at
 % least one subtree per thread - level ceil(log_Div(NT)), so div=10 on
@@ -94,8 +95,8 @@
 % failed/1, and so does every worker thread - same reasoning as the
 % other two: one that died without reporting would leave the level
 % above it blocked forever rather than failing. Thread creation is not
-% retried, unlike samples/skynet_threads.pl, because four threads is
-% nowhere near a limit worth riding out.
+% retried, unlike samples/skynet_threads.pl, because a thread per
+% performance core is nowhere near a limit worth riding out.
 
 :- use_module(library(lists)).
 :- use_module(library(actors/tasks)).
@@ -194,7 +195,8 @@ exact_levels(Size, Div, N) :-
 	N is N0 + 1.
 
 run(Size, Div) :-
-	run(Size, Div, 4).
+	(	current_prolog_flag(cpu_count_performance, NT) -> true ; NT = 4 ),
+	run(Size, Div, NT).
 
 run(Size, Div, Want) :-
 	(	exact_levels(Size, Div, _)

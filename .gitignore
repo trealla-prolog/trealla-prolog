@@ -1,6 +1,4 @@
-library/*.c
-library/actors/*.c
-library/http/*.c
+/library/tmp/
 stuff
 core
 tpl
@@ -28,6 +26,7 @@ samples/oom
 samples/oom.tmp
 samples/pio_squares.tmp
 samples/plplot.svg
+samples/gpt/data.pl
 tests/net/net_test
 tests/net/net_interop
 /ports/arduino-nano-esp32/build/

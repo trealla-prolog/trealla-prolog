@@ -874,6 +874,7 @@ typedef struct {
 	tnode *variants;
 	table *all_tables, *wl_head, *fresh_head;
 	bool leader;
+	bool fresh_pending;		// a FRESH table handed out, its SCC not pushed yet: see tbl_busy()
 
 	// Handles are (serial, index) pairs into this array rather than raw
 	// pointers, so a handle held across abolish_all_tables/0 is detected
@@ -901,20 +902,40 @@ typedef struct {
 // recomputes its own. Sharing completed (hence immutable) tables via a
 // published registry is the natural next step and does not disturb
 // this invariant.
+//
+// An engine has tables of its own, as each SWI engine does, and the
+// subqueries under it share them. It may be run from any thread, one at
+// a time, and with its creator's tables it read them half-built (it
+// found no answers in a table its creator was computing) and raced
+// with them from another thread. A task keeps its thread's.
+
+static void **tbl_home(query *q)
+{
+	for (query *e = q; e; e = e->is_task ? NULL : e->parent) {
+		if (e->is_engine)
+			return &e->tabling_state;
+	}
+
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	return self ? &self->tabling_state : NULL;
+}
 
 static tbl_state *tbl(query *q)
 {
-	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	void **home = tbl_home(q);
 
-	if (!self->tabling_state) {
+	if (!home)
+		return NULL;
+
+	if (!*home) {
 		tbl_state *s = TPL_calloc(1, sizeof(tbl_state));
 		if (!s) return NULL;
 		s->generation = 1;
 		s->scc_next_id = 1;
-		self->tabling_state = s;
+		*home = s;
 	}
 
-	return (tbl_state*)self->tabling_state;
+	return (tbl_state*)*home;
 }
 
 static unsigned tbl_scc_id(const tbl_state *s)
@@ -1009,8 +1030,16 @@ static tbl_shared *tbl_shared_get(query *q) { (void)q; return NULL; }
 
 static tbl_state *tbl_peek(query *q)
 {
-	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
-	return (tbl_state*)self->tabling_state;
+	void **home = tbl_home(q);
+	return home ? (tbl_state*)*home : NULL;
+}
+
+// Whether a task must not be preempted: the tasks on a thread share its tables, and one let in mid-evaluation finds them half-built.
+
+bool tbl_busy(query *q)
+{
+	const tbl_state *s = tbl_peek(q);
+	return s && (s->scc_depth || s->fresh_pending);
 }
 
 static void tbl_deps_free(tbl_dep *d)
@@ -2426,10 +2455,13 @@ static bool tbl_note_reader(tbl_state *s, query *q)
 	return true;
 }
 
+static void tbl_state_free(tbl_state *s);
+
+// Off the readers, and an engine's own tables go with it.
+
 void tabling_forget_query(query *q)
 {
-	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
-	tbl_state *s = self ? (tbl_state*)self->tabling_state : NULL;
+	tbl_state *s = tbl_peek(q);
 
 	if (!s)
 		return;
@@ -2437,8 +2469,13 @@ void tabling_forget_query(query *q)
 	for (unsigned i = 0; i < s->nreaders; i++) {
 		if (s->readers[i] == q) {
 			s->readers[i] = s->readers[--s->nreaders];
-			return;
+			break;
 		}
+	}
+
+	if (q->is_engine) {
+		tbl_state_free(s);
+		q->tabling_state = NULL;
 	}
 }
 
@@ -2650,11 +2687,7 @@ static void tbl_raise_update(query *q, table *t)
 	char *s = NULL;
 
 	if (ball) {
-		q->fullstop = q->nl = false;
-		q->parens = q->numbervars = true;
-		q->quoted = true;
-		s = print_term_to_strbuf(q, ball, q->st.cur_ctx, 1);
-		clear_write_options(q);
+		s = print_ball_to_strbuf(q, ball, q->st.cur_ctx);
 	}
 
 	if (!s) {
@@ -2799,6 +2832,11 @@ static bool bif_tbl_variant_table_3(query *q)
 	if (!unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 		return false;
 
+	// Both callers push this table's SCC next; until then a fresh table is as open as an active one.
+
+	if (t->status == TBL_FRESH)
+		s->fresh_pending = true;
+
 	make_atom(&tmp, t->status == TBL_FRESH ? s_fresh :
 		t->status == TBL_ACTIVE ? s_active : s_complete);
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
@@ -2813,14 +2851,9 @@ static bool bif_tbl_variant_table_3(query *q)
 // harmless no-op in practice, since the driver only calls it on the
 // fresh->active transition.
 
-// '$tbl_set_pred_incremental'(+Name, +Arity) - mark a DYNAMIC predicate
-// as one whose changes invalidate tables. Backs incremental/1, which
-// is what ":- incremental q/1" runs (an unknown directive is executed
-// as an ordinary goal, so this needs no parser support - unlike
-// ":- dynamic q/1 as incremental", whose `as` lands in the parser's
-// predicate-indicator error path).
+// The predicate Name/Arity names, in the module being loaded, made if new.
 
-static bool bif_tbl_set_pred_incremental_2(query *q)
+static bool tbl_directive_pred(query *q, predicate **prp)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
@@ -2831,7 +2864,7 @@ static bool bif_tbl_set_pred_incremental_2(query *q)
 	unsigned arity = (unsigned)get_smallint(p2);
 
 	if (arity > MAX_PROCEDURE_ARITY)
-		return throw_error(q, p2, p2_ctx, "representation_error", "max_arity");
+		return throw_error(q, p2, p2_ctx, "representation_error", "max_procedure_arity");
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
@@ -2857,7 +2890,52 @@ static bool bif_tbl_set_pred_incremental_2(query *q)
 	if (!pr)
 		return throw_error(q, p1, p1_ctx, "existence_error", "procedure");
 
-	pr->is_incremental = true;
+	*prp = pr;
+	return true;
+}
+
+// '$tbl_set_pred_incremental'(+Name, +Arity) - mark a DYNAMIC predicate
+// as one whose changes invalidate tables. Backs incremental/1, which
+// is what ":- incremental(q/1)" runs (an unknown directive is executed
+// as an ordinary goal, so this needs no parser support). SWI's
+// ":- dynamic q/1 as incremental" is the parser's (dynamic_specs()).
+
+static bool bif_tbl_set_pred_incremental_2(query *q)
+{
+	predicate *pr = NULL;
+	bool ok = tbl_directive_pred(q, &pr);
+
+	if (!pr)
+		return ok;
+
+	set_incremental_in_db(pr);
+	return true;
+}
+
+// '$tbl_set_pred_tabled'(+Name, +Arity) - what ":- table Name/Arity" runs:
+// its clauses are renamed to its worker, Name+" tabled", so the database
+// goes there too once it is dynamic (set_tabled_in_db()).
+
+static bool bif_tbl_set_pred_tabled_2(query *q)
+{
+	predicate *pr = NULL;
+	bool ok = tbl_directive_pred(q, &pr);
+
+	if (!pr)
+		return ok;
+
+	GET_FIRST_ARG(p1,atom);
+	char *name = TPL_malloc(C_STRLEN(q, p1) + sizeof(" tabled"));
+	CHECKED(name);
+	strcpy(name, C_STR(q, p1));
+	strcat(name, " tabled");
+	pl_idx worker = new_atom(q->pl, name);
+	TPL_free(name);
+
+	if (worker == ERR_IDX)
+		return false;
+
+	set_tabled_in_db(pr, worker);
 	return true;
 }
 
@@ -3473,14 +3551,17 @@ static bool bif_tbl_pop_worklist_1(query *q)
 		}
 	}
 
-	// (old answers x new suspensions); old = before unproc_ans
+	// (old answers x new suspensions); old = before unproc_ans. Only
+	// walked with new suspensions, or each answer rewalks all before it.
 
-	for (tbl_ans *a = t->first_ans; a && a != t->unproc_ans; a = a->next) {
-		for (tbl_susp *sp = t->unproc_susp; sp; sp = sp->next) {
-			tbl_pair *p = TPL_malloc(sizeof(tbl_pair));
-			CHECKED(p);
-			p->a = a; p->s = sp; p->next = NULL;
-			*tail = p; tail = &p->next;
+	if (t->unproc_susp) {
+		for (tbl_ans *a = t->first_ans; a && a != t->unproc_ans; a = a->next) {
+			for (tbl_susp *sp = t->unproc_susp; sp; sp = sp->next) {
+				tbl_pair *p = TPL_malloc(sizeof(tbl_pair));
+				CHECKED(p);
+				p->a = a; p->s = sp; p->next = NULL;
+				*tail = p; tail = &p->next;
+			}
 		}
 	}
 
@@ -3926,6 +4007,7 @@ static bool bif_tbl_push_scc_1(query *q)
 	}
 
 	tscc *top = &s->scc[s->scc_depth++];
+	s->fresh_pending = false;
 	top->id = s->scc_next_id++;
 	top->dep_min = 0;
 	top->fresh_head = top->fresh_tail = t;
@@ -4359,7 +4441,7 @@ static void tbl_reset(tbl_state *s)
 	trie_free(s->variants);
 	s->variants = NULL;
 	s->all_tables = s->wl_head = s->fresh_head = NULL;
-	s->leader = false;
+	s->leader = s->fresh_pending = false;
 	s->scc_depth = 0;
 
 	// The SCC stack is a high-water-mark array that otherwise lives as
@@ -4393,6 +4475,15 @@ static void tbl_clear_all(tbl_state *s)
 	tbl_reset(s);
 }
 
+static void tbl_state_free(tbl_state *s)
+{
+	tbl_clear_all(s);
+	TPL_free(s->slots);
+	TPL_free(s->free.idx);
+	TPL_free(s->readers);
+	TPL_free(s);
+}
+
 // Free one thread's tables. Called when a thread slot retires, so a
 // long-lived process spawning many threads does not accumulate them.
 
@@ -4403,11 +4494,7 @@ void tabling_destroy_thread(thread *t)
 	if (!s)
 		return;
 
-	tbl_clear_all(s);
-	TPL_free(s->slots);
-	TPL_free(s->free.idx);
-	TPL_free(s->readers);
-	TPL_free(s);
+	tbl_state_free(s);
 	t->tabling_state = NULL;
 }
 
@@ -4477,6 +4564,42 @@ static bool bif_tbl_abolish_1(query *q)
 	if (tbl_abolish(s, false, functor, arity))
 		s->generation++;
 
+	return true;
+}
+
+// '$tbl_abolish_table'(+Handle) drops one table, for abolish_table_subgoals/1, retired as tbl_abolish() retires a
+// predicate's when an enumeration still reads it. A published one is left to abolish_all_tables/0.
+
+static bool bif_tbl_abolish_table_1(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+
+	if (s->in_use)
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
+
+	table *t = tbl_handle(s, p1);
+
+	if (!t || t->is_shared || t->is_retired)
+		return true;
+
+	tbl_stamp_enumerated(s);
+	tbl_sweep_retired(s);
+	tbl_unlink(s, t);
+	s->generation++;
+
+	if (t->walk_stamp == s->walks) {
+		tbl_retire(s, t);
+		return true;
+	}
+
+	if (t->leaf)
+		t->leaf->value = NULL;
+
+	tbl_slot_release(s, t);
+	tbl_destroy(t);
 	return true;
 }
 
@@ -4573,6 +4696,7 @@ builtins g_tabling_bifs[] =
 	{"$tbl_set_moded", 3, bif_tbl_set_moded_3, "+integer,+integer,+atom", false, false, BLAH},
 	{"$tbl_moded_replace", 2, bif_tbl_moded_replace_2, "+integer,+callable", false, false, BLAH},
 	{"$tbl_set_pred_incremental", 2, bif_tbl_set_pred_incremental_2, "+atom,+integer", false, false, BLAH},
+	{"$tbl_set_pred_tabled", 2, bif_tbl_set_pred_tabled_2, "+atom,+integer", false, false, BLAH},
 	{"$tbl_set_incremental", 1, bif_tbl_set_incremental_1, "+integer", false, false, BLAH},
 	{"$tbl_set_shared", 2, bif_tbl_set_shared_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_specs_declared", 0, bif_tbl_specs_declared_0, "", false, false, BLAH},
@@ -4593,6 +4717,7 @@ builtins g_tabling_bifs[] =
 	{"$tbl_saw_exception", 0, bif_tbl_saw_exception_0, "", false, false, BLAH},
 	{"$tbl_abolish", 2, bif_tbl_abolish_1, "+atom,+integer", false, false, BLAH},
 	{"$tbl_abolish_all_tables", 0, bif_tbl_abolish_all_tables_0, "", false, false, BLAH},
+	{"$tbl_abolish_table", 1, bif_tbl_abolish_table_1, "+integer", false, false, BLAH},
 	{"$tbl_handles", 1, bif_tbl_handles_1, "-list", false, false, BLAH},
 	{"$tbl_variant", 2, bif_tbl_variant_2, "+integer,-term", false, false, BLAH},
 	{"$tbl_add_neg_suspension", 2, bif_tbl_add_neg_suspension_2, "+integer,+term", false, false, BLAH},

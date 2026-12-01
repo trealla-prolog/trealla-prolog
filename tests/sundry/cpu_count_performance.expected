@@ -1,0 +1,4 @@
+count: ok
+set: permission_error(modify,flag,cpu_count_performance)
+listed: [cpu_count_performance]
+cpu_count: domain_error(prolog_flag,cpu_count)

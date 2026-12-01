@@ -11,8 +11,8 @@
 % become active the moment they load.
 
 :- module(tabling, [start_tabling/2,
-	abolish_all_tables/0, abolish_table/1, current_table/2,
-	incremental/1, tnot/1, call_delays/2, undefined/0,
+	abolish_all_tables/0, abolish_table/1, abolish_table_subgoals/1, current_table/2,
+	incremental/1, (tnot)/1, call_delays/2, undefined/0,
 	delays_residual_program/2, call_residual_program/2, answer_residual/2,
 	op(1150, fx, table)]).
 
@@ -27,9 +27,8 @@
 % incremental(+Spec) - ":- incremental(q/1)" marks a DYNAMIC predicate
 % as one whose assert/retract invalidates the tables that consulted it.
 % `incremental` is not a known directive, so the loader runs it as an
-% ordinary goal and this needs no parser support (unlike SWI's
-% ":- dynamic q/1 as incremental", whose `as` lands in the parser's
-% predicate-indicator error path).
+% ordinary goal and this needs no parser support. SWI's
+% ":- dynamic q/1 as incremental" and dynamic/2 are the parser's.
 %
 % Deliberately NOT a prefix operator, so the parens are required. At a
 % priority loose enough for ":- incremental q/1" it could no longer
@@ -93,6 +92,56 @@ abolish_table_(Name/Arity) :-
 	).
 abolish_table_(Spec) :-
 	throw(error(type_error(predicate_indicator, Spec), abolish_table/1)).
+
+% abolish_table_subgoals(:Subgoal) drops every table whose call unifies
+% with Subgoal, as in SWI: none is no error.
+
+abolish_table_subgoals(Goal0) :-
+	strip_module(Goal0, _, Goal),
+	(  callable(Goal) ->
+	   '$tbl_handles'(Hs),
+	   forall(( member(T, Hs), '$tbl_variant'(T, V), \+ V \= Goal ), '$tbl_abolish_table'(T))
+	;  true
+	).
+
+% For library(tables): the template its get_returns/2 and the like unify
+% with an answer, as SWI's, ret/N of the call's variables with moded
+% arguments last; and an answer of table T in V, with Es its delay
+% element when it is conditional, without making the caller's answer so.
+
+tbl_return(V, Ret) :-
+	functor(V, Name, Arity),
+	(  '$tbl_moded_spec'(Name, Arity, _, _, Modes) ->
+	   V =.. [_|Args],
+	   moded_split(Args, 1, Modes, Keys, Moded),
+	   term_variables(Keys, Vs),
+	   append(Vs, Moded, All)
+	;  term_variables(V, All)
+	),
+	Ret =.. [ret|All].
+
+moded_split([], _, _, [], []).
+moded_split([A|As], I, Modes, Keys, Moded) :-
+	I1 is I + 1,
+	(  memberchk(I-_, Modes) ->
+	   Moded = [A|Moded1], Keys = Keys1
+	;  Keys = [A|Keys1], Moded = Moded1
+	),
+	moded_split(As, I1, Modes, Keys1, Moded1).
+
+tbl_answer(T, V, Es) :-
+	(  nb_current('$tbl_delays', D0) -> true ; D0 = [] ),
+	b_setval('$tbl_delays', []),
+	'$tbl_get_answer'(T, V),
+	b_getval('$tbl_delays', Es),
+	b_setval('$tbl_delays', D0).
+
+% An answer's delay lists, each as goals the latest first, as SWI lists them.
+
+tbl_delay_lists([], []).
+tbl_delay_lists([E], DLs) :-
+	answer_delays(E, 0, DLs0),
+	findall(Gs, ( member(DL, DLs0), reverse(DL, Es), maplist('$tbl_delem_goal', Es, Gs) ), DLs).
 
 % current_table(?Variant, -Trie) enumerates tables, complete or not; as in SWI a bound Variant is a deterministic variant lookup.
 
@@ -217,7 +266,8 @@ run_scc_(false, T, Wrapper) :-
 % argument bound at call, a suspension from inside findall/3 or
 % with_output_to/2, and a refused update to an incremental predicate a
 % table being computed has called: failing the branch would turn a
-% misuse into a wrong answer, as SWI does not.
+% misuse into a wrong answer, as SWI does not. An unwind (abort/0,
+% task_cancel/1) goes on too, so the catch/3 above resets the tables.
 
 delim(T, Wrapper, Worker) :-
 	catch(reset(Worker, Ball, Cont), E, worker_error(E)),
@@ -225,16 +275,16 @@ delim(T, Wrapper, Worker) :-
 	!.
 
 worker_error(E) :-
-	(  misuse_error(E) ->
+	(  ( misuse_error(E) ; E = error(unwind(_), _) ) ->
 	   throw(E)
 	;  '$tbl_note_exception',
 	   fail
 	).
 
 misuse_error(E) :-
-	(  subsumes_term(error(permission_error(tnot, _, _), tnot/1), E)
-	;  subsumes_term(error(instantiation_error, tnot/1), E)
-	;  subsumes_term(error(type_error(callable, _), tnot/1), E)
+	(  subsumes_term(error(permission_error((tnot), _, _), (tnot)/1), E)
+	;  subsumes_term(error(instantiation_error, (tnot)/1), E)
+	;  subsumes_term(error(type_error(callable, _), (tnot)/1), E)
 	;  subsumes_term(error(existence_error(reset, _), shift/1), E)
 	;  subsumes_term(error(permission_error(update, variant, _), _), E)
 	;  subsumes_term(error(uninstantiation_error(_), _/_), E),
@@ -304,23 +354,23 @@ tnot(Goal) :-
 	(  '$tabled'(Test) ->
 	   true
 	;  tnot_culprit(Goal, Name/Arity, PI),
-	   throw(error(permission_error(tnot, non_tabled_procedure, PI), tnot/1))
+	   throw(error(permission_error((tnot), non_tabled_procedure, PI), (tnot)/1))
 	),
 	current_prolog_flag(tabling, Flag),
 	tnot_(Flag, G, Name).
 
 tnot_goal(Goal, _) :-
 	var(Goal), !,
-	throw(error(instantiation_error, tnot/1)).
+	throw(error(instantiation_error, (tnot)/1)).
 tnot_goal(M:Goal, G) :- !,
 	(  var(M) ->
-	   throw(error(instantiation_error, tnot/1))
+	   throw(error(instantiation_error, (tnot)/1))
 	;  tnot_goal(Goal, G)
 	).
 tnot_goal(Goal, Goal) :-
 	callable(Goal), !.
 tnot_goal(Goal, _) :-
-	throw(error(type_error(callable, Goal), tnot/1)).
+	throw(error(type_error(callable, Goal), (tnot)/1)).
 
 tnot_culprit(M:_, PI, M:PI) :-
 	M \== user, !.
@@ -577,6 +627,19 @@ undefined :-
 'undefined tabled' :-
 	tnot(undefined).
 
+% '$tbl_pred_modes'(+Head, -Modes): what predicate_property/2 reports
+% of a tabled predicate as tabled(Mode), as SWI does.
+
+'$tbl_pred_modes'(Head, Modes) :-
+	functor(Head, Name, Arity),
+	functor(Test, Name, Arity),
+	'$tabled'(Test), !,
+	findall(M, tbl_pred_mode(Name, Arity, M), Modes).
+
+tbl_pred_mode(_, _, variant).
+tbl_pred_mode(Name, Arity, incremental) :- '$tbl_incremental_spec'(Name, Arity).
+tbl_pred_mode(Name, Arity, shared) :- '$tbl_shared_spec'(Name, Arity).
+
 % --- (:- table f/N) directive + clause renaming ---
 
 rename_head(Head, NewHead) :-
@@ -589,6 +652,8 @@ rename_head(Head, NewHead) :-
 
 wrappers(Var) --> { var(Var), !, throw(error(instantiation_error, (table)/1)) }.
 wrappers((A,B)) --> !, wrappers(A), wrappers(B).
+% A bare name is Name/0, as in SWI.
+wrappers(Name) --> { atom(Name), ! }, wrappers(Name/0).
 % A DCG non-terminal Name//Arity tables the underlying Name/(Arity+2).
 % The clauses themselves reach the rename hook already DCG-translated,
 % so only the arity mapping is needed here.
@@ -605,6 +670,7 @@ wrappers(Name/Arity) -->
 	[].
 wrappers(Name/Arity) -->
 	{ atom(Name), integer(Arity), Arity >= 0, !,
+	  '$tbl_set_pred_tabled'(Name, Arity),
 	  functor(Head, Name, Arity),
 	  atom_concat(Name, ' tabled', WrapName),
 	  Head =.. [Name|Args],
@@ -667,21 +733,48 @@ table_spec_name_arity(Name//Arity, Name, Arity2) :-
 	Arity2 is Arity + 2.
 table_spec_name_arity(Name/Arity, Name, Arity) :-
 	atom(Name), integer(Arity), Arity >= 0, !.
+table_spec_name_arity(Name, Name, 0) :-
+	atom(Name), !.
 table_spec_name_arity(Spec, Name, Arity) :-
-	compound(Spec), !,
+	table_mode_spec(Spec), !,
 	functor(Spec, Name, Arity).
 table_spec_name_arity(Spec, _, _) :-
-	throw(error(type_error(predicate_indicator, Spec), (table)/1)).
+	table_spec_error(Spec).
+
+% A mode spec is any compound but Name/Arity, Name//Arity and Spec as Options.
+
+table_mode_spec(Spec) :-
+	compound(Spec),
+	functor(Spec, Name, Arity),
+	\+ (Name == (/), Arity == 2),
+	\+ (Name == (//), Arity == 2),
+	\+ (Name == (as), Arity == 2).
+
+% A malformed Name/Arity or Name//Arity, or anything else that is no table spec, named in its error as dynamic/1
+% names it. It matched no clause, so the directive ran as an undefined table/1 goal and raised existence_error, and
+% with `as` its options were recorded for '/'/2.
+
+table_spec_error(Spec) :-
+	(	var(Spec) ->
+		throw(error(instantiation_error, (table)/1))
+	;	( Spec = Name/Arity ; Spec = Name//Arity ) ->
+		(	var(Name) -> throw(error(instantiation_error, (table)/1))
+		;	var(Arity) -> throw(error(instantiation_error, (table)/1))
+		;	\+ atom(Name) -> throw(error(type_error(atom, Name), (table)/1))
+		;	\+ integer(Arity) -> throw(error(type_error(integer, Arity), (table)/1))
+		;	throw(error(domain_error(not_less_than_zero, Arity), (table)/1))
+		)
+	;	throw(error(type_error(predicate_indicator, Spec), (table)/1))
+	).
 
 % Answer subsumption (item 2 - DESIGN-tabling-phase2.md): a mode spec
 % like path(_,_,min) - same functor/arity as the predicate itself, so
 % it can never be confused with Name/Arity or Name//Arity above, which
 % require the OUTER functor to literally be '/' or '//'. Excluding
 % those shapes here too (and `as`/2, handled just above) means a
-% malformed Name/Arity (eg. foo/bar, Arity not an integer) still falls
-% through to no clause matching at all - today's behaviour - rather
-% than being silently misread as a mode spec for a predicate
-% confusingly named '/'.
+% malformed Name/Arity (eg. foo/bar, Arity not an integer) reaches the
+% last clause and table_spec_error/1 rather than being silently misread
+% as a mode spec for a predicate confusingly named '/'.
 %
 % The modes are SWI's. An argument written `_`, `index` or `+` is part
 % of the dedup KEY; the others are moded, and a new answer for a key
@@ -696,12 +789,8 @@ table_spec_name_arity(Spec, _, _) :-
 % answer as if that value were the best.
 
 wrappers(Spec) -->
-	{ compound(Spec),
+	{ table_mode_spec(Spec), !,
 	  functor(Spec, Name, Arity),
-	  \+ (Name == (/), Arity == 2),
-	  \+ (Name == (//), Arity == 2),
-	  \+ (Name == (as), Arity == 2),
-	  !,
 	  functor(Test, Name, Arity) },
 	(  { '$tabled'(Test) } ->
 	   []
@@ -713,6 +802,8 @@ wrappers(Spec) -->
 	      moded_wrapper(Name, Arity, Modes)
 	   )
 	).
+% Last: anything else is a malformed spec.
+wrappers(Spec) --> { table_spec_error(Spec) }.
 
 table_modes([], _, []).
 table_modes([A|As], I, Modes) :-
@@ -775,7 +866,8 @@ mode_mask([P-_|Modes], Mask0, Mask) :-
 % unbound. See wrappers(Name/Arity) above for why the marker comes last.
 
 moded_wrapper(Name, Arity, Modes) -->
-	{ functor(Head, Name, Arity),
+	{ '$tbl_set_pred_tabled'(Name, Arity),
+	  functor(Head, Name, Arity),
 	  atom_concat(Name, ' tabled', WrapName),
 	  Head =.. [Name|Args],
 	  WrappedHead =.. [WrapName|Args],

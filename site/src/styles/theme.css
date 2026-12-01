@@ -1,0 +1,175 @@
+/* Warm stone greys and the green of the logo's sky, in place of Starlight's blue-grey. */
+:root {
+	--sl-color-accent-low: hsl(140, 42%, 14%);
+	--sl-color-accent: hsl(138, 48%, 44%);
+	--sl-color-accent-high: hsl(134, 58%, 80%);
+	--sl-color-white: hsl(40, 30%, 98%);
+	--sl-color-gray-1: hsl(38, 20%, 92%);
+	--sl-color-gray-2: hsl(36, 10%, 77%);
+	--sl-color-gray-3: hsl(34, 7%, 57%);
+	--sl-color-gray-4: hsl(32, 6%, 37%);
+	--sl-color-gray-5: hsl(30, 8%, 23%);
+	--sl-color-gray-6: hsl(30, 10%, 15%);
+	--sl-color-black: hsl(30, 10%, 9%);
+
+	--tr-ochre: hsl(32, 72%, 58%);
+	--tr-blue: hsl(214, 72%, 66%);
+	--tr-font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+	--tr-panel: hsl(30, 10%, 12%);
+	--tr-panel-border: hsl(30, 8%, 22%);
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: hsl(132, 48%, 88%);
+	--sl-color-accent: hsl(140, 62%, 27%);
+	--sl-color-accent-high: hsl(142, 66%, 16%);
+	--sl-color-white: hsl(30, 10%, 9%);
+	--sl-color-gray-1: hsl(30, 10%, 15%);
+	--sl-color-gray-2: hsl(30, 8%, 23%);
+	--sl-color-gray-3: hsl(32, 6%, 37%);
+	--sl-color-gray-4: hsl(34, 7%, 55%);
+	--sl-color-gray-5: hsl(36, 12%, 78%);
+	--sl-color-gray-6: hsl(38, 22%, 91%);
+	--sl-color-gray-7: hsl(40, 30%, 96%);
+	--sl-color-black: hsl(40, 33%, 99%);
+
+	--tr-ochre: hsl(28, 80%, 38%);
+	--tr-blue: hsl(214, 64%, 40%);
+	--tr-panel: hsl(40, 30%, 96%);
+	--tr-panel-border: hsl(36, 14%, 82%);
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+h1#_top,
+.hero h1 {
+	font-family: var(--tr-font-display);
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.hero h1 {
+	font-size: clamp(2.6rem, 6vw, 4.2rem);
+	line-height: 1.05;
+}
+
+.hero img {
+	filter: drop-shadow(0 1.25rem 2rem rgb(0 0 0 / 0.45));
+	max-width: min(17rem, 60vw);
+	height: auto;
+}
+
+/* The predicate reference keeps its tables inside <details>; give the summary some presence. */
+.sl-markdown-content details > summary {
+	cursor: pointer;
+	color: var(--sl-color-text-accent);
+	font-weight: 600;
+}
+
+.sl-markdown-content table code {
+	white-space: nowrap;
+}
+
+/* The link under a Prolog block that runs in the playground, added by remark-try-it.mjs. */
+.sl-markdown-content .tr-try {
+	margin-top: 0.5rem;
+	text-align: end;
+	font-size: var(--sl-text-sm);
+}
+
+.sl-markdown-content .tr-try a {
+	font-weight: 600;
+	text-decoration: none;
+}
+
+.sl-markdown-content .tr-try a::after {
+	content: ' →';
+}
+
+.sl-markdown-content .tr-try a:hover {
+	text-decoration: underline;
+}
+
+/* Predicate anchors in reference tables, made by rehype-pred-anchors.mjs: headings for search, styled as plain code. */
+.sl-markdown-content td .sl-heading-wrapper,
+.sl-markdown-content h4.tr-pi {
+	margin: 0;
+	font: inherit;
+	scroll-margin-top: calc(var(--sl-nav-height) + 2rem);
+}
+
+.sl-markdown-content h4.tr-pi code {
+	font-size: var(--sl-text-code-sm);
+}
+
+.sl-markdown-content tr:has(.tr-pi:target) {
+	background: var(--sl-color-accent-low);
+}
+
+.tr-pred-filter {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+}
+
+.tr-pred-filter input {
+	flex: 1;
+	max-width: 24rem;
+	padding: 0.4rem 0.7rem;
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 0.375rem;
+	background: var(--sl-color-black);
+	color: var(--sl-color-white);
+	font: inherit;
+	font-size: var(--sl-text-sm);
+}
+
+.tr-pred-filter span {
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-sm);
+}
+
+/* The landing page's mark, stacked from the layers logo.pl writes to public/mark/. The panes add
+   their light like the static mark's overlaps, and HeroMotion.astro sets --tr-s (scroll) and
+   --tr-x, --tr-y (pointer) to move each by its depth. */
+.tr-mark {
+	--tr-s: 0;
+	--tr-x: 0;
+	--tr-y: 0;
+	position: relative;
+	width: min(17rem, 60vw);
+	aspect-ratio: 1;
+	margin-inline: auto;
+	filter: drop-shadow(0 1.25rem 2rem rgb(0 0 0 / 0.45));
+}
+
+.hero .tr-mark img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	max-width: none;
+	filter: none;
+}
+
+.tr-panes {
+	position: absolute;
+	inset: 0;
+	isolation: isolate;
+}
+
+.hero .tr-panes img {
+	mix-blend-mode: plus-lighter;
+	transform: translate(
+		calc(var(--depth) * (var(--tr-s) * 6% + var(--tr-x) * 3%)),
+		calc(var(--depth) * (var(--tr-s) * -3% + var(--tr-y) * 3%))
+	);
+	transition: transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.hero .tr-panes img {
+		transform: none;
+		transition: none;
+	}
+}

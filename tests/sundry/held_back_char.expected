@@ -1,0 +1,21 @@
+peek_byte_nul-(0-[0,7])
+aeos_byte_nul-[0,7]
+peek_char_nul-([0]-[0])
+unget_code_nul-0
+aeos_binary_multibyte-[195,169,33]
+end_of_stream_text-(not-[é,!])
+properties_text-é
+peek_then_read-abc
+unget_then_read-zbc
+aeos_then_read-abc
+end_of_stream_then_read-abc
+read_loop-[abc,def,ghi,end_of_file]
+read_peek_no_double-(' ' - [' ',g,h])
+unget_code_end_restores_nothing-b
+line_loop_string-[one,two]
+line_loop_codes-[one,two]
+line_loop_getline-[one,two]
+peek_then_line-one
+get_n_chars_all_unget_at_end-(1-z)
+get_n_chars_count_unget_at_end-z
+get_n_chars_unget_midway-(2-yb)

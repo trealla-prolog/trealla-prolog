@@ -15,6 +15,7 @@ cell *copy_term_to_tmp(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 #define tmp_heap_used(q) (q)->tmphp
 
 void trim_heap(query *q);
+void drop_spare_page(query *q);
 bool is_heap_since(const query *q, const frame *f, const cell *c);
 bool is_on_heap(const query *q, const cell *c);
 cell *alloc_gheap(query *q, unsigned num_cells);
@@ -54,4 +55,6 @@ cell *copy_term_to_heap_with_replacement(query *q, cell *c, pl_ctx c_ctx, bool c
 cell *import_term(query *q, cell *c, pl_ctx c_ctx);
 void free_detached_term(cell *c);
 void abandon_clone_cycles(query *q);
+cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut);
+bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l);
 

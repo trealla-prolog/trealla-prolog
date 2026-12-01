@@ -165,6 +165,8 @@ bool ensure_queuen(query *q, unsigned qnum)
 		queues[i].queue = NULL;
 		queues[i].qp = queues[i].qcnt = 0;
 		queues[i].q_size = INITIAL_NBR_QUEUE_CELLS;
+		queues[i].cycles = NULL;
+		queues[i].cycles_cnt = queues[i].cycles_size = 0;
 	}
 
 	q->queues = queues;
@@ -356,6 +358,13 @@ void check_pressure(query *q)
 		q->tmp_heap = NULL;
 		q->tmph_size = 1000;
 	}
+
+	// A spare page not taken again since the last check goes, so it doesn't outlive the loop that wanted it
+
+	if (!q->spare_taken)
+		drop_spare_page(q);
+
+	q->spare_taken = false;
 #endif
 }
 
@@ -737,7 +746,7 @@ bool undo_on_backtrack(query *q, void *v, enum undo_item type)
 	return true;
 }
 
-// A b_setval/2 entry to take back off thread t's variables, if still on top.
+// A b_setval/2 entry to take back off store t's variables, if still on top.
 
 bool undo_gvar_on_backtrack(query *q, void *t, const char *key, uint64_t id)
 {
@@ -819,11 +828,16 @@ void make_call_redo(query *q, cell *tmp)
 // A control construct by its functor, not by the builtin flag, which a
 // goal built as data, say by unifying a clause head (A;B), does not carry.
 
+bool is_control_functor(pl_idx val_off, unsigned arity)
+{
+	return (arity == 2)
+		&& ((val_off == g_conjunction_s) || (val_off == g_disjunction_s)
+			|| (val_off == g_if_then_s) || (val_off == g_soft_cut_s));
+}
+
 bool is_control_pair(const cell *c)
 {
-	return is_interned(c) && (get_arity(c) == 2)
-		&& ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s));
+	return is_interned(c) && is_control_functor(c->val_off, get_arity(c));
 }
 
 // A term built as data, by unifying a clause head (A;B) say, carries no
@@ -908,6 +922,82 @@ cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extr
 	q->noskip = noskip;
 	dup_cells_by_ref(tmp, p1, p1_ctx, p1->num_cells);
 	return tmp;
+}
+
+// prepare_call() for a goal call/1 and the like run: an argument written in it as a big compound goes in as a new
+// variable of this frame bound to it, as a direct call passes a bound one, since copying cost its size each call.
+// A control construct's goals, and M:G's, are run as its own cells, so those are copied whole.
+
+cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras)
+{
+	unsigned arity = get_arity(p1);
+
+	if (!is_interned(p1) || (p1->num_cells < (arity + SHARE_ARG_CELLS))
+		|| is_control_functor(p1->val_off, arity) || ((arity == 2) && (p1->val_off == g_colon_s)))
+		return prepare_call(q, noskip, p1, p1_ctx, extras);
+
+	int var_num = bind_args_to_vars(q, p1, p1_ctx);
+
+	if (var_num < 0)
+		return NULL;
+
+	pl_idx num_cells = shared_args_size(p1);
+	cell *tmp = alloc_heap(q, num_cells + extras);
+	if (!tmp) return NULL;
+	q->noskip = noskip;
+	dup_cells_by_ref(tmp, p1, p1_ctx, 1);
+	tmp->num_cells = num_cells;
+	cell *dst = tmp + 1;
+
+	for (cell *a = p1 + 1; arity--; a += a->num_cells) {
+		if (is_shared_arg(a)) {
+			make_ref(dst++, var_num++, q->st.cur_ctx);
+		} else {
+			dup_cells_by_ref(dst, a, p1_ctx, a->num_cells);
+			dst += a->num_cells;
+		}
+	}
+
+	return tmp;
+}
+
+// A new variable of the current frame for each big compound argument of c (see SHARE_ARG_CELLS), bound to it in turn:
+// the first's number, or -1. Being new, they need no trail entry, as backtracking to before them drops them with the frame's layout.
+
+int bind_args_to_vars(query *q, cell *c, pl_ctx c_ctx)
+{
+	unsigned cnt = 0, arity = get_arity(c);
+
+	for (cell *a = c + 1, *end = c + c->num_cells; a < end; a += a->num_cells)
+		if (is_shared_arg(a)) cnt++;
+
+	int var_num = create_vars(q, cnt);
+
+	if (var_num < 0)
+		return -1;
+
+	frame *f = GET_CURR_FRAME();
+	unsigned n = var_num;
+
+	for (cell *a = c + 1; arity--; a += a->num_cells) {
+		if (is_shared_arg(a))
+			make_indirect(&get_slot(q, f, n++)->c, a, c_ctx);
+	}
+
+	return var_num;
+}
+
+// c's size once bind_args_to_vars() has made each big argument one cell.
+
+pl_idx shared_args_size(const cell *c)
+{
+	pl_idx n = 1;
+	unsigned arity = get_arity(c);
+
+	for (const cell *a = c + 1; arity--; a += a->num_cells)
+		n += is_shared_arg(a) ? 1 : a->num_cells;
+
+	return n;
 }
 
 const char *dump_id(const void *k, const void *v, const void *p)
@@ -1347,6 +1437,7 @@ void reclaim_predicate(query *q, predicate *pr)
 	if (pr->idx1 && !pr->cnt) {
 		index_free(pr);
 		pr->needs_index = false;
+		pr->has_rules = false;
 		pr->no_idx3 = false;
 		pr->idx3_want = 0;
 		pr->is_var_in_head = false;
@@ -1544,11 +1635,8 @@ static void query_purge_dirty_list(query *q)
 		printf("*** query_purge_dirty_list %u\n", cnt);
 }
 
-static void trim_trail(query *q, bool reused, bool moved)
+static void trim_trail(query *q, bool reused)
 {
-	if (q->undo_hi_tp)
-		return;
-
 	pl_idx tp;
 
 	if (q->st.cp)  {
@@ -1556,6 +1644,9 @@ static void trim_trail(query *q, bool reused, bool moved)
 		tp = ch->st.tp;
 	} else
 		tp = 0;
+
+	if (tp < q->hook_tp)
+		tp = q->hook_tp;
 
 	while (q->st.tp > tp) {
 		const trail *tr = get_trail(q, q->st.tp - 1);
@@ -1572,13 +1663,6 @@ static void trim_trail(query *q, bool reused, bool moved)
 				if (is_managed(&e->c))
 					break;
 			}
-		} else if (moved && q->st.cp) {
-			const frame *f = GET_FRAME(tr->val_ctx);
-
-			// These now release the values reuse_frame() moved in, should we backtrack past the frame.
-
-			if ((tr->var_num < f->actual_slots) && is_managed(&get_slot(q, f, tr->var_num)->c))
-				break;
 		}
 
 		pop_trail(q);
@@ -1812,7 +1896,7 @@ static void restart_run(query *q, frame *f)
 // Note: TCO's clause might not be the caller clause, nor even the caller's
 // predicate... hence passing num_vars.
 
-static bool reuse_frame(query *q, unsigned num_vars)
+static void reuse_frame(query *q, unsigned num_vars)
 {
 	cell *c_next = q->st.instr + q->st.instr->num_cells;
 
@@ -1858,47 +1942,33 @@ static bool reuse_frame(query *q, unsigned num_vars)
 			memset(from + i, 0, sizeof(slot));
 	}
 
-	// Head unification trailed the reference-counted values it bound in the new frame, and this frame's own entries
-	// named the values just released: point the one here and drop the other, so backtracking releases each once.
-	// Attribute hooks hold on to trail positions, so leave the trail alone while attributes are about.
+	// Every choicepoint left is older than this frame (commit_any_choices()), so backtracking discards it and
+	// release_frames() frees what it holds: drop the entries naming it or the new frame, or a loop passing a counted
+	// value piles up one a call. Only from where this frame's call began: no entry before that can name them, nor
+	// below an open post-unify hook's, which it reads back by position.
 
-	bool moved = false;
+	pl_idx w = f_cur->tp;
 
-	if (!q->attrs_used && (q->st.cp > 1)) {
-		for (pl_idx i = GET_CURR_CHOICE()->st.tp; !moved && (i < q->st.tp); i++) {
-			const trail *tr = get_trail(q, i);
-			moved = !is_frame_layout(tr) && (tr->val_ctx == q->st.fp);
-		}
+	if ((q->st.cp > 1) && (w < GET_CHOICE(q->st.cp - 2)->st.tp))
+		w = GET_CHOICE(q->st.cp - 2)->st.tp;
+
+	if (w < q->hook_tp)
+		w = q->hook_tp;
+
+	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+		trail *tr = get_trail(q, r);
+
+		if (!is_frame_layout(tr) && ((tr->val_ctx == q->st.cur_ctx) || (tr->val_ctx == q->st.fp)))
+			continue;
+
+		if (w != r)
+			*get_trail(q, w) = *tr;
+
+		w++;
 	}
 
-	// Only from where this frame's call began: before that, no entry can name the values being moved or released.
-
-	if (moved) {
-		pl_idx w = GET_CHOICE(q->st.cp - 2)->st.tp;
-
-		if (w < f_cur->tp)
-			w = f_cur->tp;
-
-		for (pl_idx r = w, end = q->st.tp; r < end; r++) {
-			trail *tr = get_trail(q, r);
-
-			if (!is_frame_layout(tr)) {
-				if (tr->val_ctx == q->st.cur_ctx)
-					continue;
-
-				if (tr->val_ctx == q->st.fp)
-					tr->val_ctx = q->st.cur_ctx;
-			}
-
-			if (w != r)
-				*get_trail(q, w) = *tr;
-
-			w++;
-		}
-
-		while (q->st.tp > w)
-			pop_trail(q);
-	}
+	while (q->st.tp > w)
+		pop_trail(q);
 
 	f_cur->tp = q->st.tp;
 	q->st.sp = f_cur->slots + f_cur->actual_slots;
@@ -1908,7 +1978,6 @@ static bool reuse_frame(query *q, unsigned num_vars)
 	q->st.hp = f_cur->hp;
 	q->st.hp_num = f_cur->hp_num;
 	trim_heap(q);
-	return moved;
 }
 
 // Does a slot of the new frame refer to a term that reusing this frame would trim from the heap? A term
@@ -1918,7 +1987,7 @@ static bool refs_trimmed_heap(const query *q, const frame *f, unsigned num_vars)
 {
 	const page *a = q->heap_pages;
 
-	if (!a || ((a->num <= f->hp_num) && (a->idx <= f->hp)))
+	if (!a || ((a->num < f->hp_num) && (a->idx <= f->hp)))
 		return false;
 
 	const frame *f_new = GET_NEW_FRAME();
@@ -1927,23 +1996,6 @@ static bool refs_trimmed_heap(const query *q, const frame *f, unsigned num_vars)
 		const cell *c = &get_slot(q, f_new, i)->c;
 
 		if (is_indirect(c) && is_heap_since(q, f, c->val_ptr))
-			return true;
-	}
-
-	return false;
-}
-
-// Did head unification trail a slot of the new frame? Only reference-counted values are, and reuse_frame()
-// moves them without their trail entries, so backtracking to an older choicepoint would release them twice.
-
-static bool head_trailed_new_frame(query *q)
-{
-	const choice *ch = GET_CURR_CHOICE();
-
-	for (pl_idx i = ch->st.tp; i < q->st.tp; i++) {
-		const trail *tr = get_trail(q, i);
-
-		if (!is_frame_layout(tr) && (tr->val_ctx == q->st.fp))
 			return true;
 	}
 
@@ -2034,9 +2086,14 @@ static void commit_frame(query *q, bool head_has_vars)
 	//
 	// Frame 0 is never reused: it holds the query's own variables, which
 	// the toplevel prints, and a caller reads, once the query is done.
+	//
+	// Nor is a frame whose head bound an attributed variable: the hook
+	// still to run reads that binding back from the trail, in a slot of
+	// this frame or the new one, and reuse would overwrite or drop it.
 
 	if (tail
 		&& !q->no_recov && (!vetoed || (!q->attrs_used && (f->tail_vetoes >= TAIL_COPY_AFTER)))
+		&& !q->run_hook
 		&& !f->heap_pinned
 		&& q->st.cur_ctx
 		&& (q->st.fp == (q->st.cur_ctx + 1))
@@ -2046,8 +2103,7 @@ static void commit_frame(query *q, bool head_has_vars)
 		tco = is_last_call(q, &barrier)
 			&& !commit_any_choices(q, barrier ? 2 : 1)
 			&& (!vetoed || globalize_tail_call(q, cl->num_vars))
-			&& !refs_trimmed_heap(q, f, cl->num_vars)
-			&& !((q->st.cp > (barrier ? 2u : 1u)) && q->attrs_used && head_trailed_new_frame(q));
+			&& !refs_trimmed_heap(q, f, cl->num_vars);
 
 #if 0
 		cell *head = get_head(cl->cells);
@@ -2068,10 +2124,8 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	// No EXIT port for a reused frame: the calls sharing it get one, from resume_frame(), when they are done.
 
-	bool moved = false;
-
 	if (reused)
-		moved = reuse_frame(q, cl->num_vars);
+		reuse_frame(q, cl->num_vars);
 	else
 		push_frame(q, vetoed);
 
@@ -2085,7 +2139,7 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	if (last_match) {
 		leave_predicate_and_drop(q, q->st.pr, false);
-		trim_trail(q, reused, moved);
+		trim_trail(q, reused);
 
 
 	} else {
@@ -2163,6 +2217,7 @@ int retry_choice(query *q)
 
 		q->st = ch->st;
 		q->residue_depth = ch->residue_depth;
+		q->hook_tp = ch->hook_tp;
 
 		frame *f = GET_CURR_FRAME();
 		f->dbgen = ch->dbgen;
@@ -2187,17 +2242,21 @@ int retry_choice(query *q)
 			continue;
 		}
 
-		if (!ch->register_cleanup && q->noretry) {
-			release_prefetch(q, ch, cp);
+		// Below noretry_cp only a cleanup is retried, and its own choices, pushed from its index up, retry as usual.
 
-			if (ch->owns_pr)
-				leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
+		if (q->noretry && (cp < q->noretry_cp)) {
+			if (!ch->register_cleanup) {
+				release_prefetch(q, ch, cp);
 
-			continue;
+				if (ch->owns_pr)
+					leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
+
+				continue;
+			}
+
+			q->noretry_cp = cp;
+			q->cleanup_due = true;
 		}
-
-		if (ch->register_cleanup && q->noretry)
-			q->noretry = false;
 
 		trim_heap(q);
 		trim_gheap(q);
@@ -2247,6 +2306,7 @@ bool push_choice(query *q)
 	ch->skip = 0;
 	ch->st = q->st;
 	ch->residue_depth = q->residue_depth;
+	ch->hook_tp = q->hook_tp;
 	ch->pushgen = ++q->push_clock;
 	q->st.cp++;
 
@@ -2397,6 +2457,10 @@ void cut(query *q)
 			pl_ctx c_ctx = ch->st.cur_ctx;
 			c = deref(q, c, c_ctx);
 			c_ctx = q->latest_ctx;
+
+			if (q->noretry && (q->st.cp < q->noretry_cp))
+				q->noretry_cp = q->st.cp;		// the cleanup's own choices retry as usual
+
 			do_cleanup(q, c, c_ctx);
 			break;
 		}
@@ -3258,9 +3322,9 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		predicate *pr = find_db_predicate(q, m, c, false);
 
 		if (!pr) {
-			bool found = false;
+			bool found = false, evaluable = false;
 
-			if (get_builtin_term(m ? m : q->st.m, c, &found, NULL), found)
+			if (get_builtin_term(m ? m : q->st.m, c, &found, &evaluable), found && !evaluable)
 				return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
 
 			q->st.dbe = NULL;
@@ -3358,9 +3422,9 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		predicate *pr = find_db_predicate(q, m, c, (is_retract == DO_CLAUSE) || (is_retract == DO_CLAUSE_STATIC));
 
 		if (!pr) {
-			bool found = false;
+			bool found = false, evaluable = false;
 
-			if (get_builtin_term(m ? m : q->st.m, p1, &found, NULL), found) {
+			if (get_builtin_term(m ? m : q->st.m, p1, &found, &evaluable), found && !evaluable) {
 				if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC))
 					return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
 				else
@@ -3454,6 +3518,35 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 	return false;
 }
 
+// A goal that reaches here untagged - built at run time, bound before a foreign predicate was registered, or left
+// with the empty entry an export makes - becomes the builtin of its name and arity, whether that builtin is C or
+// foreign; match_head() then returns true with q->st.instr unchanged, and the run loop dispatches it as one.
+//
+// Without this a goal read at run time and metacalled raised existence_error for a C builtin that was sitting right
+// there: call/1 only looks a goal up when it is call/N or an atom, and nothing else repaired the cell (#1183).
+
+static bool rebind_builtin(query *q, cell *c, const predicate *pr)
+{
+	builtins *b = NULL;
+
+	if (pr) {
+		b = builtin_behind(pr);
+	} else {
+		bool found = false, evaluable = false;
+		b = get_builtin_term(q->st.m, c, &found, &evaluable);
+
+		if (!found || evaluable)
+			b = NULL;
+	}
+
+	if (!b)
+		return false;
+
+	c->bif_ptr = b;
+	c->flags |= FLAG_INTERNED_BUILTIN;
+	return true;
+}
+
 bool match_head(query *q)
 {
 	if (!q->retry) {
@@ -3486,6 +3579,9 @@ bool match_head(query *q)
 		}
 
 		if (!pr) {
+			if (rebind_builtin(q, c, NULL))
+				return true;
+
 			if (!is_end(c) && !(is_interned(c) && !strcmp(C_STR(q, c), "initialization"))) {
 				if (q->st.m->flags.unknown == UNK_ERROR)
 					return throw_error(q, c, c_ctx, "existence_error", "procedure");
@@ -3510,6 +3606,9 @@ bool match_head(query *q)
 		// an undefined procedure and honor the `unknown` flag, rather than
 		// silently failing.
 		if (!pr->head && !pr->is_dynamic && !pr->is_multifile && !pr->is_discontiguous && !pr->is_builtin) {
+			if (rebind_builtin(q, c, pr))
+				return true;
+
 			if (!is_end(c) && !(is_interned(c) && !strcmp(C_STR(q, c), "initialization"))) {
 				if (q->st.m->flags.unknown == UNK_ERROR)
 					return throw_error(q, c, c_ctx, "existence_error", "procedure");
@@ -3648,6 +3747,44 @@ static bool any_outstanding_choices(query *q)
 	return q->st.cp > 0;
 }
 
+// Ready q to cut from frame 0 the choices its goal left, running their
+// cleanups newest first, as a cut does, so they see its bindings. A
+// cleanup's exception goes on to the older ones, keeping the first in
+// cleanup_ball. The caller then runs q, once only, as noretry stays set.
+
+bool arm_leftover_cleanups(query *q)
+{
+	if (q->noretry || !q->st.cp)
+		return false;
+
+	cell *tmp = alloc_heap(q, 2);
+
+	if (!tmp)
+		return false;
+
+	make_instr(tmp, g_cut_s, bif_iso_cut_0, 0, 0);
+	make_end(tmp+1);
+	q->st.instr = tmp;
+	q->st.cur_ctx = 0;
+	get_frame(q, 0)->chgen = 0;			// below every barrier's
+	q->noretry = true;
+	q->noretry_cp = q->st.cp;
+	q->retry = QUERY_OK;
+	q->halt = q->error = false;
+	return true;
+}
+
+// The first exception a leftover cleanup threw, as SWI ends a thread with it, unless one already ended q.
+
+void raise_cleanup_ball(query *q)
+{
+	if (q->cleanup_ball && !q->did_unhandled_exception)
+		find_exception_handler(q, q->cleanup_ball);
+
+	TPL_free(q->cleanup_ball);
+	q->cleanup_ball = NULL;
+}
+
 void do_cleanup(query *q, cell *c, pl_ctx c_ctx)
 {
 	cell *tmp = prepare_call(q, CALL_NOSKIP, c, c_ctx, 4);
@@ -3688,6 +3825,76 @@ static bool consultall(query *q, cell *l, pl_ctx l_ctx)
 }
 
 static pl_thread_local query *g_running;	// what start() is running on this thread, see query_create_()
+
+// Bigints and rationals whose last reference an unwind let go (see unshare_cell_), released once the builtin
+// that threw has returned: catch((B is 2^70, _ is B // 0), _, true) freed B under //'s cleanup, which read it
+
+pl_thread_local unsigned g_unwinding;
+static pl_thread_local struct deferred_ { bigint *b; bool is_rat; } *g_deferred;
+static pl_thread_local size_t g_deferred_cnt, g_deferred_max;
+
+bool defer_bigint(bigint *b, bool is_rat)
+{
+	if (g_deferred_cnt == g_deferred_max) {
+		size_t n = g_deferred_max ? g_deferred_max * 2 : 16;
+		struct deferred_ *p = TPL_realloc(g_deferred, sizeof(*p) * n);
+
+		if (!p)
+			return false;			// freed at once then, as before
+
+		g_deferred = p;
+		g_deferred_max = n;
+	}
+
+	g_deferred[g_deferred_cnt].b = b;
+	g_deferred[g_deferred_cnt++].is_rat = is_rat;
+	return true;
+}
+
+static void release_deferred(query *q)
+{
+	if (g_unwinding)				// a goal run inside an unwind: the builtin that threw is still live
+		return;
+
+	q->deferred_frees = false;
+
+	for (size_t i = 0; i < g_deferred_cnt; i++) {
+		bigint *b = g_deferred[i].b;
+
+		if (--b->refcnt)
+			continue;
+
+		if (g_deferred[i].is_rat)
+			mp_rat_clear(&b->irat);
+		else
+			mp_int_clear(&b->ival);
+
+		TPL_free(b);
+	}
+
+	TPL_free(g_deferred);
+	g_deferred = NULL;
+	g_deferred_cnt = g_deferred_max = 0;
+}
+
+bool find_exception_handler(query *q, char *ball)
+{
+	g_unwinding++;
+	bool ok = find_exception_handler_(q, ball);
+	g_unwinding--;
+
+	if (g_deferred_cnt)
+		q->deferred_frees = true;
+
+	return ok;
+}
+
+// The query start() is running on this thread, for a foreign callback to run its goal under: NULL outside one.
+
+query *query_running(void)
+{
+	return g_running;
+}
 
 static bool start_(query *q);
 
@@ -3759,10 +3966,10 @@ static bool start_(query *q)
 		q->cycle_error = q->did_throw = false;
 		q->total_goals++;
 
-		// A thread's stack_limit passed, or call_with_inference_limit/3's
-		// limit reached. Each is cleared before its throw, so the handler
+		// A thread's stack_limit passed, call_with_inference_limit/3's
+		// limit reached, or a task cancelled. Each is cleared before its throw, so the handler
 		// runs unlimited; call_with_inference_limit/3 puts back the next
-		// limit out. One test per goal while neither is armed.
+		// limit out. One test per goal while none is armed.
 
 		if (q->goal_trap) {
 			const char *ball = NULL;
@@ -3773,15 +3980,18 @@ static bool start_(query *q)
 			} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
 				q->inference_limit = 0;
 				ball = "'$inference_limit_exceeded'";
+			} else if (q->cancel_due && !q->sig_block) {
+				q->cancel_due = false;
+				ball = "error(unwind(abort),task_cancel/1)";
 			}
 
-			q->goal_trap = q->stack_over || q->inference_limit;
+			q->goal_trap = q->stack_over || q->inference_limit || q->cancel_due;
 
 			if (ball) {
 				q->did_throw = true;
 				find_exception_handler(q, (char*)ball);
 
-				if (q->abort && !q->error)
+				if (q->abort)
 					break;
 
 				if (q->st.instr)
@@ -3805,6 +4015,9 @@ static bool start_(query *q)
 #endif
 				status = q->st.instr->bif_ptr->fn(q);
 
+			if (q->deferred_frees)
+				release_deferred(q);
+
 			if (q->retry == QUERY_NOOP) {
 				q->retry = QUERY_OK;
 				continue;
@@ -3817,9 +4030,9 @@ static bool start_(query *q)
 			// proceed() dereferenced. MORE handles a NULL instr already.
 
 			if (q->did_throw) {
-				// An abort leaves q->error clear, so stop here rather than resume wherever unwinding left off.
+				// Unhandled, or an abort: stop here, as resuming frames winds the heap back over the ball a thread hands to join.
 
-				if (q->abort && !q->error)
+				if (q->abort)
 					break;
 
 				if (q->st.instr)
@@ -3828,12 +4041,17 @@ static bool start_(query *q)
 				goto MORE;
 			}
 
-			if (!(q->total_goals % YIELD_INTERVAL)) {
+			// A threshold, not a modulo: a multiple that lands on a user call skips the check, in some loops every time.
+
+			if ((q->total_goals - q->last_check) >= YIELD_INTERVAL) {
+				q->last_check = q->total_goals;
 				check_pressure(q);
 				check_stack_limit(q);
 
-				if (q->yield_at && !q->run_hook) {
-					uint64_t now = wall_time_in_usec() / 1000;
+				// A task is not preempted inside sig_atomic/1, a setup_call_cleanup/3 Setup or a tabled evaluation.
+
+				if (q->yield_at && !q->run_hook && !(q->is_task && (q->sig_block || tbl_busy(q)))) {
+					uint64_t now = monotonic_time_in_usec() / 1000;
 
 					// Only tasks, and WASI top-level queries, can yield; anything else carries on.
 
@@ -3879,7 +4097,7 @@ static bool start_(query *q)
 			}
 
 			if (q->did_throw) {
-				if (q->abort && !q->error)
+				if (q->abort)
 					break;
 
 				if (q->st.instr)
@@ -3973,14 +4191,37 @@ static bool layout_frame0(query *q, unsigned num_vars)
 	return true;
 }
 
+// Lets go of what every live slot holds, leaving it unbound: pages before
+// sp's hold their used count of live slots, pages after it none. For a
+// query run again, as a thread's is for its at_exit goal, whose frame 0
+// would otherwise start bound as the last goal left it.
+
+void release_slots(query *q)
+{
+	for (slot_page *a = q->slot_pages; a; a = a->next) {
+		const slot *end = a == q->st.sp_page ? q->st.sp : a->slots + a->used;
+
+		for (slot *e = a->slots; e < end; e++) {
+			unshare_cell(&e->c);
+			memset(e, 0, sizeof(slot));
+		}
+
+		if (a == q->st.sp_page)
+			break;
+	}
+}
+
 bool execute(query *q, cell *cells, unsigned num_vars)
 {
 	q->retry = q->halt = q->error = q->abort = false;
 	q->pl->did_dump_vars = false;
 	q->st.instr = cells;
-	q->is_redo = false;
+	q->is_redo = q->noretry = false;
+	TPL_free(q->cleanup_ball);
+	q->cleanup_ball = NULL;
 	q->residue_depth = 0;
 	q->residue_sticky = false;
+	q->hook_tp = 0;
 
 	// Frame 0 is the query's own and the global store follows it, so the stack starts past both.
 
@@ -4044,6 +4285,9 @@ void query_destroy(query *q)
 	if (!q)
 		return;
 
+	if (q->deferred_frees)
+		release_deferred(q);
+
 	q->done = true;
 
 	// Off the registry before anything else, so a lookup from another
@@ -4083,17 +4327,9 @@ void query_destroy(query *q)
 		TPL_free(save);
 	}
 
-	// Pages before sp's hold their used count of live slots, pages after it none.
+	drop_spare_page(q);
 
-	for (slot_page *a = q->slot_pages; a; a = a->next) {
-		const slot *end = a == q->st.sp_page ? q->st.sp : a->slots + a->used;
-
-		for (slot *e = a->slots; e < end; e++)
-			unshare_cell(&e->c);
-
-		if (a == q->st.sp_page)
-			break;
-	}
+	release_slots(q);
 
 	for (unsigned i = 0; i < q->queues_alloc; i++) {
 		cell *c = q->queues[i].queue;
@@ -4101,6 +4337,7 @@ void query_destroy(query *q)
 			unshare_cell(c);
 
 		TPL_free(q->queues[i].queue);
+		TPL_free(q->queues[i].cycles);
 	}
 
 	TPL_free(q->queues);
@@ -4128,6 +4365,12 @@ void query_destroy(query *q)
 			undo_list_drain(GET_CHOICE(i - 1)->undo);
 
 	undo_list_drain(&q->undo);
+	gvar_store_destroy(&q->gvars);			// after the drain, which can pop its entries
+
+#if USE_THREADS
+	if (q->locks_held)
+		release_task_locks(q);
+#endif
 
 	TPL_free(q->tab1);
 	TPL_free(q->tab2);
@@ -4176,6 +4419,8 @@ void query_destroy(query *q)
 	release_pl_terms(q);			// the embedding API's term handles
 	TPL_free(q->terms);
 	TPL_free(q->engine_ball);
+	TPL_free(q->ffi_ball);
+	TPL_free(q->cleanup_ball);
 
 	leave_live(q);
 	q->pl->q_cnt--;
@@ -4379,6 +4624,42 @@ query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 	subq->is_task = true;
+
+	pl_idx num_cells = instr->num_cells;
+	cell *tmp = alloc_heap(subq, num_cells+1);
+
+	if (!tmp) {
+		query_destroy(subq);
+		return NULL;
+	}
+
+	dup_cells(tmp, instr, num_cells);
+	make_end(tmp+num_cells);
+	subq->st.instr = tmp;
+
+	if (!layout_frame0(subq, num_vars)) {
+		query_destroy(subq);
+		return NULL;
+	}
+
+	get_frame(subq, 0)->dbgen = ++q->pl->dbgen;
+	return subq;
+}
+
+// A query for a foreign callback's goal, run on q's stack in the middle of q's foreign call: instr is numbered from
+// 0 as for a task, writes go where q's go, and it stops at its first answer, having no toplevel to ask for more.
+
+query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars)
+{
+	query *subq = query_create_(m, false);
+	if (!subq) return NULL;
+	subq->parent = q;
+	subq->out_of = q;
+	subq->thread_ptr = q->thread_ptr;
+	subq->sig_block = q->sig_block;
+	subq->depth_limit = q->depth_limit;
+	subq->is_callback = true;
+	subq->st.fp = FIRST_STACK_FRAME;
 
 	pl_idx num_cells = instr->num_cells;
 	cell *tmp = alloc_heap(subq, num_cells+1);

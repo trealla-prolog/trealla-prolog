@@ -194,9 +194,12 @@ tftp_serve(Root, Port, Options) :-
 
 serve_loop(Root, Options, Socket) :-
 	udp_receive(Socket, Packet, From, [encoding(octet), as(codes)]),
-	% A bad request should cost that client its transfer, not the server.
-	catch(serve_request(Root, Options, From, Packet), _, true),
+	% A bad request should cost that client its transfer, not the server, but say why, as http_server does.
+	catch(serve_request(Root, Options, From, Packet), E, report(E, From)),
 	serve_loop(Root, Options, Socket).
+
+report(E, From) :-
+	format(user_error, "% tftp_serve: ~q from ~q~n", [E, From]).
 
 % Each transfer gets its own socket, so the well-known port stays free and
 % the client has a TID to address. This is the one place a server needs

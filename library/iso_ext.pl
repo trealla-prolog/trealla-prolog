@@ -241,11 +241,10 @@ extend(B, Extra, B2) :-
 % it is a hand-written seq_/3 guarding var(Xs), Cs0 == [], which is what
 % terminates generation. Carried over from the reference verbatim.
 
-% A whole compact string is its own answer; walking to it costs a frame per
-% character.
+% With the rest [], a proper list is the one answer, checked in C rather than walked a frame per element (#1188).
 
 seq(Xs, Cs0,Cs) :-
-	(	string(Cs0), var(Xs), Cs == []
+	(	Cs == [], is_list(Cs0)
 	->	Xs = Cs0
 	;	seq_(Xs, Cs0, Cs)
 	).
@@ -268,23 +267,45 @@ seqq([Es|Ess]) --> seq(Es), seqq(Ess).
 
 %% ...//
 %
-% Describes an arbitrary number of elements. The hand-written .../2
-% clause below terminates generation, as with seq//1.
+% Describes an arbitrary number of elements, shortest first.
 %
-% Written as TWO rules rather than the reference's `[] | [_], ...`.
-% Same solutions in the same order, but an in-body disjunction under deep
-% recursion is quadratic in this engine, where two clauses are linear:
-% skipping to a marker in an 80k-character string took 19s as a
-% disjunction and is linear without it. Measured with the disjunction
-% reproduced in plain Prolog, so this is not a DCG effect - see the note
-% in docs/native-dcg-design.md §11.
+% Hand-written clauses, not `[] | [_], ...`: indexing makes the last
+% step determinate and avoids a body disjunction, which is quadratic
+% under deep recursion here. When the rest must be [] the list is
+% skipped in C first (Scryer #3519).
 
-...(Cs0,Cs) :-
-   Cs0 == [],
+...(Cs0, Cs) :-
+   Cs == [],
    !,
-   Cs0 = Cs.
-... --> [].
-... --> [_], ... .
+   '$skip_max_list'(_, _, Cs0, Cs1),
+   '$...'(Cs1, Cs).
+...(Cs0, Cs) :-
+   '$...'(Cs0, Cs).
+
+'$...'(Cs, Cs).
+'$...'([_|Cs0], Cs) :-
+   '$...'(Cs0, Cs).
+
+%% ...@//
+%
+% Like ... //0, at the end only (Scryer's): a rest other than [] is a
+% representation_error. A phrase_from_stream/2 tail is left unread, its
+% reading goal dropped, where ... //0 would read the stream to its end.
+
+...@(Cs0, Cs) :-
+   (  Cs \== [] -> throw(error(representation_error(ending_nonterminal), '...@'/2))
+   ;  '$skip_max_list'(_, _, Cs0, Cs1),
+      (  nonvar(Cs1) -> '$...'(Cs1, Cs)
+      ;  '$unattributed_var'(Cs1) -> '$...'(Cs1, Cs)
+      ;  freeze:get_atts(Cs1, frozen(Goal)),
+         nonvar(Goal),
+         (  Goal = pio:reposition_step(_, _, _)
+         ;  Goal = pio:buffer_step(_, _, _)
+         ) ->
+         freeze:put_atts(Cs1, -frozen(Goal))
+      ;  '$...'(Cs1, Cs)
+      )
+   ).
 
 % Inline phrase/3 at consult time, as the reference did. This MUST NOT
 % throw: a compile-time expansion may not raise an error at a different

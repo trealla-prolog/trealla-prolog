@@ -116,7 +116,7 @@ intersection rather than in either extension set: **[read]**
 |---|---|---|
 | `py_object(true)` | SWI `janus.pl`, XSB `janus_opts_1/3` | **implement** — narrows what gets translated, see below |
 | `sizecheck(Bool)` | XSB only | accept and ignore; it guards XSB's saturating integers (§3), which Trealla does not have |
-| `iter(Bool)` | XSB only, commented "keeping around for test suite" | accept and ignore |
+| `iter(Bool)` | XSB only, commented "keeping around for test suite" | **implement** (2026-12-01) — a result no other rule translates, such as a range, generator, `map` or `zip`, is read into a list if `PyObject_GetIter` takes it, which is XSB's `MATERIALIZE_ITERS` **[read]** |
 | `py_string_as/1`, `py_dict_as/1` | SWI only, documented there as extensions to the PIP | out of scope |
 
 **`py_object(true)` does not mean "give me a handle instead of a value",** which
@@ -251,6 +251,7 @@ this is implementation, not design. Translation is recursive on both sides.
 | `None` | `@none` | |
 | `list` | list | syntactically identical |
 | `tuple` of arity N | `-/N` compound | functor is a hyphen |
+| `tuple`, empty | `'()'(-)`, written `-()` | what the `empty_args` flag of §2a reads `-()` as, SWI's spelling; it was the atom `-`, which came back as the string `"-"` |
 | `dict`, non-empty | `{K:V, K:V}` | curly term wrapping a `:/2` comma-list |
 | `dict`, empty | `{}` — an **atom** | not a compound; special case both ways |
 | `set` | `py_set(List)` | element order not preserved |
@@ -1007,8 +1008,8 @@ found by the tests rather than by reading:
 
 One deliberate narrowing: SWI translates an arbitrary *iterator* eagerly, between
 `dict` and `sequence` in its chain. Phase 1 does not, so a generator becomes an
-opaque handle; `py_iter/2` in phase 3 is what walks it, and XSB gates the eager
-behaviour behind `iter/1` anyway.
+opaque handle; `py_iter/2` in phase 3 is what walks it, and `iter(true)` turns
+the eager behaviour on, as XSB does.
 *Largest single piece.*
 
 **Phase 2 — calling.**
@@ -1075,8 +1076,8 @@ ordinary code, ahead of a forgotten `py_free/1`. Trealla has
 `setup_call_cleanup/3` **[checked]**; use it here rather than meeting the leak in
 phase 4.
 
-**Done, and it went in as designed** — the only phase so far with nothing to
-correct. `py_iter/2,3` is a `repeat` loop over `PyIter_Next` wrapped in
+**Done, and it went in as designed**, apart from one bug found on 2026-12-01
+and noted below. `py_iter/2,3` is a `repeat` loop over `PyIter_Next` wrapped in
 `setup_call_cleanup/3`; the dict accessors are pure term manipulation that never
 start the interpreter; `py_add_lib_dir/1,2` and `py_lib_dirs/1` fall out of the
 phase 2 chain walker, since `py_call(sys:path:append(Dir), _)` resolves `sys`,
@@ -1090,6 +1091,11 @@ Two things confirmed rather than assumed: **[checked]**
 - 9,000 iterations abandoned by `once/1`, by a cut and by a throw move CPython's
   allocated block count by 1. The leak the design warned about is closed rather
   than merely intended to be.
+
+The bug: `PyIter_Next` returns NULL both at the end and on an exception, and the
+loop took every NULL for the end, so a generator that raised partway stopped
+short with no error. It now asks `PyErr_Occurred` and raises, as `py_next/2` and
+`iter(true)` do too.
 
 One deviation from SWI, in `values/3`: an unbound key enumerates rather than
 failing. SWI's clauses only match an atom key or a list path, so an unbound key
@@ -1237,7 +1243,10 @@ parse failure produces no query at all, and that absence is the signal. It raise
 `{'truth': False}`.
 
 `apply(module, pred, *args)` calls `Module:Pred(Args..., Out)` and yields each
-`Out`, which is the shape both reference systems give it.
+`Out`, which is the shape both reference systems give it. `apply_once` (added
+2026-12-01, as SWI's and XSB's test suites both call it) returns the first `Out`,
+or its `fail=` keyword when there is none, else raises `RuntimeError`. Both quote
+the predicate name, so an operator such as `=` works.
 
 **The construction side went in as text after all, and the reasoning is worth
 recording** because this document asked for the opposite. Binding built terms

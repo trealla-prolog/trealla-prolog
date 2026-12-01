@@ -22,7 +22,6 @@ static void msleep(int ms)
 #elif defined(_WIN32)
 #include <windows.h>
 #define msleep Sleep
-#define localtime_r(p1,p2) localtime(p1)
 #else
 static void msleep(int ms)
 {
@@ -33,9 +32,8 @@ static void msleep(int ms)
 }
 #endif
 
-// Park a task on a descriptor only where tpl_set_nonblocking() is real,
-// otherwise the read would have blocked rather than yielded and we'd
-// never get here anyway. Keep this condition identical to that one.
+// Park a task on a descriptor where there are poll() and a self-pipe. Windows has neither, and a waiting
+// select() there holds a socket against other threads' writes, so its tasks retry on the timer instead.
 
 #if TPL_FEATURE_NETWORK && !defined(_WIN32) && !defined(__wasi__)
 #define USE_POLL 1
@@ -74,11 +72,11 @@ bool do_yield(query *q, int msecs)
 #endif
 		return true;
 
+	CHECKED(push_choice(q));
 	q->yield_at = 0;
 	q->yielded = true;
 	q->tmo_msecs = wall_time_in_usec() / 1000;
 	q->tmo_msecs += msecs > 0 ? msecs : 1;
-	CHECKED(push_choice(q));
 	return false;
 }
 
@@ -91,11 +89,9 @@ bool do_yield_then(query *q, bool status)
 #endif
 		return true;
 
-	q->yield_at = 0;
-	q->yielded = true;
-	q->tmo_msecs = wall_time_in_usec() / 1000 + 1;
 	// Push a choice point with the same result as the goal we hijacked
 	// With that we can continue as if the yield didn't happen
+	// Pushed first: a caught resource error must not leave the query marked yielded.
 	CHECKED(push_choice(q));
 	choice *ch = GET_CURR_CHOICE();
 
@@ -104,6 +100,12 @@ bool do_yield_then(query *q, bool status)
 	else
 		ch->fail_on_retry = true;
 
+	// A task goes back on the ready queue, and retries: sched_run() resumes with plain start(), which would rerun the goal.
+
+	q->yield_at = 0;
+	q->yielded = true;
+	q->tmo_msecs = q->is_task ? 0 : wall_time_in_usec() / 1000 + 1;
+	q->retry = QUERY_RETRY;
 	return false;
 }
 
@@ -124,16 +126,16 @@ bool do_yield_now(query *q)
 #endif
 		return true;
 
+	CHECKED(push_choice(q));
 	q->yield_at = 0;
 	q->yielded = true;
 	q->tmo_msecs = 0;
-	CHECKED(push_choice(q));
 	return false;
 }
 
 void do_yield_at(query *q, unsigned int time_in_ms)
 {
-	q->yield_at = wall_time_in_usec() / 1000;
+	q->yield_at = monotonic_time_in_usec() / 1000;		// a clock change must not stretch or cut a slice
 	q->yield_at += time_in_ms > 0 ? time_in_ms : 1;
 }
 
@@ -142,7 +144,7 @@ void do_yield_at(query *q, unsigned int time_in_ms)
 //
 // Two conditions have to hold for the descriptor to mean anything. The
 // kernel must have said EAGAIN, which tells us the read really did
-// reach it - so the stdio buffer above it is empty and poll() is not
+// reach it - so the stream's buffer above it is empty and poll() is not
 // answering about the wrong buffer. And the stream must not be TLS,
 // which keeps decrypted bytes of its own that poll() cannot see. Any
 // other reason for stopping - a reset peer says ECONNRESET, and poll()
@@ -770,18 +772,28 @@ static void sched_run(query *q)
 		task->waiting_io = false;
 
 		// The one place task_cancel/1's request actually takes effect:
-		// single-threaded here, relative to this task, so folding it
-		// into `error` is safe in a way writing `error` directly from
+		// single-threaded here, relative to this task, so arming its
+		// trap is safe in a way writing the task's flags directly from
 		// whatever foreign thread called task_cancel/1 would not be.
+		// The trap throws unwind(abort) at its next goal, so its cleanups run, as abort/0's do.
 
-		if (task->cancel_requested)
-			task->error = true;
+		if (task->cancel_requested && !task->cancel_taken)
+			task->cancel_taken = task->cancel_due = task->goal_trap = true;
 
-		if (!task->yielded || !task->st.instr || task->error) {
+		// A goal that succeeded leaves its choices' cleanups to run first, as a thread's do in SWI. They may yield.
+
+		if ((!task->yielded || !task->st.instr || task->error)
+			&& (task->error || !arm_leftover_cleanups(task))) {
+			raise_cleanup_ball(task);
 			pop_task(task->parent, task);
 			query_destroy(task);
 			continue;
 		}
+
+		unsigned slice = __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED);		// set_prolog_flag/2 may run on another thread
+
+		if (slice)
+			do_yield_at(task, slice);
 
 		// Deliberately outside the lock: this runs arbitrary Prolog and
 		// can re-enter the scheduler.
@@ -1013,6 +1025,7 @@ static bool bif_task_yield_0(query *q)
 static bool bif_task_call_n(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
+	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
@@ -1091,6 +1104,7 @@ static bool bif_task_call_n(query *q)
 	CHECKED(tmp);
 	unsigned num_vars = rebase_term(q, tmp, 0, false);
 	query *task = query_create_task_rebased(q, tmp, num_vars);
+	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
 	CHECKED(push_task(q, task));
@@ -1110,6 +1124,7 @@ static bool bif_task_create_2(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
+	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
@@ -1172,6 +1187,7 @@ static bool bif_task_create_2(query *q)
 	CHECKED(tmp);
 	unsigned num_vars = rebase_term(q, tmp, 0, false);
 	query *task = query_create_task_rebased(q, tmp, num_vars);
+	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
 	CHECKED(push_task(q, task));
@@ -1201,7 +1217,7 @@ static bool bif_sys_cancel_future_1(query *q)
 
 	for (query *task = q->tasks; task; task = task->next) {
 		if (task->future == future) {
-			task->error = true;
+			task->cancel_requested = true;
 
 			// Take it off whatever it was waiting for, so the cancel
 			// lands on the next pass rather than whenever its
@@ -1239,7 +1255,7 @@ static bool bif_sys_set_future_1(query *q)
 // children, via q->tasks - a qid found through the registry can belong
 // to any thread). Only cancel_requested gets written here; see its
 // comment in internal.h and the check in sched_run() for why the
-// `error = true` that actually stops the task has to happen on the
+// trap that actually stops the task has to be armed on the
 // task's own owning thread, not this one. sched_promote() is the same
 // unconditionally-safe call task_send/2 already makes - a no-op if the task
 // is already ready or running, which just means the cancellation is
@@ -1511,7 +1527,7 @@ static bool bif_task_recv_2(query *q)
 			return throw_error(q, h, h_ctx, "domain_error", "read_option");
 
 		p2 = PROLOG_LIST_TAIL(p2);
-		p2 = deref(q, p2, p2_orig_ctx);
+		p2 = deref(q, p2, p2_ctx);
 		p2_ctx = q->latest_ctx;
 	}
 

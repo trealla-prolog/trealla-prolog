@@ -138,6 +138,8 @@ py_sig('PyDict_New', [],                 ptr, new).
 py_sig('PyDict_SetItem', [ptr, ptr, ptr],    sint32, none).
 py_sig('PySet_New', [ptr],              ptr, new).
 py_sig('PySet_Add', [ptr, ptr],         sint32, none).
+py_sig('PyUnicode_FromOrdinal', [sint32],     ptr, new).
+py_sig('PyUnicode_Join', [ptr, ptr],         ptr, new).
 
 % Python -> Prolog
 py_sig('PyObject_Str', [ptr],              ptr, new).
@@ -148,6 +150,8 @@ py_sig('PyLong_AsLongLongAndOverflow', [ptr, -sint32], sint64, none).
 py_sig('PyNumber_ToBase', [ptr, sint32],      ptr, new).
 py_sig('PyFloat_AsDouble', [ptr],              double, none).
 py_sig('PyUnicode_AsUTF8', [ptr], ccstr, borrowed).
+py_sig('PyUnicode_GetLength', [ptr],         sint64, none).
+py_sig('PyUnicode_Split', [ptr, ptr, sint64], ptr, new).
 py_sig('PySequence_Size', [ptr],              sint64, none).
 py_sig('PySequence_GetItem', [ptr, sint64],      ptr, new).
 py_sig('PyDict_Keys', [ptr],              ptr, new).
@@ -231,7 +235,7 @@ py_initialized :-
 py_init :-
 	py_types_ready, !.
 py_init :-
-	(   py_initialized -> true ;   'Py_InitializeEx'(0)   ),
+	(   py_initialized -> Hosted = true ;   'Py_InitializeEx'(0), Hosted = false   ),
 	py_learn_types,
 
 	% Py_InitializeEx leaves the GIL HELD by the calling thread, and
@@ -242,8 +246,16 @@ py_init :-
 	% state. Every entry point from here on acquires the GIL through
 	% py_gil/1 - but the saved state is kept, because shutdown has to
 	% put it back.
-	'PyEval_SaveThread'(TState),
-	assertz(py_tstate_(TState)).
+	%
+	% Not when Python was already up: then Trealla is running inside it,
+	% under janus_trealla, and the GIL belongs to the Python code that
+	% called in. Releasing it there let that code go on without it, and
+	% the first object it freed crashed the process.
+	(   Hosted == true
+	->  true
+	;   'PyEval_SaveThread'(TState),
+	    assertz(py_tstate_(TState))
+	).
 
 % Shutdown. Registered by asserting a clause for atexit/0, which halt/0,1
 % run through ignore/1 before '$halt'.
@@ -281,15 +293,16 @@ py_on_main_thread :-
 % when Py_FinalizeEx tears the runtime down, and the process segfaults
 % on the way out with every test having already passed.
 
+% Only an interpreter py_init started, which py_tstate_ marks: one that
+% was already up belongs to the Python process Trealla is running in.
+
 py_finalize :-
 	py_on_main_thread,
 	py_initialized,
+	retract(py_tstate_(TState)),
 	!,
 	py_forget_types,
-	(   retract(py_tstate_(TState))
-	->  'PyEval_RestoreThread'(TState)
-	;   true
-	),
+	'PyEval_RestoreThread'(TState),
 	'Py_FinalizeEx'(_).
 py_finalize.
 
@@ -437,7 +450,11 @@ py_use_error_api_(default) :-
 	!,
 	retractall(py_error_api_(_)).
 py_use_error_api_(Api) :-
-	must_be(oneof([raised_exception, fetch]), Api),
+	must_be(atom, Api),
+	(   memberchk(Api, [raised_exception, fetch])
+	->  true
+	;   throw(error(domain_error(py_error_api, Api), janus))
+	),
 	retractall(py_error_api_(_)),
 	assertz(py_error_api_(Api)).
 
@@ -545,7 +562,7 @@ py_to_pl(Obj, Mode, Term) :-
 	;   Mode == exact         ->  py_to_pl_exact(Obj, Term)
 	;   py_isa(Obj, int)      ->  py_int_to_pl(Obj, Term)
 	;   py_isa(Obj, float)    ->  'PyFloat_AsDouble'(Obj, Term)
-	;   py_isa(Obj, str)      ->  'PyUnicode_AsUTF8'(Obj, Term)
+	;   py_isa(Obj, str)      ->  py_str_to_pl(Obj, Term)
 	;   py_isa(Obj, tuple)    ->  py_tuple_to_pl(Obj, Mode, Term)
 	;   py_isa(Obj, dict)     ->  py_dict_to_pl(Obj, Mode, Term)
 	;   py_isa(Obj, fraction) ->  py_fraction_to_pl(Obj, Term)
@@ -557,7 +574,7 @@ py_to_pl(Obj, Mode, Term) :-
 py_to_pl_exact(Obj, Term) :-
 	(   py_is_exact(Obj, int)   ->  py_int_to_pl(Obj, Term)
 	;   py_is_exact(Obj, float) ->  'PyFloat_AsDouble'(Obj, Term)
-	;   py_is_exact(Obj, str)   ->  'PyUnicode_AsUTF8'(Obj, Term)
+	;   py_is_exact(Obj, str)   ->  py_str_to_pl(Obj, Term)
 	;   py_is_exact(Obj, tuple) ->  py_tuple_to_pl(Obj, exact, Term)
 	;   py_opaque(Obj, Term)
 	).
@@ -622,12 +639,51 @@ py_seq_to_pl(Obj, Mode, List) :-
 	'PySequence_Size'(Obj, N),
 	py_seq_items(Obj, 0, N, Mode, List).
 
-% A tuple of arity N is a compound -/N. The empty tuple has nowhere else
-% to go than the atom '-', since a compound of arity zero is not a term.
+% A tuple of arity N is a compound -/N, and the empty one is '()'(-),
+% which the empty_args flag reads and writes as -(), SWI's spelling.
 
 py_tuple_to_pl(Obj, Mode, Term) :-
 	py_seq_to_pl(Obj, Mode, Items),
-	Term =.. [-|Items].
+	(   Items == []
+	->  Term = '()'(-)
+	;   Term =.. [-|Items]
+	).
+
+% PyUnicode_AsUTF8's char* ends at the first NUL, which a Python string
+% may hold: then the lengths differ, and the text comes over in pieces.
+
+py_str_to_pl(Obj, Text) :-
+	'PyUnicode_AsUTF8'(Obj, Text0),
+	(   Text0 == []
+	->  Text = Text0
+	;   'PyUnicode_GetLength'(Obj, N),
+	    atom_length(Text0, N)
+	->  Text = Text0
+	;   py_nul_str_to_pl(Obj, Text)
+	).
+
+py_nul_str_to_pl(Obj, Text) :-
+	'PyUnicode_FromOrdinal'(0, Nul),
+	py_check(Nul),
+	'PyUnicode_Split'(Obj, Nul, -1, Parts),
+	'Py_DecRef'(Nul),
+	py_check(Parts),
+	'PySequence_Size'(Parts, N),
+	setup_call_cleanup(true, py_nul_parts(Parts, 0, N, Codes), 'Py_DecRef'(Parts)),
+	atom_codes(Text, Codes).
+
+py_nul_parts(Parts, I, N, Codes) :-
+	'PySequence_GetItem'(Parts, I, Part),
+	py_check(Part),
+	'PyUnicode_AsUTF8'(Part, Text),
+	'Py_DecRef'(Part),
+	atom_codes(Text, Cs),
+	J is I + 1,
+	(   J < N
+	->  append(Cs, [0|Rest], Codes),
+	    py_nul_parts(Parts, J, N, Rest)
+	;   Codes = Cs
+	).
 
 % A dict is a curly term wrapping a comma-list of :/2 - except the empty
 % one, which is the ATOM {} and not a compound at all.
@@ -679,15 +735,16 @@ py_uncomma(X, [X]).
 py_set_to_pl(Obj, Mode, py_set(List)) :-
 	'PyObject_GetIter'(Obj, Iter),
 	py_check(Iter),
-	py_iter_items(Iter, Mode, List),
-	'Py_DecRef'(Iter).
+	setup_call_cleanup(true, py_iter_items(Iter, Mode, List), 'Py_DecRef'(Iter)).
+
+% PyIter_Next's NULL is the end or an exception, which PyErr_Occurred tells apart.
 
 py_iter_items(Iter, Mode, List) :-
 	'PyIter_Next'(Iter, Item),
 	(   Item =:= 0
-	->  List = []                  % exhausted, or an error phase 5 owns
-	;   py_to_pl(Item, Mode, H),
-	    'Py_DecRef'(Item),
+	->  'PyErr_Occurred'(Err),
+	    (   Err =:= 0 -> List = [] ;   py_raise   )
+	;   setup_call_cleanup(true, py_to_pl(Item, Mode, H), 'Py_DecRef'(Item)),
 	    List = [H|T],
 	    py_iter_items(Iter, Mode, T)
 	).
@@ -746,14 +803,12 @@ pl_to_py({}, Obj) :-
 pl_to_py(Term, Obj) :-
 	atom(Term),
 	!,
-	'PyUnicode_FromString'(Term, Obj),
-	py_check(Obj).
+	py_text_to_py(Term, Obj).
 pl_to_py(Term, Obj) :-
-	string(Term),
+	'$string'(Term),
 	!,
 	atom_string(A, Term),
-	'PyUnicode_FromString'(A, Obj),
-	py_check(Obj).
+	py_text_to_py(A, Obj).
 pl_to_py({Inner}, Obj) :-
 	!,
 	py_dict_to_py(Inner, Obj).
@@ -770,8 +825,48 @@ pl_to_py(Term, Obj) :-
 	functor(Term, -, _),
 	!,
 	py_tuple_to_py(Term, Obj).
+pl_to_py('()'(-), Obj) :-
+	!,
+	'PyTuple_New'(0, Obj),
+	py_check(Obj).
 pl_to_py(Term, _) :-
 	throw(error(type_error(python_term, Term), janus)).
+
+% PyUnicode_FromString stops at the first NUL, which an atom may hold:
+% then the lengths differ, and the text goes over in pieces joined there.
+% Each piece is made a str directly, as pl_to_py/2 would make '[]' a list.
+
+py_text_to_py(A, Obj) :-
+	'PyUnicode_FromString'(A, Obj0),
+	py_check(Obj0),
+	'PyUnicode_GetLength'(Obj0, N),
+	(   atom_length(A, N)
+	->  Obj = Obj0
+	;   'Py_DecRef'(Obj0),
+	    py_nul_text_to_py(A, Obj)
+	).
+
+py_nul_text_to_py(A, Obj) :-
+	atomic_list_concat(Parts, '\x0\', A),
+	length(Parts, N),
+	'PyList_New'(N, List),
+	py_check(List),
+	setup_call_cleanup(true,
+		( py_fill_texts(Parts, 0, List),
+		  'PyUnicode_FromOrdinal'(0, Nul),
+		  py_check(Nul),
+		  'PyUnicode_Join'(Nul, List, Obj),
+		  'Py_DecRef'(Nul) ),
+		'Py_DecRef'(List)),
+	py_check(Obj).
+
+py_fill_texts([], _, _).
+py_fill_texts([P|Ps], I, List) :-
+	'PyUnicode_FromString'(P, S),
+	py_check(S),
+	'PyList_SetItem'(List, I, S, _),        % steals S
+	J is I + 1,
+	py_fill_texts(Ps, J, List).
 
 py_const_to_py(none, Obj) :-
 	!,
@@ -866,12 +961,22 @@ py_fill_dict([K:V|T], Obj) :-
 	!,
 	pl_to_py(K, KO),
 	pl_to_py(V, VO),
-	'PyDict_SetItem'(Obj, KO, VO, _),
+	'PyDict_SetItem'(Obj, KO, VO, R),
 	'Py_DecRef'(KO),
 	'Py_DecRef'(VO),
+	py_check_insert(R, Obj),
 	py_fill_dict(T, Obj).
 py_fill_dict([Bad|_], _) :-
 	throw(error(type_error(py_dict_entry, Bad), janus)).
+
+% An unhashable key or element fails the insert with an exception pending: raise it now, not at the next call.
+
+py_check_insert(R, _) :-
+	R =:= 0,
+	!.
+py_check_insert(_, Obj) :-
+	'Py_DecRef'(Obj),
+	py_raise.
 
 py_set_to_py(List, Obj) :-
 	'PySet_New'(0, Obj),
@@ -881,8 +986,9 @@ py_set_to_py(List, Obj) :-
 py_fill_set([], _).
 py_fill_set([H|T], Obj) :-
 	pl_to_py(H, Item),
-	'PySet_Add'(Obj, Item, _),
+	'PySet_Add'(Obj, Item, R),
 	'Py_DecRef'(Item),
+	py_check_insert(R, Obj),
 	py_fill_set(T, Obj).
 
 %   py_round_trip(+Term, -Back) is det.
@@ -1073,11 +1179,11 @@ py_all_keywords([A|As], [A|Rest]) :-
 	;   throw(error(domain_error(py_keyword_argument, A), janus))
 	).
 
-% Options. py_object(true) is the only one with behaviour and the only
-% one both reference systems implement; sizecheck/1 and iter/1 are XSB
-% spellings with nothing to do here. An unrecognised option is a domain
-% error, which is XSB's behaviour - SWI accepts anything silently, and
-% the PIP does not settle it.
+% Options. py_object(true) is the one both reference systems implement;
+% iter(true) is XSB's, and py_call/3 does what XSB does with it (see
+% py_result/4); sizecheck/1 is an XSB spelling with nothing to do here. An
+% unrecognised option is a domain error, which is XSB's behaviour - SWI
+% accepts anything silently, and the PIP does not settle it.
 
 py_mode(Options, _) :-
 	var(Options),
@@ -1103,7 +1209,7 @@ py_check_options([O|Os]) :-
 
 py_known_option(py_object(B))  :- py_boolean(B).
 py_known_option(sizecheck(B))  :- py_boolean(B).   % XSB, no effect here
-py_known_option(iter(B))       :- py_boolean(B).   % XSB, no effect here
+py_known_option(iter(B))       :- py_boolean(B).   % XSB, see py_result/4
 
 py_boolean(true).
 py_boolean(false).
@@ -1119,11 +1225,41 @@ py_call(Call, Return) :-
 
 py_call(Call, Return, Options) :-
 	py_mode(Options, Mode),
-	py_gil(py_call_(Call, Mode, Return)).
+	(   memberchk(iter(true), Options) -> Iter = true ;   Iter = false   ),
+	py_gil(py_call_(Call, Mode, Iter, Return)).
 
-py_call_(Call, Mode, Return) :-
+py_call_(Call, Mode, Iter, Return) :-
 	py_resolve(Call, Obj),
-	setup_call_cleanup(true, py_to_pl(Obj, Mode, Return), 'Py_DecRef'(Obj)).
+	setup_call_cleanup(true, py_result(Iter, Obj, Mode, Return), 'Py_DecRef'(Obj)).
+
+% iter(true), as in XSB: a result that would come back as a handle but can
+% be iterated, such as a generator or a range, comes back as the list of
+% its items. What translates anyway is left to translate, so with
+% py_object(true) a list or a dict stays a handle.
+
+py_result(true, Obj, Mode, Return) :-
+	\+ py_translates(Obj),
+	py_get_iter(Obj, It),
+	!,
+	setup_call_cleanup(true, py_iter_items(It, Mode, Return), 'Py_DecRef'(It)).
+py_result(_, Obj, Mode, Return) :-
+	py_to_pl(Obj, Mode, Return).
+
+py_translates(Obj) :-
+	(   py_is_none(Obj)
+	->  true
+	;   member(Type, [bool, int, float, str, tuple, dict, fraction, list, set]),
+	    py_isa(Obj, Type)
+	->  true
+	).
+
+py_get_iter(Obj, It) :-
+	'PyObject_GetIter'(Obj, It),
+	(   It =:= 0
+	->  'PyErr_Clear',
+	    fail
+	;   true
+	).
 
 %   py_func(+Module, +Function, -Return) is det.
 %   py_dot(+ObjRef, +MethAttr, -Return) is det.
@@ -1213,10 +1349,13 @@ py_iter_value(Iter, Mode, Value) :-
 	  ;   Step = item(Value)      % may fail, which backtracks for the next
 	  ).
 
+% NULL is the end or an exception: one raised partway was taken for the end, and the items quietly stopped short.
+
 py_iter_step(Iter, Mode, Step) :-
 	'PyIter_Next'(Iter, Item),
 	(   Item =:= 0
-	->  Step = end
+	->  'PyErr_Occurred'(Err),
+	    (   Err =:= 0 -> Step = end ;   py_raise   )
 	;   setup_call_cleanup(true, py_to_pl(Item, Mode, Value), 'Py_DecRef'(Item)),
 	    Step = item(Value)
 	).
@@ -1332,8 +1471,8 @@ py_lib_dirs(Dirs) :-
 py_add_lib_dir(Dir) :-
 	py_add_lib_dir(Dir, last).
 
-py_add_lib_dir(Dir, Where) :-
-	must_be(atom, Dir),
+py_add_lib_dir(Dir0, Where) :-
+	'$must_be_text'(Dir0, Dir),
 	(   Where == last
 	->  py_call(sys:path:append(Dir), _)
 	;   Where == first
