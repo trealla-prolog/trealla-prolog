@@ -522,7 +522,7 @@ static bool bif_sys_unifiable_3(query *q)
 		make_instr(tmp, g_unify_s, bif_iso_unify_2, 2, 1+c->num_cells);
 		SET_OP(tmp, OP_XFX);
 		cell v;
-		make_ref(&v, tr->var_num, q->st.cur_ctx);
+		make_ref(&v, tr->var_num, tr->val_ctx);
 		tmp[1] = v;
 		dup_cells_by_ref(tmp+2, c, c_ctx, c->num_cells);
 		append_list(q, tmp);
