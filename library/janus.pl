@@ -735,15 +735,16 @@ py_uncomma(X, [X]).
 py_set_to_pl(Obj, Mode, py_set(List)) :-
 	'PyObject_GetIter'(Obj, Iter),
 	py_check(Iter),
-	py_iter_items(Iter, Mode, List),
-	'Py_DecRef'(Iter).
+	setup_call_cleanup(true, py_iter_items(Iter, Mode, List), 'Py_DecRef'(Iter)).
+
+% PyIter_Next's NULL is the end or an exception, which PyErr_Occurred tells apart.
 
 py_iter_items(Iter, Mode, List) :-
 	'PyIter_Next'(Iter, Item),
 	(   Item =:= 0
-	->  List = []                  % exhausted, or an error phase 5 owns
-	;   py_to_pl(Item, Mode, H),
-	    'Py_DecRef'(Item),
+	->  'PyErr_Occurred'(Err),
+	    (   Err =:= 0 -> List = [] ;   py_raise   )
+	;   setup_call_cleanup(true, py_to_pl(Item, Mode, H), 'Py_DecRef'(Item)),
 	    List = [H|T],
 	    py_iter_items(Iter, Mode, T)
 	).
@@ -1178,11 +1179,11 @@ py_all_keywords([A|As], [A|Rest]) :-
 	;   throw(error(domain_error(py_keyword_argument, A), janus))
 	).
 
-% Options. py_object(true) is the only one with behaviour and the only
-% one both reference systems implement; sizecheck/1 and iter/1 are XSB
-% spellings with nothing to do here. An unrecognised option is a domain
-% error, which is XSB's behaviour - SWI accepts anything silently, and
-% the PIP does not settle it.
+% Options. py_object(true) is the one both reference systems implement;
+% iter(true) is XSB's, and py_call/3 does what XSB does with it (see
+% py_result/4); sizecheck/1 is an XSB spelling with nothing to do here. An
+% unrecognised option is a domain error, which is XSB's behaviour - SWI
+% accepts anything silently, and the PIP does not settle it.
 
 py_mode(Options, _) :-
 	var(Options),
@@ -1208,7 +1209,7 @@ py_check_options([O|Os]) :-
 
 py_known_option(py_object(B))  :- py_boolean(B).
 py_known_option(sizecheck(B))  :- py_boolean(B).   % XSB, no effect here
-py_known_option(iter(B))       :- py_boolean(B).   % XSB, no effect here
+py_known_option(iter(B))       :- py_boolean(B).   % XSB, see py_result/4
 
 py_boolean(true).
 py_boolean(false).
@@ -1224,11 +1225,41 @@ py_call(Call, Return) :-
 
 py_call(Call, Return, Options) :-
 	py_mode(Options, Mode),
-	py_gil(py_call_(Call, Mode, Return)).
+	(   memberchk(iter(true), Options) -> Iter = true ;   Iter = false   ),
+	py_gil(py_call_(Call, Mode, Iter, Return)).
 
-py_call_(Call, Mode, Return) :-
+py_call_(Call, Mode, Iter, Return) :-
 	py_resolve(Call, Obj),
-	setup_call_cleanup(true, py_to_pl(Obj, Mode, Return), 'Py_DecRef'(Obj)).
+	setup_call_cleanup(true, py_result(Iter, Obj, Mode, Return), 'Py_DecRef'(Obj)).
+
+% iter(true), as in XSB: a result that would come back as a handle but can
+% be iterated, such as a generator or a range, comes back as the list of
+% its items. What translates anyway is left to translate, so with
+% py_object(true) a list or a dict stays a handle.
+
+py_result(true, Obj, Mode, Return) :-
+	\+ py_translates(Obj),
+	py_get_iter(Obj, It),
+	!,
+	setup_call_cleanup(true, py_iter_items(It, Mode, Return), 'Py_DecRef'(It)).
+py_result(_, Obj, Mode, Return) :-
+	py_to_pl(Obj, Mode, Return).
+
+py_translates(Obj) :-
+	(   py_is_none(Obj)
+	->  true
+	;   member(Type, [bool, int, float, str, tuple, dict, fraction, list, set]),
+	    py_isa(Obj, Type)
+	->  true
+	).
+
+py_get_iter(Obj, It) :-
+	'PyObject_GetIter'(Obj, It),
+	(   It =:= 0
+	->  'PyErr_Clear',
+	    fail
+	;   true
+	).
 
 %   py_func(+Module, +Function, -Return) is det.
 %   py_dot(+ObjRef, +MethAttr, -Return) is det.
@@ -1318,10 +1349,13 @@ py_iter_value(Iter, Mode, Value) :-
 	  ;   Step = item(Value)      % may fail, which backtracks for the next
 	  ).
 
+% NULL is the end or an exception: one raised partway was taken for the end, and the items quietly stopped short.
+
 py_iter_step(Iter, Mode, Step) :-
 	'PyIter_Next'(Iter, Item),
 	(   Item =:= 0
-	->  Step = end
+	->  'PyErr_Occurred'(Err),
+	    (   Err =:= 0 -> Step = end ;   py_raise   )
 	;   setup_call_cleanup(true, py_to_pl(Item, Mode, Value), 'Py_DecRef'(Item)),
 	    Step = item(Value)
 	).

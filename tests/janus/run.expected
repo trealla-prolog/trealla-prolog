@@ -235,6 +235,28 @@ py_next
   fails when exhausted         ok
   py_next of a non-object      type_error(py_object,hello)
   py_next of an unbound var    instantiation_error
+  py_next when it raises       python_error ValueError
+
+iter(true), as in XSB
+  a range becomes a list       ok
+  without it a range is a handle ok
+  iter(false) is the default   ok
+  a map                        ok
+  a zip, of tuples             ok
+  an empty range               ok
+  py_func takes it too         ok
+  a list stays a list          ok
+  a str stays an atom          ok
+  a dict stays a dict          ok
+  with py_object a list stays a handle ok
+  with py_object a range is listed ok
+  not iterable stays a handle  ok
+  raising partway              python_error ValueError
+  the next call is clean       ok
+
+py_iter when it raises
+  py_iter raising partway      python_error ValueError
+  the next call is clean       ok
 
 === phase 0: startup and shutdown ===
 found libpython

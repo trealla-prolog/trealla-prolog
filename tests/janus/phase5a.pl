@@ -23,6 +23,20 @@ err(Label, Goal) :-
 	;   format("  ~w~t~30| NO ERROR RAISED~n", [Label])
 	).
 
+% Only the class is shown: the message wording changes between Pythons.
+err_type(Label, Goal) :-
+	catch(( Goal, R = none ), error(python_error(Type, _), _), R = Type),
+	(   R == none
+	->  format("  ~w~t~30| NO ERROR RAISED~n", [Label])
+	;   format("  ~w~t~30| python_error ~w~n", [Label, R])
+	).
+
+handle_or_value(H, W) :-
+	(   py_is_object(H) -> W = handle, py_free(H) ;   W = H   ).
+
+% A function goes to Python as a handle: the atom int would arrive as the str 'int'.
+fn(Name, F) :- py_call(builtins:Name, F).
+
 main :-
 	write('py_type'), nl,
 	chk('an integer', py_type(42, T1), T1, int),
@@ -82,4 +96,44 @@ main :-
 	      ( py_next(It2, _) -> R1 = again ; R1 = exhausted ) ),
 	    R1, exhausted),
 	err('py_next of a non-object', py_next(hello, _)),
-	err('py_next of an unbound var', py_next(_, _)).
+	err('py_next of an unbound var', py_next(_, _)),
+	err_type('py_next when it raises',
+	    ( fn(int, Int), py_call(builtins:map(Int, ['1', x]), It3, [py_object(true)]),
+	      py_next(It3, _), py_next(It3, _) )),
+
+	nl, write('iter(true), as in XSB'), nl,
+	chk('a range becomes a list',
+	    py_call(builtins:range(1,5), L1, [iter(true)]), L1, [1,2,3,4]),
+	chk('without it a range is a handle',
+	    ( py_call(builtins:range(1,3), H1), handle_or_value(H1, W1) ), W1, handle),
+	chk('iter(false) is the default',
+	    ( py_call(builtins:range(1,3), H2, [iter(false)]), handle_or_value(H2, W2) ), W2, handle),
+	chk('a map',
+	    ( fn(abs, Abs), py_call(builtins:map(Abs, [-1,-2]), L2, [iter(true)]) ), L2, [1,2]),
+	chk('a zip, of tuples',
+	    py_call(builtins:zip([1,2], [a,b]), L3, [iter(true)]), L3, [1-a, 2-b]),
+	chk('an empty range',
+	    py_call(builtins:range(0), L4, [iter(true)]), L4, []),
+	chk('py_func takes it too',
+	    py_func(builtins, range(1,3), L5, [iter(true)]), L5, [1,2]),
+	chk('a list stays a list',
+	    py_call(builtins:list([1,2]), L6, [iter(true)]), L6, [1,2]),
+	chk('a str stays an atom',
+	    py_call(builtins:str(abc), L7, [iter(true)]), L7, abc),
+	chk('a dict stays a dict',
+	    py_call(builtins:dict([a-1]), L8, [iter(true)]), L8, {a:1}),
+	chk('with py_object a list stays a handle',
+	    ( py_call(builtins:list([1]), H3, [py_object(true), iter(true)]),
+	      handle_or_value(H3, W3) ), W3, handle),
+	chk('with py_object a range is listed',
+	    py_call(builtins:range(1,3), L9, [py_object(true), iter(true)]), L9, [1,2]),
+	chk('not iterable stays a handle',
+	    ( py_call(builtins:object(), H4, [iter(true)]), handle_or_value(H4, W4) ), W4, handle),
+	err_type('raising partway',
+	    ( fn(int, Int2), py_call(builtins:map(Int2, ['1', x]), _, [iter(true)]) )),
+	chk('the next call is clean', py_call(builtins:abs(-4), A4), A4, 4),
+
+	nl, write('py_iter when it raises'), nl,
+	err_type('py_iter raising partway',
+	    ( fn(int, Int3), findall(X, py_iter(builtins:map(Int3, ['1', x]), X), _) )),
+	chk('the next call is clean', py_call(builtins:abs(-5), A5), A5, 5).
