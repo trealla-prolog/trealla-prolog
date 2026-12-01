@@ -243,26 +243,49 @@ static void record_clone_def(query *q, pl_ctx ctx, unsigned var_num, pl_idx tmp_
 // Note: convert vars to refs
 // Note: doesn't increment ref counts
 
-// Used by clone_term_to_tmp_internal() to walk plain (non-list) compound
-// terms iteratively instead of recursing, one frame per unfinished compound.
-// 'e'/'save_vgen' belong to the *parent* argument slot that caused us to
-// descend into this node, and are restored once this node (and everything
-// beneath it) has been fully cloned - i.e. at the point the recursive call
-// would otherwise have returned.
+// clone_term_to_tmp_internal() walks a term with a stack of its own, as one can nest deeper than the C stack allows:
+// a frame per compound or list not yet finished. 'e'/'save_vgen' belong to the argument slot that led to it, and are
+// restored once it is done, where a recursive call would have returned.
 
-typedef struct { lnode hdr; cell *p1; pl_ctx p1_ctx; uint32_t arity; pl_idx save_idx; unsigned depth; slot *e; uint32_t save_vgen; } snode;
+enum { CLONE_ARGS, CLONE_HEAD, CLONE_TAIL, CLONE_END };	// a compound; a list at an element, back from one, or at its end
 
-static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsigned depth)
+typedef struct {
+	cell *p1, *save_p1;					// the next argument, or list cell; a list's first cell, to unmark its tails
+	pl_ctx p1_ctx, save_p1_ctx;
+	pl_idx save_idx;					// where its copy starts
+	slot *e;
+	uint32_t save_vgen, arity;
+	uint8_t kind;
+	bool any2;							// the list's tails marked a variable
+} clone_frame;
+
+#define CLONE_FRAMES 64
+
+typedef struct { clone_frame *frames; unsigned depth, cap; cell *result; clone_frame local[CLONE_FRAMES]; } clone_walk;
+
+static clone_frame *clone_push(clone_walk *w)
 {
-#if 0
-	if (depth >= g_max_depth) {
-		printf("*** OOPS %s %d\n", __FILE__, __LINE__);
-		q->cycle_error = true;
-		return NULL;
-	}
-#endif
+	if (w->depth == w->cap) {
+		const bool local = w->frames == w->local;
+		clone_frame *frames = local ? TPL_malloc(sizeof(clone_frame) * w->cap * 2) : TPL_realloc(w->frames, sizeof(clone_frame) * w->cap * 2);
 
-	pl_idx save_idx = tmp_heap_used(q);
+		if (!frames)
+			return NULL;
+
+		if (local)
+			memcpy(frames, w->local, sizeof(w->local));
+
+		w->frames = frames;
+		w->cap *= 2;
+	}
+
+	return &w->frames[w->depth++];
+}
+
+// One cell into the copy, a variable in it made a ref to its frame.
+
+static inline cell *clone_cell(query *q, cell *p1, pl_ctx p1_ctx)
+{
 	cell *tmp = alloc_tmp(q, 1);
 	if (!tmp) return NULL;
 	copy_cells(tmp, p1, 1);
@@ -275,220 +298,221 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx, unsig
 		tmp->val_ctx = p1_ctx;
 	}
 
-	if (!is_compound(p1))
-		return tmp;
+	return tmp;
+}
 
-	const bool record = q->record_clone_defs;
+// Cell p1 of the term into the copy. A compound's arguments, or a list's elements, are left to the walk.
 
-	if (is_iso_list(p1)) {
-		cell *save_p1 = p1;
-		pl_ctx save_p1_ctx = p1_ctx;
-		bool any1 = false, any2 = false;
+static bool clone_visit(query *q, clone_walk *w, cell *p1, pl_ctx p1_ctx, slot *e, uint32_t save_vgen)
+{
+	pl_idx save_idx = tmp_heap_used(q);
+	cell *tmp = clone_cell(q, p1, p1_ctx);
+	if (!tmp) return false;
 
-		while (is_iso_list(p1)) {
-			slot *e = NULL;
-			cell *h = p1 + 1;
-			pl_ctx h_ctx = p1_ctx;
-			uint32_t save_vgen = 0;
-			int both = 0;
-			if (deep_copy(h)) DEREF_CHECKED(any1, both, save_vgen, e, h, h_ctx, q->vgen);
-			if (both) q->cycle_error = q->cycle_dropped = true;
+	if (!is_compound(p1)) {
+		w->result = tmp;
 
-			if (is_var(p1 + 1) && cycles_back(q, h, h_ctx)) {
-				h = p1 + 1;
-				h_ctx = p1_ctx;
-				q->cycle_error = true;
-			}
+		if (e)
+			set_vgen(q, e, save_vgen);
 
-			if (record && e && is_compound(h))
-				record_clone_def(q, is_ref(p1 + 1) ? p1[1].val_ctx : p1_ctx, p1[1].var_num, tmp_heap_used(q));
+		return true;
+	}
 
-			cell *rec = clone_term_to_tmp_internal(q, h, h_ctx, depth+1);
-			if (!rec) return NULL;
-			if (e) set_vgen(q, e, save_vgen);
+	clone_frame *n = clone_push(w);
+	if (!n) return false;
+	*n = (clone_frame){.p1 = p1, .save_p1 = p1, .p1_ctx = p1_ctx, .save_p1_ctx = p1_ctx, .save_idx = save_idx, .e = e, .save_vgen = save_vgen, .kind = CLONE_HEAD};
 
-			p1 = p1 + 1; p1 += p1->num_cells;
-			cell *t = p1;
-			pl_ctx t_ctx = p1_ctx;
+	if (!is_iso_list(p1)) {
+		n->kind = CLONE_ARGS;
+		n->p1 = p1 + 1;
+		n->arity = get_arity(p1);
+	}
 
-			if (is_var(t) && (t->var_num == q->dump_var_num) && (t_ctx == q->dump_var_ctx)) {
-				q->cycle_error = true;
-				break;
-			}
+	return true;
+}
 
-			both = 0;
-			bool t_was_var = is_var(t);
-			unsigned t_var_num = t_was_var ? t->var_num : 0;
-			pl_ctx t_owning_ctx = t_was_var ? (is_ref(t) ? t->val_ctx : t_ctx) : 0;
-			if (deep_copy(t)) DEREF_CHECKED(any2, both, save_vgen, e, t, t_ctx, q->vgen);
+// A term done: where a recursive call would have returned.
 
-			// Slot is about to be flattened in for the first time: remember
-			// where, so a later back-edge to it (issue #1121) has something
-			// to bind to instead of coming out dangling.
-			if (record && t_was_var && !both && is_compound(t))
-				record_clone_def(q, t_owning_ctx, t_var_num, tmp_heap_used(q));
+static void clone_done(query *q, clone_walk *w, const clone_frame *n)
+{
+	w->result = get_tmp_heap(q, n->save_idx);
+	w->result->num_cells = tmp_heap_used(q) - n->save_idx;
 
-			if (both)
-				q->cycle_error = q->cycle_dropped = true;
-
-			if (is_var(p1) && cycles_back(q, t, t_ctx)) {
-				t = p1;
-				t_ctx = p1_ctx;
-				q->cycle_error = true;
-			}
-
-			p1 = t;
-			p1_ctx = t_ctx;
-
-			if (is_iso_list(p1)) {
-				cell *tmp = alloc_tmp(q, 1);
-				if (!tmp) return NULL;
-				copy_cells(tmp, p1, 1);
-			}
-		}
-
-		cell *rec = clone_term_to_tmp_internal(q, p1, p1_ctx, depth+1);
-		if (!rec) return NULL;
-
-		if (any2) {
-			p1 = save_p1;
-			p1_ctx = save_p1_ctx;
-
-			while (is_iso_list(p1) && !q->cycle_error) {
-				p1 = p1 + 1; p1 += p1->num_cells;
-				cell *c = p1;
-				pl_ctx c_ctx = p1_ctx;
-				RESTORE_VAR(c, c_ctx, p1, p1_ctx, q->vgen);
-			}
-		}
-
+	if (n->kind == CLONE_END) {
 		// Each inner '.' was copied with its source's size, which is only the whole rest of the list when the
 		// source was laid out in one piece: one whose tails were bound one by one, as maplist/3 makes, said 3,
 		// and =.., assert and the rest that skip by size cut the copy short.
 
-		tmp = get_tmp_heap(q, save_idx);
-		tmp->num_cells = tmp_heap_used(q) - save_idx;
-		fix_list(tmp);
-
-		if (!q->has_vars)
-			tmp->flags |= FLAG_INTERNED_GROUND;
-
-		return tmp;
+		fix_list(w->result);
 	}
 
-	// Transform recursion into stack iteration (as in terms.c)...
+	if (!q->has_vars)
+		w->result->flags |= FLAG_INTERNED_GROUND;
 
-	list stack = {0};
-	snode *n = TPL_malloc(sizeof(snode));
-	if (!n) return NULL;
-	n->arity = get_arity(p1);
-	n->p1 = p1 + 1;
-	n->p1_ctx = p1_ctx;
-	n->save_idx = save_idx;
-	n->depth = depth;
-	n->e = NULL;
-	n->save_vgen = 0;
-	list_push_back(&stack, n);
+	slot *e = n->e;
+	uint32_t save_vgen = n->save_vgen;
+	w->depth--;
 
-	cell *result = NULL;
+	if (e)
+		set_vgen(q, e, save_vgen);
+}
 
-	while ((n = (snode*)list_back(&stack)) != NULL) {
-		if (!n->arity) {
-			// This node's arguments are all done, so finalize it. This is
-			// the point at which a recursive call would have returned.
-			tmp = get_tmp_heap(q, n->save_idx);
-			tmp->num_cells = tmp_heap_used(q) - n->save_idx;
+static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	const bool record = q->record_clone_defs;
+	clone_walk w;
+	w.frames = w.local;
+	w.depth = 0;
+	w.cap = CLONE_FRAMES;
+	w.result = NULL;
+	bool ok = clone_visit(q, &w, p1, p1_ctx, NULL, 0);
 
-			if (!q->has_vars)
-				tmp->flags |= FLAG_INTERNED_GROUND;
-
-			result = tmp;
-			slot *pending_e = n->e;
-			uint32_t pending_vgen = n->save_vgen;
-
-			list_pop_back(&stack);
-			TPL_free(n);
-
-			if (pending_e)
-				set_vgen(q, pending_e, pending_vgen);
-
-			continue;
-		}
-
-		n->arity--;
+	while (ok && w.depth) {
+		clone_frame *n = &w.frames[w.depth - 1];
 		slot *e = NULL;
-		cell *c = n->p1;
-		pl_ctx c_ctx = n->p1_ctx;
 		uint32_t save_vgen = 0;
-		bool any = false;
 		int both = 0;
-		if (deep_copy(c)) DEREF_CHECKED(any, both, save_vgen, e, c, c_ctx, q->vgen);
-		if (both) q->cycle_error = q->cycle_dropped = true;
 
-		if (is_var(n->p1) && cycles_back(q, c, c_ctx)) {
-			c = n->p1;
-			c_ctx = n->p1_ctx;
-			q->cycle_error = true;
-		}
+		if ((n->kind == CLONE_ARGS) && !n->arity) {
+			clone_done(q, &w, n);
+		} else if (n->kind == CLONE_ARGS) {
+			n->arity--;
+			cell *c = n->p1;
+			pl_ctx c_ctx = n->p1_ctx;
+			bool any = false;
+			if (deep_copy(c)) DEREF_CHECKED(any, both, save_vgen, e, c, c_ctx, q->vgen);
+			if (both) q->cycle_error = q->cycle_dropped = true;
 
-		// As for a list tail: a cycle may close on an argument's slot as well as on the whole term.
-
-		if (record && e && is_compound(c))
-			record_clone_def(q, is_ref(n->p1) ? n->p1->val_ctx : n->p1_ctx, n->p1->var_num, tmp_heap_used(q));
-
-		n->p1 += n->p1->num_cells;
-
-		if (is_compound(c) && !is_iso_list(c)) {
-			// Instead of recursing, push a new frame and keep iterating.
-			// The (e, save_vgen) pair travels with the child frame and is
-			// restored once the child (its whole subtree) is finished.
-			pl_idx child_idx = tmp_heap_used(q);
-			cell *child = alloc_tmp(q, 1);
-
-			if (!child) {
-				while ((n = (snode*)list_pop_back(&stack)) != NULL)
-					TPL_free(n);
-
-				return NULL;
+			if (is_var(n->p1) && cycles_back(q, c, c_ctx)) {
+				c = n->p1;
+				c_ctx = n->p1_ctx;
+				q->cycle_error = true;
 			}
 
-			copy_cells(child, c, 1);
+			// As for a list tail: a cycle may close on an argument's slot as well as on the whole term.
 
-			snode *cn = TPL_malloc(sizeof(snode));
+			if (record && e && is_compound(c))
+				record_clone_def(q, is_ref(n->p1) ? n->p1->val_ctx : n->p1_ctx, n->p1->var_num, tmp_heap_used(q));
 
-			if (!cn) {
-				while ((n = (snode*)list_pop_back(&stack)) != NULL)
-					TPL_free(n);
+			n->p1 += n->p1->num_cells;
+			ok = clone_visit(q, &w, c, c_ctx, e, save_vgen);
+		} else if (n->kind != CLONE_END) {
+			// A list's elements in turn, staying here while they are not compound, as most are not. Its place is kept in
+			// locals meanwhile, and written back to the frame only to leave.
 
-				return NULL;
+			cell *l = n->p1;
+			pl_ctx l_ctx = n->p1_ctx;
+			bool any2 = n->any2, head = n->kind == CLONE_HEAD;
+
+			for (;;) {
+				if (head) {
+					cell *h = l + 1;
+					pl_ctx h_ctx = l_ctx;
+					bool any1 = false;
+					e = NULL;
+					save_vgen = 0;
+					both = 0;
+					if (deep_copy(h)) DEREF_CHECKED(any1, both, save_vgen, e, h, h_ctx, q->vgen);
+					if (both) q->cycle_error = q->cycle_dropped = true;
+
+					if (is_var(l + 1) && cycles_back(q, h, h_ctx)) {
+						h = l + 1;
+						h_ctx = l_ctx;
+						q->cycle_error = true;
+					}
+
+					if (record && e && is_compound(h))
+						record_clone_def(q, is_ref(l + 1) ? l[1].val_ctx : l_ctx, l[1].var_num, tmp_heap_used(q));
+
+					if (is_compound(h)) {
+						n->p1 = l;
+						n->p1_ctx = l_ctx;
+						n->any2 = any2;
+						n->kind = CLONE_TAIL;
+						ok = clone_visit(q, &w, h, h_ctx, e, save_vgen);
+						break;
+					}
+
+					if (!(ok = clone_cell(q, h, h_ctx) != NULL))
+						break;
+
+					if (e)
+						set_vgen(q, e, save_vgen);
+				}
+
+				head = true;
+				cell *p = l + 1;
+				p += p->num_cells;
+				cell *t = p;
+				pl_ctx t_ctx = l_ctx;
+
+				if (is_var(t) && (t->var_num == q->dump_var_num) && (t_ctx == q->dump_var_ctx)) {
+					q->cycle_error = true;
+					n->any2 = any2;
+					n->kind = CLONE_END;
+					ok = clone_visit(q, &w, t, t_ctx, NULL, 0);
+					break;
+				}
+
+				bool t_was_var = is_var(t);
+				unsigned t_var_num = t_was_var ? t->var_num : 0;
+				pl_ctx t_owning_ctx = t_was_var ? (is_ref(t) ? t->val_ctx : t_ctx) : 0;
+				both = 0;
+				if (deep_copy(t)) DEREF_CHECKED(any2, both, save_vgen, e, t, t_ctx, q->vgen);
+
+				// Slot is about to be flattened in for the first time: remember
+				// where, so a later back-edge to it (issue #1121) has something
+				// to bind to instead of coming out dangling.
+				if (record && t_was_var && !both && is_compound(t))
+					record_clone_def(q, t_owning_ctx, t_var_num, tmp_heap_used(q));
+
+				if (both)
+					q->cycle_error = q->cycle_dropped = true;
+
+				if (is_var(p) && cycles_back(q, t, t_ctx)) {
+					t = p;
+					t_ctx = l_ctx;
+					q->cycle_error = true;
+				}
+
+				if (is_iso_list(t)) {
+					cell *tmp = alloc_tmp(q, 1);
+
+					if (!(ok = tmp != NULL))
+						break;
+
+					copy_cells(tmp, t, 1);
+					l = t;
+					l_ctx = t_ctx;
+					continue;
+				}
+
+				n->any2 = any2;
+				n->kind = CLONE_END;
+				ok = clone_visit(q, &w, t, t_ctx, NULL, 0);
+				break;
 			}
-
-			cn->arity = get_arity(c);
-			cn->p1 = c + 1;
-			cn->p1_ctx = c_ctx;
-			cn->save_idx = child_idx;
-			cn->depth = n->depth + 1;
-			cn->e = e;
-			cn->save_vgen = save_vgen;
-			list_push_back(&stack, cn);
 		} else {
-			// Atoms, variables and lists still recurse (lists have their
-			// own cycle-aware traversal above, and atoms/variables only
-			// ever recurse one level deep).
-			cell *rec = clone_term_to_tmp_internal(q, c, c_ctx, n->depth+1);
+			if (n->any2) {
+				cell *p = n->save_p1;
+				pl_ctx p_ctx = n->save_p1_ctx;
 
-			if (!rec) {
-				while ((n = (snode*)list_pop_back(&stack)) != NULL)
-					TPL_free(n);
-
-				return NULL;
+				while (is_iso_list(p) && !q->cycle_error) {
+					p = p + 1; p += p->num_cells;
+					cell *c = p;
+					pl_ctx c_ctx = p_ctx;
+					RESTORE_VAR(c, c_ctx, p, p_ctx, q->vgen);
+				}
 			}
 
-			if (e) set_vgen(q, e, save_vgen);
+			clone_done(q, &w, n);
 		}
 	}
 
-	return result;
+	if (w.frames != w.local)
+		TPL_free(w.frames);
+
+	return ok ? w.result : NULL;
 }
 
 // A slice points into a stream's mmap, which goes when the query does, so a
@@ -533,7 +557,7 @@ cell *clone_term_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)
 	q->cycle_dropped = false;
 	if (++q->vgen == 0) q->vgen = 1;
 	q->has_vars = false;
-	cell *rec = clone_term_to_tmp_internal(q, p1, p1_ctx, 0);
+	cell *rec = clone_term_to_tmp_internal(q, p1, p1_ctx);
 	if (!rec) return NULL;
 	return rec;
 }
