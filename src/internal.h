@@ -1515,6 +1515,7 @@ struct prolog_ {
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned task_time_slice;			// ms a task runs before it is preempted, 0 for never
+	bool gc;							// the gc flag, on by default; every thread reads it, so not in a bitfield word
 	unsigned current_input, current_output, current_error;
 	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate
 	int8_t halt_code, opt, limit;
@@ -1529,7 +1530,6 @@ struct prolog_ {
 	bool status:1;
 	bool error:1;
 	bool autofail:1;
-	bool gc:1;							// the gc flag: collect the global region
 	bool quiet:1;
 	bool noindex:1;
 	bool iso_only:1;

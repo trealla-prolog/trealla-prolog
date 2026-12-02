@@ -1,7 +1,7 @@
 # A garbage collector for Trealla: feasibility
 
 **Status:** a study, 2026-12-01. The collector it argues for is now built on
-`gc`, opt-in, as described in `docs/gc-design.md`. The test it has to pass is
+`gc`, on by default, as described in `docs/gc-design.md`. The test it has to pass is
 chen's Rail Cube solver (<https://chen.cat/prolog/railcube/>, `rail-cube2.pl`
 run as published with `?- run.`), which has to run in constant memory, as it
 does under SWI. SWI is the only system tried on Rail Cube whose memory stays

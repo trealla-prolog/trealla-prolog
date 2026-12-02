@@ -958,7 +958,7 @@ cell *alloc_gheap(query *q, unsigned num_cells)
 	q->st.ghp += num_cells;
 	q->gheap_pages->idx = q->st.ghp;
 
-	if (q->pl->gc && ((q->gc_alloc += num_cells) >= q->gc_trigger))
+	if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED) && ((q->gc_alloc += num_cells) >= q->gc_trigger))
 		q->gc_due = q->goal_trap = true;
 
 	return c;

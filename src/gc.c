@@ -1,7 +1,7 @@
 // The global-region collector (docs/gc-design.md). At a goal boundary, once the global heap has grown enough since the
 // last collection, it marks what can still be reached above the newest choicepoint's marks, rewrites every reference
 // into that region, tidies the trail above the choicepoint, and slides the live cells and global slots down. Nothing
-// below the choicepoint moves, so no choicepoint is touched. It is opt-in: the gc flag, tpl --gc, or TPL_GC_CELLS.
+// below the choicepoint moves, so no choicepoint is touched. It is on unless the gc flag is false or tpl --nogc.
 
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +12,6 @@
 
 uint64_t g_gc_cells = 1000000;			// TPL_GC_CELLS: global heap cells between collections, at the least
 unsigned g_gc_every;					// TPL_GC_EVERY: collect at every Nth goal, for stress runs
-static bool g_gc_env;					// either was set: collect whatever the flag says
 static bool g_gc_poison;				// TPL_GC_POISON: overwrite what is vacated, which a GC_DEBUG build checks for
 static bool g_gc_fresh;					// TPL_GC_FRESH: move live cells to a new page and free the old ones, for ASan
 static bool g_gc_trace;					// TPL_GC_TRACE: a line per collection
@@ -37,7 +36,7 @@ static void gc_report(void)
 		g_gc.runs ? (double)g_gc.trail / g_gc.runs : 0.0, g_gc.trail ? 100.0 * g_gc.kept / g_gc.trail : 0.0);
 }
 
-void gc_config(prolog *pl)
+void gc_config(void)
 {
 	static bool done;
 
@@ -45,15 +44,11 @@ void gc_config(prolog *pl)
 		done = true;
 		const char *s;
 
-		if ((s = getenv("TPL_GC_CELLS")) && (strtoull(s, NULL, 10) > 0)) {
+		if ((s = getenv("TPL_GC_CELLS")) && (strtoull(s, NULL, 10) > 0))
 			g_gc_cells = strtoull(s, NULL, 10);
-			g_gc_env = true;
-		}
 
-		if ((s = getenv("TPL_GC_EVERY")) && (strtoul(s, NULL, 10) > 0)) {
+		if ((s = getenv("TPL_GC_EVERY")) && (strtoul(s, NULL, 10) > 0))
 			g_gc_every = strtoul(s, NULL, 10);
-			g_gc_env = true;
-		}
 
 		g_gc_poison = getenv("TPL_GC_POISON") != NULL;
 		g_gc_fresh = getenv("TPL_GC_FRESH") != NULL;
@@ -63,9 +58,6 @@ void gc_config(prolog *pl)
 		if (g_gc_stats)
 			atexit(gc_report);
 	}
-
-	if (g_gc_env)
-		pl->gc = true;
 }
 
 void gc_poisoned(query *q, const cell *c)
@@ -981,7 +973,7 @@ static uint64_t gc_region_cells(const query *q)
 
 void gc_at_goal(query *q)
 {
-	if (!q->pl->gc && !g_gc_env) {
+	if (!__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED)) {
 		q->gc_due = q->gc_force = false;
 		q->gc_watch_cp = 0;
 		return;

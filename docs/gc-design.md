@@ -1,8 +1,8 @@
 # The global-region collector: design
 
 **Status:** built on `gc`, 2026-12-03, in `src/gc.c`, which replaces the
-mark-only collector. It is opt-in, as reviewed: the `gc` flag or `tpl --gc`.
-Where the build differs from the design, and what it measured, is under "As
+mark-only collector. It is on by default: the `gc` flag or `tpl --nogc` turns
+it off. Where the build differs from the design, and what it measured, is under "As
 built" at the end. The case for it is in `docs/gc-feasibility.md`.
 
 ## What a collection does
@@ -260,16 +260,23 @@ the debug modes.
 Built on `gc`, 2026-12-03: `src/gc.c`, about 1,000 lines, in place of the
 mark-only collector's 460 in `heap.c`. The review settled the questions above:
 
-- opt-in through the flag, for a release first;
+- opt-in through the flag, for a release first. After the measurements below,
+  that changed on the same day: on by default, off through the flag or
+  `tpl --nogc`;
 - the trigger as proposed;
 - SWI's names;
 - store chunks kept at their high-water size.
 
 ### Where it differs from the design
 
-- **Turning it on.** `set_prolog_flag(gc, true)` or `tpl --gc`. With it off,
-  `alloc_gheap()` doesn't count and nothing else runs. `TPL_GC_CELLS` or
-  `TPL_GC_EVERY` in the environment also turns it on, for testing.
+- **Turning it off.** It is on by default. `set_prolog_flag(gc, false)` or
+  `tpl --nogc` turns it off, and then `alloc_gheap()` doesn't count and nothing
+  else runs. The flag is a byte of its own rather than a bitfield, since every
+  thread reads it. `TPL_GC_CELLS` and `TPL_GC_EVERY` tune collection but don't
+  override the flag. The "off" columns below were measured with the flag off.
+- **`statistics/0`** prints a line for the query's collections: count, bytes
+  freed, seconds and bytes left. It prints "Garbage collection off" when the
+  flag is off.
 - **Subqueries.** The rule is "not in a subquery", meaning `q->parent` is set and
   the query is neither a task nor an engine. It isn't "not where `gvar_home()` is
   someone else's". A subquery refers to its parent's frames by index as well as
@@ -316,8 +323,8 @@ mark-only collector's 460 in `heap.c`. The review settled the questions above:
   With a 1,000-cell trigger, which takes both, the same build passes all 693,
   poisoned, onto fresh pages.
 - **Exceptions:**
-  - `gc_collect`'s "off" check, which can't hold while `TPL_GC_EVERY` forces
-    collection;
+  - `gc_collect`'s "off" check, while `TPL_GC_EVERY` still overrode the flag.
+    Now it doesn't, so the check holds;
   - the `test1099*` files when run in parallel: `library(quads)` writes a fixed
     `tmp.quads-input`. Run one at a time, they pass.
 - ASan at every 97 goals reported nothing, though 16 tests ran out of time.
@@ -335,9 +342,9 @@ mark-only collector's 460 in `heap.c`. The review settled the questions above:
 - 7% of the region live on average;
 - `max_trails` 1.14M down to 321k.
 
-As published, with `--gc`, it holds 319 MB for the first 15 s and 244 MB after,
-without growing, over 30 s, against SWI's 206 MB. That is the bottom of the
-300–460 MB expected, or below it.
+As published, with the collector on, it holds 319 MB for the first 15 s and
+244 MB after, without growing, over 30 s, against SWI's 206 MB. That is the
+bottom of the 300–460 MB expected, or below it.
 
 **Instructions retired and peak memory,** best of two runs, against the commit
 before (`48d369e0`):

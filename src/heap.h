@@ -61,7 +61,7 @@ bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l);
 // The global-region collector, in gc.c (docs/gc-design.md).
 extern uint64_t g_gc_cells;
 extern unsigned g_gc_every;
-void gc_config(prolog *pl);
+void gc_config(void);
 void gc_at_goal(query *q);
 void gc_poisoned(query *q, const cell *c);
 

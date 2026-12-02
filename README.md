@@ -77,7 +77,7 @@ where options can be:
 | `--autofail` | autofail queries at the toplevel |
 | `--consult` | consult from STDIN |
 | `--nolimit` | no memory limit |
-| `--gc` | collect garbage in the global heap, as `set_prolog_flag(gc, true)` (experimental) |
+| `--nogc` | no garbage collection in the global heap, as `set_prolog_flag(gc, false)` |
 | `--index-check` | verify indexed lookups against a linear scan (debug, slow) |
 
 For example:
@@ -3411,7 +3411,7 @@ runs bare metal or hosted. See the [GPIO notes](docs/gpio.md).
 Statistics
 ==========
 
-`statistics/0` prints the query's counters. `statistics/2` takes a key:
+`statistics/0` prints the query's counters and its garbage collections. `statistics/2` takes a key:
 
 | Key | Value |
 |---|---|
@@ -3430,14 +3430,16 @@ Statistics
 Garbage collection
 ==================
 
-Off by default, and experimental. `set_prolog_flag(gc, true)` or `tpl --gc` turns
-on a collector for the global heap, where a term is copied when it is bound into
-an older variable. A deterministic loop that never backtracks, such as a
-branch-and-bound search threading its best answer through, otherwise keeps every
-term it ever built. A collection runs at a goal, once the global heap has grown
-by a million cells or twice what survived the last one, and reaches what was
-built since the newest choicepoint. `garbage_collect/0` asks for one at the next
-goal when the flag is on. How it works is in [docs/gc-design.md](docs/gc-design.md).
+On by default. The collector works on the global heap, where a term is copied
+when it is bound into an older variable. Without it, a deterministic loop that
+never backtracks, such as a branch-and-bound search threading its best answer
+through, keeps every term it ever built. A collection runs at a goal, once the
+global heap has grown by a million cells or twice what survived the last one,
+and reaches what was built since the newest choicepoint. `garbage_collect/0`
+asks for one at the next goal. `set_prolog_flag(gc, false)` or `tpl --nogc`
+turns it off. `statistics/0` reports the query's collections, as
+`statistics(garbage_collection, L)` and `statistics(gctime, T)` do. How it works
+is in [docs/gc-design.md](docs/gc-design.md).
 
 
 Profile

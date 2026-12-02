@@ -2978,7 +2978,7 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "gc")) {
 		cell tmp;
-		make_atom(&tmp, q->pl->gc ? g_true_s : g_false_s);
+		make_atom(&tmp, __atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED) ? g_true_s : g_false_s);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "tabling")) {
 		cell tmp;
@@ -3343,9 +3343,9 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		}
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "gc")) {
 		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
-			q->pl->gc = true;
+			set_gc(q->pl, 1);
 		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
-			q->pl->gc = false;
+			set_gc(q->pl, 0);
 		else {
 			return flag_value_error(q, p1, p2);
 		}
@@ -4159,6 +4159,13 @@ bool bif_statistics_0(query *q)
 		q->total_backtracks, q->total_retries, q->total_tcos, q->total_recovs, q->total_no_recovs,
 		stack_frames(q->hw_frames), q->hw_choices, q->hw_trails, q->hw_slots, q->hw_heap
 		);
+
+	if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED))
+		out_printf(q, "%% Garbage collections %"PRIu64", freed %"PRIu64" bytes in %.3f seconds, %"PRIu64" bytes left\n",
+			q->gc_count, q->gc_freed, q->gc_ns / 1e9, q->gc_left);
+	else
+		out_printf(q, "%% Garbage collection off\n");
+
 	return true;
 }
 
@@ -4166,7 +4173,7 @@ bool bif_statistics_0(query *q)
 
 static bool bif_garbage_collect_0(query *q)
 {
-	if (q->pl->gc)
+	if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED))
 		q->gc_due = q->gc_force = q->goal_trap = true;
 
 	return true;
@@ -8196,7 +8203,7 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "threads", "false");
 #endif
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "global_bb", q->pl->global_bb?"true":"false");
-	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "gc", q->pl->gc?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "gc", __atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED)?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "tabling", q->pl->tabling?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "toplevel_list_wfs_residual_program", q->pl->tbl_list_residual?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "float_representation_concise", q->pl->float_concise?"true":"false");

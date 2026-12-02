@@ -106,7 +106,7 @@ bool did_dump_vars(prolog*);
 
 void set_trace(prolog*);
 void set_autofail(prolog*);
-void set_gc(prolog*);
+void set_gc(prolog*, int onoff);		// the gc flag, on by default
 void set_quiet(prolog*);
 
 // pl_query prints each answer the way the toplevel does. An embedder

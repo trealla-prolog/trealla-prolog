@@ -1,5 +1,6 @@
-% The global-region collector (docs/gc-design.md), on with the gc flag: terms copied to the global heap keep their
-% values, sharing, variable order and constraints across collections, and garbage_collect/0 asks for one.
+% The global-region collector (docs/gc-design.md), on by default: terms copied to the global heap keep their values,
+% sharing, variable order and constraints across collections, garbage_collect/0 asks for one, statistics/0 reports
+% them, and the gc flag turns it off.
 
 :- initialization(main).
 :- use_module(library(dif)).
@@ -31,7 +32,6 @@ check(Name, Goal) :-
 	write(Name), write(': '), write(R), nl.
 
 main :-
-	set_prolog_flag(gc, true),
 	check(flag, current_prolog_flag(gc, true)),
 	check(sum, (loop(3000, 0, S), S =:= 3000000)),
 	check(collections, (collected(C), C > 0)),
@@ -43,4 +43,6 @@ main :-
 	check(residue, (call_residue_vars((mkdifs(50, [], _), garbage_collect, collected(_)), Vs6), length(Vs6, 50))),
 	check(b_setval, (acc(3000, [], L7), b_setval(k, L7), garbage_collect, collected(_), b_getval(k, M7), M7 == L7)),
 	check(ball, (catch((accg(3000, [], L8), throw(t(L8))), t(B8), true), garbage_collect, collected(_), sum_list(B8, 4501500))),
-	check(off, (set_prolog_flag(gc, false), collected(C9), loop(2000, 0, _), collected(C10), C9 == C10)).
+	check(statistics, (with_output_to(string(S11), statistics), sub_string(S11, _, _, _, "% Garbage collections "))),
+	check(off, (set_prolog_flag(gc, false), collected(C9), loop(2000, 0, _), collected(C10), C9 == C10)),
+	check(statistics_off, (with_output_to(string(S12), statistics), sub_string(S12, _, _, _, "% Garbage collection off"))).

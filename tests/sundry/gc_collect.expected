@@ -9,4 +9,6 @@ freeze: right
 residue: right
 b_setval: right
 ball: right
+statistics: right
 off: right
+statistics_off: right

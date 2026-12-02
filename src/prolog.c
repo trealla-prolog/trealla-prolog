@@ -163,7 +163,7 @@ int get_halt_code(prolog *pl) { return pl->halt_code; }
 
 void set_trace(prolog *pl) { pl->trace = true; }
 void set_autofail(prolog *pl) { pl->autofail = true; }
-void set_gc(prolog *pl) { pl->gc = true; }
+void set_gc(prolog *pl, int onoff) { __atomic_store_n(&pl->gc, onoff != 0, __ATOMIC_RELAXED); }
 void set_dump_vars(prolog *pl, int onoff) { pl->no_dump_vars = !onoff; }
 
 void set_quiet(prolog *pl) { pl->quiet = true; }
@@ -1363,7 +1363,8 @@ prolog *pl_create()
 	prolog *pl = TPL_calloc(1, sizeof(prolog));
 	if (!pl) return NULL;
 	bool error = false;
-	gc_config(pl);
+	gc_config();
+	pl->gc = true;
 	pl->opt = 1;
 
 	g_prologs[g_tpl_count] = pl;
