@@ -237,6 +237,14 @@ inline static slot *get_slot(const query *q, const frame *f, unsigned var_num)
 		: f->ovf + (var_num - f->initial_slots);
 }
 
+// Only what a reference or pointer reaches: whole-store sweeps such as any_attributed() read dead slots as well.
+
+#ifdef GC_DEBUG
+#define GC_CHECK(q, c) do { if ((c)->tag == TAG_POISON) gc_poisoned((q), (c)); } while (0)
+#else
+#define GC_CHECK(q, c)
+#endif
+
 __attribute__((always_inline))
 inline static cell *deref_from_slot(query *q, cell *c, pl_ctx c_ctx, slot *e)
 {
@@ -260,6 +268,7 @@ inline static cell *deref_from_slot(query *q, cell *c, pl_ctx c_ctx, slot *e)
 
 	if (is_indirect(&e->c)) {
 		q->latest_ctx = e->c.val_ctx;
+		GC_CHECK(q, e->c.val_ptr);
 		return e->c.val_ptr;
 	}
 
@@ -268,6 +277,7 @@ inline static cell *deref_from_slot(query *q, cell *c, pl_ctx c_ctx, slot *e)
 	if (is_empty(&e->c))
 		return c;
 
+	GC_CHECK(q, &e->c);
 	return &e->c;
 }
 
@@ -277,6 +287,7 @@ inline static cell *deref(query *q, cell *c, pl_ctx c_ctx)
 	if (!is_var(c)) {
 		if (is_indirect(c)) {
 			q->latest_ctx = c->val_ctx;
+			GC_CHECK(q, c->val_ptr);
 			return c->val_ptr;
 		}
 

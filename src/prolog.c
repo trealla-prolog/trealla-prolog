@@ -1362,6 +1362,7 @@ prolog *pl_create()
 	prolog *pl = TPL_calloc(1, sizeof(prolog));
 	if (!pl) return NULL;
 	bool error = false;
+	gc_config();
 	pl->opt = 1;
 
 	g_prologs[g_tpl_count] = pl;

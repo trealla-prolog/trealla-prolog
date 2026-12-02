@@ -58,3 +58,11 @@ void abandon_clone_cycles(query *q);
 cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut);
 bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l);
 
+extern uint64_t g_gc_cells;
+extern unsigned g_gc_every;
+void gc_config(void);
+void gc_mark_region(query *q);
+uint64_t gc_region_cells(const query *q);
+void gc_poisoned(query *q, const cell *c);
+
+void gvar_each_value(query *q, void (*fn)(void *arg, cell *c), void *arg);

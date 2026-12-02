@@ -812,6 +812,24 @@ static gvar_store *gvar_home(query *q)
 	return &get_self_query(q)->gvars;
 }
 
+// Each value a global variable holds here, shadowed ones too, for the collector's roots.
+
+void gvar_each_value(query *q, void (*fn)(void *arg, cell *c), void *arg)
+{
+	gvar_store *s = gvar_home(q);
+
+	if (!s->sl)
+		return;
+
+	sliter *it = sl_first(s->sl);
+	gvar *g;
+
+	while (sl_next(it, (void**)&g))
+		fn(arg, g->val);
+
+	sl_done(it);
+}
+
 static bool gvar_key(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (is_var(p1))

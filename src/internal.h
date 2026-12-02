@@ -279,7 +279,8 @@ enum {
 	TAG_RATIONAL=6,
 	TAG_INDIRECT=7,
 	TAG_BLOB=8,
-	TAG_END=9
+	TAG_END=9,
+	TAG_POISON=15						// a global region cell the collector found unreachable, in GC_DEBUG builds
 };
 
 enum {
@@ -1199,6 +1200,8 @@ struct query_ {
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
 	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
+	bool gc_due;							// the global heap grew TPL_GC_CELLS since the last mark: mark at the next goal
+	uint64_t gc_alloc;						// global heap cells taken since the last mark
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
 	pl_ctx managed_hi;					// no frame from here up has holds_managed set
