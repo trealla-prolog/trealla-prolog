@@ -347,9 +347,11 @@ before (`48d369e0`):
 | chess | 57.05G, 756 MB | 57.19G (+0.25%), 756 MB | 59.09G (+3.6%), 757 MB |
 | Rail Cube, 30k nodes | 74.41G, 928 MB | 74.39G, 928 MB | 76.44G (+2.7%), 251 MB |
 | `giso_07` | 68.61G, 208 MB | 68.69G (+0.1%), 207 MB | 68.77G (+0.2%), 181 MB |
+| `giso_10` | 459.0G, 1,869 MB | 459.0G, 1,868 MB | 460.3G (+0.3%), 864 MB |
 
-Cycles move with the instructions, except for chess with the collector off,
-where they are level.
+Cycles move with the instructions, except for chess with the collector off and
+`giso_10` with it on, where they are level. Wall time on `giso_10` is about 22 s
+in all three. SWI 11.1 runs it in 5.7 s, 101.5G instructions and 648 MB.
 
 - **With it off,** chess's 0.25% is the compare in `pop_choice()`. Before it
   was added, the two builds matched.
