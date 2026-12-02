@@ -1200,8 +1200,12 @@ struct query_ {
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
 	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
-	bool gc_due;							// the global heap grew TPL_GC_CELLS since the last mark: mark at the next goal
-	uint64_t gc_alloc;						// global heap cells taken since the last mark
+	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
+	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
+	uint64_t gc_alloc;						// global heap cells taken since the last collection
+	uint64_t gc_trigger;					// and how many make one due
+	pl_idx gc_watch_cp;						// a collection waits for the choices to drop below this, or for more allocation
+	uint64_t gc_count, gc_freed, gc_ns, gc_left;	// statistics(garbage_collection, _): bytes freed and left
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
 	pl_ctx managed_hi;					// no frame from here up has holds_managed set
@@ -1525,6 +1529,7 @@ struct prolog_ {
 	bool status:1;
 	bool error:1;
 	bool autofail:1;
+	bool gc:1;							// the gc flag: collect the global region
 	bool quiet:1;
 	bool noindex:1;
 	bool iso_only:1;

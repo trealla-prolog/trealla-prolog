@@ -3974,14 +3974,8 @@ static bool start_(query *q)
 		if (q->goal_trap) {
 			const char *ball = NULL;
 
-			// Due, but a young choicepoint holds the region small: wait for a goal where one does not. Nor while a hook
-			// is open, as '$undo_trail'/2 holds the bindings it took back where no root reaches.
-
-			if (!q->hook_tp
-				&& (g_gc_every ? !(q->total_goals % g_gc_every) : (q->gc_due && (gc_region_cells(q) >= (g_gc_cells / 2))))) {
-				q->gc_due = false;
-				gc_mark_region(q);
-			}
+			if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
+				gc_at_goal(q);
 
 			if (q->stack_over) {
 				q->stack_over = false;
@@ -4457,6 +4451,7 @@ static query *query_create_(module *m, bool is_toplevel)
 	q->parser_m = m;
 	q->depth_limit = g_max_depth;
 	q->goal_trap = g_gc_every != 0;
+	q->gc_trigger = g_gc_cells;
 	q->out_of = g_running;				// a directive's or an expansion's writes are its caller's output
 
 	q->pl = m->pl;

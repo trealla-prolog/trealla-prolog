@@ -210,6 +210,9 @@ static inline void pop_choice(query *q)
 	assert(q->st.cp);
 	q->st.cp--;
 
+	if (q->st.cp < q->gc_watch_cp)			// the choice that held a waiting collection's region small is gone
+		q->gc_due = q->goal_trap = true;
+
 	// choice_current owns the top live choice.  At a page boundary the
 	// decremented cp is the next free slot, so its predecessor is already
 	// on the previous page.

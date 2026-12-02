@@ -2976,6 +2976,10 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		cell tmp;
 		make_atom(&tmp, q->pl->global_bb ? g_true_s : g_false_s);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "gc")) {
+		cell tmp;
+		make_atom(&tmp, q->pl->gc ? g_true_s : g_false_s);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "tabling")) {
 		cell tmp;
 		make_atom(&tmp, q->pl->tabling ? g_true_s : g_false_s);
@@ -3334,6 +3338,14 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 			q->pl->global_bb = true;
 		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
 			q->pl->global_bb = false;
+		else {
+			return flag_value_error(q, p1, p2);
+		}
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "gc")) {
+		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
+			q->pl->gc = true;
+		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
+			q->pl->gc = false;
 		else {
 			return flag_value_error(q, p1, p2);
 		}
@@ -4150,6 +4162,16 @@ bool bif_statistics_0(query *q)
 	return true;
 }
 
+// Collect the global region at the next goal, however little has grown, when the gc flag is on.
+
+static bool bif_garbage_collect_0(query *q)
+{
+	if (q->pl->gc)
+		q->gc_due = q->gc_force = q->goal_trap = true;
+
+	return true;
+}
+
 static bool bif_statistics_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
@@ -4165,8 +4187,25 @@ static bool bif_statistics_2(query *q)
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "gctime") && is_var(p2)) {
 		cell tmp;
-		make_float(&tmp, 0);
+		make_float(&tmp, q->gc_ns / 1e9);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	// As SWI: collections, bytes freed, milliseconds taken, and bytes left in use after the last.
+
+	if (!CMP_STRING_TO_CSTR(q, p1, "garbage_collection")) {
+		cell tmp;
+		make_uint(&tmp, q->gc_count);
+		allocate_list(q, &tmp);
+		make_uint(&tmp, q->gc_freed);
+		append_list(q, &tmp);
+		make_uint(&tmp, q->gc_ns / 1000000);
+		append_list(q, &tmp);
+		make_uint(&tmp, q->gc_left);
+		append_list(q, &tmp);
+		cell *l = end_list(q);
+		CHECKED(l);
+		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	}
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "profile") && is_var(p2)) {
@@ -8157,6 +8196,7 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "threads", "false");
 #endif
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "global_bb", q->pl->global_bb?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "gc", q->pl->gc?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "tabling", q->pl->tabling?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "toplevel_list_wfs_residual_program", q->pl->tbl_list_residual?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "float_representation_concise", q->pl->float_concise?"true":"false");
@@ -8296,6 +8336,7 @@ builtins g_other_bifs[] =
 	{"trace", 0, bif_trace_0, NULL, false, false, BLAH},
 	{"statistics", 0, bif_statistics_0, NULL, false, false, BLAH},
 	{"statistics", 2, bif_statistics_2, "+atom,-term", false, false, BLAH},
+	{"garbage_collect", 0, bif_garbage_collect_0, NULL, false, false, BLAH},
 	{"current_module", 1, bif_current_module_1, "-atom", false, false, BLAH},
 	{"prolog_load_context", 2, bif_prolog_load_context_2, "+atom,?term", false, false, BLAH},
 	{"strip_module", 3, bif_strip_module_3, "+callable,?atom,?callable", false, false, BLAH},

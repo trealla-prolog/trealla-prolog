@@ -1,0 +1,46 @@
+% The global-region collector (docs/gc-design.md), on with the gc flag: terms copied to the global heap keep their
+% values, sharing, variable order and constraints across collections, and garbage_collect/0 asks for one.
+
+:- initialization(main).
+:- use_module(library(dif)).
+:- use_module(library(freeze)).
+:- use_module(library(lists)).
+
+acc(0, A, A) :- !.
+acc(N, A, R) :- N1 is N-1, acc(N1, [f(N,_)|A], R).
+
+loop(0, S, S) :- !.
+loop(N, S0, S) :- acc(1000, [], L), length(L, Len), S1 is S0+Len, N1 is N-1, loop(N1, S1, S).
+
+accg(0, A, A) :- !.
+accg(N, A, R) :- N1 is N-1, accg(N1, [N|A], R).
+
+shared(0, A, A) :- !.
+shared(N, A, R) :- N1 is N-1, shared(N1, [g(X, h(X))|A], R).
+
+mkdifs(0, L, L) :- !.
+mkdifs(N, A, R) :- dif(V, N), N1 is N-1, mkdifs(N1, [V|A], R).
+
+mkfreeze(0, L, L) :- !.
+mkfreeze(N, A, R) :- freeze(V, V > 0), N1 is N-1, mkfreeze(N1, [V|A], R).
+
+collected(C) :- statistics(garbage_collection, [C|_]).
+
+check(Name, Goal) :-
+	(	catch(Goal, E, (write(Name), write(': '), write(E), nl, fail)) -> R = right ; R = wrong ),
+	write(Name), write(': '), write(R), nl.
+
+main :-
+	set_prolog_flag(gc, true),
+	check(flag, current_prolog_flag(gc, true)),
+	check(sum, (loop(3000, 0, S), S =:= 3000000)),
+	check(collections, (collected(C), C > 0)),
+	check(kept, (acc(20000, [], L1), garbage_collect, collected(_), nth1(12345, L1, f(N1, _)), N1 =:= 12345)),
+	check(sharing, (shared(5000, [], L2), garbage_collect, collected(_), nth1(2500, L2, g(X2, h(Y2))), X2 == Y2, X2 = a, Y2 == a)),
+	check(order, (acc(2000, [], L3), term_variables(L3, Vs3), msort(Vs3, S3), garbage_collect, collected(_), msort(Vs3, T3), S3 == T3)),
+	check(dif, (mkdifs(2000, [], L4), garbage_collect, collected(_), nth1(700, L4, V4), \+ V4 = 700, V4 = 701)),
+	check(freeze, (mkfreeze(2000, [], L5), garbage_collect, collected(_), \+ (nth1(9, L5, 0)), maplist(=(1), L5))),
+	check(residue, (call_residue_vars((mkdifs(50, [], _), garbage_collect, collected(_)), Vs6), length(Vs6, 50))),
+	check(b_setval, (acc(3000, [], L7), b_setval(k, L7), garbage_collect, collected(_), b_getval(k, M7), M7 == L7)),
+	check(ball, (catch((accg(3000, [], L8), throw(t(L8))), t(B8), true), garbage_collect, collected(_), sum_list(B8, 4501500))),
+	check(off, (set_prolog_flag(gc, false), collected(C9), loop(2000, 0, _), collected(C10), C9 == C10)).

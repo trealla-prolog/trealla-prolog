@@ -1,8 +1,9 @@
 # The global-region collector: design
 
-**Status:** a design for review, 2026-12-03, on `gc` at `2ae5dfe1`. Nothing in it
-is built yet. It extends the mark-only collector (`gc_mark_region()` in
-`src/heap.c`). The case for it is in `docs/gc-feasibility.md`.
+**Status:** built on `gc`, 2026-12-03, in `src/gc.c`, which replaces the
+mark-only collector. It is opt-in, as reviewed: the `gc` flag or `tpl --gc`.
+Where the build differs from the design, and what it measured, is under "As
+built" at the end. The case for it is in `docs/gc-feasibility.md`.
 
 ## What a collection does
 
@@ -253,3 +254,111 @@ the debug modes.
 3. Are SWI's names for the controls right?
 4. Should store chunks stay at their high-water size, or should chunks above
    twice the live slots be freed?
+
+## As built
+
+Built on `gc`, 2026-12-03: `src/gc.c`, about 1,000 lines, in place of the
+mark-only collector's 460 in `heap.c`. The review settled the questions above:
+
+- opt-in through the flag, for a release first;
+- the trigger as proposed;
+- SWI's names;
+- store chunks kept at their high-water size.
+
+### Where it differs from the design
+
+- **Turning it on.** `set_prolog_flag(gc, true)` or `tpl --gc`. With it off,
+  `alloc_gheap()` doesn't count and nothing else runs. `TPL_GC_CELLS` or
+  `TPL_GC_EVERY` in the environment also turns it on, for testing.
+- **Subqueries.** The rule is "not in a subquery", meaning `q->parent` is set and
+  the query is neither a task nor an engine. It isn't "not where `gvar_home()` is
+  someone else's". A subquery refers to its parent's frames by index as well as
+  sharing its global variables, and a task or an engine has its own of both.
+- **`garbage_collect/0`** collects at the next goal, however small the region,
+  and only while the flag is on.
+- **Moving pays only when enough is dead.**
+  - If marking finds less than a quarter of the region's cells dead, and less
+    than a quarter of its slots, nothing is planned or moved.
+  - The trail is still tidied, which needs no forwarding as no slot moves.
+  - Chess is the case for this: 99.9% of its region is live. Its second
+    collection took 145 ms moving everything, and takes 68 ms without moving.
+  - Stress runs (`TPL_GC_EVERY`) always move.
+- **The mark stack drains as the roots are scanned,** every 4,096 entries, so it
+  holds what one root reaches rather than what all of them do. With every root
+  pushed before draining, chess peaked 28 MB above its collector-off run. Now
+  it is level.
+- **The fix pass visits only the trail entries kept,** through the keep bitmap.
+- **Waiting for the region.**
+  - The design kept the mark-only rule: once a collection is due, look at every
+    goal until the region is half the trigger. That cost chess about 1G
+    instructions (2%) while a young choicepoint held its region small.
+  - Now a collection that has to wait records the choice stack's height.
+    `pop_choice()` wakes it only when the stack drops below that height. A
+    retry puts its choice back, so its wake costs two compares.
+  - Failing that, it looks again after another eighth of the trigger's cells.
+  - Looking only on allocation was tried and lost Rail Cube's collections
+    (933 MB). It allocates almost only under a short-lived choicepoint, so the
+    region is nearly always small at that moment.
+- **`TPL_GC_SKIP` is gone.** It left roots out of the mark-only collector to
+  check that poisoning would catch a missed one, which is settled.
+- **`TPL_GC_TRACE`** prints each collection's phase times: roots and mark
+  together, fix, trail and move.
+
+### What it measured
+
+**Stress.**
+
+- With a collection forced every 97 goals, poisoned, onto fresh pages, in a
+  `-O2 -DGC_DEBUG` build, every suite test passes. The three deepest are
+  collected every 50,000 goals. An earlier build at a collection per goal
+  passed all but 29 of 757, which ran out of time.
+- **Forced runs always move, so they skip the not-moved path and the waiting.**
+  With a 1,000-cell trigger, which takes both, the same build passes all 693,
+  poisoned, onto fresh pages.
+- **Exceptions:**
+  - `gc_collect`'s "off" check, which can't hold while `TPL_GC_EVERY` forces
+    collection;
+  - the `test1099*` files when run in parallel: `library(quads)` writes a fixed
+    `tmp.quads-input`. Run one at a time, they pass.
+- ASan at every 97 goals reported nothing, though 16 tests ran out of time.
+- **Misc at every 97 goals** passes, except three that run out of time:
+  - `task_cancel` and `put_chars_backpressure` go quadratic when forced. Each
+    collection rescans a main heap that `aggregate_all/3` grows, or an
+    8M-element list. They pass at every 1,000 and 100,000 goals.
+  - `igraph_bindings` passes alone, in six minutes.
+
+**Rail Cube** (stopped at 30,000 nodes):
+
+- output identical;
+- 928 MB down to 251 MB;
+- 23 collections, 152 ms in all, the longest 8.4 ms;
+- 7% of the region live on average;
+- `max_trails` 1.14M down to 321k.
+
+As published, with `--gc`, it holds 319 MB for the first 15 s and 244 MB after,
+without growing, over 30 s, against SWI's 206 MB. That is the bottom of the
+300–460 MB expected, or below it.
+
+**Instructions retired and peak memory,** best of two runs, against the commit
+before (`48d369e0`):
+
+| | `48d369e0` | off | on |
+|---|---|---|---|
+| chess | 57.05G, 756 MB | 57.19G (+0.25%), 756 MB | 59.09G (+3.6%), 757 MB |
+| Rail Cube, 30k nodes | 74.41G, 928 MB | 74.39G, 928 MB | 76.44G (+2.7%), 251 MB |
+| `giso_07` | 68.61G, 208 MB | 68.69G (+0.1%), 207 MB | 68.77G (+0.2%), 181 MB |
+
+Cycles move with the instructions, except for chess with the collector off,
+where they are level.
+
+- **With it off,** chess's 0.25% is the compare in `pop_choice()`. Before it
+  was added, the two builds matched.
+- **With it on, chess pays for two collections** of 31 and 68 ms. Each finds
+  99.9% live, so it tidies the trail and moves nothing. With the trigger set so
+  high that it never fires, the count is 57.19G against 57.18G, so counting
+  allocations costs nothing measurable.
+
+**Pauses.** They follow the live set and the trail, not the garbage:
+
+- Rail Cube's longest was 8.4 ms.
+- Chess's 68 ms was 2.7M live cells, 1.6M slots and 2.5M trail entries.
