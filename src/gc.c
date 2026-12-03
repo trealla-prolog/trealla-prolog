@@ -5,7 +5,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "prolog.h"
 #include "query.h"
@@ -284,6 +283,15 @@ static pl_idx gc_new_slot(const gc_state *m, pl_idx gi)
 	return m->g_lo + bit_rank(m->gbits, m->granks, gi - m->g_lo);
 }
 
+// Point a reference to region slot gi at where it moves. Through an unsigned, as some 32-bit targets make uint32_t a long.
+
+static void gc_renumber(const gc_state *m, pl_idx gi, pl_ctx *ctx, uint32_t *var_num)
+{
+	unsigned n;
+	global_slot(gc_new_slot(m, gi), ctx, &n);
+	*var_num = n;
+}
+
 static cell *gc_forward(const gc_state *m, const gc_page *p, cell *c)
 {
 	const gc_run *r = m->runs + p->run0;
@@ -319,7 +327,7 @@ static void gc_cell(gc_state *m, cell *c, pl_ctx ctx)
 		if (!m->fix)
 			gc_slot(m, gi);
 		else if ((gi >= m->g_lo) && (gi < m->g_hi))
-			global_slot(gc_new_slot(m, gi), &c->val_ctx, &c->var_num);
+			gc_renumber(m, gi, &c->val_ctx, &c->var_num);
 	} else if (is_var(c)) {
 		if (!m->fix && is_global_ctx(ctx))
 			m->odd = true;
@@ -515,7 +523,7 @@ static void gc_roots(gc_state *m)
 		} else if (!m->fix)
 			gc_slot(m, gi);
 		else
-			global_slot(gc_new_slot(m, gi), &tr->val_ctx, &tr->var_num);
+			gc_renumber(m, gi, &tr->val_ctx, &tr->var_num);
 	}
 
 	if (m->oom)
@@ -580,11 +588,11 @@ static void gc_drain(gc_state *m)
 	}
 }
 
+// Through monotonic_time_in_usec(), which freestanding ports supply where there is no clock_gettime().
+
 static uint64_t gc_ns(void)
 {
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	return (uint64_t)t.tv_sec * 1000000000ULL + t.tv_nsec;
+	return monotonic_time_in_usec() * 1000;
 }
 
 // Where each live run goes: down to the first place it fits, oldest page first, never across a page's end. The
