@@ -763,8 +763,9 @@ bool undo_gvar_on_backtrack(query *q, void *t, const char *key, uint64_t id)
 
 // A bb_b_put/2 entry to take back off m's blackboard. The key is the
 // undo's own copy: a bb_put/2 meanwhile frees the one the entry holds.
+// The value is only for the collector to find (undo_item_value()).
 
-bool undo_bb_on_backtrack(query *q, module *m, const char *key)
+bool undo_bb_on_backtrack(query *q, module *m, const char *key, cell *val)
 {
 	char *k = TPL_strdup(key);
 	if (!k) return false;
@@ -772,6 +773,7 @@ bool undo_bb_on_backtrack(query *q, module *m, const char *key)
 	if (!u) { TPL_free(k); return false; }
 	u->m = m;
 	u->key = k;
+	u->tptr = val;
 	u->is_bboard = true;
 	return true;
 }
@@ -3974,6 +3976,9 @@ static bool start_(query *q)
 		if (q->goal_trap) {
 			const char *ball = NULL;
 
+			if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
+				gc_at_goal(q);
+
 			if (q->stack_over) {
 				q->stack_over = false;
 				ball = "error(resource_error(stack),stack_limit)";
@@ -3985,7 +3990,7 @@ static bool start_(query *q)
 				ball = "error(unwind(abort),task_cancel/1)";
 			}
 
-			q->goal_trap = q->stack_over || q->inference_limit || q->cancel_due;
+			q->goal_trap = goal_trap_armed(q);
 
 			if (ball) {
 				q->did_throw = true;
@@ -4447,6 +4452,8 @@ static query *query_create_(module *m, bool is_toplevel)
 
 	q->parser_m = m;
 	q->depth_limit = g_max_depth;
+	q->goal_trap = g_gc_every != 0;
+	q->gc_trigger = g_gc_cells;
 	q->out_of = g_running;				// a directive's or an expansion's writes are its caller's output
 
 	q->pl = m->pl;

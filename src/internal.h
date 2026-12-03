@@ -279,7 +279,8 @@ enum {
 	TAG_RATIONAL=6,
 	TAG_INDIRECT=7,
 	TAG_BLOB=8,
-	TAG_END=9
+	TAG_END=9,
+	TAG_POISON=15						// a global region cell the collector found unreachable, in GC_DEBUG builds
 };
 
 enum {
@@ -741,7 +742,7 @@ typedef struct {
 	void *tptr;
 	uint64_t gvar_id;
 
-	bool is_bboard:1;
+	bool is_bboard:1;						// key in m, with tptr the value it stored
 	bool is_gvar:1;							// key, with tptr and gvar_id below
 	bool is_cells:1;
 	bool is_rule:1;
@@ -1199,6 +1200,12 @@ struct query_ {
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
 	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
+	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
+	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
+	uint64_t gc_alloc;						// global heap cells taken since the last collection
+	uint64_t gc_trigger;					// and how many make one due
+	pl_idx gc_watch_cp;						// a collection waits for the choices to drop below this, or for more allocation
+	uint64_t gc_count, gc_freed, gc_ns, gc_left;	// statistics(garbage_collection, _): bytes freed and left
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
 	pl_ctx managed_hi;					// no frame from here up has holds_managed set
@@ -1508,6 +1515,7 @@ struct prolog_ {
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned task_time_slice;			// ms a task runs before it is preempted, 0 for never
+	bool gc;							// the gc flag, on by default; every thread reads it, so not in a bitfield word
 	unsigned current_input, current_output, current_error;
 	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate
 	int8_t halt_code, opt, limit;

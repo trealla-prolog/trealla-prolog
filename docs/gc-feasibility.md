@@ -1,6 +1,7 @@
 # A garbage collector for Trealla: feasibility
 
-**Status:** a study, 2026-12-01. Nothing is built. The test it has to pass is
+**Status:** a study, 2026-12-01. The collector it argues for is now built on
+`gc`, on by default, as described in `docs/gc-design.md`. The test it has to pass is
 chen's Rail Cube solver (<https://chen.cat/prolog/railcube/>, `rail-cube2.pl`
 run as published with `?- run.`), which has to run in constant memory, as it
 does under SWI. SWI is the only system tried on Rail Cube whose memory stays
@@ -24,6 +25,9 @@ everything movable.**
   that compacts frames and leaves the heap in place (section 8 of the old TCO
   report) still loses about 10 MB/s to the heap. Making the heap movable as
   well means a collector over every structure the engine has.
+
+**The mark-only test says go** (de-risking step 3, 2026-12-02): on Rail Cube
+about 0.04% of the region is live at each mark, and a mark takes 1-4 ms.
 
 The cost is the work needed to make `global-vars` ready to merge, plus a
 collector of about the same size. Expect roughly three to five weeks in all.
@@ -235,21 +239,22 @@ can each be collected:
 
 ## What has to happen to `global-vars` first
 
-- **Catch up with main.** Done on 2026-12-01 (`e559784d`, `047dc12b`): see
-  de-risking step 1 below. The branch has still never been pushed, and Logtalk
-  and Eyelet haven't been run on it since. Any new subquery set-up must start
-  at `FIRST_STACK_FRAME`.
-- **An explicit stack in `escape_cells()`.** A term 100,000 levels deep crashes
-  it with exit 139; main copies a million levels.
+- **Catch up with main.** Done on 2026-12-01 (`e559784d`, `047dc12b`) and again
+  on 2026-12-02 with v3.15.62 (`eaa35075`). Full Logtalk on `b086e1f6` matches
+  main's run name by name. Eyelet hasn't been run. Any new subquery set-up must
+  start at `FIRST_STACK_FRAME`.
+- **An explicit stack in `escape_cells()`.** Done (`02b1879b`): terms a million
+  levels deep escape.
 - **The stale-reference detector,** run over the suite, misc, Logtalk and
-  Eyelet.
-- **CI on every platform.** The branch has never been built for WASM, Windows or
-  a 32-bit target.
-- **Attributes.** While `attrs_used` is set, escapes and frame dropping are off,
-  so a collector would have little to collect. Rail Cube uses no attributes, so
-  this doesn't block the test above, but programs using `dif/2`, `freeze/2`,
-  clpz or `library(json)` gain nothing until escape moves are kept out of
-  `'$undo_trail'/2`'s hook range.
+  Eyelet. Still open. The mark-only collector's poisoning (de-risking step 3)
+  covers the global region, not frames.
+- **CI on every platform.** The branch was pushed on 2026-12-02 and built
+  everywhere: 19 jobs passed, Linux 32-bit and s390x included. RV32 and macOS
+  were cancelled by runner trouble, as they were on main that day.
+- **Attributes.** Done (`b086e1f6`). Since #1189 the hooks undo only attributed
+  bindings, so plain variables move whatever else is attributed. An attributed
+  variable stays in its frame and pins it, and the loop that took 100,015 frames
+  after one `dif/2` runs in 8.
 
 ## Risks
 
@@ -319,9 +324,55 @@ A rough estimate, three to five weeks:
      exits 139, and one `dif/2` still takes the accumulator loop from 7 frames
      to 100,015.
 2. **The HB trail test,** measured on Rail Cube's trail.
+   - **Done 2026-12-01** (`85e04a3e`): at 30,000 nodes the trail fell from
+     5.15M entries to 1.14M, peak RSS from 1,072 to 973 MB.
 3. **A mark-only collector on Rail Cube.** It gives the live set and the mark
    time at real safe points, which decide go or no-go, and it exercises the
    root list with poisoning.
+   - **Done 2026-12-02, on `gc`: go.** `gc_mark_region()` in `src/heap.c` marks
+     from frames, the main heap, the trail above the floor, global variables,
+     choicepoint undo cells and the query's own pointers, and frees nothing. It
+     is off unless `TPL_GC_CELLS` (a mark per that many global heap cells) or
+     `TPL_GC_EVERY` (every Nth goal) is set; `TPL_GC_TRACE` and `TPL_GC_STATS`
+     report, `TPL_GC_POISON` overwrites what is unmarked, and a `-DGC_DEBUG`
+     build checks for it in `deref()`.
+   - **Rail Cube at 30,000 nodes,** a mark per million cells, at the last one:
+     the global heap holds 16.6M cells (397 MB), 14.3M of them above the
+     40,144-choicepoint floor and about 6,300 live (0.04%). Of the store's 7.4M
+     slots (178 MB), 7.0M are above the floor and about 3,400 live. About
+     2.3M cells below the floor, the tables, stay the same from mark to mark.
+     So some 510 MB of the 973 MB peak is dead at each mark, and a collector
+     should hold Rail Cube near 460 MB.
+   - **Mark time** is 1-7 ms, mean 3.8, nearly all the root scan: 80k frames,
+     470k slots, 76k heap cells and the trail, which reaches 845k entries
+     untidied. At a mark per million cells, about 8 a second, that is 2-5% of
+     the CPU, and tidying the trail takes most of the trail's share away.
+   - **When to mark.** A young choicepoint, the condition inside
+     `rc_extend/4`, holds the region to a few hundred cells at most goals. A
+     due mark therefore waits for a goal where the region is at least half the
+     trigger; on Rail Cube that is every `rc_best_node/5` call.
+   - **The trigger must grow with the live set.** `tests/misc/put_chars_backpressure.pl`
+     keeps an 8M-element list live, and a mark per 10,000 cells made 959 marks
+     of 40 ms in 20 s.
+   - **Poisoning.** Rail Cube's output is identical with every unmarked region
+     cell and slot overwritten, and leaving out the frame roots aborts it.
+     Leaving out the heap, trail or global-variable roots doesn't, so Rail Cube
+     doesn't exercise them. The suite, with a poisoned mark at every goal (every
+     97th or 50,000th for the deepest 23 tests), found one missed root: an
+     attributed region slot that only the trail names, which
+     `'$list_attributed'/2` and the toplevel's residual goals read by position.
+     A trailed region slot is now kept when it is, through any refs, an unbound
+     attributed variable, as `'$list_attributed'/2` lists. Keeping every
+     trailed region slot instead took Rail Cube's live share from 1% to 28%:
+     bindings made inside a condition stay on the trail after its cut. In
+     poison mode what the other trailed slots reach is spared too, uncounted,
+     since the real collector would tidy those entries away. All 757 tests and
+     95 of 98 misc tests then pass poisoned; the other three time out under the
+     extra marks and pass without them.
+   - **Nor while a hook is open:** `'$undo_trail'/2` holds the bindings it took
+     back in a malloc'd `bind_state` that no root reaches.
+   - **For the real collector:** `any_attributed()` sweeps every slot of every
+     frame below `fp`, global chunks included, so freed slots must be zeroed.
 
 ## Open questions
 

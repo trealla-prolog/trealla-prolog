@@ -332,7 +332,7 @@ static bool bif_bb_b_put_2(query *q)
 	val->flags |= FLAG_LIVE;
 	char *key = TPL_strdup(tmpbuf);
 	CHECKED(key, unshare_cells(val, num_cells); TPL_free(val));
-	CHECKED(undo_bb_on_backtrack(q, m, key), TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
+	CHECKED(undo_bb_on_backtrack(q, m, key, val), TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
 
 	prolog_lock(q->pl);
 	sl_set(m->keyval, key, val);
@@ -810,6 +810,43 @@ static gvar_store *gvar_home(query *q)
 	}
 
 	return &get_self_query(q)->gvars;
+}
+
+// For the collector's roots, the value one of q's b_setval/2 or bb_b_put/2 undo items stands for, while it is still
+// stored: only q's own, as another query's references name slots of its own global store. A blackboard entry is found,
+// and fn runs, under the lock that keeps another thread from freeing it; one another query stored at the same address
+// since would pass for q's, which takes two queries racing on one key.
+
+void undo_item_value(query *q, const undo_item *u, void (*fn)(void *arg, cell *c), void *arg)
+{
+	if (u->is_gvar) {
+		const gvar_store *s = u->tptr;
+		sliter *it = s->sl ? sl_find_key(s->sl, u->key) : NULL;
+		gvar *g;
+
+		while (sl_next_key(it, (void**)&g)) {
+			if (g->id == u->gvar_id) {
+				fn(arg, g->val);
+				break;
+			}
+		}
+
+		sl_done(it);
+	} else if (u->is_bboard && u->tptr) {
+		prolog_lock(q->pl);
+		sliter *it = sl_find_key(u->m->keyval, u->key);
+		cell *v;
+
+		while (sl_next_key(it, (void**)&v)) {
+			if (v == u->tptr) {
+				fn(arg, v);
+				break;
+			}
+		}
+
+		sl_done(it);
+		prolog_unlock(q->pl);
+	}
 }
 
 static bool gvar_key(query *q, cell *p1, pl_ctx p1_ctx)
