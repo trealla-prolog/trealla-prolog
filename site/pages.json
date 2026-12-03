@@ -46,6 +46,7 @@
     ]},
     {"label": "Tools", "dir": "tools", "pages": [
       {"slug": "statistics", "sections": ["Statistics"]},
+      {"slug": "garbage-collection", "sections": ["Garbage collection"]},
       {"slug": "profiling", "title": "Profiling", "sections": ["Profile"]}
     ]},
     {"label": "Reference", "dir": "reference", "pages": [
