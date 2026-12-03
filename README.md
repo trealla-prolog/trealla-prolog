@@ -11,6 +11,7 @@ For programming logic. An ISO Prolog interpreter in C.
 - The default double-quoted representation is *chars* list
 - Strings & slices are efficient (especially with mmap'd files)
 - Effectively unlimited arity for compounds
+- Rational trees
 - REPL with history
 - Builds for Cosmopolitan, WebAssembly (WASI) & Go
 - Cosmopolitan builds can also boot with no host OS (bare-metal)
@@ -18,6 +19,10 @@ For programming logic. An ISO Prolog interpreter in C.
 - Foreign function interface (FFI) for calling out to user code
 - Access SQLITE databases using builtin module (uses FFI)
 - FFIs for Raylib & Raymath
+- FFIs for GNU Scientific Library (GSL)
+- FFIs for PLplot
+- FFIs for GLPK, utf8proc, PCRE2 and cairo
+- Bi-directional Python interface (Janus)
 - Concurrency via threads / tasks / futures / engines (aka. generators) & actors
 - Definite Clause Grammar (DCGs)
 - Attributed variables with freeze/2, dif/2 & when/2
@@ -26,14 +31,6 @@ For programming logic. An ISO Prolog interpreter in C.
 - Delimited continuations
 - Tabling
 - Socket(s) library
-
-Experimental:
-
-- Rational trees
-- FFIs for GNU Scientific Library (GSL)
-- FFIs for PLplot
-- FFIs for GLPK, utf8proc, PCRE2 and cairo
-- Bi-directional Python interface (Janus)
 
 Trealla Prolog has reached a stable state and is feature-complete as
 much as is planned. Only bug fixes and incremental improvements are to
@@ -2966,7 +2963,7 @@ For example...
 	?-
 	```
 
-Concurrent Tasks						##EXPERIMENTAL##
+Concurrent Tasks
 ================
 
 Co-operative multitasking is available in the form of light-weight
@@ -3038,7 +3035,7 @@ An example:
 	Time elapsed 0.33 secs
 ```
 
-GUSTTO: unifying threads and tasks					##EXPERIMENTAL##
+GUSTTO: unifying threads and tasks
 ===================================
 
 GUSTTO gave a thread its own scheduler and gave tasks the same
@@ -3095,7 +3092,7 @@ pong(Parent) :- task_actor_recv(ping), task_actor_send(Parent, pong).
    writeln(got_pong).
 ```
 
-Concurrent Futures						##EXPERIMENTAL##
+Concurrent Futures
 ==================
 
 Inspired by [Tau-Prolog](http://tau-prolog.org/documentation#concurrent)
@@ -3126,7 +3123,7 @@ For example:
 See `samples/test_concurrent.pl`.
 
 
-Engines						##EXPERIMENTAL##
+Engines
 =======
 
 Inspired by [*SWI-Prolog*](https://www.swi-prolog.org/pldoc/man?section=engine-predicates)
@@ -3223,7 +3220,7 @@ that off. It is on by default, so existing hosts are unaffected.
 the way an embedder would, and `make misc` runs it.
 
 
-Python interface (Janus)			##EXPERIMENTAL##
+Python interface (Janus)
 ========================
 
 `library(janus)` presents the Janus interface that SWI-Prolog and XSB
