@@ -54,8 +54,10 @@ void gc_config(void)
 		g_gc_trace = getenv("TPL_GC_TRACE") != NULL;
 		g_gc_stats = getenv("TPL_GC_STATS") != NULL;
 
+#if !TPL_FREESTANDING								// atexit() pulls in newlib's _fini, which the bare-metal ports lack
 		if (g_gc_stats)
 			atexit(gc_report);
+#endif
 	}
 }
 
