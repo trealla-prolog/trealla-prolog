@@ -303,6 +303,7 @@ SRCOBJECTS = tpl.o \
 	src/bif_uri.o \
 	src/compile.o \
 	src/files.o \
+	src/gc.o \
 	src/heap.o \
 	$(HISTORY_OBJECT) \
 	$(LIBRARY_REGISTRY_OBJECT) \

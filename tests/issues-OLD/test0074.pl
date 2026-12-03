@@ -22,7 +22,20 @@
 
 main :-
 	ebl(cup(obj1), cup(_), Rule),
-	write(Rule), nl.
+	show(Rule).
+
+% Variables named by their order in the term, so the output doesn't depend on how the engine numbers them.
+
+show(T) :-
+	term_variables(T, Vs),
+	names(Vs, 0'A, VNs),
+	write_term(T, [variable_names(VNs)]), nl.
+
+names([], _, []).
+names([V|Vs], C, [N=V|VNs]) :-
+	char_code(N, C),
+	C1 is C + 1,
+	names(Vs, C1, VNs).
 
 % domain theory
 cup(X) :-
@@ -81,7 +94,7 @@ ebl(A, GenA, A, GenA) :-
 	clause(A, true).
 ebl(A, GenA, (A :- Proof), (GenA :- GenProof)) :-
 	clause(GenA, GenB),
-	write(clause(GenA, GenB)), nl,
+	show(clause(GenA, GenB)),
 	copy_term(GenA-GenB, A-B),
 	B \= true,
 	ebl(B, GenB, Proof, GenProof).

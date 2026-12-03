@@ -1,0 +1,7 @@
+after_dif: right
+after_freeze: right
+after_clpz: right
+escape_keeps_attributed: right
+moved_then_attributed: right
+tail_over_attributed: right
+freeze_after_return: right

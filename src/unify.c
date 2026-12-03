@@ -368,18 +368,392 @@ void pin_refs(query *q, const cell *c, pl_idx num_cells, pl_ctx from)
 	}
 }
 
-// Only a variable in a frame older than the newest choicepoint needs its binding undone: backtracking discards any
-// frame made since. Once attributed variables are about, hooks walk every binding of a unification, so trail as before.
+// Only a variable older than the newest choicepoint needs its binding undone: backtracking discards any frame made
+// since, and any global slot taken since. An attributed variable's binding is trailed regardless, by the caller, as the
+// hooks find it there; they undo no other binding (#1189).
 
-static inline bool needs_trail(query *q, pl_ctx c_ctx)
+static inline bool needs_trail(query *q, pl_ctx c_ctx, unsigned var_num)
 {
 	if (c_ctx == q->st.fp)
 		return false;
 
-	if (q->attrs_used)
-		return true;
+	if (!q->st.cp)
+		return false;
 
-	return q->st.cp && (c_ctx < GET_CURR_CHOICE()->st.fp);
+	const choice *ch = GET_CURR_CHOICE();
+
+	if (is_global_ctx(c_ctx))
+		return global_index(c_ctx, var_num) < ch->st.g_used;
+
+	return c_ctx < ch->st.fp;
+}
+
+// Escape (docs/DESIGN-global-vars.md). A term bound into an older variable is copied to the global heap. An unbound frame
+// variable in it moves to a global slot; a bound one's value is copied into a fresh one, since moving it would outlast a
+// choicepoint that bound it. Nothing then refers into a frame, so frames are recovered or reused as usual.
+
+typedef struct { cell *src; pl_ctx src_ctx, g_ctx; unsigned g_num; } escape_item;
+
+#define ESCAPE_SEEN 8
+
+typedef struct {
+	query *q;
+	struct { pl_ctx ctx; unsigned var_num; pl_idx gi; } few[ESCAPE_SEEN];
+	unsigned nfew;
+	skiplist *seen;					// a bound frame variable -> the global slot its value went to, past the few
+	escape_item *todo;				// terms still to copy, and the global slot each goes in
+	unsigned n, cap;
+	bool tail;						// copying out of the current frame for a tail call to reuse it
+	bool refused;					// and met an attributed variable of that frame, which cannot move
+} escape;
+
+// The global slot a bound frame variable's value already went to in this escape. Most escapes meet a few at most.
+
+static bool escape_seen(escape *x, pl_ctx ctx, unsigned var_num, pl_idx *gi)
+{
+	for (unsigned i = 0; i < x->nfew; i++) {
+		if ((x->few[i].ctx == ctx) && (x->few[i].var_num == var_num)) {
+			*gi = x->few[i].gi;
+			return true;
+		}
+	}
+
+	uint64_t key;
+	const void *v;
+
+	if (!x->seen || !sl_get(x->seen, var_key(&key, ctx, var_num), &v))
+		return false;
+
+	*gi = (pl_idx)(size_t)v;
+	return true;
+}
+
+static bool escape_saw(escape *x, pl_ctx ctx, unsigned var_num, pl_idx gi)
+{
+	if (x->nfew < ESCAPE_SEEN) {
+		x->few[x->nfew].ctx = ctx;
+		x->few[x->nfew].var_num = var_num;
+		x->few[x->nfew++].gi = gi;
+		return true;
+	}
+
+	if (!x->seen && !(x->seen = var_map_create()))
+		return false;
+
+	uint64_t key;
+	return var_map_app(x->seen, var_key(&key, ctx, var_num), (void*)(size_t)gi);
+}
+
+static bool escape_later(escape *x, cell *src, pl_ctx src_ctx, pl_ctx g_ctx, unsigned g_num)
+{
+	if (x->n == x->cap) {
+		unsigned cap = x->cap ? x->cap * 2 : 16;
+		escape_item *todo = TPL_realloc(x->todo, sizeof(escape_item) * cap);
+
+		if (!todo)
+			return false;
+
+		x->todo = todo;
+		x->cap = cap;
+	}
+
+	x->todo[x->n++] = (escape_item){src, src_ctx, g_ctx, g_num};
+	return true;
+}
+
+// A global slot for term t, shared as it is when nothing in it can be recovered - a clause term whose variables are
+// permanent or absent, or a copy already, paired as one is with the store - and otherwise filled in once copied. A heap
+// term's context says nothing: builtins pair what they build with whatever context they had to hand.
+
+static bool escape_value(escape *x, cell *dst, cell *t, pl_ctx t_ctx, pl_idx *gi)
+{
+	query *q = x->q;
+	pl_ctx g_ctx;
+	unsigned g_num;
+
+	if (!alloc_global(q, &g_ctx, &g_num))
+		return false;
+
+	*gi = q->st.g_used - 1;
+
+	if (!is_on_heap(q, t) && (is_ground(t) || is_permanent_ctx(t_ctx)))
+		make_indirect(&get_slot(q, GET_FRAME(g_ctx), g_num)->c, t, t_ctx);
+	else if (!escape_later(x, t, t_ctx, g_ctx, g_num))
+		return false;
+
+	make_ref(dst, g_num, g_ctx);
+	return true;
+}
+
+// What stands in a copy for variable n of frame ctx: a ref to where it lives for good.
+
+static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
+{
+	query *q = x->q;
+
+	while (!is_permanent_ctx(ctx)) {
+		cell *c = &get_slot(q, GET_FRAME(ctx), n)->c;
+
+		if (is_ref(c)) {
+			ctx = c->val_ctx;
+			n = c->var_num;
+			continue;
+		}
+
+		// A move is a binding, which a hook would undo while it runs and so split the variable in two: an attributed
+		// one stays where it is, its frame pinned as before escapes.
+
+		if (is_empty(c) && c->val_attrs) {
+			if (x->tail && (ctx == q->st.cur_ctx))
+				x->refused = true;
+
+			pin_frame(q, ctx);
+			break;
+		}
+
+		if (is_empty(c)) {
+			pl_ctx g_ctx;
+			unsigned g_num;
+
+			if (needs_trail(q, ctx, n) && !add_trail(q, ctx, n, c->val_attrs))
+				return false;
+
+			if (!alloc_global(q, &g_ctx, &g_num))
+				return false;
+
+			make_ref(c, g_num, g_ctx);
+			make_ref(dst, g_num, g_ctx);
+			return true;
+		}
+
+		if (!is_indirect(c)) {
+			*dst = *c;
+			share_cell(dst);
+			return true;
+		}
+
+		pl_idx gi;
+
+		if (escape_seen(x, ctx, n, &gi)) {
+			pl_ctx g_ctx;
+			unsigned g_num;
+			global_slot(gi, &g_ctx, &g_num);
+			make_ref(dst, g_num, g_ctx);
+			return true;
+		}
+
+		if (!escape_value(x, dst, c->val_ptr, c->val_ctx, &gi))
+			return false;
+
+		// A frame no choicepoint outlives can refer to the copy itself, so later escapes share it rather than copy
+		// again. Under a choicepoint the slot keeps its value: backtracking would take the copy but not the reference.
+
+		if (ctx >= (q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME)) {
+			*c = *dst;
+			return true;
+		}
+
+		return escape_saw(x, ctx, n, gi);
+	}
+
+	make_ref(dst, n, ctx);
+	return true;
+}
+
+static bool escape_push(query *q, const cell *c)
+{
+	if (q->esc_len == q->esc_cap) {
+		pl_idx cap = q->esc_cap ? q->esc_cap * 2 : 64;
+		cell *buf = TPL_realloc(q->esc_buf, sizeof(cell) * cap);
+
+		if (!buf)
+			return false;
+
+		q->esc_buf = buf;
+		q->esc_cap = cap;
+	}
+
+	q->esc_buf[q->esc_len++] = *c;
+	return true;
+}
+
+// A compound escape_cells() is inside: where its copy starts and what of it is left. A list's run of '.' cells is one.
+
+typedef struct escape_frame_ { const cell *next; pl_idx start; unsigned left; bool list; } escape_frame;
+
+static bool escape_enter(query *q, const cell *next, pl_idx start, unsigned left, bool list)
+{
+	if (q->esc_depth == q->esc_frames_cap) {
+		pl_idx cap = q->esc_frames_cap ? q->esc_frames_cap * 2 : 64;
+		escape_frame *frames = TPL_realloc(q->esc_frames, sizeof(escape_frame) * cap);
+
+		if (!frames)
+			return false;
+
+		q->esc_frames = frames;
+		q->esc_frames_cap = cap;
+	}
+
+	q->esc_frames[q->esc_depth++] = (escape_frame){next, start, left, list};
+	return true;
+}
+
+// Term src into the scratch buffer, each variable in it a ref to global storage. Walked by structure, not copied cell
+// by cell: a list in a clause keeps its full size only in its first cell, so a tail taken from one has to be measured.
+// The walk keeps its own stack, as a term can nest deeper than the C stack would allow.
+
+static bool escape_cells(escape *x, const cell *src, pl_ctx ctx)
+{
+	query *q = x->q;
+	q->esc_depth = 0;
+
+	for (;;) {
+		cell c;
+
+		if (is_var(src)) {
+			if (!escape_var(x, &c, is_ref(src) ? src->val_ctx : ctx, src->var_num) || !escape_push(q, &c))
+				return false;
+		} else if (is_indirect(src)) {
+			pl_idx gi;
+
+			if (!escape_value(x, &c, src->val_ptr, src->val_ctx, &gi) || !escape_push(q, &c))
+				return false;
+		} else if (!is_compound(src)) {
+			c = *src;
+			share_cell(&c);
+
+			if (!escape_push(q, &c))
+				return false;
+		} else if (is_iso_list(src)) {
+			if (!escape_enter(q, src, q->esc_len, 1, true))
+				return false;
+		} else if (!escape_enter(q, src + 1, q->esc_len, get_arity(src), false) || !escape_push(q, src))
+			return false;
+
+		// Next, the innermost compound's next argument, or its list's next head or final tail. One walked to its end
+		// gets its size, every '.' cell of a list its own.
+
+		for (src = NULL; !src;) {
+			if (!q->esc_depth)
+				return true;
+
+			escape_frame *f = &q->esc_frames[q->esc_depth - 1];
+
+			if (f->left && !f->list) {
+				src = f->next;
+				f->next += f->next->num_cells;
+				f->left--;
+			} else if (f->left && is_iso_list(f->next)) {
+				const cell *l = f->next;
+
+				if (!escape_push(q, l))
+					return false;
+
+				f->next = l + 1 + l[1].num_cells;
+				src = l + 1;
+			} else if (f->left) {
+				src = f->next;
+				f->left = 0;
+			} else if (!f->list) {
+				q->esc_buf[f->start].num_cells = q->esc_len - f->start;
+				q->esc_depth--;
+			} else {
+				cell *l = q->esc_buf + f->start;
+				pl_idx left = q->esc_len - f->start;
+
+				while (is_iso_list(l)) {
+					l->num_cells = left;
+					left -= 1 + l[1].num_cells;
+					l += 1 + l[1].num_cells;
+				}
+
+				q->esc_depth--;
+			}
+		}
+	}
+}
+
+// A copy of term src on the global heap.
+
+static cell *escape_block(escape *x, const cell *src, pl_ctx src_ctx)
+{
+	query *q = x->q;
+	q->esc_len = 0;
+
+	if (!escape_cells(x, src, src_ctx))
+		return NULL;
+
+	cell *dst = alloc_gheap(q, q->esc_len);
+
+	if (!dst)
+		return NULL;
+
+	memcpy(dst, q->esc_buf, sizeof(cell) * q->esc_len);
+	return dst;
+}
+
+// Copy the terms escape_value() left to later into their global slots, and let the escape go.
+
+static bool escape_done(escape *x, bool ok)
+{
+	query *q = x->q;
+
+	while (ok && x->n) {
+		const escape_item w = x->todo[--x->n];
+		cell *blk = escape_block(x, w.src, w.src_ctx);
+
+		if (blk)
+			make_indirect(&get_slot(q, GET_FRAME(w.g_ctx), w.g_num)->c, blk, KEPT_CTX);
+		else
+			ok = false;
+	}
+
+	if (x->seen)
+		sl_destroy(x->seen);
+
+	TPL_free(x->todo);
+	return ok;
+}
+
+cell *globalize(query *q, cell *v, pl_ctx v_ctx)
+{
+	escape x = {.q = q, .nfew = 0};
+	cell *root = escape_block(&x, v, v_ctx);
+	return escape_done(&x, root != NULL) ? root : NULL;
+}
+
+// A tail call is to reuse the current frame, and head unification left the new frame's slots referring into it, which
+// vetoed the call: copy out what they refer to there, as the WAM's put_unsafe_value and put_structure would have. The
+// copy is an escape like any other, as the frames below this one that no return passes through may be dropped too.
+
+bool globalize_tail_call(query *q, unsigned num_vars)
+{
+	const pl_ctx cur = q->st.cur_ctx;
+	const frame *f_new = GET_NEW_FRAME();
+	escape x = {.q = q, .nfew = 0, .tail = true};
+	bool ok = true;
+
+	for (unsigned i = 0; ok && (i < num_vars); i++) {
+		cell *c = &get_slot(q, f_new, i)->c;
+
+		if (is_ref(c) && (c->val_ctx == cur)) {
+			cell dst;
+
+			if ((ok = escape_var(&x, &dst, c->val_ctx, c->var_num)))
+				*c = dst;
+		} else if (is_indirect(c) && (c->val_ctx == cur)) {
+			cell *blk = escape_block(&x, c->val_ptr, c->val_ctx);
+
+			if (blk)
+				make_indirect(c, blk, KEPT_CTX);
+			else
+				ok = false;
+		}
+	}
+
+	// The copy is finished either way, so every slot it took holds its value; a refusal only keeps the frame.
+
+	return escape_done(&x, ok) && !x.refused;
 }
 
 static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx)
@@ -388,7 +762,7 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 	slot *e = get_slot(q, f, c->var_num);
 	cell *c_attrs = e->c.val_attrs;
 
-	if (is_managed(v) || needs_trail(q, c_ctx)) {
+	if (is_managed(v) || c_attrs || needs_trail(q, c_ctx, c->var_num)) {
 		if (!add_trail(q, c_ctx, c->var_num, c_attrs))
 			return false;
 	}
@@ -412,34 +786,52 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 		if (v_ctx > c_ctx)
 			pin_frame(q, v_ctx);
 	} else if (is_compound(v)) {
-		make_indirect(&e->c, v, v_ctx);
 		const bool pin_query = (v_ctx >= q->st.cur_ctx) && (c_ctx != v_ctx);
 		const bool pin_cur = c_ctx < q->st.cur_ctx;
 		const bool pin_v = v_ctx > c_ctx;
 
-		if (!pin_query && !pin_cur && !pin_v)
+		if (!pin_query && !pin_cur && !pin_v) {
+			make_indirect(&e->c, v, v_ctx);
 			return true;
+		}
 
 		// A ground term off the heap refers into no frame and no trim can take it. Only looked for once a pin would follow.
 
-		if (is_ground(v) && !is_on_heap(q, v))
+		const bool on_heap = is_on_heap(q, v);
+
+		if (is_ground(v) && !on_heap) {
+			make_indirect(&e->c, v, v_ctx);
 			return true;
+		}
+
+		// A term that would pin a frame is copied out of it instead, bar the frames of attributed variables in it. A
+		// clause term of a frame no younger than the variable needs neither: its variables outlive the binding, and
+		// whatever they are bound to was copied out when it was bound. A heap term is copied whatever its context says;
+		// a copy, paired with the store, never is.
+
+		if ((pin_v || pin_cur) && (on_heap || (pin_v && !is_permanent_ctx(v_ctx)))) {
+			cell *blk = globalize(q, v, v_ctx);
+
+			if (!blk)
+				return false;
+
+			// The term held this very variable and moved it: bind the global slot it moved to.
+
+			cell *t = &e->c;
+
+			if (is_ref(t))
+				t = &get_slot(q, GET_FRAME(t->val_ctx), t->var_num)->c;
+
+			make_indirect(t, blk, KEPT_CTX);
+			return true;
+		}
+
+		make_indirect(&e->c, v, v_ctx);
 
 		if (pin_query) {
 			q->no_tco = true;
 			q->total_no_recovs++;
 		}
-
-		if (pin_cur) {
-			frame *fc = GET_CURR_FRAME();
-			fc->no_recov = true;
-			fc->heap_pinned = true;
-			q->no_recov = true;
-			q->total_no_recovs++;
-		}
-
-		if (pin_v)
-			pin_frame(q, v_ctx);
 	} else {
 		e->c = *v;
 		share_cell(v);

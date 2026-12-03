@@ -1,0 +1,7 @@
+chain: right
+chain_choice: right
+chain_retry: right
+8
+s(a,s(a,s(a,A)))
+s(a,s(a,s(b,B)))
+s(b,s(b,s(b,H)))

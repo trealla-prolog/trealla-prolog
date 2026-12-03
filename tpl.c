@@ -253,6 +253,8 @@ int main(int ac, char *av[], char * envp[])
 			daemon = 1;
 		} else if (!strcmp(av[i], "--autofail")) {
 			set_autofail(pl);
+		} else if (!strcmp(av[i], "--nogc")) {
+			set_gc(pl, 0);
 		} else if (!strcmp(av[i], "-f")) {
 			no_res = true;
 		}
@@ -414,6 +416,7 @@ int main(int ac, char *av[], char * envp[])
 		fprintf(stdout, "  -d, --daemon\t\t- daemonize\n");
 		fprintf(stdout, "  -w, --watchdog\t- create watchdog\n");
 		fprintf(stdout, "  --autofail\t\t- autofail queries\n");
+		fprintf(stdout, "  --nogc\t\t- no garbage collection in the global heap, as set_prolog_flag(gc, false)\n");
 		fprintf(stdout, "  --consult\t\t- consult from STDIN\n");
 		fprintf(stdout, "  --nolimit\t\t- no memory limit\n");
 		fprintf(stdout, "  --nojitindex\t\t- build clause indexes on assert, not on first lookup\n");

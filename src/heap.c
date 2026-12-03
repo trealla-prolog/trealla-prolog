@@ -182,7 +182,7 @@ static bool cycles_back(const query *q, const cell *c, pl_ctx c_ctx)
 // A variable as a map key. Its frame and slot must not share bits, or two variables become one, as ctx*100+var_num
 // once made a frame's hundredth variable the next frame's first. A 64-bit pointer holds the pair; a 32-bit one points at it.
 
-static const void *var_key(uint64_t *buf, pl_ctx ctx, unsigned var_num)
+const void *var_key(uint64_t *buf, pl_ctx ctx, unsigned var_num)
 {
 	*buf = ((uint64_t)ctx << 32) | var_num;
 #if SIZE_MAX > UINT32_MAX
@@ -193,12 +193,12 @@ static const void *var_key(uint64_t *buf, pl_ctx ctx, unsigned var_num)
 }
 
 #if SIZE_MAX > UINT32_MAX
-static skiplist *var_map_create(void)
+skiplist *var_map_create(void)
 {
 	return sl_create(NULL, NULL, NULL);
 }
 
-static bool var_map_app(skiplist *m, const void *k, const void *v)
+bool var_map_app(skiplist *m, const void *k, const void *v)
 {
 	return sl_app(m, k, v);
 }
@@ -216,12 +216,12 @@ static void var_key_del(void *k, void *v, const void *p)
 	TPL_free(k);
 }
 
-static skiplist *var_map_create(void)
+skiplist *var_map_create(void)
 {
 	return sl_create(var_key_cmp, var_key_del, NULL);
 }
 
-static bool var_map_app(skiplist *m, const void *k, const void *v)
+bool var_map_app(skiplist *m, const void *k, const void *v)
 {
 	uint64_t *copy = TPL_malloc(sizeof(uint64_t));
 
@@ -933,6 +933,78 @@ bool is_heap_since(const query *q, const frame *f, const cell *c)
 }
 
 // Is c anywhere in the heap's pages? A term that isn't, such as a clause's own, no trim can take.
+
+// The global heap, where a term escaping its frame is copied (docs/DESIGN-global-vars.md). No frame's return winds it
+// back, only backtracking, to the mark its choicepoint saved. Pages as the heap's, so positions compare the same way.
+
+cell *alloc_gheap(query *q, unsigned num_cells)
+{
+	size_t page_size = q->gheap_pages ? q->gheap_pages->page_size*2 : q->heap_size;
+
+	if (!q->gheap_pages || ((q->st.ghp + num_cells) >= q->gheap_pages->page_size)) {
+		page *a = TPL_calloc(1, sizeof(page));
+		if (!a) return NULL;
+		a->next = q->gheap_pages;
+		unsigned n = MAX_OF(page_size, num_cells);
+		a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
+		if (!a->cells) { TPL_free(a); return NULL; }
+		a->num = q->st.ghp_num++;
+		a->base = a->next ? a->next->base + a->next->idx : 0;
+		q->gheap_pages = a;
+		q->st.ghp = 0;
+	}
+
+	cell *c = q->gheap_pages->cells + q->st.ghp;
+	q->st.ghp += num_cells;
+	q->gheap_pages->idx = q->st.ghp;
+
+	if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED) && ((q->gc_alloc += num_cells) >= q->gc_trigger))
+		q->gc_due = q->goal_trap = true;
+
+	return c;
+}
+
+// As trim_heap(): a mark's ghp_num is one past the num of the page it was taken on.
+
+void trim_gheap(query *q)
+{
+	for (page *a = q->gheap_pages; a;) {
+		if (a->num < q->st.ghp_num)
+			break;
+
+		cell *c = a->cells;
+
+		for (pl_idx i = 0; i < a->idx; i++, c++)
+			unshare_cell(c);
+
+		page *save = a;
+		q->gheap_pages = a = a->next;
+		TPL_free(save->cells);
+		TPL_free(save);
+	}
+
+	if (!q->gheap_pages)
+		return;
+
+	while (q->gheap_pages->idx > q->st.ghp) {
+		cell *c = q->gheap_pages->cells + --q->gheap_pages->idx;
+		unshare_cell(c);
+		c->tag = TAG_EMPTY;
+		c->val_attrs = NULL;
+	}
+}
+
+// Is c in the global heap: a copy nothing in any frame's reach of it can be recovered?
+
+bool is_kept(const query *q, const cell *c)
+{
+	for (const page *a = q->gheap_pages; a; a = a->next) {
+		if ((c >= a->cells) && (c < (a->cells + a->page_size)))
+			return true;
+	}
+
+	return false;
+}
 
 bool is_on_heap(const query *q, const cell *c)
 {

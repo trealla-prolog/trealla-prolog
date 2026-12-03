@@ -279,7 +279,8 @@ enum {
 	TAG_RATIONAL=6,
 	TAG_INDIRECT=7,
 	TAG_BLOB=8,
-	TAG_END=9
+	TAG_END=9,
+	TAG_POISON=15						// a global region cell the collector found unreachable, in GC_DEBUG builds
 };
 
 enum {
@@ -666,6 +667,7 @@ struct frame_ {
 	bool no_recov:1;
 	bool heap_pinned:1;
 	bool holds_managed:1;				// a slot was given a counted value: release_frames() reads no other frame's
+	uint8_t tail_vetoes:4;				// tail calls in a row head unification vetoed, the last of them this frame's
 };
 
 // A slot of frame f, at ctx, was given a counted value: release_frames() has to look at it if backtracking discards it
@@ -673,6 +675,20 @@ struct frame_ {
 
 #define FRAME_PAGE_SHIFT 7
 #define FRAME_PAGE_SIZE (1U << FRAME_PAGE_SHIFT)
+
+// The global store: frames 1 to MAX_GLOBAL_CHUNKS, each chunk twice the last, older than every stack frame and reclaimed
+// only by backtracking. A term escaping into an older variable moves its variables there (docs/DESIGN-global-vars.md).
+
+#define MAX_GLOBAL_CHUNKS 20
+#define GLOBAL_CHUNK_SLOTS 1024
+#define FIRST_STACK_FRAME (MAX_GLOBAL_CHUNKS + 1)
+#define GLOBAL_NAME_BASE (1U << 30)				// where a global variable's number starts when printed, as _G<n>
+#define KEPT_CTX 1							// what a copied block is paired with: permanent, and not frame 0, whose query variables it would pass for
+
+static inline bool is_permanent_ctx(pl_ctx ctx) { return ctx < FIRST_STACK_FRAME; }
+static inline bool is_global_ctx(pl_ctx ctx) { return (ctx - 1) < MAX_GLOBAL_CHUNKS; }	// frames 1 to MAX_GLOBAL_CHUNKS, not frame 0
+static inline pl_idx global_index(pl_ctx ctx, unsigned var_num) { return GLOBAL_CHUNK_SLOTS * ((1U << (ctx - 1)) - 1) + var_num; }	// as counted by g_used
+static inline pl_idx stack_frames(pl_idx fp) { return fp > MAX_GLOBAL_CHUNKS ? fp - MAX_GLOBAL_CHUNKS : fp; }	// frame 0 and the stack
 
 struct run_state_ {
 	predicate *pr;
@@ -702,6 +718,8 @@ struct run_state_ {
 	slot *sp;
 	slot_page *sp_page;
 	pl_idx fp, hp, cp, tp, hp_num, qnum;
+	pl_idx g_used;						// global store slots in use
+	pl_idx ghp, ghp_num;						// the global heap's top, where escaped terms are copied: only backtracking lowers it
 	pl_ctx cur_ctx;
 
 	// Which choicepoint owns *iter when it is a multi-hit prefetch.
@@ -724,7 +742,7 @@ typedef struct {
 	void *tptr;
 	uint64_t gvar_id;
 
-	bool is_bboard:1;
+	bool is_bboard:1;						// key in m, with tptr the value it stored
 	bool is_gvar:1;							// key, with tptr and gvar_id below
 	bool is_cells:1;
 	bool is_rule:1;
@@ -1106,6 +1124,11 @@ struct query_ {
 	qbuf *queues;
 	unsigned queues_alloc;
 	page *heap_pages;
+	page *gheap_pages;					// the global heap, see alloc_gheap()
+	cell *esc_buf;						// where an escaping term is built before it goes to the global heap
+	pl_idx esc_len, esc_cap;
+	struct escape_frame_ *esc_frames;			// the compounds that build is inside, innermost last
+	pl_idx esc_depth, esc_frames_cap;
 	page *spare_page;					// a page trim_heap() let go, for alloc_heap() to take again
 	bool spare_taken;					// alloc_heap() took the spare since the last check_pressure()
 	trail_page *trail_pages, *trail_current;
@@ -1113,6 +1136,7 @@ struct query_ {
 	choice_page *choice_pages, *choice_current;
 	choice *choice_next;
 	slot_page *slot_pages;
+	slot *g_chunks[MAX_GLOBAL_CHUNKS+1];		// the global store's runs, by frame index
 	frame **frame_pages;
 	query *tasks;						// tasks we spawned, our registry of them
 	unsigned num_subtasks;				// ... and how many live below us, any depth
@@ -1176,6 +1200,12 @@ struct query_ {
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
 	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
+	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
+	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
+	uint64_t gc_alloc;						// global heap cells taken since the last collection
+	uint64_t gc_trigger;					// and how many make one due
+	pl_idx gc_watch_cp;						// a collection waits for the choices to drop below this, or for more allocation
+	uint64_t gc_count, gc_freed, gc_ns, gc_left;	// statistics(garbage_collection, _): bytes freed and left
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
 	pl_ctx managed_hi;					// no frame from here up has holds_managed set
@@ -1485,6 +1515,7 @@ struct prolog_ {
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned task_time_slice;			// ms a task runs before it is preempted, 0 for never
+	bool gc;							// the gc flag, on by default; every thread reads it, so not in a bitfield word
 	unsigned current_input, current_output, current_error;
 	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate
 	int8_t halt_code, opt, limit;
