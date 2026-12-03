@@ -65,4 +65,8 @@ void gc_config(void);
 void gc_at_goal(query *q);
 void gc_poisoned(query *q, const cell *c);
 
-void gvar_each_value(query *q, void (*fn)(void *arg, cell *c), void *arg);
+// What start_() checks before a goal: a stack or inference limit, a cancel, or a collection. Whatever sets q->goal_trap
+// from scratch sets it from this, or a collection that is due waits for the next allocation.
+static inline bool goal_trap_armed(const query *q) { return q->stack_over || q->inference_limit || q->cancel_due || g_gc_every || q->gc_due; }
+
+void undo_item_value(query *q, const undo_item *u, void (*fn)(void *arg, cell *c), void *arg);

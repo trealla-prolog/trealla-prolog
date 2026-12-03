@@ -69,7 +69,8 @@ can't drift apart.
 - the main heap up to each page's `idx`;
 - trail entries above the floor, and the old global slots they name (the
   remembered set);
-- global variable values;
+- global variable values (as built, only those the query's own `b_setval/2` and
+  `bb_b_put/2` calls stored: see "Where it differs");
 - choicepoint undo cells;
 - `q->ball`, `cont`, `variable_names`, `suspect` and `st.key`.
 
@@ -158,7 +159,9 @@ new index lies inside the old range.
 - **`b_setval/2`'s undo items** hold no cells. `gvar_undo()` only deletes the
   entry that shadows the old value.
 - **Copies made with fresh variables:** findall queues, tabling answers,
-  `nb_setval/2` and the blackboard. With a poisoned mark at every goal, the suite
+  `nb_setval/2` and `bb_put/2`. (The design said "the blackboard", but
+  `bb_b_put/2` shares the term's variables, as `b_setval/2` does: see "Where it
+  differs".) With a poisoned mark at every goal, the suite
   never read the region through one.
 
 ## Releasing
@@ -306,6 +309,27 @@ mark-only collector's 460 in `heap.c`. The review settled the questions above:
   - Looking only on allocation was tried and lost Rail Cube's collections
     (933 MB). It allocates almost only under a short-lived choicepoint, so the
     region is nearly always small at that moment.
+- **Stored values are found through the query's undo items,** found in a review
+  of the built collector:
+  - The design's roots took every value in `gvar_home(q)`. But a query nested
+    in another on the same thread isn't a subquery and shares the thread's
+    store: a directive run by `consult/1` or `load_text/2` from a running goal,
+    as `logtalk_load/1` does. Its collection renumbered the outer query's
+    `b_setval/2` references as its own slots, so after it the outer value named
+    an unrelated variable.
+  - `bb_b_put/2` values share their variables too, and weren't roots at all.
+    After a collection, the stored term named a renumbered slot.
+  - Both stores are shared, so the roots are now the values the query's own
+    `b_setval/2` and `bb_b_put/2` undo items name. A global variable is matched
+    by its id. A blackboard entry is matched by the value the undo item records,
+    under the lock, and only while it is still stored. One another query stored
+    at the same address since would pass for this query's, which takes two
+    queries racing on one key.
+  - The same review found that `call_with_inference_limit/3`'s builtins reset
+    `q->goal_trap` without the collector's terms. Stress runs then stopped
+    collecting after the first limit, and a due collection waited for the next
+    allocation. All of them now set it from `goal_trap_armed()`.
+  - `tests/sundry/gc_collect.pl` and `gc_every_limit.sh` check all three.
 - **`TPL_GC_SKIP` is gone.** It left roots out of the mark-only collector to
   check that poisoning would catch a missed one, which is settled.
 - **`TPL_GC_TRACE`** prints each collection's phase times: roots and mark

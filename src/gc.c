@@ -396,9 +396,21 @@ static void gc_ptr(gc_state *m, cell **pp, pl_ctx ctx)
 		gc_push(m, *pp, ctx, 0);
 }
 
-static void gc_value(void *arg, cell *c)
+// A value a store holds for the query. Fixing takes only what marking met: another thread may have freed a blackboard
+// entry in between, and one at the same address since is not this query's.
+
+static void gc_held(void *arg, cell *c)
 {
-	gc_array(arg, c);
+	gc_state *m = arg;
+
+	if (m->fix) {
+		const gc_entry *e = gc_set_find(&m->seen, c);
+
+		if (!e || !e->key)
+			return;
+	}
+
+	gc_array(m, c);
 }
 
 // Whether a trail entry above the floor stays. Backtracking to the floor needs those naming the query's variables,
@@ -509,9 +521,8 @@ static void gc_roots(gc_state *m)
 	if (m->oom)
 		return;
 
-	// What the query and its choicepoints hold off the heaps.
-
-	gvar_each_value(q, gc_value, m);
+	// What the query and its choicepoints hold off the heaps: undo items' cells, and the values its b_setval/2 and
+	// bb_b_put/2 calls stored, found by their undo items, as the stores are shared with other queries.
 
 	for (pl_idx i = 0; i <= q->st.cp; i++) {
 		list *undo = i < q->st.cp ? GET_CHOICE(i)->undo : &q->undo;
@@ -522,6 +533,8 @@ static void gc_roots(gc_state *m)
 		for (const undo_item *u = list_front(undo); u; u = list_next((void*)u)) {
 			if (u->is_cells)
 				gc_array(m, u->c);
+			else if (u->is_gvar || u->is_bboard)
+				undo_item_value(q, u, gc_held, m);
 		}
 	}
 

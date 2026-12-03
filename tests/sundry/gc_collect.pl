@@ -1,6 +1,7 @@
 % The global-region collector (docs/gc-design.md), on by default: terms copied to the global heap keep their values,
-% sharing, variable order and constraints across collections, garbage_collect/0 asks for one, statistics/0 reports
-% them, and the gc flag turns it off.
+% sharing, variable order and constraints across collections, b_setval/2 and bb_b_put/2 values keep their variables,
+% a directive's collection leaves its caller's alone, garbage_collect/0 asks for one, statistics/0 reports them, and the
+% gc flag turns it off.
 
 :- initialization(main).
 :- use_module(library(dif)).
@@ -25,6 +26,15 @@ mkdifs(N, A, R) :- dif(V, N), N1 is N-1, mkdifs(N1, [V|A], R).
 mkfreeze(0, L, L) :- !.
 mkfreeze(N, A, R) :- freeze(V, V > 0), N1 is N-1, mkfreeze(N1, [V|A], R).
 
+% An escaping variable moves to a global slot: drop leaves thousands of them dead, below whatever is made next.
+
+esc(T) :- T = h(_).
+
+escs(0, A, A) :- !.
+escs(N, A, R) :- esc(T), N1 is N-1, escs(N1, [T|A], R).
+
+drop :- escs(5000, [], _).
+
 collected(C) :- statistics(garbage_collection, [C|_]).
 
 check(Name, Goal) :-
@@ -33,6 +43,8 @@ check(Name, Goal) :-
 
 main :-
 	check(flag, current_prolog_flag(gc, true)),
+	% First, while this query's store is small enough for its slots to fall among the directive's.
+	check(nested, (drop, esc(T14), T14 = h(V14), b_setval(gc_n, f(V14)), load_text(":- drop, drop, drop, garbage_collect, true.", []), b_getval(gc_n, f(W14)), W14 == V14)),
 	check(sum, (loop(3000, 0, S), S =:= 3000000)),
 	check(collections, (collected(C), C > 0)),
 	check(kept, (acc(20000, [], L1), garbage_collect, collected(_), nth1(12345, L1, f(N1, _)), N1 =:= 12345)),
@@ -42,6 +54,7 @@ main :-
 	check(freeze, (mkfreeze(2000, [], L5), garbage_collect, collected(_), \+ (nth1(9, L5, 0)), maplist(=(1), L5))),
 	check(residue, (call_residue_vars((mkdifs(50, [], _), garbage_collect, collected(_)), Vs6), length(Vs6, 50))),
 	check(b_setval, (acc(3000, [], L7), b_setval(k, L7), garbage_collect, collected(_), b_getval(k, M7), M7 == L7)),
+	check(bb_b_put, (drop, esc(T13), T13 = h(V13), bb_b_put(gc_k, f(V13)), drop, drop, garbage_collect, collected(_), bb_get(gc_k, f(W13)), W13 == V13)),
 	check(ball, (catch((accg(3000, [], L8), throw(t(L8))), t(B8), true), garbage_collect, collected(_), sum_list(B8, 4501500))),
 	check(statistics, (with_output_to(string(S11), statistics), sub_string(S11, _, _, _, "% Garbage collections "))),
 	check(off, (set_prolog_flag(gc, false), collected(C9), loop(2000, 0, _), collected(C10), C9 == C10)),

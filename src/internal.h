@@ -742,7 +742,7 @@ typedef struct {
 	void *tptr;
 	uint64_t gvar_id;
 
-	bool is_bboard:1;
+	bool is_bboard:1;						// key in m, with tptr the value it stored
 	bool is_gvar:1;							// key, with tptr and gvar_id below
 	bool is_cells:1;
 	bool is_rule:1;
