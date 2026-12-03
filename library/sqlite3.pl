@@ -48,7 +48,6 @@ sqlite_flag('SQLITE_BLOB', 4).
 sqlite_flag('SQLITE_NULL', 5).
 
 :- help(sqlite_flag(+atom,-integer),[iso(false)]).
-% WARNING: This is experimental!
 
 sqlite3_query(Conn, Sql, Cols, Names) :-
 	sqlite_flag('SQLITE_OK', SQLITE_OK),
