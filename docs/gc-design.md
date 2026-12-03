@@ -270,6 +270,8 @@ mark-only collector's 460 in `heap.c`. The review settled the questions above:
 - SWI's names;
 - store chunks kept at their high-water size.
 
+Merged into main with `global-vars` and released as v4.0.0 on 2026-12-03.
+
 ### Where it differs from the design
 
 - **Turning it off.** It is on by default. `set_prolog_flag(gc, false)` or
@@ -395,3 +397,96 @@ in all three. SWI 11.1 runs it in 5.7 s, 101.5G instructions and 648 MB.
 
 - Rail Cube's longest was 8.4 ms.
 - Chess's 68 ms was 2.7M live cells, 1.6M slots and 2.5M trail entries.
+
+**The full Rail Cube search at v4.0.0** (`b073e60c`), stopped by its own
+one-hour time limit:
+
+- 319 MB at 10 s, then 177 MB, then flat at 158 MB from the third minute to the
+  end, with one core busy throughout;
+- no better track than the saved 42 within the hour;
+- `max_choices` 40,152, `max_trails` 320,889, `max_frames` 80,529, `max_heap`
+  947,630.
+
+Five traced minutes of the same search:
+
+- 2,168 collections, about 7 a second, none given up and every one moved;
+- 14.5 s of 299.5 s CPU in collections, 4.9%. SWI holds 206 MB on the published
+  search, with 177 collections in 30 s taking 8.5% of its CPU;
+- pauses of 6.7 ms on average, 6.6 median, 9.1 at the 99th percentile and 17.5
+  at most;
+- a region of 658k cells on average, under 1% live (6.3k cells, 3.1k slots);
+- per collection: roots 1.8 ms, which includes most of the marking as the mark
+  stack drains during the scan, the final mark 0.05, fix 1.3, trail 0.13 and
+  move 3.4.
+
+## Future work
+
+Ideas recorded after v4.0.0, roughly in order of value. None has been started.
+
+**Likely gaps**
+
+- **The trigger can't be tuned without an environment.** Only `TPL_GC_CELLS`
+  sets it, and the default is a million cells, 24 MB at 24 bytes a cell on
+  64-bit. A due collection also waits until the region is half the trigger.
+  - Bare-metal ports have no environment, and the ESP32-S3 has 8 MB of PSRAM,
+    so the region there probably can't reach half the trigger before memory
+    runs out. Not tried on a board.
+  - WASM is the same, since its environment isn't passed through.
+  - A flag for the trigger, with a smaller default on freestanding targets,
+    would cover both.
+- **No collector stress in CI.** It is on by default, and its bugs show only
+  when a collection lands at the wrong goal. Every stress run so far
+  (`TPL_GC_EVERY`, poison, fresh pages, ASan) was local, 64-bit and macOS. A CI
+  job running `tests/run.sh` at `TPL_GC_EVERY=97`, on the 32-bit x86 runner as
+  well, would catch regressions from later engine changes. Under stress,
+  `make test` stalls on `samples/oom`, hence `tests/run.sh` with a 64 MB stack.
+- **No test that memory stays bounded.** `gc_collect.pl` checks results, not
+  growth. A deterministic loop with a bound on global-heap cells, read through
+  `statistics/2`, would make a broken trigger fail a test instead of leaking
+  quietly.
+
+**Cheaper collections**
+
+- **Moving and the roots dominate a pause.** With under 1% live in Rail Cube,
+  moving takes 3.4 ms and the root scan, marking included, 1.8 ms.
+  - Moving that little points at a per-page or per-slot cost, such as
+    renumbering a third of a million slots. Pages with nothing live could be
+    freed without sliding.
+  - The root scan revisits all ~80k frames. Skipping frames older than the last
+    collection needs a record of bindings made in them since, a write barrier:
+    the trail only covers variables older than the newest choicepoint.
+  - Together these might halve both the pauses and the 4.9%.
+- **Collections that free nothing.** Chess pays 3.6% more instructions for two
+  collections that each find 99.9% live, of 31 and 68 ms. Growing the trigger
+  faster after a collection that frees little would trim that.
+
+**Larger projects**
+
+- **Below the newest choicepoint.** The main limit left (see "Limits that
+  remain"). Garbage under a choicepoint that stays open is never reclaimed: a
+  missing cut, or a JSON parse whose choicepoints hold 2.4M frames. Collecting
+  there means rewriting the choicepoints' heap, slot and trail marks, the full
+  collector of the WAM literature.
+- **Atom garbage collection.** `new_atom()` only ever appends to the global atom
+  table, so a program that makes atoms from fresh text in a loop, through
+  `atom_concat/3` or `atom_codes/2`, grows whatever this collector does. SWI
+  collects atoms.
+
+**Small items**
+
+- **Subqueries never collect.** Portray hooks under `write_term/2,3`, the
+  toplevel's answer printing and FFI callbacks run as subqueries, which are
+  skipped. That is harmless while they are short, but a long Prolog computation
+  inside a GSL or nlopt callback would grow without bound. Worth a line in the
+  README.
+- **`unifiable/3`'s extra equation.** Since `global-vars`, an escape's move from
+  its frame to the global store shows as an auxiliary equation:
+  `[_G0=h(_G1),_2=_G1]` where SWI gives `[G=h(K)]`. It is a valid unifier, but
+  noisier. Not rechecked since.
+
+**Outside the code**
+
+- The `gc` and `global-vars` branches on origin are fully merged.
+- Release notes or a Show and tell post could carry the Rail Cube numbers: flat
+  at 158 MB for an hour against SWI's 206 MB, and 4.9% of CPU in collections
+  against SWI's 8.5%.
