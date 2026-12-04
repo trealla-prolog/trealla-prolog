@@ -5,36 +5,36 @@ For programming logic. An ISO Prolog interpreter in C.
 
 - MIT licensed
 - Runs on Linux, Android, MacOS, \*BSD, Windows, FreeRTOS, RISC/OS, Haiku, OpenIndiana, Solaris & Tribblix
-- Runs on many bare boards eg. RISC-V, ESP-32 (using FreeRTOS)
+- Runs on many boards eg. RISC-V, ESP-32 (using FreeRTOS) and bare-metal RPi4
 - Integers & Rationals are unbounded
 - Atoms and strings are UTF-8 of unlimited length
 - The default double-quoted representation is *chars* list
 - Strings & slices are efficient (especially with mmap'd files)
 - Effectively unlimited arity for compounds
 - Rational trees
+- Garbage collection
 - REPL with history
 - Builds for Cosmopolitan, WebAssembly (WASI) & Go
 - Cosmopolitan builds can also boot with no host OS (bare-metal)
 - API for calling from C (or by using WASM from Go & JS)
 - Foreign function interface (FFI) for calling out to user code
 - Access SQLITE databases using builtin module (uses FFI)
-- FFIs for Raylib & Raymath
-- FFIs for GNU Scientific Library (GSL)
-- FFIs for PLplot
-- FFIs for GLPK, utf8proc, PCRE2 and cairo
+- FFIs for Raylib & Raymath, GNU Scientific Library (GSL)
+- FFIs for PLplot, Graphviz, GLPK, utf8proc, PCRE2, igraph & cairo
+- FFIs for Sqlite3 & Postgres & zmq
 - Bi-directional Python interface (Janus)
 - Concurrency via threads / tasks / futures / engines (aka. generators) & actors
 - Definite Clause Grammar (DCGs)
 - Attributed variables with freeze/2, dif/2 & when/2
 - Constraints: CLP(B) & CLP(Z)
-- Blackboarding primitives
 - Delimited continuations
+- Blackboarding primitives
 - Tabling
 - Socket(s) library
 
-Trealla Prolog has reached a stable state and is feature-complete as
-much as is planned. Only bug fixes and incremental improvements are to
-remain ongoing.
+With garbage collection Trealla Prolog has reached a stable state and is
+now feature-complete as much as is planned. Only bug fixes and incremental
+improvements are to be expected.
 
 Available from: [https://github.com/trealla-prolog/trealla](https://github.com/trealla-prolog/trealla).
 
