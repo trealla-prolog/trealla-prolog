@@ -12,7 +12,8 @@
 #define list_atomic volatile
 #endif
 
-typedef list_atomic int64_t list_refcnt;
+// Aligned as GCC 11 on 32-bit x86 aligns an _Atomic one anyway, which keeps it from noting that change (-Wpsabi)
+typedef list_atomic int64_t list_refcnt __attribute__((aligned(8)));
 
 typedef struct lnode_ {
 	struct lnode_ *prev, *next;

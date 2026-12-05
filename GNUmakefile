@@ -524,6 +524,9 @@ SRCOBJECTS += src/sre/re.o
 
 ifdef ISOCLINE
 SRCOBJECTS += src/isocline/src/isocline.o
+
+# GCC at -O3 inlines unicode_from_qutf8() on a 3-byte buffer and misses the len >= 4 guard on its 4-byte branch
+src/isocline/src/isocline.o: CFLAGS += -Wno-array-bounds
 endif
 
 OBJECTS = $(SRCOBJECTS) $(LIBOBJECTS) $(PLATFORM_OBJ)

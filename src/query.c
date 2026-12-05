@@ -4307,6 +4307,7 @@ void query_destroy(query *q)
 	drain_mailbox(q);
 	free_captures(q);
 	tabling_forget_query(q);
+	TPL_free(q->copy_names);
 
 	for (page *a = q->gheap_pages; a;) {
 		cell *c = a->cells;
@@ -4618,20 +4619,16 @@ query *query_create_task(query *q, cell *instr)
 // frame is sized from the goal itself, the way execute() does it for a
 // thread.
 
-query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
+query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars)
 {
 	query *subq = query_create_(q->st.m, false);
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->out_of = q;
-
-	// Inherit the thread: a task belongs to the run queue of whichever
-	// thread object spawned it, not to the main thread's.
-
-	subq->thread_ptr = q->thread_ptr;
+	subq->thread_ptr = q->thread_ptr;		// so a task joins the run queue of the thread that spawned it
+	subq->sig_block = q->sig_block;
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
-	subq->is_task = true;
 
 	pl_idx num_cells = instr->num_cells;
 	cell *tmp = alloc_heap(subq, num_cells+1);
@@ -4652,6 +4649,15 @@ query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 
 	get_frame(subq, 0)->dbgen = ++q->pl->dbgen;
 	return subq;
+}
+
+query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
+{
+	query *t = query_create_subquery_rebased(q, instr, num_vars);
+	if (!t) return NULL;
+	t->is_task = true;
+	t->sig_block = 0;						// a task runs apart from its spawner
+	return t;
 }
 
 // A query for a foreign callback's goal, run on q's stack in the middle of q's foreign call: instr is numbered from

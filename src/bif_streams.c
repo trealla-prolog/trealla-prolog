@@ -2940,6 +2940,83 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 	return true;
 }
 
+// A query to run '$portray'(T), or '$portray'(S,T) for stream n. A subquery has frames of its own, where a context of ours means
+// nothing, so the goal goes over as a copy: bindings resolved, a cycle cut off at ... as writeq cuts it, and each variable written as here.
+
+static query *portray_subquery(query *q, int n, cell *c, pl_ctx c_ctx)
+{
+	unsigned arity = n < 0 ? 1 : 2;
+	pl_idx num_cells = arity + c->num_cells;
+	cell *staged = TPL_malloc(sizeof(cell) * num_cells);
+	if (!staged) return NULL;
+	make_instr(staged, new_atom(q->pl, "$portray"), NULL, arity, num_cells-1);
+
+	if (n >= 0) {
+		make_int(staged+1, n);
+		staged[1].flags |= FLAG_INT_STREAM;
+	}
+
+	copy_cells_by_ref(staged+arity, c, c_ctx, c->num_cells);
+	bool save_cycle_error = q->cycle_error;
+	cell *save_root = q->clone_root;
+	pl_ctx save_root_ctx = q->clone_root_ctx;
+	q->clone_root = is_compound(c) ? c : NULL;		// a reference back to the whole term is a cycle too, as for writeq
+	q->clone_root_ctx = c_ctx;
+	cell *goal = init_tmp_heap(q) ? clone_term_to_tmp(q, staged, q->st.cur_ctx) : NULL;
+	q->clone_root = save_root;
+	q->clone_root_ctx = save_root_ctx;
+	q->cycle_error = save_cycle_error;
+	TPL_free(staged);
+	if (!goal) return NULL;
+
+	num_cells = goal->num_cells;
+	pl_idx *names = TPL_malloc(sizeof(pl_idx) * num_cells);
+	if (!names) return NULL;
+
+	for (pl_idx i = 0; i < num_cells; i++) {
+		cell *v = goal + i;
+
+		if (!is_var(v))
+			continue;
+
+		cell *d = deref(q, v, is_ref(v) ? v->val_ctx : q->st.cur_ctx);
+		pl_ctx d_ctx = q->latest_ctx;
+
+		if (!is_var(d)) {						// bound, so where the copy stopped at a cycle
+			make_atom(v, new_atom(q->pl, "..."));
+			continue;
+		}
+
+		names[i] = !d_ctx && (d->var_num < q->num_copy_names) ? q->copy_names[d->var_num]
+			: get_actual_slot_num(q, GET_FRAME(d_ctx), d->var_num);
+	}
+
+	unsigned num_vars = rebase_term(q, goal, 0, false);
+	pl_idx *copy_names = num_vars ? TPL_malloc(sizeof(pl_idx) * num_vars) : NULL;
+
+	if (num_vars && !copy_names) {
+		TPL_free(names);
+		return NULL;
+	}
+
+	for (pl_idx i = 0; i < num_cells; i++) {
+		if (is_var(goal+i))
+			copy_names[goal[i].var_num] = names[i];
+	}
+
+	TPL_free(names);
+	query *q2 = query_create_subquery_rebased(q, goal, num_vars);
+
+	if (!q2) {
+		TPL_free(copy_names);
+		return NULL;
+	}
+
+	q2->copy_names = copy_names;
+	q2->num_copy_names = num_vars;
+	return q2;
+}
+
 static bool bif_iso_write_term_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -2985,15 +3062,13 @@ static bool bif_iso_write_term_2(query *q)
 	}
 
 	if (q->portrayed) {
-		cell *c = p1;
-		pl_ctx c_ctx = p1_ctx;
-		cell p1[1+c->num_cells];
-		make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 1, c->num_cells);
-		dup_cells_by_ref(p1+1, c, c_ctx, c->num_cells);
-		cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-		pl_idx num_cells = p1->num_cells;
-		make_end(tmp+num_cells);
-		query *q2 = query_create_subquery(q, tmp);
+		query *q2 = portray_subquery(q, -1, p1, p1_ctx);
+
+		if (!q2) {
+			clear_write_options(q);
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+		}
+
 		start(q2);
 		query_destroy(q2);
 		clear_write_options(q);
@@ -3063,16 +3138,13 @@ static bool bif_iso_write_term_3(query *q)
 	}
 
 	if (q->portrayed) {
-		cell *c = p1;
-		pl_ctx c_ctx = p1_ctx;
-		cell p1[1+1+c->num_cells];
-		make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 2, 1+c->num_cells);
-		p1[1] = *pstr;
-		dup_cells_by_ref(p1+2, c, c_ctx, c->num_cells);
-		cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-		pl_idx num_cells = p1->num_cells;
-		make_end(tmp+num_cells);
-		query *q2 = query_create_subquery(q, tmp);
+		query *q2 = portray_subquery(q, n, p1, p1_ctx);
+
+		if (!q2) {
+			clear_write_options(q);
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+		}
+
 		start(q2);
 		query_destroy(q2);
 		clear_write_options(q);
@@ -7605,16 +7677,7 @@ char *portray_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx)
 	if (!begin_capture(q, str))
 		return NULL;
 
-	cell p1[1+c->num_cells];
-	make_instr(p1+0, new_atom(q->pl, "$portray"), NULL, 1, c->num_cells);
-	dup_cells_by_ref(p1+1, c, c_ctx, c->num_cells);
-	cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-	query *q2 = NULL;
-
-	if (tmp) {
-		make_end(tmp+p1->num_cells);
-		q2 = query_create_subquery(q, tmp);
-	}
+	query *q2 = portray_subquery(q, -1, c, c_ctx);
 
 	if (q2) {
 		start(q2);

@@ -904,6 +904,14 @@ downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 '$portray_term'(S, T) :-
+	var(T), !,
+	writeq(S, T).
+'$portray_term'(S, [H|T]) :- !,
+	write(S, '['),
+	'$portray'(S, H),
+	'$portray_tail'(S, T),
+	write(S, ']').
+'$portray_term'(S, T) :-
 	compound(T), !,
 	functor(T, _, Args),
 	T =.. [Functor|_],
@@ -917,15 +925,30 @@ downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 '$portray_term'(S, T) :-
 	writeq(S, T).
 
+'$portray_tail'(S, T) :-
+	var(T), !,
+	write(S, '|'),
+	'$portray'(S, T).
+'$portray_tail'(_, []) :- !.
+'$portray_tail'(S, [H|T]) :- !,
+	write(S, ','),
+	'$portray'(S, H),
+	'$portray_tail'(S, T).
+'$portray_tail'(S, T) :-
+	write(S, '|'),
+	'$portray'(S, T).
+
+% A variable is never offered to portray/1, as in SWI: portray(g(_)) would take it
+
 '$portray'(S, T) :-
 	current_output(S0),
 	set_output(S),
-	((catch(once(portray(T)), _, write(T)), !) ; '$portray_term'(S, T)),
+	(nonvar(T), catch(once(portray(T)), _, write(T)) -> true ; '$portray_term'(S, T)),
 	set_output(S0).
 
 '$portray'(T) :-
 	current_output(S),
-	((catch(once(portray(T)), _, write(T)), !) ; '$portray_term'(S, T)).
+	(nonvar(T), catch(once(portray(T)), _, write(T)) -> true ; '$portray_term'(S, T)).
 
 :- help(print(+term), [iso(false)]).
 :- help(print(+stream,+term), [iso(false)]).

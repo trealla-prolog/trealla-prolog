@@ -24,4 +24,4 @@ a-(a-(...)) 100k: not cut off
 \+ \+ ... 100k: not cut off
 text a raising write leaves: none of it or all of it
 cyclic f(f(...)): still cut off with ...
-format ~w of a cyclic term: resource_error(cyclic)
+format ~w of a cyclic term: no_error

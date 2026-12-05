@@ -1,0 +1,12 @@
+var_not_portrayed: same
+shared_vars: same
+nested_print_names: same
+bound_vars: f(<1>)
+cyclic_arg: f(...,<g>)
+cyclic_list: [<g>|...]
+cyclic_nested: f(<...>)
+list: [<g>,b,[<g>|c]]
+format_p: f(...,<g>) f(...,g(1))
+write_term_portrayed: f(...,<g>)
+format_atom: a <1> b <g>
+long_list: 400001

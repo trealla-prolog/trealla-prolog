@@ -751,10 +751,12 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
-			if (q->cycle_error || q->print_deep) {
+			// A cycle is written with ..., as write/1 writes it; only a deep term the writer had to cut is an error
+
+			if (q->print_deep) {
 				TPL_free(tmpbuf2);		// the matching block below frees
 				TPL_free(tmpbuf);		// both; this one did not
-				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
+				return throw_error(q, c, q->st.cur_ctx, "resource_error", "stack");
 			}
 
 			len = n2;					// not strlen: an atom may hold a NUL
@@ -821,10 +823,10 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
-			if (q->cycle_error || q->print_deep) {
+			if (q->print_deep) {
 				TPL_free(tmpbuf2);
 				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "resource_error", q->print_deep ? "stack" : "cyclic");
+				return throw_error(q, c, q->st.cur_ctx, "resource_error", "stack");
 			}
 
 			len = n2;					// not strlen: an atom may hold a NUL

@@ -862,6 +862,9 @@ static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 		(pl_idx)(get_actual_slot_num(q, f, c->var_num))
 		: c->var_num;
 
+	if (running && !c_ctx && (c->var_num < q->num_copy_names))
+		slot_nbr = q->copy_names[c->var_num];
+
 	char tmpbuf[256];
 
 	if (q->varnames && !is_anon(c) && running && !q->cycle_error && (c_ctx == 0)) {
@@ -2678,7 +2681,7 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 	g_print_base = save_base;
 	if (bracket) { emit(q, ")"); q->last_thing = WAS_OTHER; }
 
-	// Only a cycle or an answer dump may be cut off with ... silently, and format/2 refuses any cycle
+	// Only a cycle or an answer dump may be cut off with ... silently
 	q->print_deep = q->print_cut && !q->is_dump_vars && !cyclic;
 	if (cyclic) q->cycle_error = true;
 	q->print_cut = save_cut;

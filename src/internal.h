@@ -55,7 +55,8 @@ typedef uint32_t pl_ctx;
 #define pl_publish_barrier() ((void)0)
 #endif
 
-typedef pl_atomic int64_t pl_refcnt;
+// Aligned as GCC 11 on 32-bit x86 aligns an _Atomic one anyway, which keeps it from noting that change (-Wpsabi)
+typedef pl_atomic int64_t pl_refcnt __attribute__((aligned(8)));
 
 #include "list.h"
 #include "skiplist.h"
@@ -1155,6 +1156,8 @@ struct query_ {
 	short wait_events;					// ... and what we are waiting for
 	uint8_t sched_where;				// which of the three we are queued on
 	unsigned sig_block;					// above 0: thread signals and time limits wait, as in a setup_call_cleanup/3 Setup
+	pl_idx *copy_names;					// a portray subquery's goal is a copy: what each of its variables is written as (_N)
+	unsigned num_copy_names;
 
 	skiplist *vars;
 	thread *thread_ptr;

@@ -32,5 +32,5 @@ main :-
 	t(canonical_lasso, (A16 = [a, b|B16], B16 = [c|C16], C16 = [d|B16], write_canonical(A16))),
 	t(canonical_two_lists, (A17 = [c|D17], D17 = [D17|A17], write_canonical(A17))),
 	t(term_to_atom, (X18 = f(X18, X18), term_to_atom(X18, A18), write(A18))),
-	t(format_raises, (X19 = f(X19, X19), catch(format("~w", [X19]), error(E19, _), write(E19)))),
+	t(format_cut, (X19 = f(X19, X19), format("~w ~q ~p", [X19, X19, X19]))),
 	t(max_depth_unrolls, (X20 = f(X20, X20), write_term(X20, [max_depth(3)]))).
