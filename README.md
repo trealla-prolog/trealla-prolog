@@ -2514,6 +2514,12 @@ an expression the evaluable of the same name and arity. One with the name
 and arity of a builtin of its own kind is reported, as the builtin is the
 one called.
 
+An integer must fit its C type, as in Scryer: 256 as a *uint8*, -1 as any
+unsigned type or 2^31 as a *sint* raises `domain_error(fixed_sized_int, N)`
+rather than being cut to the type's width. So does one in a struct field,
+an element of *'$array_to_pointer'/3* or *'$array_into_pointer'/3*, or a
+callback's answer.
+
 
 Foreign Module Interface (libffi)
 =================================

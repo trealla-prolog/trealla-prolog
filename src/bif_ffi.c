@@ -555,8 +555,8 @@ static int ffi_make_big_u64(cell *tmp, uint64_t v)
 //
 // An unbound variable always passes the check: an output takes one, and the chain this replaced ended by comparing
 // an FFI tag with a cell tag, which never match, so it let any variable through. Only a predicate takes a pointer
-// as an atom. FFI_ARG_TYPE is a c that does not fit, FFI_ARG_NONE a type with nothing to marshal here: void, var,
-// or a struct, which the caller checks and packs itself.
+// as an atom. FFI_ARG_TYPE is a c that does not fit, FFI_ARG_RANGE an integer outside the C type's range, FFI_ARG_NONE
+// a type with nothing to marshal here: void, var, or a struct, which the caller checks and packs itself.
 //
 // It and ffi_to_term() are kept inline, being on every call: out of line they cost about sixty instructions a
 // foreign call more than the chains they replaced.
@@ -573,34 +573,48 @@ static inline size_t ffi_text_len(query *q, cell *c)
 	return is_nil(c) ? 0 : C_STRLEN(q, c);
 }
 
-enum { FFI_ARG_OK, FFI_ARG_TYPE, FFI_ARG_NONE };
+enum { FFI_ARG_OK, FFI_ARG_TYPE, FFI_ARG_NONE, FFI_ARG_RANGE };
 
 #define FFI_FITS(test) if (!(test) && !is_var(c)) return FFI_ARG_TYPE
+
+// An integer out of a C type's range is domain_error(fixed_sized_int, N), as in Scryer; it was cut to the width.
+
+#define FFI_INT_DOMAIN "fixed_sized_int"
+
+// Whether v is in [lo, hi], hi unsigned so that one test serves every C integer type up to uint64.
+
+static inline bool ffi_int_fits(pl_int v, pl_int lo, uint64_t hi)
+{
+	return (v >= lo) && ((v < 0) || ((uint64_t)v <= hi));
+}
+
+#define FFI_INT(lo, hi) \
+	if (!is_var(c) && (!is_smallint(c) || !ffi_int_fits(c->val_int, lo, hi))) return is_integer(c) ? FFI_ARG_RANGE : FFI_ARG_TYPE
 
 __attribute__((always_inline))
 inline static int ffi_marshal(query *q, uint8_t tag, cell *c, bool predicate, result *slot, void **s_arg, void **arg_value)
 {
 	switch (tag) {
-	case FFI_TAG_UINT8:  FFI_FITS(is_smallint(c)); slot->val_ffi_uint8 = c->val_uint; break;
-	case FFI_TAG_UINT16: FFI_FITS(is_smallint(c)); slot->val_ffi_uint16 = c->val_uint; break;
-	case FFI_TAG_UINT32: FFI_FITS(is_smallint(c)); slot->val_ffi_uint32 = c->val_uint; break;
+	case FFI_TAG_UINT8:  FFI_INT(0, UINT8_MAX); slot->val_ffi_uint8 = c->val_uint; break;
+	case FFI_TAG_UINT16: FFI_INT(0, UINT16_MAX); slot->val_ffi_uint16 = c->val_uint; break;
+	case FFI_TAG_UINT32: FFI_INT(0, UINT32_MAX); slot->val_ffi_uint32 = c->val_uint; break;
 	case FFI_TAG_UINT64:
 		if (is_bigint(c) && ffi_bigint_u64(c, &slot->val_ffi_uint64)) break;
-		FFI_FITS(is_smallint(c)); slot->val_ffi_uint64 = c->val_uint; break;
-	case FFI_TAG_UINT:   FFI_FITS(is_smallint(c)); slot->val_ffi_uint = c->val_uint; break;
-	case FFI_TAG_USHORT: FFI_FITS(is_smallint(c)); slot->val_ffi_ushort = c->val_uint; break;
+		FFI_INT(0, UINT64_MAX); slot->val_ffi_uint64 = c->val_uint; break;
+	case FFI_TAG_UINT:   FFI_INT(0, UINT_MAX); slot->val_ffi_uint = c->val_uint; break;
+	case FFI_TAG_USHORT: FFI_INT(0, USHRT_MAX); slot->val_ffi_ushort = c->val_uint; break;
 	case FFI_TAG_ULONG: {
 		uint64_t u;
 		if ((sizeof(unsigned long) == sizeof(u)) && is_bigint(c) && ffi_bigint_u64(c, &u)) { slot->val_ffi_ulong = u; break; }
-		FFI_FITS(is_smallint(c)); slot->val_ffi_ulong = c->val_uint; break;
+		FFI_INT(0, ULONG_MAX); slot->val_ffi_ulong = c->val_uint; break;
 	}
-	case FFI_TAG_SINT8:  FFI_FITS(is_smallint(c)); slot->val_ffi_sint8 = c->val_int; break;
-	case FFI_TAG_SINT16: FFI_FITS(is_smallint(c)); slot->val_ffi_sint16 = c->val_int; break;
-	case FFI_TAG_SINT32: FFI_FITS(is_smallint(c)); slot->val_ffi_sint32 = c->val_int; break;
-	case FFI_TAG_SINT64: FFI_FITS(is_smallint(c)); slot->val_ffi_sint64 = c->val_int; break;
-	case FFI_TAG_SINT:   FFI_FITS(is_smallint(c)); slot->val_ffi_sint = c->val_int; break;
-	case FFI_TAG_SHORT:  FFI_FITS(is_smallint(c)); slot->val_ffi_sshort = c->val_int; break;
-	case FFI_TAG_LONG:   FFI_FITS(is_smallint(c)); slot->val_ffi_slong = c->val_int; break;
+	case FFI_TAG_SINT8:  FFI_INT(INT8_MIN, INT8_MAX); slot->val_ffi_sint8 = c->val_int; break;
+	case FFI_TAG_SINT16: FFI_INT(INT16_MIN, INT16_MAX); slot->val_ffi_sint16 = c->val_int; break;
+	case FFI_TAG_SINT32: FFI_INT(INT32_MIN, INT32_MAX); slot->val_ffi_sint32 = c->val_int; break;
+	case FFI_TAG_SINT64: FFI_INT(INT64_MIN, INT64_MAX); slot->val_ffi_sint64 = c->val_int; break;
+	case FFI_TAG_SINT:   FFI_INT(INT_MIN, INT_MAX); slot->val_ffi_sint = c->val_int; break;
+	case FFI_TAG_SHORT:  FFI_INT(SHRT_MIN, SHRT_MAX); slot->val_ffi_sshort = c->val_int; break;
+	case FFI_TAG_LONG:   FFI_INT(LONG_MIN, LONG_MAX); slot->val_ffi_slong = c->val_int; break;
 	case FFI_TAG_FP32:   FFI_FITS(is_float(c)); slot->val_ffi_float = c->val_float; break;
 	case FFI_TAG_FP64:   FFI_FITS(is_float(c)); slot->val_ffi_double = c->val_float; break;
 
@@ -643,6 +657,17 @@ inline static int ffi_marshal(query *q, uint8_t tag, cell *c, bool predicate, re
 }
 
 #undef FFI_FITS
+#undef FFI_INT
+
+// The error for an argument ffi_marshal() refused as FFI_ARG_TYPE or FFI_ARG_RANGE.
+
+static bool ffi_arg_error(query *q, int st, uint8_t tag, cell *c, pl_ctx c_ctx)
+{
+	if (st == FFI_ARG_RANGE)
+		return throw_error(q, c, c_ctx, "domain_error", FFI_INT_DOMAIN);
+
+	return throw_error(q, c, c_ctx, "type_error", ffi_err_of(tag));
+}
 
 // An argument of ptr(Type) or free(Type), or a handle where a ptr is wanted: OK with its address in the slot, BAD for
 // ffi_handle_error() to raise, NONE for ffi_marshal(). A bare address is still taken, as a view's is.
@@ -736,14 +761,16 @@ inline static int ffi_to_term(uint8_t tag, const result *v, bool widened, cell *
 // One scalar field of a struct, put at dst at the width libffi describes it with: its size, or 0 for a field
 // that is itself a struct. ffi_type_uint, _ushort, _ulong and the rest are aliases of the fixed widths.
 
-// Whether h can be packed as a scalar field of type t, checked as ffi_marshal() checks an argument: an integer, or
-// for uint64 a bigint in range, in an integer field and a float in a float field. Else *expected names the type for
-// the type error, or is NULL for an unbound h. Fields went unchecked, so a float in an int field packed its bits, an
-// atom its offset, and a bigint out of range 0.
+// Whether h can be packed as a scalar field of type t, checked as ffi_marshal() checks an argument: an integer in
+// the field's range, a bigint only for uint64, in an integer field and a float in a float field. Else *expected names
+// the type for the type error, is ffi_out_of_range for an integer out of range, or is NULL for an unbound h.
+
+static const char ffi_out_of_range[] = FFI_INT_DOMAIN;
 
 static bool ffi_field_fits(const ffi_type *t, const cell *h, const char **expected)
 {
-	uint64_t u;
+	uint64_t u, hi;
+	pl_int lo;
 	*expected = NULL;
 
 	if (is_var(h))
@@ -755,22 +782,31 @@ static bool ffi_field_fits(const ffi_type *t, const cell *h, const char **expect
 		*expected = "float";
 		return is_float(h);
 	case FFI_TYPE_UINT64:
-		*expected = "integer";
-		return is_smallint(h) || ffi_bigint_u64(h, &u);
-	case FFI_TYPE_UINT8: case FFI_TYPE_UINT16: case FFI_TYPE_UINT32:
-	case FFI_TYPE_SINT8: case FFI_TYPE_SINT16: case FFI_TYPE_SINT32: case FFI_TYPE_SINT64: case FFI_TYPE_INT:
-		*expected = "integer";
-		return is_smallint(h);
+		if (is_bigint(h) && ffi_bigint_u64(h, &u)) return true;
+		lo = 0; hi = UINT64_MAX; break;
+	case FFI_TYPE_UINT8:  lo = 0; hi = UINT8_MAX; break;
+	case FFI_TYPE_UINT16: lo = 0; hi = UINT16_MAX; break;
+	case FFI_TYPE_UINT32: lo = 0; hi = UINT32_MAX; break;
+	case FFI_TYPE_SINT8:  lo = INT8_MIN; hi = INT8_MAX; break;
+	case FFI_TYPE_SINT16: lo = INT16_MIN; hi = INT16_MAX; break;
+	case FFI_TYPE_SINT32: lo = INT32_MIN; hi = INT32_MAX; break;
+	case FFI_TYPE_SINT64: lo = INT64_MIN; hi = INT64_MAX; break;
+	case FFI_TYPE_INT:    lo = INT_MIN; hi = INT_MAX; break;
 	default:
 		return true;
 	}
+
+	*expected = is_integer(h) ? ffi_out_of_range : "integer";
+	return is_smallint(h) && ffi_int_fits(h->val_int, lo, hi);
 }
 
 // Raises the error for a field ffi_field_fits() refused.
 
 static void ffi_field_error(query *q, cell *h, pl_ctx h_ctx, const char *expected)
 {
-	if (expected)
+	if (expected == ffi_out_of_range)
+		throw_error(q, h, h_ctx, "domain_error", expected);
+	else if (expected)
 		throw_error(q, h, h_ctx, "type_error", expected);
 	else
 		throw_error(q, h, h_ctx, "instantiation_error", "not_sufficiently_instantiated");
@@ -1352,8 +1388,8 @@ bool wrap_ffi_function(query *q, builtins *ptr)
 
 		int st = h == FFI_HANDLE_OK ? FFI_ARG_OK : ffi_marshal(q, tag, arg, false, &cells[i], &s_args[i], &arg_values[i]);
 
-		if (st == FFI_ARG_TYPE) {
-			bool ok = throw_error(q, arg, c_ctx, "type_error", ffi_err_of(tag));
+		if ((st == FFI_ARG_TYPE) || (st == FFI_ARG_RANGE)) {
+			bool ok = ffi_arg_error(q, st, tag, arg, c_ctx);
 			clr_accum(&v);
 			return ok;
 		}
@@ -2094,8 +2130,8 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 
 			int st = h == FFI_HANDLE_OK ? FFI_ARG_OK : ffi_marshal(q, ptr->types[i], c, true, &cells[i], &s_args[i], &arg_values[i]);
 
-			if (st == FFI_ARG_TYPE)
-				return throw_error(q, c, c_ctx, "type_error", ffi_err_of(ptr->types[i]));
+			if ((st == FFI_ARG_TYPE) || (st == FFI_ARG_RANGE))
+				return ffi_arg_error(q, st, ptr->types[i], c, c_ctx);
 
 			if (st == FFI_ARG_NONE) {
 				printf("Warning: struct ptr->type=%u\n", ptr->types[i]);
@@ -2267,7 +2303,14 @@ static bool ffi_callback_value(query *q, query *subq, uint8_t tag, cell *c, pl_c
 
 	void *s_arg = NULL, *arg_value = NULL;
 
-	if (ffi_marshal(subq, tag, c, false, out, &s_arg, &arg_value) != FFI_ARG_OK) {
+	int st = ffi_marshal(subq, tag, c, false, out, &s_arg, &arg_value);
+
+	if (st == FFI_ARG_RANGE) {
+		ffi_callback_error(q, subq, "domain_error", FFI_INT_DOMAIN, c, c_ctx, g, arity);
+		return false;
+	}
+
+	if (st != FFI_ARG_OK) {
 		ffi_callback_error(q, subq, "type_error", tag == FFI_TAG_PTR ? "integer" : ffi_err_of(tag), c, c_ctx, g, arity);
 		return false;
 	}

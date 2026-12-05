@@ -1,0 +1,14 @@
+save_text: 'héllo wörld'
+load_text: 'héllo wörld'
+load_text_missing: null
+load_text_empty: ''
+save_data: [0,1,255,10]
+load_data: 4-[0,1,255,10]
+png: 3*2
+load_data_bad: raised error(type_error(list,notalist),must_be/2)
+save_refused: false
+load_raises: raised boom
+load_text_none: raylib
+bad_kind: raised error(domain_error(raylib_file_callback,bogus),raylib_file_callback/2)
+var_kind: raised error(instantiation_error,raylib_file_callback/2)
+var_closure: raised error(instantiation_error,raylib_file_callback/2)

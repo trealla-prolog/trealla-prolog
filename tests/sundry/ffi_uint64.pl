@@ -63,7 +63,7 @@ case(argument_past_int64) :-
 	).
 case(argument_too_big) :-
 	(	reg('$register_predicate', llabs, [uint64], uint64)
-	->	catch(llabs(18446744073709551616, _), error(type_error(integer, _), _), true)
+	->	catch(llabs(18446744073709551616, _), error(domain_error(fixed_sized_int, _), _), true)
 	;	true
 	).
 case(evaluable) :-
