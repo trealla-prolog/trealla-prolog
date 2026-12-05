@@ -1265,13 +1265,14 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 	pl_ctx cycle_link_ctx = 0;
 	unsigned hops = 0;
 	bool tortoise_done = false;
+	const bool unroll = q->max_depth && !q->is_dump_vars;	// a max_depth given unrolls a cyclic spine down to it, as print_to_sb() does a compound
 
 	while (is_iso_list(c)) {
 		CHECK_INTERRUPT();
 		cell *save_c = c;
 		pl_ctx save_c_ctx = c_ctx;
 
-		if (running) {
+		if (running && !unroll) {
 			if (hops && (c == tortoise) && (c_ctx == tortoise_ctx)) {
 				emit_unget(q);
 				emit(q, "|");
@@ -1352,8 +1353,8 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 		pl_ctx save_tail_ctx = tail_ctx;
 		tail = deref_if(q, running, tail, &tail_ctx);
 
-		if (has_visited(visited, tail, tail_ctx)
-			|| ((tail == save_c) && (tail_ctx == save_c_ctx))
+		if (!unroll && (has_visited(visited, tail, tail_ctx)
+			|| ((tail == save_c) && (tail_ctx == save_c_ctx)))
 			) {
 			emit(q, "|");
 			cell v = *(c+1);
@@ -1433,7 +1434,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			//q->cycle_error = true;
 			break;
 		} else if (is_iso_list(tail)) {
-			if ((tail == save_c) && (tail_ctx == save_c_ctx) && running) {
+			if ((tail == save_c) && (tail_ctx == save_c_ctx) && running && !unroll) {
 				emit(q, "|");
 				//q->cycle_error = true;
 
@@ -1508,6 +1509,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 	unsigned print_list = 0;
 	int cnt = 1;
 	bool quote = (q->quoted > 0) || ((running <= 0) && !q->quoted);	// as print_canonical_compound quotes a functor
+	const bool unroll = q->max_depth && !q->is_dump_vars;			// as print_iso_list()
 	PROLOG_LIST_HANDLER(c);
 
 	emit(q, quote ? "'.'(" : ".(");
@@ -1516,7 +1518,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 		CHECK_INTERRUPT();
 
 		if (q->max_depth && (print_list++ >= q->max_depth)) {
-			emit(q, ",...");
+			emit(q, "...,...");				// straight after a '.'(, so both its arguments, as GNU and Scryer
 			q->last_thing = WAS_OTHER;
 			break;
 		}
@@ -1549,7 +1551,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 		if (running && (hops++ & 1) && !tortoise_done)
 			tortoise = term_next(q, tortoise, &tortoise_ctx, &tortoise_done);
 
-		if (((c == save_c) && (c_ctx == save_ctx)) || (running && (c == tortoise) && (c_ctx == tortoise_ctx))) {
+		if (!unroll && (((c == save_c) && (c_ctx == save_ctx)) || (running && (c == tortoise) && (c_ctx == tortoise_ctx)))) {
 			emit(q, ",...");
 			q->last_thing = WAS_OTHER;
 			break;
@@ -1673,20 +1675,9 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 				continue;
 			}
 
+			// Past the depth limit every argument is ..., as in SWI and SICStus: a raw is_var(c) here printed a bound or cyclic one by name
 			if (q->max_depth && ((depth+!braces) >= q->max_depth)) {
-				if (q->variable_names && is_var(c)) {
-					//if (!dump_variable(q, c, c_ctx, running))
-					//	print_variable(q, c, c_ctx, running);
-					emit(q, "...");
-				} else if (is_var(c) && q->top && (c->var_num < q->top->num_vars)) {
-					// Guard the vartab the way the other lookups do: a
-					// thread or engine query has no parser at all, so
-					// this read ran off a NULL q->top and crashed.
-					emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
-				} else {
-					emit(q, "...");
-				}
-
+				emit(q, "...");
 				q->last_thing = WAS_SYMBOL;
 
 				if (arity) {
@@ -2240,9 +2231,10 @@ static bool print_chars_quoted(query *q, cell *c, pl_ctx c_ctx, int running, uns
 	if (!is_chars_list)
 		return false;
 
-	// Outside an answer a spine that loops is written as a list, [a|...]: "a"||A would read back as a partial string
+	// Outside an answer a spine that loops is written as a list, [a|...]: "a"||A would read back as a partial string.
+	// Under max_depth too, which print_iso_list() unrolls, where "aa"||L named a variable.
 
-	if (is_partial && !has_var && q->print_cycles && !q->is_dump_vars) {
+	if (is_partial && !has_var && (q->print_cycles || q->max_depth) && !q->is_dump_vars) {
 		pl_int skip = 0;
 		pl_ctx t_ctx = c_ctx;
 		cell tmp = {0};

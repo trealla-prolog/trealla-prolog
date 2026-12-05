@@ -1,5 +1,5 @@
 f(f(f(f(f(...)))))
 written ok
 thrown ok
-[a|...]
+[a,a,a,a,a|...]
 list ok
