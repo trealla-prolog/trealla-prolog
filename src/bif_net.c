@@ -38,7 +38,17 @@ static void parse_host(const char *src, char hostname[1024], char path[4096], un
 	if (*src == ':')
 		sscanf(src, ":%u/%4095s", port, path);
 	else {
-		sscanf(src, "%1023[^/:]", hostname);
+		// Not sscanf("%1023[^/:]"): Cosmopolitan's fails every scanset, which left hostname empty
+		size_t len = strcspn(src, "/:");
+
+		if (len > 1023)
+			len = 1023;
+
+		if (len) {
+			memcpy(hostname, src, len);
+			hostname[len] = '\0';
+		}
+
 		const char *rest = src + strlen(hostname);
 
 		if (*rest == ':')

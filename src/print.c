@@ -273,7 +273,7 @@ char *chars_list_to_string(query *q, cell *p_chars, pl_ctx p_chars_ctx)
 
 	char *tmp = TPL_malloc(SB_strlen(pr)+2+1);	// Allow for "\n." at end, plus null
 	check_error(tmp, SB_free(pr));
-	strcpy(tmp, SB_cstr(pr));
+	memcpy(tmp, SB_cstr(pr), SB_strlen(pr)+1);
 	SB_free(pr);							// a list over SB_LEN long leaked it
 	return tmp;
 }
@@ -655,7 +655,7 @@ static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v, bool concise)
 {
 	format_double(v, tmpbuf, tmplen);
 	char tmpbuf2[256];
-	strcpy(tmpbuf2, tmpbuf);
+	snprintf(tmpbuf2, sizeof(tmpbuf2), "%s", tmpbuf);
 	const char *src = tmpbuf2;
 	char *dst = tmpbuf;
 
@@ -722,13 +722,8 @@ static const char *varformat(char *tmpbuf, size_t tmplen, unsigned long long num
 {
 	char *dst = tmpbuf;
 
-#if __APPLE__
 	dst += snprintf(dst, tmplen, "%s%c", listing?"":"_", 'A'+(unsigned)(num%26));
-	if ((num/26) > 0) dst += snprintf(dst, tmplen, "%"PRIu64"", (int64_t)(num/26));
-#else
-	dst += sprintf(dst, "%s%c", listing?"":"_", 'A'+(unsigned)(num%26));
-	if ((num/26) > 0) dst += sprintf(dst, "%"PRIu64"", (int64_t)(num/26));
-#endif
+	if ((num/26) > 0) snprintf(dst, tmplen - (dst - tmpbuf), "%"PRIu64"", (uint64_t)(num/26));
 
 	return tmpbuf;
 }

@@ -135,7 +135,7 @@ static void make_clause_ref(rule *r, cell *c)
 	const predicate *pr = r->owner;
 	const char *mod = pr->m->name, *name = C_STR(pr->m, &pr->key);
 	SB(sb);
-	SB_sprintf(sb, "%016"PRIx64":%u:%zu:%s%s", r->dbgen_created, get_arity(&pr->key), strlen(mod), mod, name);
+	SB_sprintf(sb, "%016"PRIx64":%"PRIu32":%zu:%s%s", r->dbgen_created, (uint32_t)get_arity(&pr->key), strlen(mod), mod, name);
 	make_cstring(c, SB_cstr(sb));
 	SB_free(sb);
 }
@@ -1285,7 +1285,7 @@ static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p
 {
 	if (!depth) {
 		const frame *f = GET_CURR_FRAME();
-		printf("f=%u, f->initial_slots=%u, f->actual_slots=%u\n", q->st.cur_ctx, f->initial_slots, f->actual_slots);
+		out_printf(q, "f=%u, f->initial_slots=%u, f->actual_slots=%u\n", q->st.cur_ctx, f->initial_slots, f->actual_slots);
 	}
 
 	cell *tmp = p1;
@@ -1294,9 +1294,9 @@ static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p
 		return true;
 
 	for (unsigned i = 0; i < p1->num_cells; i++, tmp++) {
-		if (depth) printf("  ");
+		if (depth) out_printf(q, "  ");
 
-		printf("[%02u] tag=%10s, num_cells=%u, arity=%u",
+		out_printf(q, "[%02u] tag=%10s, num_cells=%u, arity=%u",
 			i,
 			(
 				(tmp->tag == TAG_VAR && is_ref(tmp))? "var_ref" :
@@ -1313,40 +1313,40 @@ static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p
 			tmp->num_cells, get_arity(tmp));
 
 		if ((tmp->tag == TAG_INT) && !is_managed(tmp))
-			printf(", %lld", (long long)tmp->val_int);
+			out_printf(q, ", %lld", (long long)tmp->val_int);
 
 		if (get_arity(tmp) && (tmp->tag == TAG_INTERNED))
-			printf(", ground=%u", is_ground(tmp)?1:0);
+			out_printf(q, ", ground=%u", is_ground(tmp)?1:0);
 
 		if (tmp->tag == TAG_INTERNED)
-			printf(", '%s'", C_STR(q, tmp));
+			out_printf(q, ", '%s'", C_STR(q, tmp));
 
 		if (is_var(tmp))
-			printf(", global=%d, void=%d, local=%d, temp=%d, anon=%d",
+			out_printf(q, ", global=%d, void=%d, local=%d, temp=%d, anon=%d",
 				is_global(tmp)?1:0, is_void(tmp)?1:0,
 				is_local(tmp)?1:0, is_temporary(tmp)?1:0,
 				is_anon(tmp)?1:0);
 
 		if (is_ref(tmp))
-			printf(", slot=%u, ctx=%u", tmp->var_num, tmp->val_ctx);
+			out_printf(q, ", slot=%u, ctx=%u", tmp->var_num, tmp->val_ctx);
 		else if (is_var(tmp))
-			printf(", slot=%u, %s", tmp->var_num, C_STR(q, tmp));
+			out_printf(q, ", slot=%u, %s", tmp->var_num, C_STR(q, tmp));
 
 		if (is_var(tmp) && deref) {
 			const frame *f = GET_FRAME(is_ref(tmp)?tmp->val_ctx:p1_ctx);
 			slot *e = get_slot(q, f, tmp->var_num);
 
 			if (e->c.val_attrs && 0) {
-				printf("\n");
+				out_printf(q, "\n");
 				do_dump_term(q, p1x, p1x_ctx, e->c.val_attrs, q->st.cur_ctx, deref, depth+1);
 				continue;
 			}
 		}
 
-		printf("\n");
+		out_printf(q, "\n");
 	}
 
-	if (!depth) printf("no_recov=%d\n", q->no_recov?1:0);
+	if (!depth) out_printf(q, "no_recov=%d\n", q->no_recov?1:0);
 	return true;
 }
 
@@ -1362,7 +1362,6 @@ static bool bif_listing_0(query *q)
 
 static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arity, bool alt, bool dump)
 {
-	FILE *fp = str->fp;
 	if (!m)
 		m = q->st.dbe ? q->st.dbe->owner->m : q->st.m;
 
@@ -1389,20 +1388,20 @@ static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arit
 			clear_write_options(q);
 
 			if (alt) {
-				print_term(q, fp, get_head(r->cl.cells), 0, 0);
-				printf(":-\n");
+				print_term_to_stream(q, str, get_head(r->cl.cells), 0, 0);
+				out_printf(q, ":-\n");
 
 				if (r->cl.alt) {
 					cell *c = r->cl.alt;
 
 					while (!is_end(c)) {
-						printf("  ");
-						print_term(q, fp, c, 0, 0);
+						out_printf(q, "  ");
+						print_term_to_stream(q, str, c, 0, 0);
 						c += c->num_cells;
-						printf("\n");
+						out_printf(q, "\n");
 					}
 				} else
-					fprintf(fp, "  true\n");
+					out_printf(q, "  true\n");
 			} else if (dump) {
 				do_dump_term(q, r->cl.cells, 0, r->cl.cells, 0, 0, 0);
 			} else {
@@ -1494,7 +1493,7 @@ static bool do_listing(query *q, bool alt, bool dump)
 		return save_name(str, q, m, name, arity, false, false);
 
 	save_name(str, q, m, name, arity, alt, dump);
-	fprintf(str->fp, "\n");
+	stream_write(q, "\n", 1, str);
 	return true;
 }
 

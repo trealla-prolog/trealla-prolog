@@ -363,7 +363,7 @@ static bool system_roots(mbedtls_x509_crt *ca)
 #ifdef TLS_CA_FILE
 		TLS_CA_FILE,
 #endif
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__COSMOPOLITAN__)	// a cosmo binary may be running on macOS, whose own is stale
 		"/opt/homebrew/etc/ca-certificates/cert.pem",
 		"/usr/local/etc/ca-certificates/cert.pem",
 #endif

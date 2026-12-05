@@ -2925,10 +2925,10 @@ static bool bif_tbl_set_pred_tabled_2(query *q)
 		return ok;
 
 	GET_FIRST_ARG(p1,atom);
-	char *name = TPL_malloc(C_STRLEN(q, p1) + sizeof(" tabled"));
+	size_t size = C_STRLEN(q, p1) + sizeof(" tabled");
+	char *name = TPL_malloc(size);
 	CHECKED(name);
-	strcpy(name, C_STR(q, p1));
-	strcat(name, " tabled");
+	snprintf(name, size, "%s tabled", C_STR(q, p1));
 	pl_idx worker = new_atom(q->pl, name);
 	TPL_free(name);
 

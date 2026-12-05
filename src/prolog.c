@@ -1228,7 +1228,7 @@ static bool g_init(prolog *pl)
 	g_max_depth = rlp.rlim_cur == RLIM_INFINITY ? THREAD_STACK_SIZE / 1024 : rlp.rlim_cur / 1024;
 #elif defined(_WIN32)
 	// No limit to ask, only what the executable reserved (8MB via the link's --stack), whose base VirtualQuery() finds
-	MEMORY_BASIC_INFORMATION mbi;
+	MEMORY_BASIC_INFORMATION mbi = {0};
 
 	if (VirtualQuery(&mbi, &mbi, sizeof(mbi)))
 		g_max_depth = (unsigned)(((char*)&mbi - (char*)mbi.AllocationBase) / 1024);

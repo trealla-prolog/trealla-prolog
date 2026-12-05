@@ -608,10 +608,11 @@ char *relative_to(const char *basefile, const char *relfile)
 		ptr = tmpbuf + dirlen;
 	}
 
-	strcpy(ptr, relfile);
+	size_t rellen = strlen(relfile) + 1;
+	memcpy(ptr, relfile, rellen);
 
 	if ((ptr != tmpbuf) && !source_exists(tmpbuf) && source_exists(relfile))
-		strcpy(tmpbuf, relfile);
+		memcpy(tmpbuf, relfile, rellen);
 
 	return tmpbuf;
 }

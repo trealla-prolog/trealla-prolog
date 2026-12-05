@@ -1589,10 +1589,15 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 			p1++;
 		}
 
+		// A path too long for the buffer is cut short, and so not found: it overflowed the stack before
+		size_t used = strlen(dstbuf);
+
 		while (cnt-- && is_interned(p1) && !get_arity(p1) && (p1->val_off != g_nil_s)) {
 			name = C_STR(cur_m, p1);
-			strcat(dstbuf, "/");
-			strcat(dstbuf, name);
+
+			if (used < sizeof(dstbuf))
+				used += snprintf(dstbuf + used, sizeof(dstbuf) - used, "/%s", name);
+
 			p1++;
 		}
 
@@ -3785,7 +3790,8 @@ pl_thread_local const char *g_load_source, *g_load_file;
 static char *find_source(const char *filename)
 {
 	size_t len = strlen(filename);
-	char *tmpbuf = TPL_malloc(len + 20);
+	size_t size = len + 20;
+	char *tmpbuf = TPL_malloc(size);
 	ENSURE(tmpbuf);
 	memcpy(tmpbuf, filename, len+1);
 
@@ -3793,10 +3799,10 @@ static char *find_source(const char *filename)
 		const char *ptr = getenv("HOME");
 
 		if (ptr) {
-			tmpbuf = TPL_realloc(tmpbuf, strlen(ptr) + 10 + strlen(filename) + 20);
+			size = strlen(ptr) + 10 + strlen(filename) + 20;
+			tmpbuf = TPL_realloc(tmpbuf, size);
 			ENSURE(tmpbuf);
-			strcpy(tmpbuf, ptr);
-			strcat(tmpbuf, filename+1);
+			snprintf(tmpbuf, size, "%s%s", ptr, filename+1);
 		}
 	}
 
@@ -3812,8 +3818,7 @@ static char *find_source(const char *filename)
 	// The empty suffix in the middle is the bare name; the rest are ours.
 
 	for (unsigned i = 0; i < (sizeof(g_src_suffixes) / sizeof(g_src_suffixes[0])); i++) {
-		strcpy(tmpbuf, savebuf);
-		strcat(tmpbuf, g_src_suffixes[i]);
+		snprintf(tmpbuf, size, "%s%s", savebuf, g_src_suffixes[i]);
 
 		if ((realbuf = tpl_realpath(tmpbuf)))
 			break;
@@ -4052,10 +4057,10 @@ static module *load_source(module *m, const char *filename, bool including, bool
 	stat(filename, &st);
 
 	if ((st.st_mode & S_IFMT) == S_IFDIR) {
-		char *tmpbuf = TPL_malloc(strlen(orig_filename)+20);
+		size_t size = strlen(orig_filename) + 20;
+		char *tmpbuf = TPL_malloc(size);
 		ENSURE(tmpbuf);
-		strcpy(tmpbuf, orig_filename);
-		strcat(tmpbuf, ".pl");
+		snprintf(tmpbuf, size, "%s.pl", orig_filename);
 		m = load_source(m, tmpbuf, including, init, reload);
 		TPL_free(tmpbuf);
 		TPL_free(realbuf);

@@ -7746,7 +7746,9 @@ static bool bif_sys_gsl_vector_alloc_2(query *q)
 	char tmpbuf[128];
 	tmpbuf[0] = '\0';
 
-	if ((n = fscanf(str->fp, "%*c%llu,%u%*c%u,%lg,%127s\n", &tot, &rows, &cols, &def_value, tmpbuf)) < 3)
+	char sep1, sep2;	// read, not skipped with %*c, which Cosmopolitan's fscanf() fails
+
+	if ((n = fscanf(str->fp, "%c%llu,%u%c%u,%lg,%127s\n", &sep1, &tot, &rows, &sep2, &cols, &def_value, tmpbuf)) < 5)
 		return throw_error(q, p1, p1_ctx, "domain_error", "header_error");
 
 	tmpbuf[sizeof(tmpbuf)-1] = '\0';
@@ -7835,7 +7837,9 @@ static bool bif_sys_gsl_matrix_alloc_3(query *q)
 	char tmpbuf[128];
 	tmpbuf[0] = '\0';
 
-	if ((n = fscanf(str->fp, "%*c%llu,%ld%*c%ld,%lg,%127s\n", &tot, &rows, &cols, &def_value, tmpbuf)) < 3)
+	char sep1, sep2;	// read, not skipped with %*c, which Cosmopolitan's fscanf() fails
+
+	if ((n = fscanf(str->fp, "%c%llu,%ld%c%ld,%lg,%127s\n", &sep1, &tot, &rows, &sep2, &cols, &def_value, tmpbuf)) < 5)
 		return throw_error(q, p1, p1_ctx, "domain_error", "header_error");
 
 	if ((rows <= 0) || (cols <= 0))

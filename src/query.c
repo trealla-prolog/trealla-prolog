@@ -282,7 +282,7 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 	q->step++;
 	SB(pr);
 
-	SB_sprintf(pr, "[%u:%s:%"PRIu64":f%u:fp%u:cp%u:sp%u:tp%u:hp%u/%u:nr%d] ",
+	SB_sprintf(pr, "[%u:%s:%"PRIu64":f%"PRIu32":fp%"PRIu32":cp%"PRIu32":sp%"PRIu32":tp%"PRIu32":hp%"PRIu32"/%"PRIu32":nr%d] ",
 		q->my_chan,
 		q->st.m->name,
 		q->step,

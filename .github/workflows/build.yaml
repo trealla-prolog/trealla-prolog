@@ -370,6 +370,8 @@
       runs-on: ubuntu-latest
       env:
         COSMOCC_VERSION: 4.0.2
+        MBEDTLS_VERSION: 3.6.8
+        MBEDTLS_SHA256: bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
       steps:
         - uses: actions/checkout@v4
           with:
@@ -390,8 +392,31 @@
             unzip -q "${RUNNER_TEMP}/cosmocc.zip" -d "${RUNNER_TEMP}/cosmocc"
         - name: Add cosmocc to PATH
           run: echo "${RUNNER_TEMP}/cosmocc/bin" >> "$GITHUB_PATH"
+        - name: Cache mbed TLS
+          id: cache-mbedtls
+          uses: actions/cache@v4
+          with:
+            path: ${{ runner.temp }}/mbedtls
+            key: mbedtls-cosmo-${{ env.MBEDTLS_VERSION }}-cosmocc-${{ env.COSMOCC_VERSION }}
+        - name: Build mbed TLS with cosmocc
+          if: steps.cache-mbedtls.outputs.cache-hit != 'true'
+          run: |
+            curl -fsSL --retry 3 "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MBEDTLS_VERSION}/mbedtls-${MBEDTLS_VERSION}.tar.bz2" -o "${RUNNER_TEMP}/mbedtls.tar.bz2"
+            echo "${MBEDTLS_SHA256}  ${RUNNER_TEMP}/mbedtls.tar.bz2" | sha256sum -c
+            mkdir -p "${RUNNER_TEMP}/mbedtls"
+            tar xjf "${RUNNER_TEMP}/mbedtls.tar.bz2" -C "${RUNNER_TEMP}/mbedtls" --strip-components=1
+            make -C "${RUNNER_TEMP}/mbedtls/library" -j"$(nproc)" static CC=cosmocc AR=cosmoar CFLAGS=-O2
         - name: Build
-          run: make cosmo
+          run: |
+            make cosmo MBEDTLS_DIR="${RUNNER_TEMP}/mbedtls"
+            echo -e "\n\nmbed TLS ${MBEDTLS_VERSION} (statically linked):\n" >> ATTRIBUTION
+            cat "${RUNNER_TEMP}/mbedtls/LICENSE" >> ATTRIBUTION
+        - name: Test
+          run: |
+            # The APE as shipped, through cosmocc's loader: building alone let one go out that couldn't load library(lists)
+            sudo install -m 755 "${RUNNER_TEMP}/cosmocc/bin/ape-x86_64.elf" /usr/bin/ape
+            [ -e /proc/sys/fs/binfmt_misc/APE ] || sudo sh -c "echo ':APE:M::MZqFpD::/usr/bin/ape:' > /proc/sys/fs/binfmt_misc/register"
+            ./tests/run.sh
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

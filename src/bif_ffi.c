@@ -152,14 +152,14 @@ static const char *find_so_ext(const char *filename)
 static char *swap_so_suffix(const char *filename, const char *ptr)
 {
 	size_t head = ptr - filename;
-	char *out = TPL_malloc(strlen(filename) - strlen(".so") + strlen(SO_SUFFIX) + 1);
+	size_t size = strlen(filename) - strlen(".so") + strlen(SO_SUFFIX) + 1;
+	char *out = TPL_malloc(size);
 
 	if (!out)
 		return NULL;
 
 	memcpy(out, filename, head);
-	strcpy(out + head, SO_SUFFIX);
-	strcat(out + head, ptr + strlen(".so"));
+	snprintf(out + head, size - head, "%s%s", SO_SUFFIX, ptr + strlen(".so"));
 	return out;
 }
 #endif

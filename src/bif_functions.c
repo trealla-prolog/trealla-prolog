@@ -11,7 +11,7 @@
 #include "module.h"
 #include "query.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__OpenBSD__)
 #define TPL_RAND_MAX 0x7fffffffu
 #else
 #define TPL_RAND_MAX RAND_MAX
@@ -19,8 +19,8 @@
 
 static inline unsigned tpl_rand_r(unsigned *seed)
 {
-#if defined(_WIN32)
-	// No rand_r() here, and rand_s() returns an error code rather than a number: take an LCG's top 31 bits.
+#if defined(_WIN32) || defined(__OpenBSD__)
+	// Windows has no rand_r() (rand_s() returns an error code), and OpenBSD's linker warns at every use: take an LCG's top 31 bits.
 	*seed = *seed * 1103515245u + 12345u;
 	return *seed >> 1;
 #elif defined(__COSMOPOLITAN__) || defined(__riscos__)
@@ -2528,8 +2528,8 @@ builtins g_evaluable_bifs[] =
 	{"xor", 2, bif_iso_xor_2, "+integer,+integer,-integer", true, true, BLAH},
 	{"/\\", 2, bif_iso_and_2, "+integer,+integer,-integer", true, true, BLAH},
 	{"\\/", 2, bif_iso_or_2, "+integer,+integer,-integer", true, true, BLAH},
-	{"<<", 2, bif_iso_shl_2, "+integer,-integer", true, true, BLAH},
-	{">>", 2, bif_iso_shr_2, "+integer,-integer", true, true, BLAH},
+	{"<<", 2, bif_iso_shl_2, "+integer,+integer,-integer", true, true, BLAH},
+	{">>", 2, bif_iso_shr_2, "+integer,+integer,-integer", true, true, BLAH},
 	{"\\", 1, bif_iso_neg_1, "+integer,-integer", true, true, BLAH},
 	{"**", 2, bif_iso_pow_2, "+number,+number,-float", true, true, BLAH},
 	{"^", 2, bif_iso_powi_2, "+number,+number,-integer", true, true, BLAH},
@@ -2545,7 +2545,7 @@ builtins g_evaluable_bifs[] =
 	{"atan", 1, bif_iso_atan_1, "+number,-float", true, true, BLAH},
 
 	{"atan2", 2, bif_iso_atan2_2, "+number,+number,-float", true, true, BLAH},
-	{"copysign", 2, bif_iso_copysign_2, "+number,-number", false, true, BLAH},
+	{"copysign", 2, bif_iso_copysign_2, "+number,+number,-number", false, true, BLAH},
 	{"truncate", 1, bif_iso_truncate_1, "+float,-integer", true, true, BLAH},
 	{"round", 1, bif_iso_round_1, "+float,-integer", true, true, BLAH},
 	{"ceiling", 1, bif_iso_ceiling_1, "+float,-integer", true, true, BLAH},

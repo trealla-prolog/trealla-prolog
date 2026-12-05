@@ -707,7 +707,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 				len = strlen(tmpbuf2);
 				CHECK_BUF(len);
-				strcpy(dst, tmpbuf2);
+				memcpy(dst, tmpbuf2, len+1);
 				TPL_free(tmpbuf2);
 				clear_write_options(q);
 				break;

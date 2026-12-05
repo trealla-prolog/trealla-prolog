@@ -223,6 +223,16 @@ Cosmopolitan uses the included ISOCLINE.
 
 	make cosmo
 
+That build has no TLS. For TLS, build mbed TLS 3.6 with cosmocc and name
+its source tree, as the release binary does:
+
+	make -C mbedtls-3.6.8/library static CC=cosmocc AR=cosmoar
+	make cosmo MBEDTLS_DIR=$PWD/mbedtls-3.6.8
+
+It finds CA roots as any mbed TLS build does, Homebrew's bundle included.
+On Windows there are none to find, so give `cacert/1` or set
+`SSL_CERT_FILE` there.
+
 Cosmopolitan can also boot bare-metal or Qemu via boot-sector.
 
 
@@ -1313,13 +1323,13 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `-/1` | `-(+number,-number)` | ISO evaluable |
 | `-/2` | `-(+number,+number,-number)` | ISO evaluable |
 | `</2` | `<(+number,+number)` | ISO |
-| `<</2` | `<<(+integer,-integer)` | ISO evaluable |
+| `<</2` | `<<(+integer,+integer,-integer)` | ISO evaluable |
 | `=:=/2` | `=:=(+number,+number)` | ISO |
 | `=</2` | `=<(+number,+number)` | ISO |
 | `==/2` | `==(+term,+term)` | ISO |
 | `>/2` | `>(+number,+number)` | ISO |
 | `>=/2` | `>=(+number,+number)` | ISO |
-| `>>/2` | `>>(+integer,-integer)` | ISO evaluable |
+| `>>/2` | `>>(+integer,+integer,-integer)` | ISO evaluable |
 | `@</2` | `@<(+term,+term)` | ISO |
 | `@=</2` | `@=<(+term,+term)` | ISO |
 | `@>/2` | `@>(+term,+term)` | ISO |
@@ -1334,7 +1344,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `atan2/2` | `atan2(+number,+number,-float)` | ISO evaluable |
 | `atanh/1` | `atanh(+number,-float)` | evaluable |
 | `ceiling/1` | `ceiling(+float,-integer)` | ISO evaluable |
-| `copysign/2` | `copysign(+number,-number)` | evaluable |
+| `copysign/2` | `copysign(+number,+number,-number)` | evaluable |
 | `cos/1` | `cos(+number,-float)` | ISO evaluable |
 | `cosh/1` | `cosh(+number,-float)` | evaluable |
 | `denominator/1` | `denominator(+rational,-integer)` | evaluable |

@@ -2069,8 +2069,9 @@ int uuid_from_buf(const char *s, uuid *u)
 	}
 
 	uint64_t p1 = 0, p2 = 0, p3 = 0;
+	char sep1, sep2;	// read, not skipped with %*c, which Cosmopolitan's sscanf() fails
 
-	if (sscanf(s, "%"PRIx64"%*c%"PRIx64"%*c%"PRIx64"", &p1, &p2, &p3) != 3) {
+	if (sscanf(s, "%"PRIx64"%c%"PRIx64"%c%"PRIx64"", &p1, &sep1, &p2, &sep2, &p3) != 5) {
 		uuid tmp = {0};
 		*u = tmp;
 		return 0;
@@ -3655,7 +3656,7 @@ static bool bif_iso_op_3(query *q)
 
 // Help and other listings go to current output, so with_output_to/2 captures them.
 
-static void out_printf(query *q, const char *fmt, ...)
+void out_printf(query *q, const char *fmt, ...)
 {
 	va_list ap, ap2;
 	va_start(ap, fmt);
@@ -4762,61 +4763,7 @@ static bool bif_must_be_4(query *q)
 			return throw_error2(q, p1, p1_ctx, "instantiation_error", "ground", p3);
 	} else if (!strcmp(src, "compound") && !is_structure(p1))
 		return throw_error2(q, p1, p1_ctx, "type_error", "compound", p3);
-	else if (is_compound(p2) && (get_arity(p2) == 1) && !strcmp(src, "list")) {
-		cell *c = p2+1;
-		c = deref(q, c, p2_ctx);
-		pl_ctx c_ctx = q->latest_ctx;
-
-		if (!is_atom(c))
-			return throw_error(q, c, c_ctx, "type_error", "atom");
-
-		bool is_partial;
-
-		if (!check_list(q, p1, p1_ctx, &is_partial, NULL))
-			return throw_error(q, p1, p1_ctx, "type_error", "list");
-
-		cell *l = p1;
-		pl_ctx l_ctx = p1_ctx;
-		PROLOG_LIST_HANDLER(l);
-
-		while (is_iso_list(l)) {
-			cell *h = PROLOG_LIST_HEAD(l);
-			h = deref(q, h, l_ctx);
-			pl_ctx h_ctx = q->latest_ctx;
-			src = C_STR(q, c);
-
-			if (!strcmp(src, "var" ) && !is_var(h))
-				return throw_error(q, h, h_ctx, "type_error", "var");
-			else if (!strcmp(src, "nonvar" ) && is_var(h))
-				return throw_error(q, h, h_ctx, "type_error", "nonvar");
-			else if (!strcmp(src, "character" ) && !is_character(h))
-				return throw_error(q, h, h_ctx, "type_error", "character");
-			else if (!strcmp(src, "boolean" ) && !is_boolean(h))
-				return throw_error(q, h, h_ctx, "type_error", "boolean");
-			else if (!strcmp(src, "integer" ) && !is_integer(h))
-				return throw_error(q, h, h_ctx, "type_error", "integer");
-			else if (!strcmp(src, "float" ) && !is_float(h))
-				return throw_error(q, h, h_ctx, "type_error", "float");
-			else if (!strcmp(src, "number" ) && !is_number(h))
-				return throw_error(q, h, h_ctx, "type_error", "number");
-			else if (!strcmp(src, "not_less_than_zero" ) && !is_number(h))
-				return throw_error(q, h, h_ctx, "type_error", "number");
-			else if (!strcmp(src, "not_less_than_zero" ) && is_negative(h))
-				return throw_error(q, h, h_ctx, "domain_error", "not_less_than_zero");
-			else if (!strcmp(src, "atom" ) && !is_iso_atom(h))
-				return throw_error(q, h, h_ctx, "type_error", "atom");
-			else if (!strcmp(src, "atomic" ) && !is_iso_atomic(h))
-				return throw_error(q, h, h_ctx, "type_error", "atomic");
-			else if (!strcmp(src, "ground" ) && has_vars(q, h, h_ctx))
-				return throw_error(q, h, h_ctx, "instantiation_error", "ground");
-			else if (!strcmp(src, "compound" ) && !is_structure(h))
-				return throw_error(q, h, h_ctx, "type_error", "compound");
-
-			l = PROLOG_LIST_TAIL(l);
-			l = deref(q, l, l_ctx);
-			l_ctx = q->latest_ctx;
-		}
-	} else if (!strcmp(src, "list")) {
+	else if (!strcmp(src, "list")) {
 		bool is_partial;
 
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL)) {
@@ -6325,7 +6272,7 @@ static bool bif_sys_load_flags_0(query *q)
 	return true;
 }
 
-static void do_template(char *tmpbuf, const char *name, unsigned arity, const char *help, bool function, bool quote)
+static void do_template(char *tmpbuf, size_t buflen, const char *name, unsigned arity, const char *help, bool function, bool quote)
 {
 	SB(t);
 
@@ -6338,19 +6285,22 @@ static void do_template(char *tmpbuf, const char *name, unsigned arity, const ch
 	if (arity)
 		SB_strcat(t, "(");
 
-	char tmpbuf1[256], tmpbuf2[256], tmpbuf3[256];
 	const char *src = help + (function?1:0);
 
+	// Split by hand: Cosmopolitan's sscanf() fails every %[^,], which left the buffers it was to fill as they were.
+	// A function's arguments and result each lose their first character, the mode, as they always have.
+
 	for (unsigned i = 0; i < arity; i++) {
-		sscanf(src, "%255[^,],%s255", tmpbuf1, tmpbuf2);
-		tmpbuf1[sizeof(tmpbuf1)-1] = tmpbuf2[sizeof(tmpbuf2)-1] = 0;
+		const char *end = strchr(src, ',');
+		size_t len = end ? (size_t)(end - src) : strlen(src);
 
 		if (i > 0)
 			SB_strcat(t, ",");
 
-		SB_strcat(t, tmpbuf1);
-		memcpy(tmpbuf3, tmpbuf2, sizeof(tmpbuf3));
-		src = tmpbuf3 + (function?1:0);
+		SB_strcatn(t, src, len);
+
+		if (end)
+			src = end + 1 + (function && end[1] ? 1 : 0);
 	}
 
 	if (arity)
@@ -6360,7 +6310,7 @@ static void do_template(char *tmpbuf, const char *name, unsigned arity, const ch
 		SB_sprintf(t, ",%s", src);
 	}
 
-	strcpy(tmpbuf, SB_cstr(t));
+	snprintf(tmpbuf, buflen, "%s", SB_cstr(t));
 	SB_free(t);
 }
 
@@ -7854,7 +7804,7 @@ void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, u
 	}
 
 	char tmpbuf2[256];
-	do_template(tmpbuf2, name, ptr->arity, alt?ptr->help_alt:ptr->help, function, quote);
+	do_template(tmpbuf2, sizeof(tmpbuf2), name, ptr->arity, alt?ptr->help_alt:ptr->help, function, quote);
 	dst += snprintf(dst, buflen-(dst-tmpbuf), ", %s, (%s))).\n", function?"function":"predicate", tmpbuf2);
 }
 

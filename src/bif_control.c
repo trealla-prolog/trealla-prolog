@@ -1892,7 +1892,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 			make_cstring(tmp+num_cells++, expected);
 		else {
 			char tmpbuf[1024*8];
-			strcpy(tmpbuf, expected);
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
 			char *ptr = tmpbuf;
 			char *ptr2 = strchr(ptr, ',');
 			if (*ptr2) *ptr2++ = '\0';
@@ -1929,7 +1929,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 			make_cstring(tmp+num_cells++, expected);
 		else {
 			char tmpbuf[1024*8];
-			strcpy(tmpbuf, expected);
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
 			char *ptr = tmpbuf;
 			char *ptr2 = strchr(ptr, ',');
 			if (*ptr2) *ptr2++ = '\0';
@@ -2008,7 +2008,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 			make_cstring(tmp+num_cells++, expected);
 		} else {
 			char tmpbuf[1024*8];
-			strcpy(tmpbuf, expected);
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
 			char *ptr = tmpbuf;
 			char *ptr2 = strchr(ptr, ',');
 			if (*ptr2) *ptr2++ = '\0';

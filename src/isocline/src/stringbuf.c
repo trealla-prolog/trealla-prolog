@@ -912,12 +912,19 @@ ic_public long ic_next_char( const char* s, long pos ) {
 
 // parse a decimal (leave pi unchanged on error)
 ic_private bool ic_atoz(const char* s, ssize_t* pi) {
-  return (sscanf(s, "%zd", pi) == 1);
+  long long i;   // ssize_t is no signed size_t everywhere (RISC OS), so %zd won't do
+  if (sscanf(s, "%lld", &i) != 1) return false;
+  *pi = (ssize_t)i;
+  return true;
 }
 
 // parse two decimals separated by a semicolon 
 ic_private bool ic_atoz2(const char* s, ssize_t* pi, ssize_t* pj) {
-  return (sscanf(s, "%zd;%zd", pi, pj) == 2);
+  long long i, j;
+  if (sscanf(s, "%lld;%lld", &i, &j) != 2) return false;
+  *pi = (ssize_t)i;
+  *pj = (ssize_t)j;
+  return true;
 }
 
 // parse unsigned 32-bit (leave pu unchanged on error)

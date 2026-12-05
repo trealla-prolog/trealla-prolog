@@ -75,6 +75,7 @@ bool num_to_double(cell *c, pl_flt *d);
 cell pi_key(query *q, cell *pn, unsigned arity);
 bool check_name_arity(query *q, cell *pn, pl_ctx pn_ctx, cell *pa, pl_ctx pa_ctx, bool dcg, cell **name, unsigned *arity);
 bool call_userfun(query *q, cell *c, pl_ctx c_ctx);
+void out_printf(query *q, const char *fmt, ...);
 
 #define eval(q,c)														\
 	is_evaluable(c) || is_builtin(c) ? (call_builtin(q,c,c##_ctx), q->accum) : \

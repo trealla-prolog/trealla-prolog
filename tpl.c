@@ -464,7 +464,7 @@ int main(int ac, char *av[], char * envp[])
 
 		const char *src = line;
 
-		while (isspace(*src))
+		while (*src && strchr(" \t\r\n\v\f", *src))		// ASCII only: isspace() wants an unsigned char, and is locale-dependent above 127
 			src++;
 
 		if (!*src || (*src == '\n')) {

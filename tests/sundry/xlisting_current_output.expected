@@ -1,0 +1,4 @@
+captured:
+'foo(1):-\n  true\nfoo(A):-\n  A>2\n  bar(A)\n\n'
+dlisting_captured
+dump_term_captured

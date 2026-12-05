@@ -86,10 +86,10 @@ LOOP:
 		return NULL;
 
 	if (cmd) {
-		size_t n = strlen(cmd) + strlen(line);
-		cmd = TPL_realloc(cmd, n+1);
+		size_t n = strlen(cmd), len = strlen(line);
+		cmd = TPL_realloc(cmd, n+len+1);
 		ENSURE(cmd);
-		strcat(cmd, line);
+		memcpy(cmd+n, line, len+1);
 	} else {
 		cmd = TPL_strdup(line);
 	}
@@ -350,10 +350,10 @@ LOOP:
 		return NULL;
 
 	if (cmd) {
-		size_t n = strlen(cmd) + strlen(line);
-		cmd = TPL_realloc(cmd, n+1);
+		size_t n = strlen(cmd), len = strlen(line);
+		cmd = TPL_realloc(cmd, n+len+1);
 		ENSURE(cmd);
-		strcat(cmd, line);
+		memcpy(cmd+n, line, len+1);
 	} else {
 		cmd = TPL_strdup(line);
 	}
