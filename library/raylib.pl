@@ -2155,15 +2155,27 @@ raylib_color('RAYWHITE', [color,245,245,245,255]).
 
 % ---------------------------------------------------------------
 % Not bound. Everything raylib passes or returns by value is
-% reachable; what is left needs FFI machinery that does not exist.
+% reachable; what is left takes a callback or is printf-style.
+%
+%   'audio thread'
+%       raylib runs an AudioCallback on its audio thread, and a
+%       foreign_callback/4 pointer works only inside a foreign call
+%       on the thread making it (elsewhere it returns zero).
+%
+%   'va_list'
+%       a TraceLogCallback gets the format string and a va_list,
+%       which the FFI has no type for.
 %
 %   'callback'
-%       takes a C function pointer. The FFI cannot build a closure
-%       that calls back into Prolog.
+%       runs inside LoadFileData() and the like on the calling
+%       thread, so foreign_callback/4 could serve it; a load callback
+%       must return a block raylib can free() itself.
 %
 %   'varargs'
-%       TextFormat and TraceLog are printf-style, which needs
-%       ffi_prep_cif_var and a per-call signature.
+%       a signature with ... fixes the variadic argument types, so
+%       each argument pattern needs its own registration; TraceLog
+%       could take "%s" and text from format/3, which also does
+%       TextFormat's job.
 %
 % Struct size is no longer a reason. MAX_FFI_STRUCT_BYTES and
 % MAX_FFI_RET_BYTES in src/bif_ffi.c allow 4096 bytes of struct
@@ -2173,16 +2185,16 @@ raylib_color('RAYWHITE', [color,245,245,245,255]).
 % API out of reach.
 % ---------------------------------------------------------------
 
-%   AttachAudioMixedProcessor    callback
-%   AttachAudioStreamProcessor   callback
-%   DetachAudioMixedProcessor    callback
-%   DetachAudioStreamProcessor   callback
-%   SetAudioStreamCallback       callback
+%   AttachAudioMixedProcessor    audio thread
+%   AttachAudioStreamProcessor   audio thread
+%   DetachAudioMixedProcessor    audio thread
+%   DetachAudioStreamProcessor   audio thread
+%   SetAudioStreamCallback       audio thread
 %   SetLoadFileDataCallback      callback
 %   SetLoadFileTextCallback      callback
 %   SetSaveFileDataCallback      callback
 %   SetSaveFileTextCallback      callback
-%   SetTraceLogCallback          callback
+%   SetTraceLogCallback          va_list
 %   TextFormat                   varargs
 %   TraceLog                     varargs
 
