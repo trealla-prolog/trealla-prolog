@@ -686,7 +686,12 @@ wrappers(Name/Arity) -->
 % Must precede the mode-spec clause below. `p/1 as incremental` is a
 % compound whose functor is `as`/2, so that clause matched it - tabling
 % a predicate literally named `as`/2 and leaving p/1 untabled, silently.
+%
+% Every spec of "(p/1, q/1) as incremental" takes the options, as in SWI; they went to ','/2.
 
+wrappers(Specs as Options) --> { nonvar(Specs), Specs = (A,B) }, !,
+	wrappers(A as Options),
+	wrappers(B as Options).
 wrappers(Spec as Options) --> !,
 	{ table_spec_name_arity(Spec, Name, Arity),
 	  table_options_list(Options, Os),
