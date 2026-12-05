@@ -143,13 +143,26 @@ endif
 # Which Homebrew OpenSSL keg to build against. Both -I and -L have to name
 # the same one: pointing only the include path at a different major version
 # links the headers of one against the library of another, and nothing
-# complains until runtime. Override as `make OPENSSL=openssl@4`.
+# complains until runtime. Override as `make OPENSSL=openssl@4`, or
+# `make OPENSSL=libressl` for LibreSSL.
+#
+# MBEDTLS=1 builds TLS on mbed TLS 4 instead, and WOLFSSL=1 on wolfSSL's
+# OpenSSL compatibility layer. wolfSSL is GPLv3 unless licensed otherwise,
+# so a WOLFSSL=1 build is one for your own use, not one to pass on.
 
 OPENSSL ?= openssl@3
 
+ifdef MBEDTLS
+TLS_KEG ?= mbedtls
+else ifdef WOLFSSL
+TLS_KEG ?= wolfssl
+else
+TLS_KEG ?= $(OPENSSL)
+endif
+
 ifdef HOMEBREW_PREFIX
-LDFLAGS += -L$(HOMEBREW_PREFIX)/opt/libffi/lib -L$(HOMEBREW_PREFIX)/opt/$(OPENSSL)/lib
-CFLAGS += -I$(HOMEBREW_PREFIX)/opt/libffi/include -I$(HOMEBREW_PREFIX)/opt/$(OPENSSL)/include
+LDFLAGS += -L$(HOMEBREW_PREFIX)/opt/libffi/lib -L$(HOMEBREW_PREFIX)/opt/$(TLS_KEG)/lib
+CFLAGS += -I$(HOMEBREW_PREFIX)/opt/libffi/include -I$(HOMEBREW_PREFIX)/opt/$(TLS_KEG)/include
 endif
 
 ifdef WASI
@@ -242,8 +255,27 @@ endif
 endif
 
 ifndef NOSSL
+ifdef MBEDTLS
+CFLAGS += -DUSE_MBEDTLS=1
+LDFLAGS += -lmbedtls -lmbedx509 -lmbedcrypto
+TLS_OBJECT = src/tls_mbedtls.o
+ifdef WIN
+LDFLAGS += -lbcrypt
+endif
+else
 CFLAGS += -DUSE_OPENSSL=1
+TLS_OBJECT = src/tls_openssl.o
+ifdef WOLFSSL
+CFLAGS += -DUSE_WOLFSSL=1
+LDFLAGS += -lwolfssl
+else
 LDFLAGS += -lssl -lcrypto
+endif
+endif
+# Windows' own trust store, for a TLS library that can't read it itself
+ifdef WIN
+LDFLAGS += -lcrypt32
+endif
 endif
 
 ifndef NOTHREADS
@@ -310,6 +342,7 @@ SRCOBJECTS = tpl.o \
 	src/list.o \
 	src/module.o \
 	$(NETWORK_OBJECT) \
+	$(TLS_OBJECT) \
 	src/parser.o \
 	src/print.o \
 	src/prolog.o \

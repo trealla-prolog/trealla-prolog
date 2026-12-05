@@ -19,11 +19,7 @@
 #include "module.h"
 #include "parser.h"
 #include "query.h"
-
-#if USE_OPENSSL
-#include "openssl/sha.h"
-#include "openssl/hmac.h"
-#endif
+#include "tls.h"
 
 // The host operating system, for current_prolog_flag(os, OS). Every
 // build knows its own at compile time except a Cosmopolitan one, whose
@@ -5504,15 +5500,65 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
 
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
+// hmac(Key): an atom or string as its UTF-8, a list of bytes as they are, a list of chars as their UTF-8. NULL if
+// it's one, else the error to raise.
+
+static const char *hmac_key(query *q, cell *k, pl_ctx k_ctx, char **key, size_t *keylen)
+{
+	SB(pr);
+
+	if (is_var(k)) {
+		SB_free(pr);
+		return "instantiation_error";
+	} else if ((is_atom(k) && !is_nil(k)) || is_string(k)) {
+		SB_strcatn(pr, C_STR(q, k), C_STRLEN(q, k));
+	} else {
+		PROLOG_LIST_HANDLER(k);
+
+		while (is_iso_list(k)) {
+			cell *h = PROLOG_LIST_HEAD(k);
+			h = deref(q, h, k_ctx);
+
+			if (is_smallint(h) && (get_smallint(h) >= 0) && (get_smallint(h) <= 255)) {
+				char ch = (char)get_smallint(h);
+				SB_strcatn(pr, &ch, 1);
+			} else if (is_atom(h) && C_STRLEN(q, h) && (len_char_utf8(C_STR(q, h)) == C_STRLEN(q, h))) {
+				SB_strcatn(pr, C_STR(q, h), C_STRLEN(q, h));
+			} else {
+				SB_free(pr);
+				return is_var(h) ? "instantiation_error" : "domain_error";
+			}
+
+			k = PROLOG_LIST_TAIL(k);
+			k = deref(q, k, k_ctx);
+			k_ctx = q->latest_ctx;
+		}
+
+		if (!is_nil(k)) {
+			SB_free(pr);
+			return is_var(k) ? "instantiation_error" : "domain_error";
+		}
+	}
+
+	*keylen = SB_strlen(pr);
+	*key = TPL_malloc(*keylen + 1);	// a key of no bytes is still a key
+
+	if (*key)
+		memcpy(*key, SB_cstr(pr), *keylen);
+
+	SB_free(pr);
+	return *key ? NULL : "resource_error";
+}
+
 static bool bif_crypto_data_hash_3(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,list_or_nil);
-	enum {is_sha256, is_sha384, is_sha512} algo = is_sha256;
+	enum tls_hash algo = TLS_SHA256;
 	char *key = NULL;
-	int keylen = 0;
+	size_t keylen = 0;
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_list(p3)) {
@@ -5530,20 +5576,31 @@ static bool bif_crypto_data_hash_3(query *q)
 					cell tmp;
 					make_atom(&tmp, new_atom(q->pl, "sha256"));
 					unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
-					algo = is_sha256;
+					algo = TLS_SHA256;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha256")) {
-					algo = is_sha256;
+					algo = TLS_SHA256;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha384")) {
-					algo = is_sha384;
+					algo = TLS_SHA384;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha512")) {
-					algo = is_sha512;
-				} else
+					algo = TLS_SHA512;
+				} else {
+					TPL_free(key);
 					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
-			} else if (!CMP_STRING_TO_CSTR(q, h, "hmac") && is_iso_list(arg)
-				&& (scan_is_chars_list(q, arg, 0, true)) > 0) {
-				key = chars_list_to_string(q, arg, 0);
+				}
+			} else if (!CMP_STRING_TO_CSTR(q, h, "hmac")) {
+				TPL_free(key);		// the last hmac/1 given counts
+				key = NULL;
+
+				const char *err = hmac_key(q, arg, arg_ctx, &key, &keylen);
+
+				if (err && !strcmp(err, "instantiation_error"))
+					return throw_error(q, arg, arg_ctx, err, "not_sufficiently_instantiated");
+				else if (err && !strcmp(err, "resource_error"))
+					return throw_error(q, arg, arg_ctx, err, "memory");
+				else if (err)
+					return throw_error(q, h, h_ctx, err, "hash_option");
 			} else {
-				TPL_free(key);		// may already own a buffer from an earlier option
+				TPL_free(key);
 				return throw_error(q, h, h_ctx, "domain_error", "hash_option");
 			}
 		} else {
@@ -5556,75 +5613,20 @@ static bool bif_crypto_data_hash_3(query *q)
 		p3_ctx = q->latest_ctx;
 	}
 
-	char tmpbuf[512];
-	char *dst = tmpbuf;
-	*dst = '\0';
-	size_t buflen = sizeof(tmpbuf);
+	unsigned char digest[TLS_HASH_MAX];
+	size_t len = tls_hash(algo, key, keylen, C_STR(q, p1), C_STRLEN(q, p1), digest);
+	TPL_free(key);
 
-	if (key && (algo == is_sha256)) {
-		unsigned char digest[SHA256_DIGEST_LENGTH];
-		unsigned digest_len = 0;
-		HMAC(EVP_sha256(), key, keylen, (unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest, &digest_len);
+	if (!len)
+		return throw_error(q, p1, p1_ctx, "system_error", "crypto_data_hash");
 
-		for (int i = 0; i < SHA256_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	} else if (key && (algo == is_sha384)) {
-		unsigned char digest[SHA384_DIGEST_LENGTH];
-		unsigned digest_len = 0;
-		HMAC(EVP_sha384(), key, keylen, (unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest, &digest_len);
+	char hex[(TLS_HASH_MAX*2)+1];
 
-		for (int i = 0; i < SHA384_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	} else if (key && (algo == is_sha512)) {
-		unsigned char digest[SHA512_DIGEST_LENGTH];
-		unsigned digest_len = 0;
-		HMAC(EVP_sha512(), key, keylen, (unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest, &digest_len);
-
-		for (int i = 0; i < SHA512_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	} else if (algo == is_sha256) {
-		unsigned char digest[SHA256_DIGEST_LENGTH];
-		SHA256((unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest);
-
-		for (int i = 0; i < SHA256_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	} else if (algo == is_sha384) {
-		unsigned char digest[SHA384_DIGEST_LENGTH];
-		SHA384((unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest);
-
-		for (int i = 0; i < SHA384_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	} else if (algo == is_sha512) {
-		unsigned char digest[SHA512_DIGEST_LENGTH];
-		SHA512((unsigned char*)C_STR(q, p1), C_STRLEN(q, p1), digest);
-
-		for (int i = 0; i < SHA512_DIGEST_LENGTH; i++) {
-			size_t len = snprintf(dst, buflen, "%02x", digest[i]);
-			dst += len;
-			buflen -= len;
-		}
-	}
-
-	if (key)
-		TPL_free(key);
+	for (size_t i = 0; i < len; i++)
+		snprintf(hex+(i*2), 3, "%02x", digest[i]);
 
 	cell tmp;
-	make_string(&tmp, tmpbuf);
+	make_string(&tmp, hex);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
@@ -8422,7 +8424,7 @@ builtins g_other_bifs[] =
 	{"copy_term_with_attributes", 2, bif_duplicate_term_2, "+term,?term", false, false, BLAH},
 	{"copy_term_nat", 2, bif_copy_term_nat_2, "+term,?term", false, false, BLAH},
 
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
 	{"crypto_data_hash", 3, bif_crypto_data_hash_3, "?string,?string,?list", false, false, BLAH},
 #endif
 

@@ -18,35 +18,10 @@
 #define NET_CHECK_METAL() do { } while (0)
 #endif
 
-#if USE_OPENSSL
-#include <openssl/ssl.h>
-#include <openssl/err.h>
-#include <openssl/x509v3.h>
-static int g_ctx_use_cnt = 0;
-static SSL_CTX *g_ctx = NULL;
-#if OPENSSL_VERSION_NUMBER > 0x10100000L
-#define TLS_SERVER_METHOD_FUNC TLS_server_method
-#define TLS_CLIENT_METHOD_FUNC TLS_client_method
-#else
-#warning "TLS is not available, falling back to SSL23 (deprecated)"
-#define TLS_SERVER_METHOD_FUNC SSLv23_server_method
-#define TLS_CLIENT_METHOD_FUNC SSLv23_client_method
-#endif
-
-// Before 1.0.2 OpenSSL can't check a certificate names the host, so
-// verify(true) is refused there rather than half done.
-
-#if OPENSSL_VERSION_NUMBER >= 0x10002000L
-#define TLS_CHECKS_HOST 1
-#else
-#define TLS_CHECKS_HOST 0
-#define SSL_is_server(s) ((s)->server)
-#endif
-#endif
-
 #include "history.h"
 #include "network.h"
 #include "query.h"
+#include "tls.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -152,6 +127,30 @@ static int tpl_sock_fd(tpl_sock s)
 
 	return fd;
 }
+
+#if TPL_FEATURE_TLS
+#include <wincrypt.h>
+
+int tls_windows_roots(void (*add)(void *arg, const unsigned char *der, size_t len), void *arg)
+{
+	HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT");
+
+	if (!store)
+		return 0;
+
+	int n = 0;
+
+	for (PCCERT_CONTEXT c = NULL; (c = CertEnumCertificatesInStore(store, c)) != NULL; ) {
+		if (c->dwCertEncodingType & X509_ASN_ENCODING) {
+			add(arg, c->pbCertEncoded, c->cbCertEncoded);
+			n++;
+		}
+	}
+
+	CertCloseStore(store, 0);
+	return n;
+}
+#endif
 #elif !defined(__wasi__)
 typedef int tpl_sock;
 #define TPL_NO_SOCK (-1)
@@ -334,7 +333,7 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 #endif
 }
 
-int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfile, const char *certfile)
+int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfile, const char *certfile, const char **reason)
 {
 #if !defined(__wasi__)
 	NET_CHECK_METAL();
@@ -407,30 +406,10 @@ int tpl_server(const char *hostname, unsigned port, bool udp, const char *keyfil
 	if (udp)
 		return tpl_sock_fd(fd);
 
-#if USE_OPENSSL
-	if (keyfile) {
-		if (!g_ctx_use_cnt++) {
-			SSL_load_error_strings();
-			g_ctx = SSL_CTX_new(TLS_SERVER_METHOD_FUNC());
-			SSL_CTX_set_options(g_ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
-		}
-
-		if (!SSL_CTX_use_PrivateKey_file(g_ctx, keyfile, SSL_FILETYPE_PEM)) {
-			printf("SSL load private key failed: %s\n", keyfile);
-			ERR_print_errors_fp(stderr);
-			tpl_sock_close(fd);
-			return 0;
-		}
-
-		if (!SSL_CTX_use_certificate_file(g_ctx, !certfile?keyfile:certfile, SSL_FILETYPE_PEM)) {
-			printf("SSL load certificate failed: %s\n", !certfile?keyfile:certfile);
-			ERR_print_errors_fp(stderr);
-			tpl_sock_close(fd);
-			return 0;
-		}
-
-		SSL_CTX_load_verify_locations(g_ctx, !certfile?keyfile:certfile, NULL);
-		SSL_CTX_set_default_verify_paths(g_ctx);
+#if TPL_FEATURE_TLS
+	if (keyfile && !tls_server_setup(keyfile, certfile, reason)) {
+		tpl_sock_close(fd);
+		return -2;
 	}
 #else
 	(void) keyfile;
@@ -503,7 +482,7 @@ int tpl_accept(stream *str, char **addr, int *port)
 }
 
 
-// A non-blocking socket reads with recv() into the stream's own buffer (srcbuf, which SSL_read() fills for TLS)
+// A non-blocking socket reads with recv() into the stream's own buffer (srcbuf, which tls_read() fills for TLS)
 // rather than through stdio, where EAGAIN was a sticky error that looked like end of file, and where Windows'
 // CRT blocks whatever FIONBIO says. Writes stay with stdio, which on Windows blocks regardless.
 
@@ -523,7 +502,7 @@ void tpl_set_nonblocking(stream *str)
 // FIONBIO's flag lives on the open file description (the socket, on
 // Windows), not the individual fd number, so this also covers a dup()'d
 // str->fp_out - see tpl_set_nonblocking()'s own call sites in bif_net.c.
-static void tpl_set_blocking(stream *str)
+void tpl_set_blocking(stream *str)
 {
 #if defined(_WIN32)
 	u_long flag = 0;
@@ -534,7 +513,7 @@ static void tpl_set_blocking(stream *str)
 #endif
 }
 
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
 // A TLS call on a non-blocking socket that has to wait for it does so here, as on a blocking socket.
 static void ssl_wait(stream *str, bool for_write)
 {
@@ -563,38 +542,35 @@ static void ssl_wait(stream *str, bool for_write)
 }
 #endif
 
-// One recv() (or SSL_read()) into dst: the bytes read, 0 at end of file, or -1 with errno set (EAGAIN when
+// One recv() (or tls_read()) into dst: the bytes read, 0 at end of file, or -1 with errno set (EAGAIN when
 // nothing is waiting yet). End of file and errors but EINTR are marked on the stream, as feof()/ferror() would be.
 static int sock_recv(stream *str, char *dst, size_t len)
 {
 	int max = len > INT_MAX ? INT_MAX : (int)len;
 
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
 	if (str->ssl) {
 		for (;;) {
-			int n = SSL_read((SSL*)str->sslptr, dst, max);
+			int n = tls_read(str->sslptr, dst, max);
 
 			if (n > 0)
 				return n;
 
-			int err = SSL_get_error((SSL*)str->sslptr, n);
-
-			if (err == SSL_ERROR_WANT_WRITE) {
+			if (n == TLS_WANT_WRITE) {
 				ssl_wait(str, true);
 				continue;
 			}
 
-			if (err == SSL_ERROR_WANT_READ) {
+			if (n == TLS_WANT_READ) {
 				str->sock_error = true;
 				errno = EAGAIN;
 				return -1;
 			}
 
-			if ((err == SSL_ERROR_SYSCALL) && (errno == EINTR))
-				return -1;
+			if (n < 0)
+				return -1;			// EINTR
 
 			// A close_notify, a peer gone without one, or a failure: end of file, as it always read here.
-			ERR_clear_error();
 			str->sock_eof = true;
 			return 0;
 		}
@@ -659,111 +635,13 @@ static bool sock_take_line(char **lineptr, size_t *n, size_t *pos, stream *str)
 	return nl != NULL;
 }
 
-#if USE_OPENSSL
-// A client gets its own context, so verification settings never leak into
-// the server's shared one, and the SSL keeps it alive until SSL_free().
-
-static SSL *client_ssl(int fd, const char *hostname, bool verify, const char *cafile, const char **reason)
-{
-	if (verify && !TLS_CHECKS_HOST) {
-		*reason = "unavailable";
-		return NULL;
-	}
-
-	SSL_CTX *ctx = SSL_CTX_new(TLS_CLIENT_METHOD_FUNC());
-
-	if (!ctx) {
-		*reason = "handshake_failed";
-		return NULL;
-	}
-
-	if (verify) {
-		if (cafile ? !SSL_CTX_load_verify_locations(ctx, cafile, NULL) : !SSL_CTX_set_default_verify_paths(ctx)) {
-			SSL_CTX_free(ctx);
-			ERR_clear_error();
-			*reason = "cacert_load_failed";
-			return NULL;
-		}
-
-#if defined(_WIN32) && (OPENSSL_VERSION_NUMBER >= 0x30200000L)
-		// OpenSSL on Windows has no CA bundle of its own, so trust what Windows does, as its other programs do.
-		if (!cafile && !SSL_CTX_load_verify_store(ctx, "org.openssl.winstore://"))
-			ERR_clear_error();
-#endif
-
-		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-	}
-
-	SSL *ssl = SSL_new(ctx);
-	SSL_CTX_free(ctx);
-
-	if (!ssl) {
-		*reason = "handshake_failed";
-		return NULL;
-	}
-
-	// A numeric host is checked against the certificate's IP addresses and,
-	// per RFC 6066, never sent as SNI.
-
-	ASN1_OCTET_STRING *ip = a2i_IPADDRESS(hostname);	// OpenSSL's parser, so no socket headers
-	bool is_ip = ip != NULL;
-	ASN1_OCTET_STRING_free(ip);
-
-#if TLS_CHECKS_HOST
-	if (verify) {
-		if (is_ip)
-			X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), hostname);
-		else
-			X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), hostname, 0);
-	}
-#endif
-
-	if (!is_ip)
-		SSL_set_tlsext_host_name(ssl, hostname);
-
-	SSL_set_fd(ssl, (int)SOCK_OF(fd));
-
-	if (SSL_connect(ssl) <= 0) {
-		long v = SSL_get_verify_result(ssl);
-		*reason = v != X509_V_OK ? "certificate_verify_failed" : "handshake_failed";
-#if TLS_CHECKS_HOST
-		*reason = v == X509_V_ERR_HOSTNAME_MISMATCH ? "hostname_mismatch"
-			: v == X509_V_ERR_IP_ADDRESS_MISMATCH ? "ip_address_mismatch"
-			: *reason;
-#endif
-		SSL_free(ssl);
-		ERR_clear_error();
-		return NULL;
-	}
-
-	return ssl;
-}
-#endif
-
 void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason)
 {
 	*reason = NULL;
 
-#if USE_OPENSSL
-	if (!is_server)
-		return client_ssl(fd, hostname, verify, cafile, reason);
-
-	if (!g_ctx_use_cnt++) {
-		SSL_load_error_strings();
-		g_ctx = SSL_CTX_new(TLS_SERVER_METHOD_FUNC());
-	}
-
-	SSL *ssl = SSL_new(g_ctx);
-	SSL_set_fd(ssl, (int)SOCK_OF(fd));
-
-	// A client that refuses the certificate is no error of ours to print: the accept just fails.
-	if (SSL_accept(ssl) <= 0) {
-		ERR_clear_error();
-		SSL_free(ssl);
-		return NULL;
-	}
-
-	return ssl;
+#if TPL_FEATURE_TLS
+	intptr_t sock = (intptr_t)SOCK_OF(fd);
+	return is_server ? tls_accept(sock) : tls_connect(sock, hostname, verify, cafile, reason);
 #else
 	(void) fd;
 	(void) hostname;
@@ -777,10 +655,8 @@ void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, 
 
 const char *tpl_servername(stream *str)
 {
-	// FIX 2: guard on USE_OPENSSL (the macro the rest of this file uses and that
-	// internal.h always #defines to 0/1) rather than the never-defined USE_SSL.
-#if USE_OPENSSL && !defined(__wasi__)
-	return SSL_get_servername((SSL*)str->sslptr, TLSEXT_NAMETYPE_host_name);
+#if TPL_FEATURE_TLS
+	return str->sslptr ? tls_servername(str->sslptr) : NULL;
 #else
 	(void) str;
 	return NULL;
@@ -789,21 +665,25 @@ const char *tpl_servername(stream *str)
 
 size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
 	if (str->ssl) {
-		for (;;) {
-			int ok = SSL_write((SSL*)str->sslptr, ptr, nbytes);
+		const char *src = ptr;
+		size_t done = 0;
 
-			if (ok > 0)
-				return (size_t)ok;
+		// All of it, as stdio would: a backend may write less than asked.
+		while (done < nbytes) {
+			size_t left = nbytes - done;
+			int n = tls_write(str->sslptr, src + done, left > INT_MAX ? INT_MAX : (int)left);
 
-			int err = SSL_get_error((SSL*)str->sslptr, ok);
-
-			if ((err != SSL_ERROR_WANT_WRITE) && (err != SSL_ERROR_WANT_READ))
-				return 0;
-
-			ssl_wait(str, err == SSL_ERROR_WANT_WRITE);
+			if (n > 0)
+				done += n;
+			else if ((n == TLS_WANT_WRITE) || (n == TLS_WANT_READ))
+				ssl_wait(str, n == TLS_WANT_WRITE);
+			else
+				break;
 		}
+
+		return done;
 	}
 #endif
 
@@ -1236,18 +1116,17 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 
 int tpl_close(stream *str)
 {
-#if USE_OPENSSL
+#if TPL_FEATURE_TLS
 	if (str->ssl) {
-		// Only server-side streams hold a count on the shared server context.
-		bool is_client = str->sslptr && !SSL_is_server((SSL*)str->sslptr);
 		tpl_set_blocking(str);
-		SSL_shutdown((SSL*)str->sslptr);
-		SSL_free((SSL*)str->sslptr);
 
-		if (!is_client && !--g_ctx_use_cnt) {
-			SSL_CTX_free(g_ctx);
-			g_ctx = NULL;
-		}
+		// A connection drops its own hold on the server context, if it has one; a listening socket the hold its setup took.
+		if (str->sslptr)
+			tls_close(str->sslptr);
+		else
+			tls_server_release();
+
+		str->sslptr = NULL;
 	}
 #endif
 

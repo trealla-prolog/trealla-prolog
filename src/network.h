@@ -2,7 +2,8 @@
 
 #include "internal.h"
 
-extern int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *keyfile, const char *certfile);
+// -1 with errno set if the socket fails, or -2 with reason set if TLS can't load the key or certificate.
+extern int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *keyfile, const char *certfile, const char **reason);
 extern int tpl_connect(const char *hostname, unsigned port, bool is_udp, bool is_nodelay);
 
 extern int tpl_domain_server(const char *name, bool is_udp);
@@ -10,6 +11,7 @@ extern int tpl_domain_connect(const char *name, bool is_udp);
 
 extern int tpl_accept(stream *str, char **addr, int *port);
 extern void tpl_set_nonblocking(stream *str);
+extern void tpl_set_blocking(stream *str);
 extern void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason);
 extern const char *tpl_servername(stream *str);
 extern size_t tpl_read(void *ptr, size_t len, stream *str);

@@ -17,6 +17,10 @@
 #define USE_OPENSSL 0
 #endif
 
+#ifndef USE_MBEDTLS
+#define USE_MBEDTLS 0
+#endif
+
 #ifndef USE_THREADS
 #define USE_THREADS 0
 #endif

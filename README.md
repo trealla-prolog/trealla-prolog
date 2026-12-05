@@ -121,7 +121,7 @@ Written in plain-old C99.
 	git clone https://github.com/trealla-prolog/trealla.git
 	cd trealla
 
-On Debian-like systems, you will need to install (if not alread( the following
+On Debian-like systems, you will need to install (if not already) the following
 packages to set up a build environment:
 
 	sudo apt install build-essential git libedit-dev libffi-dev libssl-dev
@@ -137,6 +137,23 @@ To build without FFI:
 To build without SSL:
 
 	make NOSSL=1
+
+TLS (sockets opened with `ssl(true)`, and `crypto_data_hash/3`) comes
+from OpenSSL. LibreSSL works in its place, from Homebrew's keg or
+installed as the system's OpenSSL. mbed TLS (4.x, or 3.6 LTS) is a
+second backend, Apache-2.0 like OpenSSL. wolfSSL's OpenSSL layer works
+too, but wolfSSL is GPLv3 unless licensed otherwise, so build with it
+only for your own use:
+
+	make OPENSSL=libressl     # Homebrew's LibreSSL keg
+	make MBEDTLS=1            # needs libmbedtls-dev, or brew install mbedtls
+	make WOLFSSL=1            # needs wolfSSL built with --enable-opensslextra
+
+mbed TLS has no CA store of its own, so with `verify(true)` and no
+`cacert/1` it reads what `SSL_CERT_FILE` or `SSL_CERT_DIR` name, else the
+first of the usual bundles (`/etc/ssl/certs/ca-certificates.crt` and
+the like, Homebrew's first on macOS). On Windows, mbed TLS, LibreSSL and
+OpenSSL before 3.2 are handed the roots in Windows' own store.
 
 To build without pre-emptive multi-threading support:
 
@@ -330,13 +347,43 @@ Cross-compile for Linux x86
 To cross-compile on Linux and produce a Linux/x86-32 executable...
 
 	sudo apt install gcc-multilib
-	sudo apt install libssl-dev:i386 libffi-dev:i386 libreadline-dev:i386
+	sudo apt install libssl-dev:i386 libffi-dev:i386 libedit-dev:i386
 	make OPT=-m32
 
 ```console
 	$ file tpl
 	tpl: ELF 32-bit LSB shared object, Intel 80386, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux.so.2, BuildID[sha1]=31f643d7a4cfacb0a34e81b7c12c78410493de60, for GNU/Linux 3.2.0, with debug_info, not stripped
 ```
+
+
+Licences
+========
+
+Trealla itself is MIT licensed (see `LICENSE`), and a standard build
+links nothing under the GPL:
+
+- libedit (BSD) for the line editor, libffi (MIT) for the FFI, and
+  OpenSSL 3 (Apache-2.0) for TLS and hashing, or LibreSSL or mbed TLS
+  (see below) in its place.
+- The Windows release adds the DLLs it ships with: dlfcn-win32 (MIT),
+  libwinpthread (MIT and BSD), wineditline (BSD) and OpenSSL.
+- Vendored sources: imath (MIT), isocline (MIT), sre (public domain),
+  and parts of musl (MIT) in `src/bif_streams.c`.
+- Library code derived from SWI-Prolog is BSD-2 (see `ATTRIBUTION`),
+  and CLP(Z) is MIT.
+
+The GPL comes in only if you ask for it:
+
+- `make READLINE=1` links GNU readline (GPLv3) in place of libedit.
+- `make WOLFSSL=1` links wolfSSL (GPLv3, or a commercial licence).
+- The FFI bindings `library(gsl)` and `library(glpk)` load GPLv3
+  libraries, and `library(igraph)` a GPLv2+ one. They are loaded at
+  run time, only by a program that uses those modules, and nothing is
+  linked at build time.
+
+So a program that uses none of these has no GPL code in its process.
+One that does, and is distributed, should be checked against the terms
+of the library it loads.
 
 
 Contributions
@@ -2058,8 +2105,9 @@ Crypto functions
 Hash a plain-text data string to a hexadecimal byte string
 representing the cryptographic strength hashed value. The options
 are *algorithm(Name)* where *Name* can be *sha256*, *sha384* or
-*sha512*, and optionally *hmac(Key)* where *Key* is a list of byte
-values. This predicate is only available when compiled with OpenSSL...
+*sha512*, and optionally *hmac(Key)* where *Key* is an atom or string
+(taken as UTF-8), a list of byte values, or a list of chars. This
+predicate is only available when compiled with TLS...
 
 	crypto_data_hash/3          # crypto_data_hash(+data,-hash,+options)
 

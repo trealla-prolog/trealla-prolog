@@ -1,0 +1,55 @@
+% crypto_data_hash/3 against Python's hashlib and hmac. hmac(Key) used to refuse every key but a list of codes
+% written in the goal itself, and to hash with an empty key even then. A key is an atom or string as its UTF-8, a
+% list of bytes as they are, or a list of chars as their UTF-8. Skipped in a build without TLS.
+
+:- initialization(main).
+
+hash(sha256, abc, [], 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad').
+hash(sha384, "abc", [algorithm(sha384)], 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7').
+hash(sha512, abc, [algorithm(sha512)], 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f').
+hash(empty_data, '', [], 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855').
+hash(utf8_data, 'héllo', [], '3c48591d8d098a4538f5e013dfcf406e948eac4d3277b10bf614e295d6068179').
+hash(hmac_string, "abc", [hmac("key")], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+hash(hmac_atom, abc, [hmac(key)], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+hash(hmac_chars, abc, [hmac([k,e,y])], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+hash(hmac_codes, abc, [hmac([0'k,0'e,0'y])], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+hash(hmac_sha384, abc, [hmac(key), algorithm(sha384)], '30ddb9c8f347cffbfb44e519d814f074cf4047a55d6f563324f1c6a33920e5edfb2a34bac60bdc96cd33a95623d7d638').
+hash(hmac_bytes, abc, [hmac([0xff, 0, 0x80])], '79d90c266c9245c7aa98764d1dffe313fd698147abbc63d4092046c3cf4051c3').
+hash(hmac_utf8, abc, [hmac('é')], '8d220019b55f606d5633805c71df72a256c1ed5e2e52cbbaec1ebda867edaba9').
+hash(hmac_empty, abc, [hmac([])], 'fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351').
+hash(hmac_last, abc, [hmac(other), hmac(key)], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+
+errs([
+	bad_algorithm-[algorithm(md5)]-domain_error(algorithm, md5),
+	bad_option-[salt(x)]-domain_error(hash_option, salt(x)),
+	bad_key-[hmac(f(x))]-domain_error(hash_option, hmac(f(x))),
+	big_code-[hmac([300])]-domain_error(hash_option, hmac([300])),
+	partial_key-[hmac([k|_])]-instantiation_error,
+	var_key-[hmac(_)]-instantiation_error
+]).
+
+names(Ns) :-
+	findall(N, hash(N, _, _, _), Ns0),
+	errs(Es), findall(N, member(N-_-_, Es), Ns1),
+	append(Ns0, [default, hmac_long|Ns1], Ns).
+
+main :-
+	(	predicate_property(crypto_data_hash(_, _, _), built_in)
+	->	run
+	;	names(Ns), forall(member(N, Ns), format("~w ok~n", [N]))
+	).
+
+run :-
+	forall(hash(N, D, O, Want), check(N, (crypto_data_hash(D, H, O), atom_string(Want, H)))),
+	check(default, (crypto_data_hash(abc, _, [algorithm(A)]), A == sha256)),
+	length(Long, 200), maplist(=(k), Long),
+	check(hmac_long, (crypto_data_hash(abc, H2, [algorithm(sha512), hmac(Long)]),
+		atom_string('600057e6cba9ce3e078c0ae32f0ba3a786002d1da4853945c899aa7678f932f03c77200044e668ac0ae89029a08cae59b9ed7f93ffed3b39371e4d4f08c3c376', H2))),
+	errs(Es),
+	forall(member(N-O-E, Es), check(N, catch((crypto_data_hash(abc, _, O), fail), error(E0, _), subsumes_term(E, E0)))).
+
+check(Name, Goal) :-
+	(   \+ \+ catch(Goal, E, (format("~w threw ~q~n", [Name, E]), fail))
+	->  format("~w ok~n", [Name])
+	;   format("~w FAILED~n", [Name])
+	).

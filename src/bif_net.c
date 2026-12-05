@@ -54,7 +54,7 @@ static void parse_host(const char *src, char hostname[1024], char path[4096], un
 		memmove(path, path+1, strlen(path+1)+1);
 }
 
-// A build without OpenSSL refuses TLS before any socket exists, rather than
+// A build without TLS refuses it before any socket exists, rather than
 // open a plain one or fail obscurely later.
 
 static bool ssl_unavailable(query *q)
@@ -180,17 +180,21 @@ static bool bif_sys_server_3(query *q)
 	parse_host(url, hostname, path, &port, &ssl, &domain);
 	TPL_free(filename);
 
-	if (ssl && !USE_OPENSSL)
+	if (ssl && !TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
 
+	const char *reason = NULL;
 	int fd = domain
 		? tpl_domain_server(path, udp)
-		: tpl_server(hostname, port, udp, ssl?keyfile:NULL, ssl?certfile:NULL);
+		: tpl_server(hostname, port, udp, ssl?keyfile:NULL, ssl?certfile:NULL, &reason);
 
 	// The stream alias has always been "localhost" when unspecified.
 
 	if (!hostname[0])
 		snprintf(hostname, sizeof(hostname), "localhost");
+
+	if (fd == -2)
+		return throw_error(q, p1, p1_ctx, "ssl_error", reason);
 
 	if (fd == -1)
 		return throw_error(q, p1, p1_ctx, "socket_error", tpl_socket_errname(errno));
@@ -340,9 +344,10 @@ static bool bif_sys_accept_2(query *q)
 		const char *reason;
 		str2->sslptr = tpl_enable_ssl(fd, str->filename, true, false, NULL, &reason);
 
+		// Closed as a plain socket, which frees what the stream holds: dropping the slot leaked it.
 		if (!str2->sslptr) {
-			close(fd);
-			str2->is_active = false;
+			str2->ssl = false;
+			stream_close(q, n);
 			return false;
 		}
 	}
@@ -465,7 +470,7 @@ static bool bif_sys_client_5(query *q)
 	parse_host(url, hostname, path, &port, &ssl, &domain);
 	TPL_free(filename);
 
-	if (ssl && !USE_OPENSSL)
+	if (ssl && !TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
 
 	int fd = domain
@@ -558,21 +563,40 @@ static bool bif_sys_client_5(query *q)
 	return true;
 }
 
+// TLS on an open socket, which is non-blocking: the handshake blocks, as on a new one, then it's put back.
+
+static void *tls_upgrade(stream *str, int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason)
+{
+	bool nb = str->sock_nb;
+
+	if (nb)
+		tpl_set_blocking(str);
+
+	void *ssl = tpl_enable_ssl(fd, hostname, is_server, verify, cafile, reason);
+
+	if (nb)
+		tpl_set_nonblocking(str);
+
+	return ssl;
+}
+
 static bool bif_sys_server_tls_2(query *q)
 {
 	GET_FIRST_ARG(pstr,stream);
 	GET_NEXT_ARG(p1,atom_or_var);
 
-	if (!USE_OPENSSL)
+	if (!TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	int fd = fileno(str->fp_in);
 	const char *reason;
-	str->sslptr = tpl_enable_ssl(fd, NULL, true, false, NULL, &reason);
+	str->sslptr = tls_upgrade(str, fd, NULL, true, false, NULL, &reason);
 
 	if (!str->sslptr)
 		return false;						// FIX 1: bool, not NULL
+
+	str->ssl = true;						// so reads and writes go through TLS, and close shuts it down
 
 	const char *hostname = tpl_servername(str);	// FIX 1: pass the stream, not the SSL*
 
@@ -594,7 +618,7 @@ static bool bif_sys_client_tls_4(query *q)
 	GET_NEXT_ARG(p2,atom);				// verify: true or false
 	GET_NEXT_ARG(p3,atom_or_var);		// cacert file, else the system store
 
-	if (!USE_OPENSSL)
+	if (!TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
@@ -603,11 +627,12 @@ static bool bif_sys_client_tls_4(query *q)
 	bool verify = CMP_STRING_TO_CSTR(q, p2, "false") != 0;
 	const char *cafile = is_atom(p3) ? C_STR(q, p3) : NULL;
 	const char *reason;
-	str->sslptr = tpl_enable_ssl(fd, hostname, false, verify, cafile, &reason);
+	str->sslptr = tls_upgrade(str, fd, hostname, false, verify, cafile, &reason);
 
 	if (!str->sslptr)
 		return throw_error(q, p1, p1_ctx, "ssl_error", reason ? reason : "handshake_failed");
 
+	str->ssl = true;						// as $server_tls/2
 	return true;
 }
 

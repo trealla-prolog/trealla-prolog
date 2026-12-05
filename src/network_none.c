@@ -64,7 +64,7 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 	return tpl_getline_fp(lineptr, n, fp);
 }
 
-int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *keyfile, const char *certfile)
+int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *keyfile, const char *certfile, const char **reason)
 {
 	(void)hostname; (void)port; (void)is_udp; (void)keyfile; (void)certfile;
 	return unavailable();
@@ -95,6 +95,7 @@ int tpl_accept(stream *str, char **addr, int *port)
 }
 
 void tpl_set_nonblocking(stream *str) { (void)str; }
+void tpl_set_blocking(stream *str) { (void)str; }
 
 void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason)
 {

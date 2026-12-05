@@ -7,7 +7,10 @@
 :- use_module(library(sockets)).
 
 main :-
-	catch(run, error(ssl_error(unavailable, _), _), skip).
+	catch(run, error(E, _), (unavailable(E) -> skip ; throw(error(E, _)))).
+
+unavailable(ssl_error(unavailable, _)).
+unavailable(existence_error(feature, ssl)).	% a build without TLS
 
 skip :-
 	forall(member(N, [verified_echo, untrusted_refused, term_across_lines, read_times_out, read_after_timeout, end_of_file]),

@@ -145,6 +145,34 @@
               ATTRIBUTION
               README.md
 
+    tls-backends:
+      name: TLS backends (macOS)
+      runs-on: macos-latest
+      strategy:
+        fail-fast: false
+        matrix:
+          tls: ['OPENSSL=libressl', 'MBEDTLS=1']
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            fetch-depth: 0
+        - name: Install deps
+          run: |
+            brew update
+            brew install vim libffi libressl mbedtls make coreutils bash
+            echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
+        - name: Fetch tags
+          run: git fetch --tags --force origin
+        - name: Build
+          run: make ${{ matrix.tls }}
+        - name: Test
+          run: |
+            make ${{ matrix.tls }} test
+            for t in tests/misc/tls_socket.pl tests/misc/tls_names.pl tests/misc/tls_upgrade.pl; do
+              ./tpl -q -f -g halt "$t" > tls.out
+              diff "${t%.pl}.expected" tls.out
+            done
+
     windows:
       name: Windows
       runs-on: windows-latest
