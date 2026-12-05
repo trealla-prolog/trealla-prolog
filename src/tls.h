@@ -18,7 +18,7 @@ typedef struct tls_conn_ tls_conn;
 
 // Servers share one context, holding the key and certificate the last tls_server_setup() loaded. A listening
 // socket's hold is taken there and dropped by tls_server_release(), an accepted connection's by tls_close().
-// A failed setup takes none, and sets reason to key_load_failed or certificate_load_failed.
+// A failed setup takes none, prints nothing, and sets reason to key_load_failed or certificate_load_failed.
 
 extern bool tls_server_setup(const char *keyfile, const char *certfile, const char **reason);
 extern void tls_server_release(void);

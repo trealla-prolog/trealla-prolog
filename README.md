@@ -364,7 +364,7 @@ links nothing under the GPL:
 
 - libedit (BSD) for the line editor, libffi (MIT) for the FFI, and
   OpenSSL 3 (Apache-2.0) for TLS and hashing, or LibreSSL or mbed TLS
-  (see below) in its place.
+  in its place (see Building).
 - The Windows release adds the DLLs it ships with: dlfcn-win32 (MIT),
   libwinpthread (MIT and BSD), wineditline (BSD) and OpenSSL.
 - Vendored sources: imath (MIT), isocline (MIT), sre (public domain),

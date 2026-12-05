@@ -118,16 +118,16 @@ bool tls_server_setup(const char *keyfile, const char *certfile, const char **re
 	if (!certfile)
 		certfile = keyfile;
 
+	// Nothing printed: the caller raises an error naming the file. The error queue is cleared, as SSL_get_error() wants.
+
 	if (!SSL_CTX_use_PrivateKey_file(ctx, keyfile, SSL_FILETYPE_PEM)) {
-		fprintf(stderr, "SSL load private key failed: %s\n", keyfile);
-		ERR_print_errors_fp(stderr);
+		ERR_clear_error();
 		tls_server_release();
 		return false;
 	}
 
 	if (!SSL_CTX_use_certificate_file(ctx, certfile, SSL_FILETYPE_PEM)) {
-		fprintf(stderr, "SSL load certificate failed: %s\n", certfile);
-		ERR_print_errors_fp(stderr);
+		ERR_clear_error();
 		tls_server_release();
 		*reason = "certificate_load_failed";
 		return false;

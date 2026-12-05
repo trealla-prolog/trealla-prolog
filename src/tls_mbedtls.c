@@ -266,22 +266,6 @@ void tls_server_release(void)
 	SERVER_UNLOCK();
 }
 
-static void print_error(const char *what, const char *file, int ret)
-{
-	fprintf(stderr, "SSL load %s failed: %s\n", what, file);
-	FILE *fp = fopen(file, "r");
-
-	if (!fp) {
-		fprintf(stderr, "%s: %s\n", file, strerror(errno));
-		return;
-	}
-
-	fclose(fp);
-	char buf[200];
-	mbedtls_strerror(ret, buf, sizeof(buf));
-	fprintf(stderr, "%s\n", buf);
-}
-
 bool tls_server_setup(const char *keyfile, const char *certfile, const char **reason)
 {
 	*reason = "key_load_failed";
@@ -303,10 +287,10 @@ bool tls_server_setup(const char *keyfile, const char *certfile, const char **re
 	mbedtls_pk_init(&sc->key);
 	int ret = parse_keyfile(&sc->key, keyfile);
 
+	// Nothing printed: the caller raises an error naming the file.
+
 	if (ret) {
-		print_error("private key", keyfile, ret);
 	} else if ((ret = mbedtls_x509_crt_parse_file(&sc->cert, certfile)) < 0) {
-		print_error("certificate", certfile, ret);
 		*reason = "certificate_load_failed";
 	} else {
 		SERVER_LOCK();
@@ -319,10 +303,8 @@ bool tls_server_setup(const char *keyfile, const char *certfile, const char **re
 
 		SERVER_UNLOCK();
 
-		if (ret) {
-			print_error("certificate", certfile, ret);
+		if (ret)
 			*reason = "certificate_load_failed";
-		}
 	}
 
 	if (ret) {

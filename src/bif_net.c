@@ -193,8 +193,13 @@ static bool bif_sys_server_3(query *q)
 	if (!hostname[0])
 		snprintf(hostname, sizeof(hostname), "localhost");
 
-	if (fd == -2)
-		return throw_error(q, p1, p1_ctx, "ssl_error", reason);
+	// The file that wouldn't load is the culprit, not the address.
+
+	if (fd == -2) {
+		cell tmp;
+		make_atom(&tmp, new_atom(q->pl, strcmp(reason, "key_load_failed") ? certfile : keyfile));
+		return throw_error(q, &tmp, q->st.cur_ctx, "ssl_error", reason);
+	}
 
 	if (fd == -1)
 		return throw_error(q, p1, p1_ctx, "socket_error", tpl_socket_errname(errno));

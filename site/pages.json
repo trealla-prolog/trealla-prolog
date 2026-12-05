@@ -53,6 +53,7 @@
       {"slug": "predicates", "title": "Predicate reference", "sections": ["Predicate reference"]}
     ]},
     {"label": "Project", "dir": "project", "pages": [
+      {"slug": "licences", "title": "Licences", "sections": ["Licences"]},
       {"slug": "contributing", "title": "Contributing", "sections": ["Contributions", "Acknowledgements"]}
     ]}
   ]
