@@ -168,9 +168,46 @@ static bool has_visited(visit *visited, cell *c, pl_ctx c_ctx)
 
 // Whether a token of symbol characters written next would join the one just written
 
+#define SYMBOL_CHARS "#$&*+-./:<=>?@^~\\"
+
 static bool ends_in_symbol_char(query *q)
 {
-	return SB_strlen(q->sb) && strchr("#$&*+-./:<=>?@^~\\", q->sb_buf.dst[-1]);
+	return SB_strlen(q->sb) && strchr(SYMBOL_CHARS, q->sb_buf.dst[-1]);
+}
+
+static bool starts_with_symbol_char(const char *src)
+{
+	return *src && strchr(SYMBOL_CHARS, *src);
+}
+
+// A prefix operator straight before ( reads as functional notation, \+(^)**a as (\+(^))**a, so once its operand
+// is out, a ( at at, where that operand began, is spaced off the operator.
+
+static void space_prefix_paren(query *q, size_t at)
+{
+	stringbuf *sb = &q->sb_buf;
+
+	if (!at || ((size_t)SB_strlen(q->sb) <= at) || (sb->buf[at] != '(') || (sb->buf[at-1] == ' '))
+		return;
+
+	if (!sb_try_grow(sb, 1))
+		return;
+
+	char *p = sb->buf + at;
+	memmove(p+1, p, (size_t)(sb->dst - p) + 1);
+	*p = ' ';
+	sb->dst++;
+}
+
+// An operand past max_depth, spaced off a symbolic operator so the two don't read as one token
+
+static void emit_operand_cut(query *q)
+{
+	if (ends_in_symbol_char(q))
+		emit(q, " ");
+
+	emit(q, "...");
+	q->last_thing = WAS_SYMBOL;
 }
 
 // Outside an answer, ... where a cyclic term comes back to an ancestor, rather than unrolling it to the depth limit, which for a term with two such references doubles at every level
@@ -1166,7 +1203,9 @@ static bool dump_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 	return false;
 }
 
-static void print_string_canonical(query *q, cell *c)
+// The i'th '.'/2 has its arguments at depth+i, as print_iso_list_canonical() has it.
+
+static void print_string_canonical(query *q, cell *c, unsigned depth)
 {
 	int cnt = 1;
 	bool quote = q->quoted > 0;		// '.' and the elements are quoted only when quoting is on
@@ -1174,8 +1213,13 @@ static void print_string_canonical(query *q, cell *c)
 
 	emit(q, quote ? "'.'(" : ".(");
 
-	while (is_list(c)) {
+	for (unsigned i = 0; is_list(c); i++) {
 		cell *h = PROLOG_LIST_HEAD(c);
+
+		if (q->max_depth && ((depth + i) >= q->max_depth)) {
+			emit(q, "...,...");
+			break;
+		}
 
 		if (is_number(h)) {
 			emit_sprintf(q, "%d", (int)h->val_int);
@@ -1202,19 +1246,26 @@ static void print_string_canonical(query *q, cell *c)
 	}
 }
 
-// Elements quoted as an atom would be: when quoting is on, or not running as for listing/1.
+// Elements quoted as an atom would be: when quoting is on, or not running as for listing/1. The first is at depth, as print_iso_list() has it.
 
-static void print_string_list(query *q, cell *c, bool cons, int running)
+static void print_string_list(query *q, cell *c, bool cons, int running, unsigned depth)
 {
 	bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0);
 	PROLOG_LIST_HANDLER(c);
+
+	if (!cons && q->max_depth && (depth > q->max_depth)) {
+		emit(q, "...");
+		q->last_thing = WAS_SYMBOL;
+		return;
+	}
+
 	if (!cons) { emit(q, "["); }
 	unsigned print_list = 0;
 
 	while (is_list(c)) {
 		cell *h = PROLOG_LIST_HEAD(c);
 
-		if (q->max_depth && (print_list >= q->max_depth)) {
+		if (q->max_depth && ((depth + print_list) > q->max_depth)) {
 			emit_unget(q);
 			emit(q, "|...");
 			q->last_thing = WAS_OTHER;
@@ -1245,6 +1296,21 @@ static void print_string_list(query *q, cell *c, bool cons, int running)
 }
 
 static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, visit *);
+
+// Element i of a list, or the tail after it, is i levels below the first, as in its '.'/2 chain. Recursion depth
+// grows by one only, for the stack guard, so max_depth moves instead: the first sits at depth-1, as a compound's argument would.
+
+static bool print_list_part(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, unsigned i, visit *visited)
+{
+	const unsigned save = q->max_depth;
+
+	if (save)
+		q->max_depth = save + 1 - i;		// never 0, which would lift the limit: element i is only written within it
+
+	bool ok = print_term_dispatch(q, c, c_ctx, running, cons, depth, visited);
+	q->max_depth = save;
+	return ok;
+}
 
 static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool cons, unsigned depth, visit *visited)
 {
@@ -1295,7 +1361,14 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			hops++;
 		}
 
-		if (q->max_depth && (print_list >= q->max_depth)) {
+		// Element i of a list at depth-1 is at depth+i, so max_depth-depth+1 of them are written
+		if (q->max_depth && ((depth + print_list) > q->max_depth)) {
+			if (!print_list && !cons) {
+				emit(q, "...");				// the list itself is past the limit, as {}/1's argument can be
+				q->last_thing = WAS_SYMBOL;
+				break;
+			}
+
 			emit_unget(q);
 			emit(q, "|...]");
 			q->last_thing = WAS_OTHER;
@@ -1315,8 +1388,8 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 		head = deref_if(q, running, head, &head_ctx);
 		int parens = 0;
 
-		if (has_visited(visited, head, head_ctx)
-			|| ((head == save_c) && (head_ctx == save_c_ctx))) {
+		if (!unroll && (has_visited(visited, head, head_ctx)
+			|| ((head == save_c) && (head_ctx == save_c_ctx)))) {
 			// A cycle through the head closes on the variable being
 			// dumped (X = [X|_A]), unlike one along the spine - see
 			// the tail case below and issue #1138.
@@ -1327,6 +1400,9 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 				else
 					emit(q, "...");
 			}
+		} else if (q->max_depth && (is_compound(head) || is_string(head)) && ((depth + print_list) >= q->max_depth)) {
+			emit(q, "...");					// as a compound's argument at the limit, which also cuts a cycle through the head
+			q->last_thing = WAS_SYMBOL;
 		} else {
 			bool special_op = false;
 
@@ -1340,7 +1416,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			parens = is_compound(head) && special_op;
 			if (parens) {  emit(q, "("); q->last_thing = WAS_OTHER; }
 			q->parens = parens;
-			print_term_dispatch(q, head, head_ctx, running, -1, depth+1, &me);
+			print_list_part(q, head, head_ctx, running, -1, depth+1, print_list, &me);
 			q->parens = false;
 		}
 
@@ -1389,7 +1465,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 
 			if (strcmp(src, "[]")) {
 				emit(q, "|");
-				print_term_dispatch(q, tail, tail_ctx, running, true, depth+1, visited);
+				print_list_part(q, tail, tail_ctx, running, true, depth+1, print_list, visited);
 			}
 		} else if (q->st.m->flags.double_quote_chars && running
 			&& !q->ignore_ops && q->double_quotes
@@ -1428,7 +1504,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			print_list++;
 		} else if (is_string(tail) && (!q->double_quotes || !dq_string_ok(q, tail))) {
 			emit(q, ",");
-			print_string_list(q, tail, true, running);
+			print_string_list(q, tail, true, running, depth + print_list + 1);
 			emit(q, "]");
 			q->last_thing = WAS_OTHER;
 			//q->cycle_error = true;
@@ -1466,6 +1542,9 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 			if (is_var(tail)) {
 				if (!dump_variable(q, tail, tail_ctx, running))
 					print_variable(q, tail, tail_ctx, running);
+			} else if (q->max_depth && is_compound(tail) && ((depth + print_list) >= q->max_depth)) {
+				emit(q, "...");				// as an element there would be
+				q->last_thing = WAS_SYMBOL;
 			} else {
 				visit *me = TPL_malloc(sizeof(visit));
 
@@ -1482,7 +1561,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 				unsigned priority = match_op(q->st.m, C_STR(q, tail), &specifier, get_arity(tail));
 				bool tail_parens = (is_infix(tail) || is_prefix(tail)) && (priority >= 1000);
 				if (tail_parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-				print_term_dispatch(q, tail, tail_ctx, running, true, depth+1, visited);
+				print_list_part(q, tail, tail_ctx, running, true, depth+1, print_list, visited);
 				if (tail_parens) { emit(q, ")"); }
 			}
 		}
@@ -1517,7 +1596,8 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 	while (is_list(c)) {
 		CHECK_INTERRUPT();
 
-		if (q->max_depth && (print_list++ >= q->max_depth)) {
+		// The i'th '.'/2 is i below the first, at depth-1, so its arguments are at depth+i
+		if (q->max_depth && ((depth + print_list) >= q->max_depth)) {
 			emit(q, "...,...");				// straight after a '.'(, so both its arguments, as GNU and Scryer
 			q->last_thing = WAS_OTHER;
 			break;
@@ -1531,7 +1611,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 
 		if (!cut_cycle(q, visited, head, head_ctx)) {
 			visit me = {.next = visited, .c = head, .c_ctx = head_ctx};
-			print_term_dispatch(q, head, head_ctx, running, -1, depth+1, &me);
+			print_list_part(q, head, head_ctx, running, -1, depth+1, print_list, &me);
 		}
 
 		c = PROLOG_LIST_TAIL(c);
@@ -1542,7 +1622,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 
 			if (!cut_cycle(q, visited, c, c_ctx)) {
 				visit me = {.next = visited, .c = c, .c_ctx = c_ctx};
-				print_term_dispatch(q, c, c_ctx, running, -1, depth+1, &me);
+				print_list_part(q, c, c_ctx, running, -1, depth+1, print_list, &me);
 			}
 
 			break;
@@ -1558,6 +1638,7 @@ static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int runnin
 		}
 
 		emit(q, quote ? ",'.'(" : ",.(");
+		print_list++;
 		cnt++;
 	}
 
@@ -1620,9 +1701,10 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 			&& strcmp(src, "\\") && strcmp(src, ",") && strcmp(src, ";")
 			&& strcmp(src, "[]") && strcmp(src, "{}") && !q->parens;
 
-		if ((q->last_thing == WAS_SYMBOL) && is_symbol && !q->parens && !quote
-			&& (get_arity(c) == 1) // Only if prefix
-			) {
+		// Two symbol-char tokens side by side read as one, a:-$,b as a :-$ ,b, wherever the first came from
+		if (((q->last_thing == WAS_SYMBOL) && is_symbol && !q->parens && !quote
+			&& (get_arity(c) == 1)) // Only if prefix
+			|| (starts_with_symbol_char(src) && ends_in_symbol_char(q))) {
 			emit(q, " ");
 			q->last_thing = WAS_SPACE;
 		}
@@ -1675,7 +1757,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 				continue;
 			}
 
-			// Past the depth limit every argument is ..., as in SWI and SICStus: a raw is_var(c) here printed a bound or cyclic one by name
+			// Past the depth limit every argument is ..., as in SWI and SICStus (#993): a raw is_var(c) here printed a bound or cyclic one by name
 			if (q->max_depth && ((depth+!braces) >= q->max_depth)) {
 				emit(q, "...");
 				q->last_thing = WAS_SYMBOL;
@@ -1802,9 +1884,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		if (is_atom_operand(lhs) && lhs_pri) { parens = true; space = false; }
 
 		if (!is_var(lhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-			if (q->last_thing != WAS_SPACE) emit(q, " ");
-			emit(q, "...");
-			q->last_thing = WAS_SYMBOL;
+			emit_operand_cut(q);
 			return true;
 		} else if (cut_cycle(q, visited, lhs, lhs_ctx)) {
 			;
@@ -1883,6 +1963,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool parens = false;
 		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
 		if (rhs_pri > my_priority) parens = true;
+		if ((my_specifier == OP_FX) && (rhs_pri >= my_priority)) parens = true;	// dynamic (dynamic a), not dynamic dynamic a
 		if ((rhs_pri > 0) && !get_arity(rhs)) parens = true;
 		//if (my_priority && (rhs_pri == my_priority) && strcmp(src, "-") && strcmp(src, "+")) parens = true;
 		if (!strcmp(src, "-") && (rhs_pri == my_priority) && (get_arity(rhs) > 1)) parens = true;
@@ -1925,19 +2006,19 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		}
 
 		if (!is_var(rhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-			if (!space) { emit(q, " "); }
-			emit(q, "...");
-			q->last_thing = WAS_SYMBOL;
+			emit_operand_cut(q);
 			return true;
 		}
 
 		visit me = {.next = visited, .c = rhs, .c_ctx = rhs_ctx};
+		const size_t at = SB_strlen(q->sb);
 
 		if (parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
 		q->parens = parens;
 		print_term_dispatch(q, rhs, rhs_ctx, running, 0, depth+1, &me);
 		q->parens = false;
 		if (parens) { emit(q, ")"); q->last_thing = WAS_OTHER; }
+		space_prefix_paren(q, at);
 		return true;
 	}
 
@@ -1969,7 +2050,6 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	if ((lhs_pri_1 == my_priority) && is_op_yfx) lhs_parens = false;
 	if ((get_arity(lhs) == 1) && (lhs_specifier == OP_FY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// fy 1 yfx 2 reads back as fy(yfx(1,2))
 	if (lhs_pri_2 > 0) lhs_parens = true;
-	if (is_compound(lhs) && (lhs_pri_1 <= my_priority) && (lhs->val_off == g_plus_s)) { lhs_parens = false; }
 	if (is_atom_operand(lhs) && lhs_pri_1) lhs_parens = true;	// any operator atom as an operand, not only a prefix one
 	bool lhs_space = lhs_postfix;
 
@@ -1979,9 +2059,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	}
 
 	if (!is_var(lhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-		if (q->last_thing != WAS_SPACE) emit(q, " ");
-		emit(q, "...");
-		q->last_thing = WAS_SYMBOL;
+		emit_operand_cut(q);
 	} else if (cut_cycle(q, visited, lhs, lhs_ctx)) {
 		;
 	} else if (q->is_dump_vars && has_visited(visited, lhs, lhs_ctx)) {
@@ -2034,7 +2112,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	// Print OP..
 
 	//q->last_thing_was_symbol += is_symbol;
-	space = iswalpha(peek_char_utf8(src)) || (q->last_thing == WAS_SYMBOL);
+	space = iswalpha(peek_char_utf8(src)) || ((q->last_thing == WAS_SYMBOL) && strcmp(src, ","));	// a solo , never joins a symbol
 
 	if (!strcmp(lhs_src, "!"))
 		space = false;
@@ -2104,9 +2182,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	}
 
 	if (!is_var(rhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-		if (q->last_thing != WAS_SPACE) emit(q, " ");
-		emit(q, "...");
-		q->last_thing = WAS_SYMBOL;
+		emit_operand_cut(q);
 	} else if (cut_cycle(q, visited, rhs, rhs_ctx)) {
 		;
 	} else if (q->is_dump_vars && has_visited(visited, rhs, rhs_ctx)) {
@@ -2246,6 +2322,12 @@ static bool print_chars_quoted(query *q, cell *c, pl_ctx c_ctx, int running, uns
 			return false;
 	}
 
+	if (q->max_depth && (depth >= q->max_depth)) {
+		emit(q, "...");						// past the limit, as print_iso_list() has it
+		q->last_thing = WAS_SYMBOL;
+		return true;
+	}
+
 	cell *l = c;
 	pl_ctx l_ctx = c_ctx;
 	emit(q, "\"");
@@ -2267,7 +2349,7 @@ static bool print_chars_quoted(query *q, cell *c, pl_ctx c_ctx, int running, uns
 	}
 
 	while (is_list(l)) {
-		if (q->max_depth && (cnt++ >= q->max_depth)) {
+		if (q->max_depth && ((depth + cnt++) >= q->max_depth)) {	// element i at depth+i+1, as in a list
 			emit(q, "\"||... ");
 			closing_quote = false;
 			done = true;
@@ -2537,13 +2619,13 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 
 	// strings (canonical / list / double_quotes)
 	if (is_string(c) && q->ignore_ops) {
-		print_string_canonical(q, c);
+		print_string_canonical(q, c, depth + 1);
 		q->last_thing = WAS_OTHER;
 		return true;
 	}
 
 	if (is_string(c) && (!q->double_quotes || !dq_string_ok(q, c))) {
-		print_string_list(q, c, cons > 0, running);
+		print_string_list(q, c, cons > 0, running, depth + 1);
 		q->last_thing = WAS_OTHER;
 		return true;
 	}

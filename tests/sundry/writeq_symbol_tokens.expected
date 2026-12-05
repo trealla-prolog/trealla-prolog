@@ -1,0 +1,14 @@
+a:- +++,b  ok
+a:- +++ ; b  ok
+a:- +++ -> b  ok
+a:- +++ = b,c  ok
+a--> +++,b  ok
+f((a:- +++,b))  ok
+a:- $,b  ok
+a:- +(1,2,3),b  ok
+a:- +++  ok
+a:-b, +++  ok
++++ :- +++, +++  ok
+a,+++,b  ok
+a:-'x+',b  ok
+a:- -1,b  ok
