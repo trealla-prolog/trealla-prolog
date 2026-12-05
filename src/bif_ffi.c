@@ -3068,8 +3068,8 @@ static bool bif_sys_array_into_pointer_3(query *q)
 	return true;
 }
 
-// List, the N values of Type, a number or pointer type, in the C array at Pointer: the other way to
-// '$array_to_pointer'/3, for what C writes into an array or hands back in one.
+// List, the N values of Type, a number, pointer or text type, in the C array at Pointer: the other way to
+// '$array_to_pointer'/3, for what C writes into an array or hands back in one, such as a char** of rows.
 
 static bool bif_sys_pointer_to_array_4(query *q)
 {
@@ -3083,8 +3083,10 @@ static bool bif_sys_pointer_to_array_4(query *q)
 
 	uint8_t tag;
 
-	if (!parse_ffi_type(C_STR(q, p1), &tag) || !ffi_scalar(tag) || (tag == FFI_TAG_C_STR) || (tag == FFI_TAG_C_CSTR))
+	if (!parse_ffi_type(C_STR(q, p1), &tag) || !ffi_scalar(tag))
 		return throw_error(q, p1, p1_ctx, "domain_error", "foreign_type");
+
+	bool text = (tag == FFI_TAG_C_STR) || (tag == FFI_TAG_C_CSTR);
 
 	if (is_bigint(p3))
 		return throw_error(q, p3, p3_ctx, "representation_error", "max_array_length");
@@ -3105,23 +3107,34 @@ static bool bif_sys_pointer_to_array_4(query *q)
 	if (!src)
 		return throw_error(q, p2, p2_ctx, "domain_error", "non_null_pointer");
 
-	// A uint64 past a smallint is a bigint made here, which the list takes its own hold on once made.
+	// A uint64 past a smallint is a bigint made here, as is the text of a char*, which the list takes its own hold
+	// on once made. The text is C's, so isn't freed, and NULL is 0.
 
-	cell *bigs = NULL;
-	size_t nbigs = 0;
+	cell *held = NULL;
+	size_t nheld = 0;
 	bool ok = true;
 
 	for (size_t i = 0; ok && (i < n); i++) {
-		if (!ffi_unpack_field(t, src + i * t->size, &tmp)) {
+		if (text) {
+			const char *s;
+			memcpy(&s, src + i * sizeof(s), sizeof(s));
+
+			if (!s)
+				make_int(&tmp, 0);
+			else if (!make_cstring(&tmp, s)) {
+				ok = false;
+				break;
+			}
+		} else if (!ffi_unpack_field(t, src + i * t->size, &tmp)) {
 			ok = false;
 			break;
 		}
 
-		if (is_bigint(&tmp)) {
-			cell *b = TPL_realloc(bigs, sizeof(cell) * (nbigs + 1));
+		if (is_managed(&tmp)) {
+			cell *b = TPL_realloc(held, sizeof(cell) * (nheld + 1));
 			if (!b) { unshare_cell(&tmp); ok = false; break; }
-			bigs = b;
-			bigs[nbigs++] = tmp;
+			held = b;
+			held[nheld++] = tmp;
 		}
 
 		if (!(i ? append_list(q, &tmp) : allocate_list(q, &tmp)))
@@ -3130,10 +3143,10 @@ static bool bif_sys_pointer_to_array_4(query *q)
 
 	cell *l = ok ? end_list(q) : NULL;
 
-	for (size_t i = 0; i < nbigs; i++)
-		unshare_cell(&bigs[i]);
+	for (size_t i = 0; i < nheld; i++)
+		unshare_cell(&held[i]);
 
-	TPL_free(bigs);
+	TPL_free(held);
 
 	if (!l)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");

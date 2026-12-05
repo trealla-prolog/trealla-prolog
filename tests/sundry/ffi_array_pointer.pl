@@ -2,7 +2,7 @@
 % longer than the 255 fields '$struct_to_pointer'/2 can pack. Each value is checked as a struct field is. Read
 % back through memcpy and memcmp, and through '$pointer_to_array'/4, its inverse; '$array_into_pointer'/3 writes
 % values into memory already there. A cstr array is char*s with
-% the text in the same block; '$text_to_pointer'/3 and '$pointer_to_text'/3 carry counted UTF-8 bytes, NULs and
+% the text in the same block, read back as atoms and 0 for NULL; '$text_to_pointer'/3 and '$pointer_to_text'/3 carry counted UTF-8 bytes, NULs and
 % all. Skipped where no libc opens.
 
 :- use_module(library(lists)).
@@ -87,4 +87,6 @@ main :-
 	t(write_misfit, raises('$array_into_pointer'(sint, [a], 8), type_error(integer, a))),
 	t(read_null, raises('$pointer_to_array'(sint, 0, 1, _), domain_error(non_null_pointer, 0))),
 	t(read_negative, raises('$pointer_to_array'(sint, 8, -1, _), domain_error(not_less_than_zero, -1))),
-	t(read_string_type, raises('$pointer_to_array'(cstr, 8, 1, _), domain_error(foreign_type, cstr))).
+	t(read_cstr, ('$array_to_pointer'(cstr, [abc, "dé", 0, ""], P18), '$pointer_to_array'(cstr, P18, 4, L18),
+		'$pointer_to_array'(ccstr, P18, 4, L19), '$free_struct_pointer'(P18), L18 == [abc, 'dé', 0, ''], L19 == L18)),
+	t(read_cstr_null, raises('$pointer_to_array'(ccstr, 0, 1, _), domain_error(non_null_pointer, 0))).

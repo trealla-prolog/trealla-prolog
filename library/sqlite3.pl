@@ -1,5 +1,6 @@
 :- module(sqlite3, [
 	sqlite3_query/4,
+	sqlite3_exec/3,
 	sqlite_flag/2
 	]).
 
@@ -15,7 +16,8 @@
 	sqlite3_column_int64([ptr(sqlite3_stmt),sint], sint),
 	sqlite3_column_double([ptr(sqlite3_stmt),sint], double),
 	sqlite3_column_text([ptr(sqlite3_stmt),sint], ccstr),
-	sqlite3_close([free(sqlite3)], sint)
+	sqlite3_close([free(sqlite3)], sint),
+	sqlite3_free([ptr], void)
 	]).
 
 :- help(sqlite3_open(+atom,--stream,-integer),[iso(false),desc('Open an Sqlite3 database returning a connection (as a stream).')]).
@@ -59,6 +61,49 @@ sqlite3_query(Conn, Sql, Cols, Names) :-
 		).
 
 :- help(sqlite3_query(+stream,+string,-list,-list),[iso(false),desc('Query an Sqlite3 database connection and return a row as a list of column values and a list of column names. Bactracking may return more rows.')]).
+
+% Each row of each statement goes to Closure as text, as sqlite3_exec gives it. A closure that fails or raises
+% stops SQLite, which would otherwise run the statements after, and is noted under the callback's address, which
+% SQLite hands the callback as its first argument, for the call to fail or raise once SQLite returns.
+
+:- meta_predicate(sqlite3_exec(+, +, 2)).
+:- dynamic(exec_stop_/2).
+
+sqlite3_exec(Conn, Sql, Closure) :-
+	strip_module(Closure, _, G),
+	(	var(G) -> throw(error(instantiation_error, sqlite3_exec/3)) ; true ),
+	foreign_callback(sqlite3:exec_row_(Closure), [ptr, sint, ptr, ptr], sint, Cb),
+	call_cleanup(exec_(Conn, Sql, Cb), (retractall(exec_stop_(Cb, _)), foreign_callback_free(Cb))).
+
+:- help(sqlite3_exec(+stream,+atom,:callable),[iso(false),desc('Run each statement of SQL, calling Closure as call(Closure, Values, Names) for each row, every value as text and NULL as \'(void)\'. Fails if Closure fails, raises what it raises, and raises sqlite_error(Code, Message) for an SQL error.')]).
+
+exec_(Conn, Sql, Cb) :-
+	catch(sqlite3_exec(Conn, Sql, Cb, Cb, Err, Rc), error(E, _), throw(error(E, sqlite3_exec/3))),
+	setup_call_cleanup(true, exec_message_(Err, Msg), (Err =:= 0 -> true ; sqlite3_free(Err))),
+	(	retract(exec_stop_(Cb, Why))
+	->	(Why = error(E) -> throw(E) ; fail)
+	;	Rc =:= 0
+	->	true
+	;	throw(error(sqlite_error(Rc, Msg), sqlite3_exec/3))
+	).
+
+exec_message_(0, '') :- !.
+exec_message_(P, Msg) :-
+	'$array_to_pointer'(ptr, [P], B),
+	setup_call_cleanup(true, '$pointer_to_array'(ccstr, B, 1, [Msg]), '$free_struct_pointer'(B)).
+
+exec_row_(Closure, Key, N, Vs, Ns, Stop) :-
+	(	catch((row_text_(Vs, N, Values), row_text_(Ns, N, Names), call(Closure, Values, Names)), E, true)
+	->	(	var(E) -> Stop = 0 ; assertz(exec_stop_(Key, error(E))), Stop = 1 )
+	;	assertz(exec_stop_(Key, failed)), Stop = 1
+	).
+
+row_text_(P, N, Atoms) :-
+	'$pointer_to_array'(ccstr, P, N, As),
+	maplist(row_atom_, As, Atoms).
+
+row_atom_(0, '(void)') :- !.
+row_atom_(A, A).
 
 get_col(_, 0, Cols, Cols, Names, Names) :- !.
 get_col(Statement, Count, Col, Cols, Name, Names) :-

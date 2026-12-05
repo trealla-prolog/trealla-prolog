@@ -3,3 +3,11 @@ handle_type: curl
 cleaned_up: error(existence_error,curl,curl_easy_perform/2)
 cleanup_twice: error(existence_error,curl,curl_easy_cleanup/1)
 not_handle: error(type_error,curl,curl_easy_perform/2)
+closure_body: 0-'hello from curl'
+closure_pieces: 0-many-100002-[195,169]
+closure_fails: failed
+closure_raises: boom
+closure_unbound: error(instantiation_error,curl_easy_perform/3)
+own_write_after: 0-[h,e,l,l,o,' ',f,r,o,m,' ',c,u,r,l]
+closure_cleaned_up: error(existence_error,curl,curl_easy_perform/3)
+curlopt_numbers: [20011,10002,3,30115,40309]-xCURLOPT_URL

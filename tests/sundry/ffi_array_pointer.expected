@@ -34,4 +34,5 @@ write_cstr: ok
 write_misfit: ok
 read_null: ok
 read_negative: ok
-read_string_type: ok
+read_cstr: ok
+read_cstr_null: ok

@@ -5,6 +5,16 @@ statement_type: sqlite3_stmt
 empty_sql: 0-none
 finalize_twice: error(existence_error,sqlite3_stmt,sqlite3_finalize/2)
 connection_as_statement: error(type_error,sqlite3_stmt,sqlite3_step/2)
+exec_rows: [['1',x]-[a,b],['2',y]-[a,b]]
+exec_null_empty_utf8: [['(void)','',héllo]-[n,e,naïve]]
+exec_several: [['3']-['count(*)']]
+exec_no_rows: []
+exec_sql_error: 1-sqlite3_exec/3
+exec_fail_stops: '3'
+exec_raise_stops: boom-'3'
+exec_unbound: error(instantiation_error,sqlite3_exec/3)
+exec_nested: ['1'-'2']
 close: 0
 closed_query: error(existence_error,sqlite3,sqlite3_prepare_v2/6)
 close_twice: error(existence_error,sqlite3,sqlite3_close/2)
+exec_closed: error(existence_error,sqlite3,sqlite3_exec/3)
