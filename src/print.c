@@ -2617,6 +2617,7 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 
 	if (q->fullstop) { if (ends_in_symbol_char(q)) emit_char(q, ' '); emit_char(q, '.'); }	// + . and a= ... . read back, +. would not
 	if (q->nl) emit_char(q, '\n');
+	else if (q->fullstop) emit_char(q, ' ');			// a full stop ends in layout, as SWI and ECLiPSe, or a.b. follows
 
 	if (canonical) {
 		q->ignore_ops = false;
