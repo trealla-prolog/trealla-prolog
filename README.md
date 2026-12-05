@@ -152,8 +152,8 @@ only for your own use:
 mbed TLS has no CA store of its own, so with `verify(true)` and no
 `cacert/1` it reads what `SSL_CERT_FILE` or `SSL_CERT_DIR` name, else the
 first of the usual bundles (`/etc/ssl/certs/ca-certificates.crt` and
-the like, Homebrew's first on macOS). On Windows, mbed TLS, LibreSSL and
-OpenSSL before 3.2 are handed the roots in Windows' own store.
+the like, Homebrew's first on macOS). On Windows, mbed TLS, LibreSSL, wolfSSL
+and OpenSSL before 3.2 are handed the roots in Windows' own store.
 
 To build without pre-emptive multi-threading support:
 
