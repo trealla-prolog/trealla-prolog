@@ -1535,6 +1535,39 @@ static bool is_check_directive(const cell *c)
 
 static pl_thread_local unsigned g_library_loads;		// library code being loaded on this thread
 
+// library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
+
+module *load_library(module *m, const library *lib)
+{
+	SB(s1);
+	SB_sprintf(s1, "library/%s", lib->name);
+
+	if (is_loaded(m, SB_cstr(s1))) {
+		SB_free(s1);
+		return m;
+	}
+
+	char *src = TPL_malloc(*lib->len+1);
+
+	if (!src) {
+		SB_free(s1);
+		return NULL;
+	}
+
+	memcpy(src, lib->start, *lib->len);
+	src[*lib->len] = '\0';
+	g_library_loads++;
+	module *m2 = load_text(m, src, SB_cstr(s1));
+	g_library_loads--;
+	TPL_free(src);
+
+	if ((m2 == m) && !m2->error)
+		set_loaded(m, SB_cstr(s1), SB_cstr(s1), 0);		// mtime 0: make/0 has no file to check
+
+	SB_free(s1);
+	return m2;
+}
+
 static bool do_use_module(module *cur_m, cell *c, module **mptr)
 {
 	*mptr = NULL;
@@ -1609,20 +1642,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 			if (strcmp(lib->name, name))
 				continue;
 
-			char *src = TPL_malloc(*lib->len+1);
-
-			if (!src)
-				return false;
-
-			memcpy(src, lib->start, *lib->len);
-			src[*lib->len] = '\0';
-			SB(s1);
-			SB_sprintf(s1, "library%c%s", '/', lib->name);
-			g_library_loads++;
-			m = load_text(cur_m, src, SB_cstr(s1));
-			g_library_loads--;
-			SB_free(s1);
-			TPL_free(src);
+			m = load_library(cur_m, lib);
 
 			if (!m)
 				return false;
@@ -1649,17 +1669,10 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		if (strcmp(lib->name, name))
 			continue;
 
-		char *src = TPL_malloc(*lib->len+1);
-		ENSURE(src);
-		memcpy(src, lib->start, *lib->len);
-		src[*lib->len] = '\0';
-		SB(s1);
-		SB_sprintf(s1, "library/%s", lib->name);
-		g_library_loads++;
-		m = load_text(cur_m, src, SB_cstr(s1));
-		g_library_loads--;
-		SB_free(s1);
-		TPL_free(src);
+		m = load_library(cur_m, lib);
+
+		if (!m)
+			return false;
 
 		if (m != cur_m)
 			module_add_use(cur_m, m);

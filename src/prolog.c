@@ -1497,16 +1497,7 @@ prolog *pl_create()
 
 		for (library *lib = g_libs; lib->name; lib++) {
 			if (!strcmp(lib->name, bootstrap[i])) {
-				size_t len = *lib->len;
-				char *src = TPL_malloc(len+1);
-				check_error(src, pl_destroy(pl));
-				memcpy(src, lib->start, len);
-				src[len] = '\0';
-				SB(s1);
-				SB_sprintf(s1, "library/%s", lib->name);
-				module *m = load_text(pl->user_m, src, SB_cstr(s1));
-				SB_free(s1);
-				TPL_free(src);
+				module *m = load_library(pl->user_m, lib);
 				check_error(m, pl_destroy(pl));
 				m->prebuilt = true;
 				found = true;

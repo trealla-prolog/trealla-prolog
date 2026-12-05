@@ -1,6 +1,7 @@
 #pragma once
 
 #include "internal.h"
+#include "library.h"
 #include "prolog.h"
 
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l);
@@ -19,6 +20,7 @@ module *load_file(module *m, const char *filename, bool including, bool init);
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init);
 module *reload_file(module *m, const char *filename);
 module *load_text(module *m, const char *src, const char *filename);
+module *load_library(module *m, const library *lib);
 bool unload_file(module *m, const char *filename);
 bool unload_for_reload(module *m, const char *filename);
 void forget_file(module *m, const char *filename);
