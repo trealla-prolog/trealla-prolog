@@ -180,6 +180,36 @@ static bool starts_with_symbol_char(const char *src)
 	return *src && strchr(SYMBOL_CHARS, *src);
 }
 
+// portray(true): offer c to portray/1, and if it takes c write what it wrote. The hook may make atoms, so the pool
+// is pinned under C_STR()s held up the stack, and other threads aren't kept waiting on the lock while it runs.
+
+static bool portray_subterm(query *q, cell *c, pl_ctx c_ctx, const visit *visited)
+{
+	while (visited && visited->next)
+		visited = visited->next;
+
+	char *text;
+	size_t len;
+	pl_ctx save_ctx = q->latest_ctx;
+	g_atom_pins++;
+	prolog_unlock(q->pl);
+	bool ok = portray_hook(q, c, c_ctx, visited ? visited->c : NULL, visited ? visited->c_ctx : 0, &text, &len);
+	prolog_lock(q->pl);
+	g_atom_pins--;
+	q->latest_ctx = save_ctx;
+
+	if (!ok)
+		return false;
+
+	emit_n(q, text, len);
+	TPL_free(text);
+
+	if (len)
+		q->last_thing = ends_in_symbol_char(q) ? WAS_SYMBOL : WAS_OTHER;
+
+	return true;
+}
+
 // A prefix operator straight before ( reads as functional notation, \+(^)**a as (\+(^))**a, so once its operand
 // is out, a ( at at, where that operand began, is spaced off the operator.
 
@@ -1271,7 +1301,9 @@ static void print_string_list(query *q, cell *c, bool cons, int running, unsigne
 			break;
 		}
 
-		if (is_number(h)) {
+		if (q->portrayed && portray_subterm(q, h, 0, NULL)) {
+			// an element of "...", as of any list, goes to portray/1 first
+		} else if (is_number(h)) {
 			emit_sprintf(q, "%d", (int)h->val_int);
 		} else if (quote && needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
 			emit(q, "'");
@@ -2493,6 +2525,10 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 		return true;
 	}
 
+	// Each nonvar subterm goes to portray/1 first, as in SWI, a list's elements and odd tail but not its spine
+	if (q->portrayed && portray_subterm(q, c, c_ctx, visited))
+		return true;
+
 	// THREAD OBJECTS
 
 	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_THREAD)) {
@@ -2643,6 +2679,17 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 	return print_interned(q, c, c_ctx, running, depth, visited);
 }
 
+// Whether user:portray/1 has clauses to offer subterms to
+
+static bool has_portray(query *q)
+{
+	cell tmp = (cell){0};
+	make_atom(&tmp, new_atom(q->pl, "portray"));
+	set_arity(&tmp, 1);
+	predicate *pr = find_predicate(q->pl->user_m, &tmp);
+	return pr && pr->cnt;
+}
+
 // Render c into q->sb under the given options. Shared spine of the six
 // public entry points below, which differ only in these two flags, the
 // initial spacing state, and where the finished bytes go.
@@ -2662,6 +2709,8 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 	q->last_thing = initial;
 	q->did_quote = false;
 	SB_init(q->sb);
+	const bool save_portrayed = q->portrayed;
+	if (q->portrayed && (!running || !has_portray(q))) q->portrayed = false;	// a copy for the hook needs real contexts
 
 	// priority(P): bracket a term whose operator binds looser than P
 
@@ -2690,6 +2739,7 @@ static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canon
 	if (q->fullstop) { if (ends_in_symbol_char(q)) emit_char(q, ' '); emit_char(q, '.'); }	// + . and a= ... . read back, +. would not
 	if (q->nl) emit_char(q, '\n');
 	else if (q->fullstop) emit_char(q, ' ');			// a full stop ends in layout, as SWI and ECLiPSe, or a.b. follows
+	q->portrayed = save_portrayed;
 
 	if (canonical) {
 		q->ignore_ops = false;

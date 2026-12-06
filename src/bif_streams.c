@@ -2940,29 +2940,26 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 	return true;
 }
 
-// A query to run '$portray'(T), or '$portray'(S,T) for stream n. A subquery has frames of its own, where a context of ours means
-// nothing, so the goal goes over as a copy: bindings resolved, a cycle cut off at ... as writeq cuts it, and each variable written as here.
+// A query to run '$portray_hook'(T). A subquery has frames of its own, where a context of ours means nothing, so the goal
+// goes over as a copy: bindings resolved, a cycle back to T or to the outer term being printed cut off at ... as writeq
+// cuts it, and each variable written as here.
 
-static query *portray_subquery(query *q, int n, cell *c, pl_ctx c_ctx)
+static query *portray_subquery(query *q, cell *c, pl_ctx c_ctx, cell *outer, pl_ctx outer_ctx)
 {
-	unsigned arity = n < 0 ? 1 : 2;
-	pl_idx num_cells = arity + c->num_cells;
+	pl_idx num_cells = 1 + c->num_cells;
 	cell *staged = TPL_malloc(sizeof(cell) * num_cells);
 	if (!staged) return NULL;
-	make_instr(staged, new_atom(q->pl, "$portray"), NULL, arity, num_cells-1);
-
-	if (n >= 0) {
-		make_int(staged+1, n);
-		staged[1].flags |= FLAG_INT_STREAM;
-	}
-
-	copy_cells_by_ref(staged+arity, c, c_ctx, c->num_cells);
+	make_instr(staged, new_atom(q->pl, "$portray_hook"), NULL, 1, num_cells-1);
+	copy_cells_by_ref(staged+1, c, c_ctx, c->num_cells);
 	bool save_cycle_error = q->cycle_error;
 	cell *save_root = q->clone_root;
 	pl_ctx save_root_ctx = q->clone_root_ctx;
 	q->clone_root = is_compound(c) ? c : NULL;		// a reference back to the whole term is a cycle too, as for writeq
 	q->clone_root_ctx = c_ctx;
+	q->clone_outer = outer && is_compound(outer) ? outer : NULL;
+	q->clone_outer_ctx = outer_ctx;
 	cell *goal = init_tmp_heap(q) ? clone_term_to_tmp(q, staged, q->st.cur_ctx) : NULL;
+	q->clone_outer = NULL;
 	q->clone_root = save_root;
 	q->clone_root_ctx = save_root_ctx;
 	q->cycle_error = save_cycle_error;
@@ -3061,25 +3058,6 @@ static bool bif_iso_write_term_2(query *q)
 		return throw_error(q, p2_orig, p2_orig_ctx, "type_error", "list");
 	}
 
-	if (q->portrayed) {
-		query *q2 = portray_subquery(q, -1, p1, p1_ctx);
-
-		if (!q2) {
-			clear_write_options(q);
-			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-		}
-
-		start(q2);
-		query_destroy(q2);
-		clear_write_options(q);
-		if (ferror(str->fp_out)) {
-			clearerr(str->fp_out);
-			return throw_stream_gone(q, str);
-		}
-
-		return true;
-	}
-
 	q->variable_names = vnames;
 	q->variable_names_ctx = vnames_ctx;
 
@@ -3135,25 +3113,6 @@ static bool bif_iso_write_term_3(query *q)
 	if (!is_nil(p2)) {
 		clear_write_options(q);
 		return throw_error(q, p2_orig, p2_orig_ctx, "type_error", "list");
-	}
-
-	if (q->portrayed) {
-		query *q2 = portray_subquery(q, n, p1, p1_ctx);
-
-		if (!q2) {
-			clear_write_options(q);
-			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-		}
-
-		start(q2);
-		query_destroy(q2);
-		clear_write_options(q);
-		if (ferror(str->fp_out)) {
-			clearerr(str->fp_out);
-			return throw_stream_gone(q, str);
-		}
-
-		return true;
 	}
 
 	q->latest_ctx = p1_ctx;
@@ -7667,42 +7626,43 @@ static bool bif_sys_capture_to_atom_1(query *q)
 	return end_capture(q, p1, p1_ctx, false);
 }
 
-// Run portray/1 on a term with current output captured, for format/2's ~p.
+// Offer c, a subterm of outer, to portray/1 with current output captured: true when it took c, its text in *text to free.
 
-char *portray_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx)
+bool portray_hook(query *q, cell *c, pl_ctx c_ctx, cell *outer, pl_ctx outer_ctx, char **text, size_t *len)
 {
-	int n = q->pl->current_output;
-	stream *str = &q->pl->streams[n];
+	stream *str = &q->pl->streams[q->pl->current_output];
 
 	if (!begin_capture(q, str))
-		return NULL;
+		return false;
 
-	query *q2 = portray_subquery(q, -1, c, c_ctx);
+	query *q2 = portray_subquery(q, c, c_ctx, outer, outer_ctx);
+	bool ok = false;
 
 	if (q2) {
 		start(q2);
+		ok = q2->status;
 		query_destroy(q2);
 	}
 
 	capture *cap = pop_capture(q);
 
 	if (!cap)
-		return NULL;
+		return false;
 
 	lock_capture(cap);
 	cap->ended = true;
-	size_t len = SB_strlen(cap->sb);
-	char *dst = q2 ? TPL_malloc(len+1) : NULL;
+	*len = SB_strlen(cap->sb);
+	*text = ok ? TPL_malloc(*len+1) : NULL;
 
-	if (dst) {
+	if (*text) {
 		const char *buf = SB_cstr(cap->sb);		// a conditional expression, so bind it first
-		memcpy(dst, buf, len);
-		dst[len] = '\0';
+		memcpy(*text, buf, *len);
+		(*text)[*len] = '\0';
 	}
 
 	unlock_capture(cap);
 	unref_capture(cap);
-	return dst;
+	return *text != NULL;
 }
 
 typedef struct {

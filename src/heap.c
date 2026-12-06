@@ -176,7 +176,8 @@ static bool denotes_same(query *q, cell *c, pl_ctx c_ctx, const cell *from_val, 
 
 static bool cycles_back(const query *q, const cell *c, pl_ctx c_ctx)
 {
-	return q->clone_root && (c == q->clone_root) && (c_ctx == q->clone_root_ctx);
+	return (q->clone_root && (c == q->clone_root) && (c_ctx == q->clone_root_ctx))
+		|| (q->clone_outer && (c == q->clone_outer) && (c_ctx == q->clone_outer_ctx));
 }
 
 // A variable as a map key. Its frame and slot must not share bits, or two variables become one, as ctx*100+var_num

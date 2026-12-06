@@ -1121,6 +1121,7 @@ struct query_ {
 	uint8_t ffi_pending;				// what a foreign callback left for the foreign call to raise: FFI_PENDING_*
 	void *oom_reserve;					// emergency headroom for constructing a memory error
 	cell *clone_root;					// the term copy_term/2 is copying, for cycles back to it
+	cell *clone_outer;					// a portray copy's whole printed term, a second root for cycles
 	bool cycle_dropped;					// a clone hit a cycle it could not represent and truncated it
 	skiplist *clone_defs;				// close_cycles only: original slot -> tmp offset where its value starts
 	bool close_cycles;					// opt-in (copy_term/2, copy_term_nat/2 only): bind back-edges to
@@ -1253,6 +1254,7 @@ struct query_ {
 	int autofail_n;
 	pl_ctx latest_ctx, variable_names_ctx, dump_var_ctx, ball_ctx, cont_ctx;
 	pl_ctx clone_root_ctx;				// context of clone_root, which alone does not identify a term
+	pl_ctx clone_outer_ctx;
 	pl_idx tmphp;
 	pl_idx frame_pages_size;
 	pl_idx before_hook_tp;

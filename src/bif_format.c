@@ -688,32 +688,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			len = format_integer(dst, c, 0, ',', 0, !argval?-8:-argval);
 			break;
 		}
-		case 'p': {
-			cell pc = {0};
-			make_atom(&pc, new_atom(q->pl, "portray"));
-			set_arity(&pc, 1);
-			predicate *pr = find_predicate(q->st.m, &pc);
-
-			// Render into the buffer like the rest, not straight to a stream: an
-			// atom(_) sink has none, and text before the ~p must come first.
-
-			if (pr && pr->cnt) {
-				char *tmpbuf2 = portray_term_to_strbuf(q, c, c_ctx);
-
-				if (!tmpbuf2) {
-					TPL_free(tmpbuf);
-					return throw_error(q, c, q->st.cur_ctx, "resource_error", "memory");
-				}
-
-				len = strlen(tmpbuf2);
-				CHECK_BUF(len);
-				memcpy(dst, tmpbuf2, len+1);
-				TPL_free(tmpbuf2);
-				clear_write_options(q);
-				break;
-			}
-		}
-		// fallthrough - no portray/1, so print as ~q does
+		case 'p':
+			q->portrayed = true;	// print/1: as ~q, with each subterm offered to portray/1 first
+			// fallthrough
 
 		case 'k':
 		case 'q':
@@ -749,6 +726,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 			size_t n2;
 			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
+			q->portrayed = false;		// the error return below leaves the other options as they were
 			CHECKED(tmpbuf2, TPL_free(tmpbuf); clear_write_options(q));
 
 			// A cycle is written with ..., as write/1 writes it; only a deep term the writer had to cut is an error
