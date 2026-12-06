@@ -650,6 +650,21 @@ bool alloc_global(query *q, pl_ctx *ctx, unsigned *var_num)
 	return true;
 }
 
+// Global slots hold their values counted, and only backtracking or the collector lets them go: what neither reached goes at teardown.
+
+static void release_globals(query *q)
+{
+	for (pl_idx k = 1, base = 0, size = GLOBAL_CHUNK_SLOTS; (k <= MAX_GLOBAL_CHUNKS) && (base < q->st.g_used); k++, base += size, size *= 2) {
+		if (!q->g_chunks[k])
+			continue;
+
+		pl_idx n = q->st.g_used - base < size ? q->st.g_used - base : size;
+
+		for (pl_idx i = 0; i < n; i++)
+			unshare_cell(&q->g_chunks[k][i].c);
+	}
+}
+
 bool check_trail(query *q)
 {
 	trail_page *a = q->trail_current;
@@ -4402,6 +4417,7 @@ void query_destroy(query *q)
 		TPL_free(save);
 	}
 	free_slot_pages(q->slot_pages);
+	release_globals(q);
 
 	for (unsigned k = 1; k <= MAX_GLOBAL_CHUNKS; k++)
 		TPL_free(q->g_chunks[k]);
