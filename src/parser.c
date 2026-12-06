@@ -442,6 +442,9 @@ void parser_destroy(parser *p)
 	p->cl = NULL;
 	vartab_free(p);
 	TPL_free(p->frames);
+	TPL_free(p->reduce_items);
+	TPL_free(p->reduce_stack);
+	TPL_free(p->reduce_cells);
 	TPL_free(p);
 }
 
@@ -2991,323 +2994,393 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 	}
 }
 
-// Reduce a vector of cells in token order to a parse tree. This is
-// done in two passes: first find the lowest priority unapplied
-// operator then apply args to that operator. This works by swapping
-// in place the args eg. 'arg1 op arg2' becomes 'op arg1 arg2' in
-// the resultant vector. This is done as long as necessary for the
-// complete vector to build a term representing a clause.
+// Reduce the items from start_idx to the end of the clause, in token order, to one parse tree in prefix order:
+// 'arg1 op arg2' becomes 'op arg1 arg2'. One pass with an operator stack, so linear: see docs/linear-operator-parsing.md.
 
-static bool reduce(parser *p, pl_idx start_idx, bool last_op)
+typedef struct reduce_item_ {
+	pl_idx idx, cells;					// where the item starts in the region, and the cells its subtree takes
+	unsigned kid[2];					// children in output order
+	uint8_t nkids;
+	bool leaf;
+} reduce_item;
+
+static bool reduce_error(parser *p, char *desc, const char *what)
 {
-	pl_idx lowest = IDX_MAX, work_idx, end_idx = p->cl->cidx - 1;
-	bool do_work = false, bind_le = false;
+	if (!p->do_read_term)
+		fprintf(stderr, "Error: syntax error, %s, %s:%d\n", what, get_loaded(p->m, p->m->filename), p->line_num);
 
-	for (pl_idx i = start_idx; i < p->cl->cidx;) {
-		cell *c = p->cl->cells + i;
+	p->error_desc = desc;
+	p->error = true;
+	return false;
+}
 
-		if ((c->num_cells > 1) || !is_interned(c) || !c->priority) {
-			i += c->num_cells;
-			continue;
+// Whether operator t, left of operator o, takes the operand between them: the lower priority, or the left one
+// of equal priorities unless it is xfy or fy
+
+inline static bool binds_first(const cell *t, const cell *o)
+{
+	return (t->priority < o->priority) || ((t->priority == o->priority) && !is_xfy(t) && !is_fy(t));
+}
+
+// Reduce operator item t over the operands on the stack, with next the operator after its span, if any
+
+static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *nopnd, unsigned t, const cell *next)
+{
+	const cell *cells = p->cl->cells, *c = cells + items[t].idx;
+	reduce_item *it = items + t;
+
+	if (is_prefix(c)) {
+		unsigned x = opnd[*nopnd-1];
+		const cell *rhs = cells + items[x].idx;
+
+		if (items[x].leaf) {
+			if (is_fx(c) && is_fx(rhs) && !get_arity(rhs) && (rhs->priority == c->priority))
+				return reduce_error(p, "operator_clash", "operator clash");
+
+			if ((is_infix(rhs) || is_prefix(rhs)) && !get_arity(rhs) && (rhs->priority > c->priority))
+				return reduce_error(p, "operator_clash", "operator clash");
 		}
 
-#if 0
-		if (!p->is_consulting)
-			printf("*** OP1 start=%u '%s' type=%u, specifier=%u, pri=%u, last_op=%d, is_op=%d\n", start_idx, C_STR(p, c), c->tag, GET_OP(c), c->priority, last_op, IS_OP(c));
-#endif
+		if (is_fx(c) && next && ((pl_idx)(next - cells) < (p->cl->cidx - 1)) && is_xf(next) && (next->priority == c->priority))
+			return reduce_error(p, "operator_clash", "operator clash");
 
-		if ((i == start_idx) && (i == end_idx)) {
-			c->priority = 0;
-			i++;
-			continue;
-		}
-
-		// '||' is priority 0 with a priority 0 tail, so binds before any op (issue #1161)
-
-		if (c->val_off == g_double_bar_s) {
-			lowest = c->priority;
-			work_idx = i;
-			do_work = true;
-			break;
-		}
-
-		if (bind_le ? c->priority <= lowest : c->priority < lowest) {
-			lowest = c->priority;
-			work_idx = i;
-			do_work = true;
-		}
-
-		bind_le = is_xfy(c) || is_fy(c) ? true || is_yf(c): false;
-		i++;
+		it->kid[0] = x;
+		it->nkids = 1;
+		it->cells = 1 + items[x].cells;
+		opnd[*nopnd-1] = t;
+		return true;
 	}
 
-	if (!do_work)
-		return false;
+	unsigned x = opnd[*nopnd-2], y = opnd[*nopnd-1];
+	const cell *lhs = cells + items[x].idx, *rhs = cells + items[y].idx;
 
-	pl_idx last_idx = IDX_MAX;
+	// The xf check ignores arity, so a reduced xf operand of the same priority clashes too
 
-	for (pl_idx i = start_idx; i <= end_idx;) {
-		cell *c = p->cl->cells + i;
+	if (is_xf(rhs) && (rhs->priority == c->priority))
+		return reduce_error(p, "operator_clash", "operator clash");
 
-		if ((c->num_cells > 1) || !is_interned(c) || !c->priority) {
-			last_idx = i;
-			i += c->num_cells;
-			continue;
-		}
+	if (items[y].leaf && is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority))
+		return reduce_error(p, "operator_clash", "operator clash");
 
-		if ((c->priority != lowest) || (i != work_idx)) {
-			last_idx = i;
-			i += c->num_cells;
-			continue;
-		}
+	if ((items[y].leaf && is_infix(rhs) && !get_arity(rhs)) || (items[x].leaf && is_infix(lhs) && !get_arity(lhs)))
+		return reduce_error(p, "operator_clash", "operator clash");
 
-#if 0
-		if (!p->is_consulting)
-			printf("*** OP2 last=%u/start=%u '%s' type=%u, specifier=%u, pri=%u, last_op=%d, is_op=%d\n", last_idx, start_idx, C_STR(p, c), c->tag, GET_OP(c), c->priority, last_op, IS_OP(c));
-#endif
+	if (is_xfx(c) && next && is_xfx(next) && (next->priority == c->priority))
+		return reduce_error(p, "operator_clash", "operator clash");
 
-		set_arity(c, 1);
+	it->kid[0] = x;
+	it->kid[1] = y;
+	it->nkids = 2;
+	it->cells = 1 + items[x].cells + items[y].cells;
+	*nopnd -= 1;
+	opnd[*nopnd-1] = t;
+	return true;
+}
 
-		// Prefix...
+// Grow the heap buffers to items and cells, for a region too big for reduce()'s stack ones
 
-		if (is_fx(c)) {
-			const cell *rhs = c + 1;
+static bool reduce_buffers(parser *p, unsigned items, pl_idx cells)
+{
+	if (items > p->reduce_max) {
+		reduce_item *tmp = TPL_realloc(p->reduce_items, sizeof(reduce_item) * items);
 
-			if (is_fx(rhs) && !get_arity(rhs) && (rhs->priority == c->priority)) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-
-			rhs += rhs->num_cells;
-
-			if ((((pl_idx)(rhs - p->cl->cells)) < end_idx)
-				&& is_xf(rhs) && (rhs->priority == c->priority)) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-		}
-
-		if (is_prefix(c)) {
-			cell *rhs = c + 1;
-
-			if (is_infix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority)) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-
-			if (is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority)) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-		}
-
-		if (is_prefix(c)) {
-			const cell *rhs = c + 1;
-			pl_idx off = (pl_idx)(rhs - p->cl->cells);
-
-			if (off > end_idx) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing operand to prefix, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operand_missing";
-				p->error = true;
-				return false;
-			}
-
-			c->num_cells += rhs->num_cells;
-			break;
-		}
-
-		// Postfix...
-
-		cell *rhs = c + 1;
-
-		if (is_xf(rhs) && (rhs->priority == c->priority)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error_desc = "operator_clash";
+		if (!tmp) {
 			p->error = true;
 			return false;
 		}
 
-		if (is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		p->reduce_items = tmp;
+		unsigned *stack = TPL_realloc(p->reduce_stack, sizeof(unsigned) * 2 * items);
 
-			p->error_desc = "operator_clash";
+		if (!stack) {
 			p->error = true;
 			return false;
 		}
 
-		cell save = *c;
+		p->reduce_stack = stack;
+		p->reduce_max = items;
+	}
 
-		if (is_postfix(c)) {
-			pl_idx off = last_idx;
+	if (cells > p->reduce_cells_max) {
+		cell *tmp = TPL_realloc(p->reduce_cells, sizeof(cell) * cells);
 
-			if (off > end_idx) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing operand to postfix, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operand_missing";
-				p->error = true;
-				return false;
-			}
-
-			cell *lhs = p->cl->cells + last_idx;
-			save.num_cells += lhs->num_cells;
-			int cells_to_move = lhs->num_cells;
-			cell *save_c = lhs;
-			const cell *src = c - 1;
-			cell *dst = c;
-
-			while (cells_to_move--)
-				*dst-- = *src--;
-
-			*save_c = save;
-			break;
-		}
-
-		// Infix...
-
-		if (c->val_off == g_double_bar_s) {
-			if ((pl_idx)(rhs - p->cl->cells) > end_idx) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing operand to infix, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operand_missing";
-				p->error = true;
-				return false;
-			}
-
-			if (is_interned(rhs) && (rhs->num_cells == 1) && rhs->priority) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-
-			replace_double_bar(p, i, last_idx);
-
-			if (p->error)		// out of memory: the || is still there, so reducing again would loop
-				return false;
-
-			break;
-		}
-
-		if (is_infix(rhs) && !get_arity(rhs)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error_desc = "operator_clash";
+		if (!tmp) {
 			p->error = true;
 			return false;
 		}
 
-		pl_idx off = (pl_idx)(rhs - p->cl->cells);
-		bool nolhs = last_idx == IDX_MAX;
-
-		if (i == start_idx) nolhs = true;
-
-		if (nolhs || (off > end_idx)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, missing operand to infix, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error_desc = "operand_missing";
-			p->error = true;
-			return false;
-		}
-
-		cell *lhs = p->cl->cells + last_idx;
-
-		if (is_infix(lhs) && !get_arity(lhs)) {
-			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-			p->error_desc = "operator_clash";
-			p->error = true;
-			return false;
-		}
-
-		save.num_cells += lhs->num_cells;
-		int cells_to_move = lhs->num_cells;
-		lhs = c - 1;
-
-		while (cells_to_move--)
-			*c-- = *lhs--;
-
-		*c = save;
-		c->num_cells += rhs->num_cells;
-		set_arity(c, 2);
-
-		if (is_xfx(c)) {
-			cell *next = c + c->num_cells;
-			i = next - p->cl->cells;
-
-			if ((i <= end_idx)
-				&& (is_xfx(next))
-				&& (next->priority == c->priority)) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, operator clash, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error_desc = "operator_clash";
-				p->error = true;
-				return false;
-			}
-		}
-
-		c = p->cl->cells + last_idx;
-		lhs = c + 1;
-		rhs = lhs + lhs->num_cells;
-
-		if (is_var(lhs) && (c->val_off == g_eq_s)) {
-			c = rhs;
-
-			for (unsigned i = 0; i < rhs->num_cells; i++, c++) {
-				if (is_var(c))
-					c->flags |= FLAG_VAR_GLOBAL;
-			}
-		}
-
-		break;
+		p->reduce_cells = tmp;
+		p->reduce_cells_max = cells;
 	}
 
 	return true;
 }
 
-// Stop when no more reductions to do.
+#define REDUCE_SMALL_ITEMS 33			// regions up to this many items and cells use buffers on the C stack
+#define REDUCE_SMALL_CELLS 128
+#define REDUCE_INLINE_COPY 16			// cells copied by a loop rather than a memcpy() call
 
-static bool analyze(parser *p, pl_idx start_idx, bool last_op)
+// The region has nops unreduced operators, none of them '||'. Kept out of analyze(), so that regions with no
+// operators don't pay for its stack buffers.
+
+__attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsigned nops)
 {
-	while (reduce(p, start_idx, last_op))
-		;
+	unsigned cap = 2 * nops + 1;		// a chain of nops operators has at most nops+1 operands
+	pl_idx total = p->cl->cidx - start_idx;
 
+	// A small region, as most are, works on the C stack
+
+	reduce_item small_items[REDUCE_SMALL_ITEMS];
+	unsigned small_stack[2 * REDUCE_SMALL_ITEMS];
+	cell small_cells[REDUCE_SMALL_CELLS];
+	reduce_item *items = small_items;
+	unsigned *opnd = small_stack;
+	cell *out = small_cells;
+
+	if (cap > REDUCE_SMALL_ITEMS) {
+		if (!reduce_buffers(p, cap, 0))
+			return false;
+
+		items = p->reduce_items;
+		opnd = p->reduce_stack;
+	}
+
+	if (total > REDUCE_SMALL_CELLS) {
+		if (!reduce_buffers(p, 0, total))
+			return false;
+
+		out = p->reduce_cells;
+	}
+
+	const cell *cells = p->cl->cells;
+	pl_idx end = p->cl->cidx;
+	unsigned *oper = opnd + cap;
+	unsigned m = 0, nopnd = 0, noper = 0;
+	const cell *prev_op = NULL, *prev_postfix = NULL;
+	bool want_operand = true;
+
+	for (pl_idx i = start_idx; i < end;) {
+		const cell *c = cells + i;
+
+		if (m == cap)
+			return reduce_error(p, "operator_expected", "operator expected");
+
+		reduce_item *it = items + m;
+		it->idx = i;
+		it->nkids = 0;
+
+		if ((c->num_cells > 1) || !is_interned(c) || !c->priority) {
+			if (!want_operand)
+				return reduce_error(p, "operator_expected", "operator expected");
+
+			it->cells = c->num_cells;
+			it->leaf = true;
+			opnd[nopnd++] = m++;
+			want_operand = false;
+			prev_op = prev_postfix = NULL;
+			i += c->num_cells;
+			continue;
+		}
+
+		it->cells = 1;
+		it->leaf = false;
+
+		if (is_prefix(c)) {
+			if (!want_operand)
+				return reduce_error(p, "operator_expected", "operator expected");
+
+			// Straight after an operator it must reduce first, as it can't be that one's operand
+
+			if (prev_op && !((c->priority < prev_op->priority) || ((c->priority == prev_op->priority) && (is_xfy(prev_op) || is_fy(prev_op)))))
+				return reduce_error(p, "operator_clash", "operator clash");
+
+			oper[noper++] = m++;
+			prev_op = c;
+			i++;
+			continue;
+		}
+
+		if (!is_infix(c) && !is_postfix(c))
+			return reduce_error(p, "operator_expected", "operator expected");
+
+		if (want_operand)
+			return reduce_error(p, "operand_missing", "missing operand");
+
+		// Straight after a postfix operator it must not reduce first, for the same reason
+
+		if (prev_postfix && (c->priority < prev_postfix->priority))
+			return reduce_error(p, "operator_clash", "operator clash");
+
+		while (noper && binds_first(cells + items[oper[noper-1]].idx, c)) {
+			if (!reduce_op(p, items, opnd, &nopnd, oper[--noper], c))
+				return false;
+		}
+
+		if (is_infix(c)) {
+			oper[noper++] = m++;
+			want_operand = true;
+			prev_op = c;
+			prev_postfix = NULL;
+			i++;
+			continue;
+		}
+
+		// A postfix operator reduces at once. The cell after it may be past the region, but make_room() keeps one there.
+
+		const cell *rhs = c + 1;
+
+		if ((is_xf(rhs) && (rhs->priority == c->priority))
+			|| (is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority)))
+			return reduce_error(p, "operator_clash", "operator clash");
+
+		it->kid[0] = opnd[nopnd-1];
+		it->nkids = 1;
+		it->cells = 1 + items[it->kid[0]].cells;
+		opnd[nopnd-1] = m++;
+		prev_op = NULL;
+		prev_postfix = c;
+		i++;
+	}
+
+	if (want_operand)
+		return reduce_error(p, "operand_missing", "missing operand");
+
+	while (noper) {
+		if (!reduce_op(p, items, opnd, &nopnd, oper[--noper], NULL))
+			return false;
+	}
+
+	// Write the tree out in prefix order, then over the region. The low bit of a stack entry marks the right side
+	// of Var = ..., whose variables are flagged global.
+
+	cell *dst = out;
+	unsigned *stack = opnd, sp = 0;
+	stack[sp++] = opnd[0] << 1;
+
+	while (sp) {
+		unsigned e = stack[--sp], global = e & 1;
+		const reduce_item *it = items + (e >> 1);
+		const cell *src = cells + it->idx;
+
+		if (it->leaf) {
+			if (global) {
+				for (pl_idx j = 0; j < it->cells; j++, dst++) {
+					*dst = src[j];
+
+					if (is_var(dst))
+						dst->flags |= FLAG_VAR_GLOBAL;
+				}
+			} else if (it->cells <= REDUCE_INLINE_COPY) {
+				for (pl_idx j = it->cells; j--;)
+					dst[j] = src[j];
+
+				dst += it->cells;
+			} else {
+				memcpy(dst, src, sizeof(cell) * it->cells);
+				dst += it->cells;
+			}
+
+			continue;
+		}
+
+		*dst = *src;
+		set_arity(dst, it->nkids);
+		dst->num_cells = it->cells;
+
+		if (it->nkids == 2) {
+			const reduce_item *lhs = items + it->kid[0];
+			unsigned eq = (dst->val_off == g_eq_s) && lhs->leaf && is_var(cells + lhs->idx);
+			stack[sp++] = (it->kid[1] << 1) | global | eq;
+		}
+
+		stack[sp++] = (it->kid[0] << 1) | global;
+		dst++;
+	}
+
+	dst = p->cl->cells + start_idx;
+
+	if (total <= REDUCE_INLINE_COPY) {
+		for (pl_idx j = total; j--;)
+			dst[j] = out[j];
+	} else
+		memcpy(dst, out, sizeof(cell) * total);
+
+	return true;
+}
+
+// '||' binds before any operator (issue #1161): each, leftmost first, joins the string before it to the term after it
+
+static bool reduce_double_bars(parser *p, pl_idx start_idx)
+{
+	for (;;) {
+		pl_idx i = start_idx, last_idx = IDX_MAX;
+
+		while (i < p->cl->cidx) {
+			const cell *c = p->cl->cells + i;
+
+			if ((c->num_cells == 1) && is_interned(c) && c->priority && (c->val_off == g_double_bar_s))
+				break;
+
+			last_idx = i;
+			i += c->num_cells;
+		}
+
+		if (i >= p->cl->cidx)
+			return true;
+
+		if ((last_idx == IDX_MAX) || ((i + 1) >= p->cl->cidx))
+			return reduce_error(p, "operand_missing", "missing operand");
+
+		const cell *rhs = p->cl->cells + i + 1;
+
+		if (is_interned(rhs) && (rhs->num_cells == 1) && rhs->priority)
+			return reduce_error(p, "operator_clash", "operator clash");
+
+		replace_double_bar(p, i, last_idx);
+
+		if (p->error)
+			return false;
+	}
+}
+
+// Reduce the items from start_idx: an operator on its own is an atom, and '||' goes before the rest
+
+static bool analyze(parser *p, pl_idx start_idx)
+{
+	unsigned nops = 0;
+	bool double_bar = false;
+
+	for (pl_idx i = start_idx; i < p->cl->cidx; i += p->cl->cells[i].num_cells) {
+		const cell *c = p->cl->cells + i;
+
+		if ((c->num_cells == 1) && is_interned(c) && c->priority) {
+			nops++;
+			double_bar |= c->val_off == g_double_bar_s;
+		}
+	}
+
+	if (!nops)
+		return !p->error;
+
+	// An operator on its own is an atom
+
+	if ((start_idx + 1) == p->cl->cidx) {
+		p->cl->cells[start_idx].priority = 0;
+		return !p->error;
+	}
+
+	if (double_bar && !reduce_double_bars(p, start_idx))
+		return false;
+
+	reduce(p, start_idx, nops);
 	return !p->error;
 }
 
 // An argument, element or bracketed term has to reduce to one term, as a whole clause does
 
-static bool analyze_one(parser *p, pl_idx start_idx, bool last_op)
+static bool analyze_one(parser *p, pl_idx start_idx)
 {
-	if (!analyze(p, start_idx, last_op))
+	if (!analyze(p, start_idx))
 		return false;
 
 	if ((start_idx < p->cl->cidx) && (p->cl->cells[start_idx].num_cells < (p->cl->cidx - start_idx))) {
@@ -5890,7 +5963,7 @@ next_token:
 				return 0;
 			}
 
-			if (analyze(p, 0, last_op)) {
+			if (analyze(p, 0)) {
 				if (p->cl->cells->num_cells < p->cl->cidx) {
 					if (!p->do_read_term)
 						printf("Error: syntax error, operator expected unfinished input '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
@@ -6166,7 +6239,7 @@ next_token:
 
 			// Reduce each element as it ends, or reduce() rescans the whole list per operator
 
-			if (!analyze(p, st.arg_idx, last_op))
+			if (!analyze(p, st.arg_idx))
 				break;
 
 			cell *c = make_interned(p, g_dot_s);
@@ -6196,7 +6269,7 @@ next_token:
 				break;
 			}
 
-			if (!(st.is_consing ? analyze(p, st.arg_idx, last_op) : analyze_one(p, st.arg_idx, last_op)))
+			if (!(st.is_consing ? analyze(p, st.arg_idx) : analyze_one(p, st.arg_idx)))
 				break;
 
 			st.arg_idx = p->cl->cidx;
@@ -6290,7 +6363,8 @@ next_token:
 			p->last_close = true;
 			p->last_empty_arglist = (st.arg_idx == p->cl->cidx);
 			p->nesting_parens--;
-			analyze_one(p, st.arg_idx, last_op=false);
+			last_op = false;
+			analyze_one(p, st.arg_idx);
 			closed = true;
 			break;
 		}
@@ -6316,7 +6390,8 @@ next_token:
 
 			p->last_close = true;
 			p->nesting_brackets--;
-			analyze(p, st.arg_idx, last_op=false);
+			last_op = false;
+			analyze(p, st.arg_idx);
 			closed = true;
 			break;
 		}
@@ -6342,7 +6417,8 @@ next_token:
 
 			p->last_close = true;
 			p->nesting_braces--;
-			analyze_one(p, st.arg_idx, last_op=false);
+			last_op = false;
+			analyze_one(p, st.arg_idx);
 			closed = true;
 			break;
 		}

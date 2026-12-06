@@ -1,179 +1,182 @@
-# Linear-time operator parsing in analyze(): a plan
+# Linear-time operator parsing in analyze()
 
-**Status:** designed on 2026-12-06 and recorded for future action; nothing is
-written yet. Reading a term takes time quadratic in the number of operators
-it contains. It was deferred on 2026-10-19 because the operator parser is
-pinned by the conformity tests and a rewrite risked them. The design below is
-shaped by that risk: the old code stays, as both the fallback and the
-reference.
+**Status:** built on 2026-12-07, from the plan written on 2026-12-06.
+`reduce()` in `src/parser.c` now reduces a term's operators in one pass with
+an operator stack. Before, it reduced one operator per call and
+`analyze()` called it until nothing was left, which was quadratic in the
+number of operators. The first version kept that loop as a fallback for
+anything the stack pass wasn't sure of. Once the stack pass was shown to
+cover the loop's results, the loop was removed, so the stack pass is the
+only reducer.
 
 ## The problem
 
-CPU time for `read/1` of one term, release build on this Mac, measured
-2026-12-06 (v4.0.9):
+CPU time for `read/1` of one term, release build on this Mac (v4.0.9):
 
-| shape | 5k ops | 10k | 20k | 40k | SWI 40k | Scryer 40k |
-|---|---|---|---|---|---|---|
-| `a+a+…` (yfx) | 0.030 | 0.111 | 0.445 | 1.766 | 0.004 | 0.008 |
-| `a^a^…` (xfy) | 0.035 | 0.134 | 0.521 | 2.043 | – | 0.008 |
-| `p :- a, a, …` | 0.034 | 0.130 | 0.515 | 2.040 | 0.004 | 0.010 |
-| mixed `+`/`*` | 0.047 | 0.184 | 0.703 | 2.734 | – | 0.008 |
-| `- - … a` (prefix) | 0.020 | 0.083 | 0.322 | 1.294 | 0.002 | 0.009 |
-| list of `a+a` | 0.001 | 0.003 | 0.005 | 0.011 | – | 0.015 |
+| shape | 5k ops | 10k | 20k | 40k | 40k now | SWI 40k | Scryer 40k |
+|---|---|---|---|---|---|---|---|
+| `a+a+…` (yfx) | 0.030 | 0.111 | 0.445 | 1.766 | 0.006 | 0.004 | 0.008 |
+| `a^a^…` (xfy) | 0.035 | 0.134 | 0.521 | 2.043 | 0.006 | – | 0.008 |
+| `p :- a, a, …` | 0.034 | 0.130 | 0.515 | 2.040 | 0.006 | 0.004 | 0.010 |
+| mixed `+`/`*` | 0.047 | 0.184 | 0.703 | 2.734 | 0.007 | – | 0.008 |
+| `- - … a` (prefix) | 0.020 | 0.083 | 0.322 | 1.294 | 0.005 | 0.002 | 0.009 |
+| list of `a+a` | 0.001 | 0.003 | 0.005 | 0.011 | 0.011 | – | 0.015 |
 
-Each doubling costs about 4x. 160k operators of `a+a+…` take 29 s.
-Consulting one clause with a 40k-goal body takes 2.05 s. Lists are linear,
-since each element is reduced at its comma (2026-11-24). SWI and Scryer are
-linear on every shape. Below about 5k operators in one term the cost is
-under 0.05 s, so ordinary programs don't notice; generated code (long
-conjunctions, big arithmetic expressions, data written as operator chains)
-does.
+Each doubling cost about 4x, and 160k operators of `a+a+…` took 29 s; they
+now take 0.025 s. Consulting one clause with a 40k-goal body took 2.05 s
+and takes 0.009 s.
+Lists were already linear, since each element is reduced at its comma
+(2026-11-24). SWI and Scryer are linear on every shape.
 
-## Where the time goes
+## Where the time went
 
 The tokenizer lays a term's top-level items out as cells in
 `p->cl->cells[start_idx..cidx)`. An operator not yet reduced is a single
 interned cell with a nonzero `priority`. A finished operand, which may be a
 bracketed or already-reduced subterm, is a block of `num_cells` cells.
-`analyze()` (`src/parser.c`) calls `reduce()` until it finds nothing to do,
-and each `reduce()` reduces exactly one operator. There are two costs, each
-O(n) per reduction:
+Each call of the old `reduce()` reduced exactly one operator, at two costs,
+each O(n) per reduction:
 
-1. **The search.** The first loop scans every top-level item in the region
-   to find the operator to reduce, with no early exit. The second loop
-   walks from `start_idx` again to reach it. In `a^a^…` the chosen operator
-   is the rightmost, so both loops cover the whole region. The prefix chain
-   moves no cells at all and still costs 1.3 s at 40k, so the search alone
-   is most of the time.
+1. **The search.** One loop scanned every top-level item in the region to
+   find the operator to reduce, with no early exit. A second loop walked
+   from `start_idx` again to reach it.
 2. **The shuffle.** The cells end up in prefix order in place. Reducing an
-   infix (or postfix) operator copies its left operand one cell to the
-   right, so the operator cell can sit in front of it. In a left-associative
-   chain that operand grows by two cells at each step, so `a+a+…` moves
-   about n² cells in total.
+   infix (or postfix) operator copied its left operand one cell to the
+   right, so the operator cell could sit in front of it. In a
+   left-associative chain that operand grows by two cells at each step.
 
-A faster search alone would leave cost 2, so the plan replaces both.
+## The rule the old loop followed
 
-## How reduce() chooses
+- Scanning left to right, the operator with the lowest `priority` won.
+  Among equal priorities the earlier one won, unless the operator scanned
+  just before it was xfy or fy, in which case the later one won. That "just
+  before" was the previous operator cell of any priority, not the previous
+  winner.
+- `||` beat everything, and the leftmost `||` won (issue #1161).
+- A region that is a single operator cell got its priority zeroed and
+  became an atom.
 
-The rule to reproduce, read from the code:
+Define, for two operators `t` left of `o`, "`t` binds first" as
+`t.pri < o.pri`, or `t.pri == o.pri` with `t` not xfy or fy. The operator
+the loop picked did not bind after its left neighbour and bound before its
+right one, so it was a handle in operator-precedence terms. A single
+left-to-right pass with an operator stack that pops by the same relation
+builds the same tree wherever every reduction finds complete operands next
+to it.
 
-- Scanning left to right, the operator with the lowest `priority` wins.
-  Among equal priorities the earlier one wins, unless the operator scanned
-  just before it was xfy or fy, in which case the later one wins (`bind_le`).
-  That "just before" is the previous operator cell of any priority, not the
-  previous winner.
-- `||` beats everything, and the leftmost `||` wins (issue #1161).
-- A region that is a single operator cell gets its priority zeroed and
-  becomes an atom.
+## As built
 
-Define, for two operators `t` left of `o` with one operand between them,
-"`t` binds first" as `t.pri < o.pri`, or `t.pri == o.pri` with `t` not xfy or
-fy. The operator `w` that `reduce()` picks then has, from the rule above,
-these properties: its left neighbour `l` does not bind before it (`l.pri >
-w.pri`, or equal with `l` xfy/fy), and it binds before its right neighbour.
-That makes `w` a handle in operator-precedence terms. For input that parses,
-reducing handles in any order gives the same tree, so a single
-left-to-right pass with a stack that uses the same relation builds the same
-tree as global lowest-first. Error inputs are another matter (below).
+**`analyze()`** counts the region's unreduced operators. With none it
+returns. A region that is a single operator cell becomes an atom. If there
+is a `||`, `reduce_double_bars()` joins each one, leftmost first, to the
+string before it and the term after it, using `replace_double_bar()`. Then
+`reduce()` does the rest.
 
-## Design
+**One pass.** `reduce()` scans the region once, recording each item (its
+index and the cells its subtree takes) and running the stack pass as it
+goes:
 
-All of it stays inside `analyze()`, and the callers do not change. The
-callers are the clause end, each argument, each list element and each
-closing bracket.
-
-### Step 0: `||` first
-
-`replace_double_bar()` changes the number of cells and can allocate. Since
-`||` always reduces first, run the old `reduce()` while the region still has a
-top-level `||`, then continue. That is one O(n) scan per `||`, which is rare
-(double-quoted lists only).
-
-### Step 1: prescan
-
-One pass over the region records each top-level item: its index and size,
-and for an operator its priority and type (prefix, infix, postfix; xfx,
-xfy, yfx and so on). The array lives in the parser struct and is reused, as
-`analyze()` runs for every argument. If the region has fewer than a small
-threshold of operators (say 16), run the old loop and stop. Normal clauses
-then pay only the prescan.
-
-### Step 2: one pass with an operator stack
-
-Walk the items left to right with an operand stack and an operator stack of
-indices into the item array. Tree nodes go into an index array, never C
-recursion, so a 40k-deep right chain can't overflow the C stack (the parser
-has been non-recursive since v3.13.14).
-
-- An operand is pushed.
-- A prefix operator is pushed.
+- An operand is pushed on the operand stack. A prefix operator is pushed on
+  the operator stack.
 - An infix or postfix operator `o` first reduces the stacked operator `t`
-  while `t` binds first (the relation above), then is pushed (infix) or
-  applied to the top operand (postfix).
+  while `t` binds first. Then an infix one is pushed, and a postfix one is
+  applied at once to the top operand.
 - At the end, everything left on the stack is reduced.
 
-**Bail-out.** Steps 1 and 2 only read the cells. The moment the pass meets
-anything that isn't a clean chain, it gives up and the old loop runs on the
-untouched region. That gives exactly the same result or error, with the same
-`error_desc`. The cases that give up:
+Tree nodes are item indices with up to two children, never C recursion.
 
-- Two operands with no operator between them.
-- An operator where an operand is due, or a missing operand at either end.
-- Any condition one of `reduce()`'s clash checks raises on. For example: a
-  prefix operator followed by an unreduced infix or prefix of higher priority, `fx`
-  before `fx` of equal priority, xfx followed by xfx of equal priority, or
-  postfix before `xf` of equal priority.
+**Adjacent operators.** The old loop took an unreduced operator as an atom
+operand when the one beside it reduced first. The stack pass doesn't, and
+refuses these cases:
 
-The fast path is then only ever right or silent. Error inputs keep their
-current behaviour without having to be re-derived.
+- A prefix operator straight after another operator (infix or prefix) that
+  would not reduce first: its priority must be lower, or equal with the one
+  before it xfy or fy.
+- An infix or postfix operator straight after a postfix one of lower
+  priority.
 
-### Step 3: write once
+**Clash checks.** The old loop's checks are made on the cells they read
+when that operator is reduced. For an operator reduced when `R` arrives, the
+cell after its subterm is `R`; at the end there is none.
 
-Walk the tree iteratively in prefix order into a scratch buffer:
+- fx followed by an unreduced fx of the same priority; any prefix followed
+  by an unreduced infix or prefix of higher priority; fx whose operand is
+  followed by xf of the same priority, unless that xf is the region's last
+  cell.
+- xfx followed by xfx of the same priority.
+- Infix next to an unreduced infix on either side.
+- The old loop ran its postfix checks for infix operators too: the cell
+  after a postfix operator, or the first cell of an infix operator's right
+  operand, must not be xf of the same priority, whether or not it has been
+  reduced (the check ignores arity), nor an unreduced prefix of higher
+  priority. For a postfix operator that ends the region this reads the cell
+  at `cidx`, past the region; `make_room()` keeps that cell allocated.
 
-- Copy each operand block as it stands.
-- Give each operator cell arity 1 or 2 and `num_cells = 1 + its children`.
-- Set `FLAG_VAR_GLOBAL` on the variables of the right side of `Var = …`, as
-  `reduce()` does.
+**Errors.** `error_desc` is `operator_expected` for two operands in a row or
+a prefix operator after an operand, `operand_missing` for an infix or
+postfix operator where an operand is due or an operator at the end, and
+`operator_clash` for the adjacency and clash checks above.
 
-Then copy the buffer back over `[start_idx, cidx)`. The total cell count does
-not change, so `cidx` stays put.
+**Write once.** The tree is written in prefix order into a scratch buffer:
+each operand block as it stands, each operator cell with arity 1 or 2 and
+`num_cells` of 1 plus its children. Variables on the right of `Var = …` get
+`FLAG_VAR_GLOBAL` from a bit on the emit stack. The buffer is copied back
+over `[start_idx, cidx)`; the cell count does not change. Regions of up to
+33 items and 128 cells use buffers on the C stack, and small blocks are
+copied by loops rather than `memcpy()` calls. Bigger regions use buffers in
+the parser, freed with it.
 
-## What must come out identical
+## Changes from the old loop
 
-For every cell in the region: `tag`, `val_off` (or the value), arity,
-`num_cells`, `flags`, `priority` and the op specifier bits. Also the region
-length, and `p->error` / `p->error_desc` on failure. Reduced operator cells
-keep their `priority`, which later scans skip because `num_cells > 1`.
+On 100,000 random token sequences (atoms, numbers, variables, strings,
+brackets, standard operators and 23 user operators of mixed type at the
+same priorities), read with `read_term_from_atom/3` by the old build and
+the new one:
+
+- No tree differs, and nothing that raised now reads.
+- 29 terms that read now raise. In each the old loop took an operator as an
+  atom operand, as in `f(a) xd +` (xfx 200) or `+ qc` (xf 200). Scryer and
+  GNU refuse all 29. The common forms that read before, such as `f(a, -)`,
+  `[-|T]`, `X = - - a` and `X = mod`, still read.
+- About 7,700 errors have a different `error_desc`, mostly
+  `operator_expected` now `operator_clash`. The old loop often stopped
+  short of a priority clash and left `analyze_one()` to report the items
+  left over.
 
 ## Testing
 
-- **Checking build.** A compile-time switch, with the threshold forced to 0,
-  runs the new path to its scratch buffer, then the old loop in place, and
-  compares the two field by field. On a mismatch it prints the source line
-  and aborts. Run make test, make misc, the conformity files
-  (`tests/sundry/conformity_*.pl`), and Logtalk's syntax, `op_3` and
-  `read_term_3` suites against it.
-- **Fuzzer.** A Prolog driver generates random token sequences: atoms,
-  numbers, variables, brackets and operators, including user-defined
-  operators that share a priority but differ in type. It feeds them to
-  `read_term_from_atom/3` under the checking build. This exercises mixed
-  associativity at equal priority, which the suites barely touch.
-- **Speed.** Re-run the table above. Compare instructions retired (not wall
-  clock) on consulting the libraries and a Logtalk load, to show the prescan
-  and threshold cost nothing measurable on ordinary code.
+- **Against the old loop.** The first version had a checking build that
+  ran the stack pass and the old loop on every region with an operator and
+  compared the cells byte for byte. Under it: make test, make misc,
+  Logtalk's syntax, `op_3`, `read_term_3` and `current_op_3` suites, and
+  140,000 fuzzed terms, with no difference wherever the stack pass took the
+  region.
+- **This version.** make test and make misc, on a release build and an ASan
+  build; 10,000 fuzzed terms under ASan; the differential above; the full
+  Logtalk suite, giso, retina and eyelet.
+- **Regression test.** `tests/sundry/long_operator_chains.pl` reads chains
+  of 20 operators ending in each clash and adjacency case, and
+  50,000-operator chains of four shapes. It took 11.4 s on the old build
+  and takes 0.2 s.
+- **Cost on ordinary code.** Instructions retired, against the old build:
+  loading 13 libraries is 0.2–0.5% higher. 50,000 clauses of
+  `t(X) :- X = a` are 0.8% higher, as a region with two operators pays more
+  set-up than the old loop's few rescans. With eight operators a clause is
+  1% lower, and with none they are the same.
+
+## Inherited quirks
+
+Two old results that other systems don't share are kept, and the test pins
+them. Scryer, GNU and SWI all read `b ^ c qc` (with `op(200, xf, qc)`) as
+`^(b,qc(c))`, where Trealla raises an operator clash from the arity-blind
+xf check above. All three refuse `pa b qa` (fx 500, xf 500) at the end of a
+term, where Trealla reads `qa(pa(b))` because the fx check stops short of
+the last cell. Fixing either means changing that check in `reduce_op()` or
+`reduce()`.
 
 ## Alternative considered
 
 A table sorted or bucketed by priority, with a sweep per priority level,
 also reproduces the rule. It costs O(n × distinct priorities), still needs
-step 3, and has to carry the `bind_le` order within each run of equal
-priorities. The stack pass does the same in one pass with one comparison.
-
-## Size and risk
-
-About 300 lines in `src/parser.c`, plus the checking switch and the fuzz
-driver. The risk sits in step 2 accepting something the old code rejects,
-or building a different tree for a mixed-associativity chain. The bail-out
-rules and the checking build cover both. A 40k-operator term should go from
-about 2 s to milliseconds.
+the write step, and has to carry the equal-priority order within each run.
+The stack pass does the same in one pass with one comparison.

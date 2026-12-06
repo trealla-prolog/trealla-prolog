@@ -1391,6 +1391,11 @@ struct parser_ {
 	unsigned nesting_parens, nesting_braces, nesting_brackets;
 	struct tok_frame_ *frames;			// enclosing terms while tokenize() reads a nested one
 	unsigned frames_cnt, frames_max;
+	struct reduce_item_ *reduce_items;	// reduce()'s items, operand and operator stacks, and output cells
+	unsigned *reduce_stack;
+	cell *reduce_cells;
+	unsigned reduce_max;
+	pl_idx reduce_cells_max;
 	int quote_char, entered;
 	bool error, if_depth[MAX_IF_DEPTH];
 	op_lookup op_lookups[16];			// see parser_search_op()
