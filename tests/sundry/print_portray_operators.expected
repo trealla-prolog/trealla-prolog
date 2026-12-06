@@ -17,6 +17,9 @@ f(boom)
 f(half)
 f(<g>,f(<g>,f(...,...)))
 - (1+<g>)
+1+<g>
+1+g
+domain_error(write_option,portray(maybe))
 '1+<g> and 1+g'
 f(H:...)
 g(1,H:...)

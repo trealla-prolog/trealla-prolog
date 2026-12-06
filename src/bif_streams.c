@@ -2754,7 +2754,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 		}
 
 		q->fullstop = !CMP_STRING_TO_CSTR(q, c1, "true");
-	} else if (!CMP_STRING_TO_CSTR(q, c, "portrayed")) {
+	} else if (!CMP_STRING_TO_CSTR(q, c, "portrayed") || !CMP_STRING_TO_CSTR(q, c, "portray")) {	// portray(Bool) is SWI's name
 		if (is_var(c1)) {
 			throw_error(q, c1, c_ctx, "instantiation_error", "write_option");
 			return false;
