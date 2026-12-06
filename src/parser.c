@@ -2995,11 +2995,12 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 }
 
 // Reduce the items from start_idx to the end of the clause, in token order, to one parse tree in prefix order:
-// 'arg1 op arg2' becomes 'op arg1 arg2'. One pass with an operator stack, so linear: see docs/linear-operator-parsing.md.
+// 'arg1 op arg2' becomes 'op arg1 arg2'. One pass with an operator stack, so linear.
 
 typedef struct reduce_item_ {
 	pl_idx idx, cells;					// where the item starts in the region, and the cells its subtree takes
 	unsigned kid[2];					// children in output order
+	uint16_t pri;						// its term's priority: its operator's, or 0 for an operand
 	uint8_t nkids;
 	bool leaf;
 } reduce_item;
@@ -3022,9 +3023,13 @@ inline static bool binds_first(const cell *t, const cell *o)
 	return (t->priority < o->priority) || ((t->priority == o->priority) && !is_xfy(t) && !is_fy(t));
 }
 
-// Reduce operator item t over the operands on the stack, with next the operator after its span, if any
+// The highest priority an argument of c may have: c's own for a y argument, one less for an x argument
 
-static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *nopnd, unsigned t, const cell *next)
+#define max_arg(c, is_y) ((c)->priority - !(is_y))
+
+// Reduce operator item t over the operands on the stack
+
+static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *nopnd, unsigned t)
 {
 	const cell *cells = p->cl->cells, *c = cells + items[t].idx;
 	reduce_item *it = items + t;
@@ -3041,10 +3046,11 @@ static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *n
 				return reduce_error(p, "operator_clash", "operator clash");
 		}
 
-		if (is_fx(c) && next && ((pl_idx)(next - cells) < (p->cl->cidx - 1)) && is_xf(next) && (next->priority == c->priority))
+		if (items[x].pri > max_arg(c, is_fy(c)))
 			return reduce_error(p, "operator_clash", "operator clash");
 
 		it->kid[0] = x;
+		it->pri = c->priority;
 		it->nkids = 1;
 		it->cells = 1 + items[x].cells;
 		opnd[*nopnd-1] = t;
@@ -3054,9 +3060,7 @@ static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *n
 	unsigned x = opnd[*nopnd-2], y = opnd[*nopnd-1];
 	const cell *lhs = cells + items[x].idx, *rhs = cells + items[y].idx;
 
-	// The xf check ignores arity, so a reduced xf operand of the same priority clashes too
-
-	if (is_xf(rhs) && (rhs->priority == c->priority))
+	if ((items[x].pri > max_arg(c, is_yfx(c))) || (items[y].pri > max_arg(c, is_xfy(c))))
 		return reduce_error(p, "operator_clash", "operator clash");
 
 	if (items[y].leaf && is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority))
@@ -3065,11 +3069,9 @@ static bool reduce_op(parser *p, reduce_item *items, unsigned *opnd, unsigned *n
 	if ((items[y].leaf && is_infix(rhs) && !get_arity(rhs)) || (items[x].leaf && is_infix(lhs) && !get_arity(lhs)))
 		return reduce_error(p, "operator_clash", "operator clash");
 
-	if (is_xfx(c) && next && is_xfx(next) && (next->priority == c->priority))
-		return reduce_error(p, "operator_clash", "operator clash");
-
 	it->kid[0] = x;
 	it->kid[1] = y;
+	it->pri = c->priority;
 	it->nkids = 2;
 	it->cells = 1 + items[x].cells + items[y].cells;
 	*nopnd -= 1;
@@ -3156,7 +3158,6 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 	pl_idx end = p->cl->cidx;
 	unsigned *oper = opnd + cap;
 	unsigned m = 0, nopnd = 0, noper = 0;
-	const cell *prev_op = NULL, *prev_postfix = NULL;
 	bool want_operand = true;
 
 	for (pl_idx i = start_idx; i < end;) {
@@ -3174,10 +3175,10 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 				return reduce_error(p, "operator_expected", "operator expected");
 
 			it->cells = c->num_cells;
+			it->pri = 0;
 			it->leaf = true;
 			opnd[nopnd++] = m++;
 			want_operand = false;
-			prev_op = prev_postfix = NULL;
 			i += c->num_cells;
 			continue;
 		}
@@ -3189,13 +3190,7 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 			if (!want_operand)
 				return reduce_error(p, "operator_expected", "operator expected");
 
-			// Straight after an operator it must reduce first, as it can't be that one's operand
-
-			if (prev_op && !((c->priority < prev_op->priority) || ((c->priority == prev_op->priority) && (is_xfy(prev_op) || is_fy(prev_op)))))
-				return reduce_error(p, "operator_clash", "operator clash");
-
 			oper[noper++] = m++;
-			prev_op = c;
 			i++;
 			continue;
 		}
@@ -3206,39 +3201,28 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 		if (want_operand)
 			return reduce_error(p, "operand_missing", "missing operand");
 
-		// Straight after a postfix operator it must not reduce first, for the same reason
-
-		if (prev_postfix && (c->priority < prev_postfix->priority))
-			return reduce_error(p, "operator_clash", "operator clash");
-
 		while (noper && binds_first(cells + items[oper[noper-1]].idx, c)) {
-			if (!reduce_op(p, items, opnd, &nopnd, oper[--noper], c))
+			if (!reduce_op(p, items, opnd, &nopnd, oper[--noper]))
 				return false;
 		}
 
 		if (is_infix(c)) {
 			oper[noper++] = m++;
 			want_operand = true;
-			prev_op = c;
-			prev_postfix = NULL;
 			i++;
 			continue;
 		}
 
-		// A postfix operator reduces at once. The cell after it may be past the region, but make_room() keeps one there.
+		// A postfix operator reduces at once
 
-		const cell *rhs = c + 1;
-
-		if ((is_xf(rhs) && (rhs->priority == c->priority))
-			|| (is_prefix(rhs) && !get_arity(rhs) && (rhs->priority > c->priority)))
+		if (items[opnd[nopnd-1]].pri > max_arg(c, is_yf(c)))
 			return reduce_error(p, "operator_clash", "operator clash");
 
 		it->kid[0] = opnd[nopnd-1];
 		it->nkids = 1;
 		it->cells = 1 + items[it->kid[0]].cells;
+		it->pri = c->priority;
 		opnd[nopnd-1] = m++;
-		prev_op = NULL;
-		prev_postfix = c;
 		i++;
 	}
 
@@ -3246,7 +3230,7 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 		return reduce_error(p, "operand_missing", "missing operand");
 
 	while (noper) {
-		if (!reduce_op(p, items, opnd, &nopnd, oper[--noper], NULL))
+		if (!reduce_op(p, items, opnd, &nopnd, oper[--noper]))
 			return false;
 	}
 

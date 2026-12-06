@@ -1,7 +1,6 @@
 % Operators are reduced in one pass with an operator stack; the old loop rescanned the term per operator and
-% was quadratic. Chains of 20 ending in each operator clash, whose trees came from the old loop, and long ones,
-% which must not recurse. Two are Trealla's own: Scryer, GNU and SWI read b ^ c qc as ^(b,qc(c)) and refuse
-% pa b qa at the end.
+% was quadratic. Chains of 20 ending in each operator clash, read as Scryer and GNU read them, and long ones,
+% which must not recurse.
 
 :- initialization(main).
 
@@ -24,7 +23,7 @@ chain(N, Item, Sep, A) :-
 
 t(A) :- chain(20, a, ' + ', A).
 t(A) :- chain(20, a, ' ^ ', A).
-t(A) :- chain(20, a, ' - ', A0), atom_concat(A0, ' * b / c ** d ^ e mod f', A).
+t(A) :- chain(20, a, ' - ', A0), atom_concat(A0, ' * b / c ** d mod e ^ f', A).
 t(A) :- chain(20, '-', ' ', A0), atom_concat(A0, ' a', A).
 t(A) :- chain(20, '\\+', ' ', A0), atom_concat(A0, ' a = b , c ; d -> e', A).
 t(A) :- chain(20, qb, ' ', A0), atom_concat('a ', A0, A).
