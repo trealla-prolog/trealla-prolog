@@ -67,13 +67,11 @@ socket_client_open(Addr0, Stream, Options) :-
 	Addr0 = inet(Address,Port), !,
 	must_be(var, Stream),
 	must_be(list, Options),
-	(  Addr = Address:Port,
-	atom(Address),
-	( atom(Port) ; integer(Port) ) ->
+	(	atom(Address), '$sock_port'(Port, P) ->
 		true
-	; throw(error(type_error(socket_address, Addr), socket_client_open/3))
+	; throw(error(type_error(socket_address, Address:Port), socket_client_open/3))
 	),
-	'$client'(Addr, _, _, Stream, Options),
+	'$client'(Address:P, _, _, Stream, Options),
 	'$sock_opts'(Stream, Options).
 
 socket_client_open(Addr, Stream, Options) :-
@@ -84,27 +82,39 @@ socket_client_open(Addr, Stream, Options) :-
 	Addr = Address:Port, !,
 	must_be(var, Stream),
 	must_be(list, Options),
-	(	atom(Address), ( atom(Port) ; integer(Port) ) ->
+	(	atom(Address), '$sock_port'(Port, P) ->
 		true
 	; throw(error(type_error(socket_address, Addr), socket_client_open/3))
 	),
-	'$client'(Addr, _, _, Stream, Options),
+	'$client'(Address:P, _, _, Stream, Options),
 	'$sock_opts'(Stream, Options).
+
+% A Port alone connects to localhost, as in SWI. Any other atom is an address as text ('example.com:80').
 
 socket_client_open(Addr, Stream, Options) :-
 	( var(Addr) ->
 		throw(error(instantiation_error, socket_client_open/3))
 	; true
 	),
-	Addr = Port,
 	must_be(var, Stream),
 	must_be(list, Options),
-	(( atom(Port) ; integer(Port) ) ->
-		true
+	(	'$sock_port'(Addr, P) ->
+		Addr1 = localhost:P
+	;	atom(Addr) ->
+		Addr1 = Addr
 	; throw(error(type_error(socket_address, Addr), socket_client_open/3))
 	),
-	'$client'(Addr, _, _, Stream, Options),
+	'$client'(Addr1, _, _, Stream, Options),
 	'$sock_opts'(Stream, Options).
+
+% A port as an integer: an atom such as '8080' is the number it spells.
+
+'$sock_port'(P, P) :-
+	integer(P), !.
+'$sock_port'(A, P) :-
+	atom(A),
+	catch(atom_number(A, P), _, fail),
+	integer(P).
 
 
 
@@ -145,27 +155,19 @@ socket_server_open(Addr0, ServerSocket, Options) :-
 
 socket_server_open(Addr0, ServerSocket, Options) :-
 	Addr0 = inet(Address,Port), !,
-	must_be(var, ServerSocket),
-	must_be(list, Options),
-	(  Addr = Address:Port,
-	atom(Address),
-	( atom(Port) ; integer(Port) ; var(Port) ) ->
-		true
-	; throw(error(type_error(socket_address, Addr), socket_server_open/3))
-	),
-	'$server'(Addr, ServerSocket, Options),
-	'$sock_opts'(ServerSocket, Options).
+	socket_server_open(Address:Port, ServerSocket, Options).
+
+% A variable Port is bound to the one the system picks.
 
 socket_server_open(Addr, ServerSocket, Options) :-
 	Addr = Address:Port, !,
 	must_be(var, ServerSocket),
 	must_be(list, Options),
-	atom(Address),
-	(( atom(Port) ; integer(Port) ; var(Port) ) ->
+	(	atom(Address), ( var(Port) -> P = Port ; '$sock_port'(Port, P) ) ->
 		true
 	; throw(error(type_error(socket_address, Addr), socket_server_open/3))
 	),
-	'$server'(Addr, ServerSocket, Options),
+	'$server'(Address:P, ServerSocket, Options),
 	'$sock_opts'(ServerSocket, Options).
 
 socket_server_open(Addr0, ServerSocket, Options) :-

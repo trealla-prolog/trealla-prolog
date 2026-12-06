@@ -136,12 +136,22 @@ url_parts(URL, url(Scheme, Host, Port, Path)) :-
 	;	Path = Path1
 	),
 	(append(_, ['@'|HostPort], Auth) -> true ; HostPort = Auth),
-	(	append(Host, [':'|PortCs], HostPort), PortCs \== [] ->
+	% An IPv6 host is bracketed, its colons not the port's: [::1]:8080. Kept without the brackets.
+	(	HostPort = ['['|V6] ->
+		(append(Host, [']'|After], V6) -> true ; throw(error(domain_error(url, URL), http_open/3)))
+	;	append(Host, [':'|PortCs], HostPort) -> After = [':'|PortCs]
+	;	Host = HostPort, After = []
+	),
+	(	After = [':'|PortCs], PortCs \== [] ->
 		catch(number_chars(Port, PortCs), _, throw(error(domain_error(url, URL), http_open/3)))
-	;	Host = HostPort,
+	;	memberchk(After, [[], [':']]) ->
 		default_port(Scheme, Port)
+	;	throw(error(domain_error(url, URL), http_open/3))
 	),
 	(Host == [] -> throw(error(domain_error(url, URL), http_open/3)) ; true).
+
+host_chars(Host, Cs) :-
+	(memberchk(':', Host) -> append(["[", Host, "]"], Cs) ; Cs = Host).
 
 split_authority([], [], []).
 split_authority([C|Cs], [], [C|Cs]) :-
@@ -164,7 +174,8 @@ text_chars(T, Cs) :-
 parts_url(url(Scheme, Host, Port, Path), URL) :-
 	(default_port(Scheme, Port) -> PortCs = [] ; number_chars(Port, Ns), PortCs = [':'|Ns]),
 	atom_chars(Scheme, SchemeCs),
-	append([SchemeCs, "://", Host, PortCs, Path], URL).
+	host_chars(Host, HostCs),
+	append([SchemeCs, "://", HostCs, PortCs, Path], URL).
 
 % Userinfo is only ever sent as Basic authorization...
 
@@ -254,7 +265,8 @@ tls_options(Options, TLSOpts) :-
 send_request(S, Method, Parts, Options) :-
 	Parts = url(Scheme, Host, Port, Path),
 	method_name(Method, UMethod),
-	(default_port(Scheme, Port) -> HostHdr = Host ; format(string(HostHdr), "~s:~d", [Host, Port])),
+	host_chars(Host, HostCs),
+	(default_port(Scheme, Port) -> HostHdr = HostCs ; format(string(HostHdr), "~s:~d", [HostCs, Port])),
 	(memberchk(user_agent(UA0), Options) -> text_chars(UA0, UA) ; UA = "Trealla Prolog"),
 	format(S, "~s ~s HTTP/1.1\r\nHost: ~s\r\nUser-Agent: ~s\r\nConnection: close\r\n", [UMethod, Path, HostHdr, UA]),
 	(	memberchk(authorization(basic(User, Password)), Options) ->

@@ -170,7 +170,8 @@ they differ only in the interface they present. Use whichever suits.
 
 % --- addresses ---------------------------------------------------------
 %
-% Converts SWI's address terms into the Host:Port atom the builtins take.
+% Converts SWI's address terms into the Host:Port atom the builtins take,
+% an IPv6 host bracketed ([::1]:80) so its colons aren't read as the port's.
 %
 %   ip(A,B,C,D)             IPv4
 %   ip(A,B,C,D,E,F,G,H)     IPv6
@@ -183,7 +184,9 @@ they differ only in the interface they present. Use whichever suits.
 '$addr_atom'(Host:Port, Atom) :- !,
 	'$host_atom'(Host, H),
 	must_be(integer, Port),
-	atomic_list_concat([H, ':', Port], Atom).
+	(	sub_atom(H, _, _, _, ':') -> atomic_list_concat(['[', H, ']:', Port], Atom)
+	;	atomic_list_concat([H, ':', Port], Atom)
+	).
 '$addr_atom'(Port, Atom) :-
 	integer(Port), !,
 	atomic_list_concat([':', Port], Atom).

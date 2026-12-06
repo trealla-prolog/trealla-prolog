@@ -1,0 +1,15 @@
+wildcard_server-[alias(localhost),file_name(':P')]
+loopback_server-[alias('127.0.0.1'),file_name('127.0.0.1:P')]
+host_port-[alias('localhost:P'),file_name('localhost:P')]
+atom_port-[alias('localhost:P'),file_name('localhost:P')]
+inet-[alias('localhost:P'),file_name('localhost:P')]
+bare_port-[alias('localhost:P'),file_name('localhost:P')]
+bad_port-type_error(socket_address,localhost:http)
+out_of_range-domain_error(port,70000)
+v6_server-[alias('::1'),file_name('[::1]:P')]
+v6_client-[alias('[::1]:P'),file_name('[::1]:P')]
+v6_peer-'::1'
+v6_only-econnrefused
+tcp_bind_v6-connected
+tcp_bind_v6_only-econnrefused
+http_v6-'v6 reply'

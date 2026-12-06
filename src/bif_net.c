@@ -10,6 +10,57 @@
 #include "prolog.h"
 #include "query.h"
 
+static void copy_host(char hostname[1024], const char *src, size_t len)
+{
+	if (len > 1023)
+		len = 1023;
+
+	memcpy(hostname, src, len);
+	hostname[len] = '\0';
+}
+
+// Host:Port as text that reads back, an IPv6 host bracketed: a socket stream's name.
+
+static void host_port_name(char *buf, size_t size, const char *hostname, unsigned port)
+{
+	snprintf(buf, size, strchr(hostname, ':') ? "[%s]:%u" : "%s:%u", hostname, port);
+}
+
+// The Host:Port term the socket libraries pass: an atom host, and an integer port or a variable for a server to bind.
+// Leaves the port in *c, or what is wrong in *c and *err, *type for the caller to raise.
+
+typedef struct { cell *c; pl_ctx c_ctx; const char *err, *type; } host_port;
+
+static bool get_host_port(query *q, cell *p1, pl_ctx p1_ctx, char hostname[1024], host_port *hp)
+{
+	cell *h = deref(q, p1+1, p1_ctx);
+	pl_ctx h_ctx = q->latest_ctx;
+	hp->c = deref(q, p1+2, p1_ctx);
+	hp->c_ctx = q->latest_ctx;
+	hp->err = NULL;
+
+	if (!is_atom(h)) {
+		hp->c = h;
+		hp->c_ctx = h_ctx;
+		hp->err = "type_error";
+		hp->type = "atom";
+	} else if (!is_var(hp->c) && !is_smallint(hp->c)) {
+		hp->err = "type_error";
+		hp->type = "integer";
+	} else if (is_smallint(hp->c) && ((get_smallint(hp->c) < 0) || (get_smallint(hp->c) > 65535))) {
+		hp->err = "domain_error";
+		hp->type = "port";
+	} else
+		copy_host(hostname, C_STR(q, h), C_STRLEN(q, h));
+
+	return !hp->err;
+}
+
+static bool is_host_port(query *q, cell *c)
+{
+	return is_compound(c) && (get_arity(c) == 2) && !CMP_STRING_TO_CSTR(q, c, ":");
+}
+
 static void parse_host(const char *src, char hostname[1024], char path[4096], unsigned *port, int *ssl, int *domain)
 {
 	if (!strncmp(src, "https://", 8)) {
@@ -35,27 +86,33 @@ static void parse_host(const char *src, char hostname[1024], char path[4096], un
 		return;
 	}
 
-	if (*src == ':')
-		sscanf(src, ":%u/%4095s", port, path);
-	else {
-		// Not sscanf("%1023[^/:]"): Cosmopolitan's fails every scanset, which left hostname empty
-		size_t len = strcspn(src, "/:");
+	// One colon parts host and port, and a leading one gives the port alone. An IPv6 literal has two or more, so it
+	// takes a port only bracketed, as in a URL ([::1]:8080), and is otherwise all host. No sscanf scansets: Cosmopolitan's fail.
 
-		if (len > 1023)
-			len = 1023;
+	size_t span = strcspn(src, "/");
+	const char *colon = memchr(src, ':', span);
+	const char *rbracket = (*src == '[') ? memchr(src, ']', span) : NULL;
+	const char *rest;
 
-		if (len) {
-			memcpy(hostname, src, len);
-			hostname[len] = '\0';
-		}
+	if (rbracket) {
+		copy_host(hostname, src + 1, rbracket - src - 1);
+		rest = rbracket + 1;
+	} else if (colon && memchr(colon + 1, ':', span - (colon + 1 - src))) {
+		copy_host(hostname, src, span);
+		rest = src + span;
+	} else {
+		size_t len = colon ? (size_t)(colon - src) : span;
 
-		const char *rest = src + strlen(hostname);
+		if (len)
+			copy_host(hostname, src, len);
 
-		if (*rest == ':')
-			sscanf(rest, ":%u%4095s", port, path);
-		else
-			sscanf(rest, "%4095s", path);
+		rest = src + len;
 	}
+
+	if (*rest == ':')
+		sscanf(rest, ":%u%4095s", port, path);
+	else
+		sscanf(rest, "%4095s", path);
 
 	hostname[1023] = '\0';
 	path[4095] = '\0';
@@ -92,24 +149,32 @@ static bool bif_sys_server_3(query *q)
 	path[0] = '\0';
 	char *filename = NULL;
 
+	// A variable or Host:Port is taken as it is, not parsed as text, so an IPv6 host keeps its colons; a variable port
+	// is bound to the one the system picks.
+
+	char given[1024] = {0};
+	unsigned given_port = 0;
+	bool named = false;
+	cell *port_var = NULL;
+	pl_ctx port_var_ctx = 0;
+
 	if (is_var(p1)) {
-		port = 0;
-		filename = TPL_strdup(":0");
-	} else if (is_compound(p1) && (get_arity(p1) == 2)) {
-		cell *p11 = deref(q, p1+1, p1_ctx);
-		cell *p12 = deref(q, p1+2, p1_ctx);
-		char tmpbuf[1024];
+		port_var = p1;
+		port_var_ctx = p1_ctx;
+		named = true;
+	} else if (is_host_port(q, p1)) {
+		host_port hp;
 
-		if (is_atom(p11) && is_smallint(p12))
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s:%u", C_STR(q, p11), (unsigned)get_smalluint(p12));
-		else if (is_atom(p11) && is_var(p12)) {
-			p1 = deref(q, p12, p1_ctx);
-			p1_ctx = q->latest_ctx;
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s:%u", C_STR(q, p11), port=0);
+		if (!get_host_port(q, p1, p1_ctx, given, &hp))
+			return throw_error(q, hp.c, hp.c_ctx, hp.err, hp.type);
+
+		if (is_var(hp.c)) {
+			port_var = hp.c;
+			port_var_ctx = hp.c_ctx;
 		} else
-			return throw_error(q, p1, p1_ctx, "domain_error", "source_sink");
+			given_port = get_smallint(hp.c);
 
-		filename = TPL_strdup(tmpbuf);
+		named = true;
 	} else if (is_atom(p1))
 		filename = DUP_STRING(q, p1);
 	else if (!is_iso_list(p1))
@@ -186,9 +251,16 @@ static bool bif_sys_server_3(query *q)
 		p3_ctx = q->latest_ctx;
 	}
 
-	const char *url = filename;
-	parse_host(url, hostname, path, &port, &ssl, &domain);
-	TPL_free(filename);
+	if (named) {
+		if (given[0])
+			memcpy(hostname, given, sizeof(given));
+
+		port = given_port;
+	} else {
+		const char *url = filename;
+		parse_host(url, hostname, path, &port, &ssl, &domain);
+		TPL_free(filename);
+	}
 
 	if (ssl && !TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
@@ -225,13 +297,24 @@ static bool bif_sys_server_3(query *q)
 		port = get_local_port(fd);
 		cell tmp;
 		make_int(&tmp, port);
-		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+
+		if (port_var)
+			unify(q, port_var, port_var_ctx, &tmp, q->st.cur_ctx);
+		else
+			unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
+
+	char name[1100];
+
+	if (named && given[0])
+		host_port_name(name, sizeof(name), given, port);
+	else if (named)
+		snprintf(name, sizeof(name), ":%u", port);
 
 	stream *str = &q->pl->streams[n];
 	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
 	sl_app(str->alias, TPL_strdup(hostname), NULL);
-	CHECKED(str->filename = DUP_STRING(q, p1));
+	CHECKED(str->filename = named ? TPL_strdup(name) : DUP_STRING(q, p1));
 	CHECKED(str->mode = TPL_strdup("update"));
 	str->is_socket = true;
 	str->nodelay = nodelay;
@@ -400,23 +483,34 @@ static bool bif_sys_client_5(query *q)
 	unsigned port = 80;
 	char *filename = NULL;
 
+	// Host:Port is taken as it is, not parsed as text, so an IPv6 host keeps its colons.
+
+	char given[1024] = {0};
+	unsigned given_port = 0;
+	bool named = false;
+
 	if (is_atom(p1))
 		filename = DUP_STRING(q, p1);
-	else if (!is_list(p1)) {
-		char host[1024];
-		snprintf(host, sizeof(host), "%s", C_STR(q, deref(q, p1+1, p1_ctx)));
-		port = (int)get_smallint(deref(q, p1+2, p1_ctx));
-		filename = TPL_strdup(host);
-	}
+	else if (is_host_port(q, p1)) {
+		host_port hp;
 
-	if (is_iso_list(p1)) {
+		if (!get_host_port(q, p1, p1_ctx, given, &hp))
+			return throw_error(q, hp.c, hp.c_ctx, hp.err, hp.type);
+
+		if (is_var(hp.c))
+			return throw_error(q, hp.c, hp.c_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+		given_port = get_smallint(hp.c);
+		named = true;
+	} else if (is_iso_list(p1)) {
 		size_t len = scan_is_chars_list(q, p1, p1_ctx, true);
 
 		if (!len)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 		filename = chars_list_to_string(q, p1, p1_ctx);
-	}
+	} else
+		return throw_error(q, p1, p1_ctx, "domain_error", "source_sink");
 
 	PROLOG_LIST_HANDLER(p5);
 
@@ -481,9 +575,17 @@ static bool bif_sys_client_5(query *q)
 		p5_ctx = q->latest_ctx;
 	}
 
-	const char *url = filename;
-	parse_host(url, hostname, path, &port, &ssl, &domain);
-	TPL_free(filename);
+	char name[1100];
+
+	if (named) {
+		memcpy(hostname, given, sizeof(given));
+		port = given_port;
+		host_port_name(name, sizeof(name), hostname, port);
+	} else {
+		const char *url = filename;
+		parse_host(url, hostname, path, &port, &ssl, &domain);
+		TPL_free(filename);
+	}
 
 	if (ssl && !TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
@@ -504,8 +606,8 @@ static bool bif_sys_client_5(query *q)
 
 	stream *str = &q->pl->streams[n];
 	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	sl_app(str->alias, DUP_STRING(q, p1), NULL);
-	CHECKED(str->filename = DUP_STRING(q, p1));
+	sl_app(str->alias, named ? TPL_strdup(name) : DUP_STRING(q, p1), NULL);
+	CHECKED(str->filename = named ? TPL_strdup(name) : DUP_STRING(q, p1));
 	CHECKED(str->mode = TPL_strdup("update"));
 	str->is_socket = true;
 	str->nodelay = nodelay;
