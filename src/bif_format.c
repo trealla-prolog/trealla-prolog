@@ -304,6 +304,12 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 		}
 
+		// The fill for ~t is a character code, refused as for ~c, where one no character has dropped the fill
+		if ((ch == 't') && (count_overflow || (argval > 0x10FFFF))) {
+			TPL_free(tmpbuf);
+			return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
+		}
+
 		// A count past an int is a bad radix for ~r or ~R and can't be honoured for the rest, as tab/1 refuses one, where it was cut to a wrong small value
 		if (count_overflow) {
 			TPL_free(tmpbuf);
