@@ -6241,6 +6241,7 @@ next_token:
 			set_arity(c, 2);
 			st.arg_idx = p->cl->cidx;
 			p->start_term = last_op = true;
+			st.last_postfix = false;	// a - starting the next element is prefix: [a xf,-b]
 			last_num = false;
 			p->last_close = false;
 			continue;
@@ -6284,6 +6285,7 @@ next_token:
 
 			p->last_close = false;
 			last_op = true;
+			st.last_postfix = false;	// as above: f(a xf,-b), [a xf|-1]
 			last_num = false;
 			continue;
 		}
