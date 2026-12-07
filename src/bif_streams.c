@@ -2268,7 +2268,8 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 
 	if (str->p->error || !str->p->end_of_term) {
 		const bool had_error = str->p->error;
-		const char *error_type = str->p->error_type, *error_desc = str->p->error_desc;
+		const char *error_type = str->p->error_type;
+		char *error_desc = str->p->error_desc;
 		str->p->error = false;
 
 		if (!str->p->fp || !isatty(fileno(str->p->fp))) {
