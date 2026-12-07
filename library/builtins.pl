@@ -314,7 +314,12 @@ predicate_property(P, A) :-
 	'$head_property'(P, A).
 
 % Not by predicate_property/2 itself, which would take the head of :/2 for another M:H.
+% The (-->)/2 guard has no properties, as current_predicate/1 doesn't see it.
 
+'$head_property'(P, _) :-
+	strip_module(P, M, H), nonvar(H), H = (_-->_),
+	\+ current_predicate(M:(-->)/2), !,
+	fail.
 '$head_property'(P, A) :-
 	nonvar(P), atom(A), \+ '$derived_property'(A), A \== iso, !,
 	must_be(P, callable, predicate_property/2, _),

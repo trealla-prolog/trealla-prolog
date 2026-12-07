@@ -2,6 +2,13 @@ current_predicate ok
 current_predicate_user ok
 current_predicate_enum ok
 current_rule ok
+predicate_property ok
+predicate_property_defined ok
+predicate_property_system ok
+listing ok
 library_still_seen ok
+library_property_still_seen ok
 call threw existence_error(procedure,(-->)/2)
 assert threw permission_error(modify,static_procedure,(-->)/2)
+retract threw permission_error(modify,static_procedure,(-->)/2)
+clause threw permission_error(access,private_procedure,(-->)/2)

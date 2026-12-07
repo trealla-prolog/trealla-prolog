@@ -108,6 +108,13 @@ inline static builtins *get_builtin_term(module *m, cell *c, bool *found, bool *
 	return b;
 }
 
+// The (-->)/2 clause in iso_ext.pl only stops grammar rules being asserted: calling it is an existence error, and looking finds nothing.
+
+inline static bool is_dcg_guard(const predicate *pr)
+{
+	return pr->is_builtin && (pr->key.val_off == g_dcg_s) && (get_arity(&pr->key) == 2);
+}
+
 // Key chains (docs/DESIGN-key-chains.md). An idx1/idx2 entry holds one chainable key's clauses, in
 // database order through rule->kprev/knext. For a single clause the value is that rule, tagged in its
 // low bit, and the entry's key is in the clause's cells; for more it is a keyhead with its own copy of

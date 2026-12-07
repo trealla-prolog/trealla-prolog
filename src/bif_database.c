@@ -1370,7 +1370,7 @@ static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arit
 
 	for (predicate *pr = list_front(&m->predicates);
 		pr; pr = list_next(pr)) {
-		if (pr->is_builtin && (arity < 0))
+		if ((pr->is_builtin && (arity < 0)) || is_dcg_guard(pr))
 			continue;
 
 		if (name != pr->key.val_off)

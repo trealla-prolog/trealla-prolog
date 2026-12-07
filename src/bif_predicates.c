@@ -2738,13 +2738,6 @@ static bool pi_name_arity(query *q, cell *p1, pl_ctx p1_ctx, cell **name, unsign
 	return check_name_arity(q, pn, pn_ctx, pa, pa_ctx, dcg, name, arity);
 }
 
-// The (-->)/2 clause in iso_ext.pl only stops grammar rules being asserted: calling it is an existence error.
-
-static bool is_dcg_guard(const predicate *pr)
-{
-	return pr->is_builtin && (pr->key.val_off == g_dcg_s) && (get_arity(&pr->key) == 2);
-}
-
 // Whether N/A, N//A or M:PI is a predicate or builtin. Each part is now checked and named in its error, where an
 // unbound one was a type error naming the whole indicator, a negative or bigint arity was misread, and a module was
 // looked for inside the name atom.
