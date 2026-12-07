@@ -2792,15 +2792,33 @@ static bool bif_iso_current_rule_1(query *q)
 	return found;
 }
 
+// No iterator is kept between calls, as a cut would lose it: a retry finds its place again after the last key given.
+
 static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 {
-	if (!q->retry)
-		q->st.tmp_iter = sl_first(m->index);
+	pl_idx last_off = 0;
+	unsigned last_arity = 0;
+	sliter *iter;
 
-	CHECKED(push_choice(q));
+	if (!q->retry) {
+		iter = sl_first(m->index);
+	} else {
+		last_off = (pl_idx)q->st.uv1;
+		last_arity = (unsigned)q->st.uv2;
+		cell last = (cell){0};
+		last.tag = TAG_INTERNED;
+		last.num_cells = 1;
+		last.val_off = last_off;
+		set_arity(&last, last_arity);
+		iter = sl_find_key(m->index, &last);
+	}
+
 	predicate *pr = NULL;
 
-	while (sl_next(q->st.tmp_iter, (void*)&pr)) {
+	while (sl_next(iter, (void*)&pr)) {
+		if (q->retry && (pr->key.val_off == last_off) && (get_arity(&pr->key) == last_arity))
+			continue;
+
 		const char *src = C_STR(q, &pr->key);
 
 		if (src[0] == '$')
@@ -2820,6 +2838,12 @@ static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p
 		make_atom(&tmpn, pr->key.val_off);
 		make_int(&tmpa, get_arity(&pr->key));
 
+		// The choice remembers this key, for a retry to carry on after it.
+
+		q->st.uv1 = pr->key.val_off;
+		q->st.uv2 = get_arity(&pr->key);
+		CHECKED(push_choice(q), sl_done(iter));
+
 		// Deref again between the two: a shared variable, as in N/N, is
 		// bound by the name unify and the arity unify has to see that.
 
@@ -2827,15 +2851,17 @@ static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p
 			cell *c2 = deref(q, p2, p2_ctx);
 			pl_ctx c2_ctx = q->latest_ctx;
 
-			if (unify(q, c2, c2_ctx, &tmpa, q->st.cur_ctx))
+			if (unify(q, c2, c2_ctx, &tmpa, q->st.cur_ctx)) {
+				sl_done(iter);
 				return true;
+			}
 		}
 
 		undo_me(q);
+		drop_choice(q);
 	}
 
-	sl_done(q->st.tmp_iter);
-	drop_choice(q);
+	sl_done(iter);
 	return false;
 }
 
