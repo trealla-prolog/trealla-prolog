@@ -343,7 +343,7 @@ goal_expansion(phrase(GRBody, S0), phrase(GRBody, S0, [])).
 
 % (-->)/2 behaves as if it didn't exist. We export (and define) it
 % only so that clauses for (-->)/2 cannot be asserted when
-% library(dcgs) is loaded.
+% library(dcgs) is loaded. current_predicate/1 skips it (is_dcg_guard).
 
 (_-->_) :- throw(error(existence_error(procedure,(-->)/2),(-->)/2)).
 

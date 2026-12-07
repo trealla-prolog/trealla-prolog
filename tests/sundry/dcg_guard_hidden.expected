@@ -1,0 +1,7 @@
+current_predicate ok
+current_predicate_user ok
+current_predicate_enum ok
+current_rule ok
+library_still_seen ok
+call threw existence_error(procedure,(-->)/2)
+assert threw permission_error(modify,static_procedure,(-->)/2)
