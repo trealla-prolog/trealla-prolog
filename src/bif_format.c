@@ -219,6 +219,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 	while (is_more_data(q, &fmt1)) {
 		int argval = 0, noargval = 1, argval_specified = 0;
+		bool count_overflow = false;
 		const char *line_start = strrchr(tmpbuf, '\n');
 		line_start = line_start ? line_start + 1 : tmpbuf;
 		int pos = strlen_utf8(line_start) + 1;
@@ -267,12 +268,6 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, p2, p2_ctx, "domain_error", "positive");
 			}
 
-			// A count past an int can't be honoured, as tab/1 refuses one, where it was cut to a wrong small value
-			if (is_bigint(c) || (get_smallint(c) > INT_MAX)) {
-				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "resource_error", "memory");
-			}
-
 			noargval = 0;
 
 			if (!c || !is_integer(c)) {
@@ -280,7 +275,11 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "integer");
 			}
 
-			argval = get_smallint(c);
+			if (is_bigint(c) || (get_smallint(c) > INT_MAX))
+				count_overflow = true;
+			else
+				argval = get_smallint(c);
+
 			argval_specified = 1;
 			ch = get_next_char(q, &fmt1);
 		} else if (ch == '`') {
@@ -292,17 +291,27 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				argval_specified = 1;
 				noargval = 0;
 
-				// As for ~*, where the digits overflowed into some other count
-				if (argval > ((INT_MAX - 9) / 10)) {
-					TPL_free(tmpbuf);
-					return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+				if (argval > ((INT_MAX - (ch - '0')) / 10))
+					count_overflow = true;
+
+				if (!count_overflow) {
+					argval *= 10;
+					argval += ch - '0';
 				}
 
-				argval *= 10;
-				argval += ch - '0';
 				ch = get_next_char(q, &fmt1);
 				continue;
 			}
+		}
+
+		// A count past an int is a bad radix for ~r or ~R and can't be honoured for the rest, as tab/1 refuses one, where it was cut to a wrong small value
+		if (count_overflow) {
+			TPL_free(tmpbuf);
+
+			if ((ch == 'r') || (ch == 'R'))
+				return throw_error(q, p1, p1_ctx, "domain_error", "radix_invalid");
+
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
 		}
 
 		CHECK_BUF(argval);
