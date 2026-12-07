@@ -2859,6 +2859,9 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 			m = tmp_m;
 
+			// The module name is overwritten here, so let go of the string it may hold
+			unshare_cell(FIRST_ARG(c));
+
 			cell *head = p1 + 3;
 			pl_idx head_num_cells = head->num_cells;
 			cell *body = head + head_num_cells;
@@ -2894,7 +2897,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 				return NULL;
 			}
 
-
+			unshare_cell(FIRST_ARG(c));
 			move_cells(p1, p1+2, p1->num_cells-2);
 			c = get_head(p1);
 		}
