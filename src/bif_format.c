@@ -160,7 +160,7 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 // because those returns must return from do_format.
 
 #define FMT_EVAL(p1, c)														\
-	cell p1 = is_evaluable(c) || is_builtin(c) ? (call_builtin(q,c,c##_ctx), q->accum) : \
+	CLEANUP cell p1 = is_evaluable(c) || is_builtin(c) ? (call_builtin(q,c,c##_ctx), q->accum) : \
 		is_callable(c) ? (call_userfun(q, c, c##_ctx), q->accum) : *c;		\
 	q->accum.flags = 0;														\
 	q->accum.num_cells = 1;													\

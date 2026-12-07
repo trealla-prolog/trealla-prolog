@@ -122,8 +122,6 @@ void clr_accum(cell *p)
 	p->flags = 0;
 }
 
-#define CLEANUP __attribute__((cleanup (clr_accum)))
-
 #if defined(__SIZEOF_INT128__)
 
 #define ON_OVERFLOW(op,v1,v2)									\
