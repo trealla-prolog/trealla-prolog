@@ -896,6 +896,9 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 		// which is why this stayed latent.
 
 		h = copy_term_to_heap(q, h, q->st.cur_ctx, false);
+
+		// Nothing took the cells, so let go of what they hold. By their own count: a dropped module qualifier leaves stale cells past it
+		unshare_cells(p->cl->cells, p->cl->cells->num_cells);
 		parser_destroy(p);
 		CHECKED(h);
 		return throw_error(q, h, q->st.cur_ctx, "permission_error", "modify,static_procedure");
