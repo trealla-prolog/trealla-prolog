@@ -198,7 +198,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 	if (!str)
 		start_of_line = !stream_mid_line(q, &q->pl->streams[q->pl->current_output]);
 	else if (!is_compound(str)) {
-		int n = get_stream(q, str);
+		int n = get_output_stream(q, str);
 
 		if (n >= 0)
 			start_of_line = !stream_mid_line(q, &q->pl->streams[n]);
@@ -949,8 +949,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 		unify(q, c, q->latest_ctx, &tmp, q->st.cur_ctx);
 		unshare_cell(&tmp);
-	} else if (is_stream(str)) {
-		int n = get_stream(q, str);
+	} else if (is_output_stream_or_alias(str)) {
+		int n = get_output_stream(q, str);
 		stream *str = &q->pl->streams[n];
 		const char *tmpsrc = tmpbuf;
 
@@ -1050,7 +1050,7 @@ static bool bif_format_3(query *q)
 	if (is_closed_stream(q->pl, pstr))
 		return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");
 
-	int n = get_stream(q, pstr);
+	int n = get_output_stream(q, pstr);
 
 	if ((n < 0) && is_atom(pstr)) {
 		return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");

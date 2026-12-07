@@ -1,0 +1,13 @@
+w
+'Q'p
+f1
+  c
+via_set_output
+read(foo(bar))
+got(x)
+via_set_input(y)
+existence_error(stream,user)
+fails
+existence_error(stream,nouser)
+file_has(to_file)
+existence_error(stream,user)

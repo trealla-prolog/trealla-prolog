@@ -1761,6 +1761,10 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 	if (!strncmp(expected, "iso_", 4))
 		expected += 4;
+	else if (!strncmp(expected, "input_", 6))			// input_stream_or_alias, which takes user too
+		expected += 6;
+	else if (!strncmp(expected, "output_", 7))
+		expected += 7;
 
 	char tmpbuf[1024];
 	snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);

@@ -414,6 +414,29 @@ int get_stream(query *q, cell *p1)
 	return n;
 }
 
+// SWI's user is user_input to read from and user_output to write to, unless a stream has that alias itself.
+// close/1, stream_property/2 and the like don't take it, as in SWI, and strict_iso leaves it unknown.
+
+static int get_user_stream(query *q, cell *p1, const char *std)
+{
+	int n = get_stream(q, p1);
+
+	if ((n >= 0) || !is_atom(p1) || q->st.m->flags.strict_iso || CMP_STRING_TO_CSTR(q, p1, "user"))
+		return n;
+
+	return get_named_stream(q->pl, std, strlen(std));
+}
+
+int get_input_stream(query *q, cell *p1)
+{
+	return get_user_stream(q, p1, "user_input");
+}
+
+int get_output_stream(query *q, cell *p1)
+{
+	return get_user_stream(q, p1, "user_output");
+}
+
 int new_stream(prolog *pl)
 {
 	prolog_lock(pl);
@@ -1805,8 +1828,8 @@ static bool bif_iso_at_end_of_stream_0(query *q)
 
 static bool bif_iso_at_end_of_stream_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (strcmp(str->mode, "read") && strcmp(str->mode, "update"))
@@ -1891,8 +1914,8 @@ static bool bif_iso_flush_output_0(query *q)
 
 static bool bif_iso_flush_output_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (!strcmp(str->mode, "read"))
@@ -1917,8 +1940,8 @@ static bool bif_iso_nl_0(query *q)
 
 static bool bif_iso_nl_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (!strcmp(str->mode, "read"))
@@ -1952,8 +1975,8 @@ static bool bif_iso_read_1(query *q)
 static bool bif_iso_read_2(query *q)
 {
 	CHECKED(check_frame(q, MAX_VARS));
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 
@@ -2587,8 +2610,8 @@ static bool bif_iso_read_term_2(query *q)
 static bool bif_iso_read_term_3(query *q)
 {
 	CHECKED(check_frame(q, MAX_VARS));
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
@@ -2625,8 +2648,8 @@ static bool bif_iso_write_1(query *q)
 
 static bool bif_iso_write_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 
@@ -2667,8 +2690,8 @@ static bool bif_iso_writeq_1(query *q)
 
 static bool bif_iso_writeq_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 
@@ -2707,8 +2730,8 @@ static bool bif_iso_write_canonical_1(query *q)
 
 static bool bif_iso_write_canonical_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 
@@ -3079,8 +3102,8 @@ static bool bif_iso_write_term_2(query *q)
 
 static bool bif_iso_write_term_3(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
@@ -3161,8 +3184,8 @@ static bool bif_iso_put_char_1(query *q)
 
 static bool bif_iso_put_char_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,character);
 	size_t len = len_char_utf8(C_STR(q, p1));
@@ -3217,8 +3240,8 @@ static bool bif_iso_put_code_1(query *q)
 
 static bool bif_iso_put_code_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,integer);
 
@@ -3277,8 +3300,8 @@ static bool bif_iso_put_byte_1(query *q)
 
 static bool bif_iso_put_byte_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,byte);
 
@@ -3466,8 +3489,8 @@ static bool bif_iso_get_char_1(query *q)
 
 static bool bif_iso_get_char_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_character_or_var);
 
@@ -3619,8 +3642,8 @@ static bool bif_iso_get_code_1(query *q)
 
 static bool bif_iso_get_code_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,integer_or_var);
 
@@ -3762,8 +3785,8 @@ static bool bif_iso_get_byte_1(query *q)
 
 static bool bif_iso_get_byte_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_byte_or_var);
 
@@ -3882,8 +3905,8 @@ static bool bif_unget_char_1(query *q)
 
 static bool bif_unget_char_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_character);
 
@@ -3933,8 +3956,8 @@ static bool bif_unget_code_1(query *q)
 
 static bool bif_unget_code_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,integer);
 
@@ -3985,8 +4008,8 @@ static bool bif_unget_byte_1(query *q)
 
 static bool bif_unget_byte_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_byte);
 
@@ -4062,8 +4085,8 @@ static bool bif_iso_peek_char_1(query *q)
 
 static bool bif_iso_peek_char_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_character_or_var);
 
@@ -4174,8 +4197,8 @@ static bool bif_iso_peek_code_1(query *q)
 
 static bool bif_iso_peek_code_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,integer_or_var);
 
@@ -4285,8 +4308,8 @@ static bool bif_iso_peek_byte_1(query *q)
 
 static bool bif_iso_peek_byte_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,in_byte_or_var);
 
@@ -4394,8 +4417,8 @@ static bool bif_iso_current_error_1(query *q)
 
 static bool bif_iso_set_input_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (strcmp(str->mode, "read") && strcmp(str->mode, "update"))
@@ -4407,8 +4430,8 @@ static bool bif_iso_set_input_1(query *q)
 
 static bool bif_iso_set_output_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (!strcmp(str->mode, "read"))
@@ -4960,14 +4983,14 @@ static bool bif_edin_tab_1(query *q)
 
 static bool bif_edin_tab_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
 	GET_NEXT_ARG(p1_tmp,any);
 	cell p1 = eval(q, p1_tmp);
 
 	if (!is_integer(&p1))
 		return throw_error(q, &p1, p1_tmp_ctx, "type_error", "integer");
 
-	int n = get_stream(q, pstr);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	if (!strcmp(str->mode, "read"))
@@ -5052,9 +5075,9 @@ static bool bif_edin_telling_1(query *q)
 
 static bool bif_read_line_to_string_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,any);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -5110,9 +5133,9 @@ static bool bif_read_line_to_string_2(query *q)
 
 static bool bif_read_line_to_codes_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,any);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -5800,9 +5823,9 @@ static bool bif_getlines_1(query *q)
 
 static bool bif_getlines_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,var);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -5842,10 +5865,10 @@ static bool bif_getlines_2(query *q)
 
 static bool bif_getlines_3(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,var);
 	GET_NEXT_ARG(p2,list_or_nil);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -6164,9 +6187,9 @@ static bool bif_getline_1(query *q)
 
 static bool bif_getline_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,any);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -6215,10 +6238,10 @@ static bool bif_getline_2(query *q)
 
 static bool bif_getline_3(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *line = NULL;
 	size_t len = 0;
@@ -6907,10 +6930,10 @@ static bool bif_chdir_1(query *q)
 
 static bool bif_sys_get_chars_3(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,integer_or_var);
 	GET_NEXT_ARG(p2,var);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	cell tmp;
 
@@ -7049,10 +7072,10 @@ static void unget_into_data(stream *str)
 
 static bool bif_sys_bread_3(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
 	GET_NEXT_ARG(p1,integer_or_var);
 	GET_NEXT_ARG(p2,var);
-	int n = get_stream(q, pstr);
+	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	size_t len;
 
@@ -7242,8 +7265,8 @@ static bool bif_sys_bread_3(query *q)
 
 static bool bif_sys_bflush_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	bool ok = flush_or_throw(q, str);
 	TPL_free(str->data);
@@ -7338,9 +7361,9 @@ static bool write_all(query *q, stream *str, const char *src, size_t len)
 
 static bool bif_sys_bwrite_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
 	GET_NEXT_ARG(p1,atom);
-	int n = get_stream(q, pstr);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	return write_all(q, str, C_STR(q, p1), C_STRLEN(q, p1));
 }
@@ -7389,8 +7412,8 @@ static bool bif_sys_put_chars_1(query *q)
 
 static bool bif_sys_put_chars_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,list_or_nil);
 
@@ -8188,8 +8211,8 @@ static bool bif_portray_clause_1(query *q)
 
 static bool bif_portray_clause_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,output_stream_or_alias);
+	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,any);
 	q->quoted = 1;
