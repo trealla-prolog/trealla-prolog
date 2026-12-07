@@ -179,6 +179,168 @@ static void use_utf8_ctype(void)
 	}
 }
 
+// Past an escape sequence starting at the \: \x41\ and \101\ run to their closing \, any other is two chars
+
+static const char *skip_escape(const char *s)
+{
+	s++;
+
+	if (*s == 'x') {
+		for (s++; isxdigit((unsigned char)*s); s++)
+			;
+
+		return s + (*s == '\\');
+	}
+
+	if ((*s >= '0') && (*s <= '7')) {
+		for (s++; (*s >= '0') && (*s <= '7'); s++)
+			;
+
+		return s + (*s == '\\');
+	}
+
+	return *s ? s+1 : s;
+}
+
+// Just past the full stop ending the first term in src, or NULL if none has ended yet; *blank says whether the text
+// scanned was only layout and comments. Quoted text and 0'c are skipped, and a . that continues a run of symbol
+// chars (=..) is not an end, nor one that isn't followed by layout, a % or the end of the input.
+
+static const char *full_stop_end(const char *src, bool *blank)
+{
+	static const char symbol_chars[] = "#$&*+-./:<=>?@^~\\";
+	const char *s = src;
+	int prev = ' ';
+	*blank = true;
+
+	while (*s) {
+		int ch = (unsigned char)*s;
+
+		if (strchr(" \t\r\n\v\f", ch)) {		// ASCII only: isspace() is locale-dependent above 127
+			s++;
+			prev = ' ';
+			continue;
+		}
+
+		if (ch == '%') {
+			while (*s && (*s != '\n'))
+				s++;
+
+			prev = ' ';
+			continue;
+		}
+
+		if ((ch == '/') && (s[1] == '*')) {
+			const char *e = strstr(s+2, "*/");
+
+			if (!e) {
+				*blank = false;
+				return NULL;
+			}
+
+			s = e + 2;
+			prev = ' ';
+			continue;
+		}
+
+		*blank = false;
+
+		if ((ch == '\'') || (ch == '"') || (ch == '`')) {
+			s++;
+
+			while (*s) {
+				if (*s == '\\')
+					s = skip_escape(s);
+				else if ((*s == ch) && (s[1] == ch))
+					s += 2;
+				else if (*s == ch)
+					break;
+				else
+					s++;
+			}
+
+			if (!*s)
+				return NULL;
+
+			s++;
+			prev = ch;
+			continue;
+		}
+
+		if ((ch == '0') && (s[1] == '\'') && !isalnum(prev) && (prev != '_')) {
+			s += 2;
+
+			if (*s == '\\')
+				s = skip_escape(s);
+			else if ((*s == '\'') && (s[1] == '\''))
+				s += 2;
+			else if (*s)
+				s++;
+
+			prev = '0';
+			continue;
+		}
+
+		if ((ch == '.') && !strchr(symbol_chars, prev)) {
+			int next = (unsigned char)s[1];
+
+			if (!next || strchr(" \t\r\n\v\f%", next))
+				return s + 1;
+		}
+
+		prev = ch;
+		s++;
+	}
+
+	return NULL;
+}
+
+// The next query from a pipe. Lines are read only until a term ends, so a query may span lines, layout and comments
+// between queries are skipped, and lines after a query stay unread for it. Text left with no full stop at the end of
+// the input is an error, as issue #965 wants.
+
+static char *read_piped_query(prolog *pl, char **pending, bool *unterminated)
+{
+	for (;;) {
+		bool blank = true;
+		const char *end = *pending ? full_stop_end(*pending, &blank) : NULL;
+
+		if (end) {
+			size_t len = end - *pending;
+			char *query = TPL_malloc(len+1);
+
+			if (!query)
+				return NULL;
+
+			memcpy(query, *pending, len);
+			query[len] = '\0';
+			memmove(*pending, end, strlen(end)+1);
+			return query;
+		}
+
+		char *line = NULL;
+		size_t n = 0;
+
+		if (tpl_getline_fp(&line, &n, pl_stdin(pl)) < 0) {
+			TPL_free(line);
+			*unterminated = *pending && !blank;
+			return NULL;
+		}
+
+		size_t len = *pending ? strlen(*pending) : 0, line_len = strlen(line);
+		char *tmp = TPL_realloc(*pending, len+line_len+1);
+
+		if (!tmp) {
+			TPL_free(line);
+			return NULL;
+		}
+
+		memcpy(tmp+len, line, line_len+1);
+		*pending = tmp;
+		TPL_free(line);
+	}
+}
+
 #ifdef __wasi__
 int main(int ac, char *av[])
 {
@@ -431,6 +593,8 @@ int main(int ac, char *av[], char * envp[])
 	if (isatty(0))
 		history_load(histfile);
 
+	char *pending = NULL;		// piped input read past the last query
+
 	for (;;) {
 		char *line = NULL;
 
@@ -438,19 +602,14 @@ int main(int ac, char *av[], char * envp[])
 			if ((line = history_readline_eol(pl, "?- ", '.')) == NULL)
 				break;
 		} else {
-			size_t n = 0;
+			bool unterminated = false;
 
-			if (tpl_getline_fp(&line, &n, pl_stdin(pl)) < 0) {
-				TPL_free(line);
-				break;
-			}
+			if ((line = read_piped_query(pl, &pending, &unterminated)) == NULL) {
+				if (!unterminated)
+					break;
 
-			size_t len = strlen(line);
+				TPL_free(pending);
 
-			while (len && iswspace(line[len-1]))
-				len--;
-
-			if (len && (line[len-1] != '.')) {
 				// stdout is block-buffered when it is not a tty and stderr
 				// is not buffered at all, so this would otherwise appear
 				// above the output it comes after.
@@ -498,6 +657,8 @@ int main(int ac, char *av[], char * envp[])
 			printf("%s.\n", get_status(pl) ? "true" : "false");
 		}
 	}
+
+	TPL_free(pending);
 
 	if (isatty(0))
 		history_save();
