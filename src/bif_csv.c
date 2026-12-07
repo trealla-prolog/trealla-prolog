@@ -1,10 +1,56 @@
 #include <ctype.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 
 #include "module.h"
 #include "network.h"
 #include "query.h"
+
+// An integer field past 64 bits, which strtoll() clamps; held by a fresh variable, as the strings are
+
+static bool make_csv_bigint(query *q, cell *tmpc, const char *src)
+{
+	mpz_t v;
+	mp_int_init(&v);
+
+	if (mp_int_read_cstring(&v, 10, (char*)src, NULL) != MP_OK) {
+		mp_int_clear(&v);
+		return false;
+	}
+
+	*tmpc = (cell){0};
+	tmpc->tag = TAG_INT;
+	tmpc->num_cells = 1;
+
+	if (!(tmpc->val_bigint = TPL_malloc(sizeof(bigint)))) {
+		mp_int_clear(&v);
+		return false;
+	}
+
+	tmpc->val_bigint->refcnt = 1;
+
+	if (mp_int_init_copy(&tmpc->val_bigint->ival, &v) != MP_OK) {
+		TPL_free(tmpc->val_bigint);
+		mp_int_clear(&v);
+		return false;
+	}
+
+	mp_int_clear(&v);
+	tmpc->flags = FLAG_INT_BIG | FLAG_MANAGED;
+	int vnbr = create_vars(q, 1);
+
+	if (vnbr == -1) {
+		unshare_cell(tmpc);
+		return false;
+	}
+
+	cell tmp;
+	make_ref(&tmp, vnbr, q->st.cur_ctx);
+	unify(q, tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(tmpc);
+	return true;
+}
 
 bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *p2, pl_ctx p2_ctx)
 {
@@ -106,10 +152,15 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 		}
 
 		if (num) {
+			errno = 0;
+			long long v = dots ? 0 : strtoll(SB_cstr(pr), NULL, 10);
+
 			if (dots)
 				make_float(&tmpc,strtod(SB_cstr(pr), NULL));
+			else if (errno != ERANGE)
+				make_int(&tmpc, v);
 			else
-				make_int(&tmpc, strtoll(SB_cstr(pr), NULL, 10));
+				CHECKED(make_csv_bigint(q, &tmpc, SB_cstr(pr)));
 		} else if (params->use_strings) {
 			if (SB_strlen(pr)) {
 				cell tmp;

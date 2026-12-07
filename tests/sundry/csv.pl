@@ -112,6 +112,11 @@ test_opt_numbers_non_numeric :-
 	fields('1,,-42,3.14,-,.,-.', [numbers(true)], Fs),
 	chk(opt_numbers_non_numeric, Fs, [1, '', -42, 3.14, '-', '.', '-.']).
 
+% strtoll() clamped an integer field past 64 bits to 9223372036854775807
+test_opt_numbers_bigint :-
+	fields('99999999999999999999,-99999999999999999999,9223372036854775807,-9223372036854775808,9223372036854775808', [numbers(true)], Fs),
+	chk(opt_numbers_bigint, Fs, [99999999999999999999, -99999999999999999999, 9223372036854775807, -9223372036854775808, 9223372036854775808]).
+
 test_opt_trim :-
 	fields('  a  ,  b  ', [trim(true)], Fs),
 	chk(opt_trim, Fs, [a, b]).
@@ -219,6 +224,7 @@ main :-
 	                  test_opt_sep,
 	                  test_opt_numbers,
 	                  test_opt_numbers_non_numeric,
+	                  test_opt_numbers_bigint,
 	                  test_opt_trim,
 	                  test_opt_functor,
 	                  test_opt_arity_ok,

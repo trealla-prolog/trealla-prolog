@@ -9,6 +9,7 @@ mixed_quoting: ok
 opt_sep: ok
 opt_numbers: ok
 opt_numbers_non_numeric: ok
+opt_numbers_bigint: ok
 opt_trim: ok
 opt_functor: ok
 opt_arity_ok: ok
