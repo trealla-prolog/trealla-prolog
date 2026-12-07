@@ -510,6 +510,12 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
 			}
 
+			// A code no character has, a bigint included, is refused as char_code/2 and GNU refuse it, where it printed nothing
+			if (is_bigint(c) || (get_smallint(c) < 0) || (get_smallint(c) > 0x10FFFF)) {
+				TPL_free(tmpbuf);
+				return throw_error(q, c, q->st.cur_ctx, "representation_error", "character_code");
+			}
+
 			// ~0c and ~*c with 0 print none, as in SWI
 
 			for (int cnt = argval_specified ? argval : 1; cnt > 0; cnt--) {

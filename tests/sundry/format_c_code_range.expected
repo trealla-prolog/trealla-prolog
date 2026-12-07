@@ -1,0 +1,11 @@
+65-codes([65])
+3*0+66-codes([66])
+0-codes([0])
+1114111-codes([1114111])
+-1-representation_error(character_code)
+1114112-representation_error(character_code)
+2^100-representation_error(character_code)
+- (2^100)-representation_error(character_code)
+1.5-type_error(integer,1.5)
+a-type_error(evaluable,a/0)
+xxx
