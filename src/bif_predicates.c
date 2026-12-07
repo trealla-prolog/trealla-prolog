@@ -136,11 +136,11 @@ static bool bif_nb_setarg_3(query *q)
 	if (c->num_cells > 1)
 		return throw_error(q, c, p2_ctx, "permission_error", "modify,compound_argument");
 
-	// The term keeps the value past backtracking. Only a heap cell owns what it held: a compiled body borrows its clause's.
+	// The term keeps the value past backtracking. Only a heap or global heap cell owns what it held: a compiled body borrows its clause's.
 
 	share_cell(p3);
 
-	if (is_managed(c) && is_on_heap(q, c))
+	if (is_managed(c) && (is_on_heap(q, c) || is_kept(q, c)))
 		unshare_cell(c);
 
 	*c = *p3;
