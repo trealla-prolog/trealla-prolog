@@ -4379,11 +4379,16 @@ void query_destroy(query *q)
 	// Draining q->undo alone left them behind, so a query that halted -
 	// or simply succeeded - with choicepoints outstanding leaked
 	// whatever they were holding. Deepest first, the order backtracking
-	// would have taken.
+	// would have taken. Each also lets go of the clause prefetch it owns.
 
-	for (pl_idx i = q->st.cp; i > 0; i--)
-		if (GET_CHOICE(i - 1)->undo)
-			undo_list_drain(GET_CHOICE(i - 1)->undo);
+	for (pl_idx i = q->st.cp; i > 0; i--) {
+		choice *ch = GET_CHOICE(i - 1);
+
+		if (ch->undo)
+			undo_list_drain(ch->undo);
+
+		release_prefetch(q, ch, i - 1);
+	}
 
 	undo_list_drain(&q->undo);
 	gvar_store_destroy(&q->gvars);			// after the drain, which can pop its entries
