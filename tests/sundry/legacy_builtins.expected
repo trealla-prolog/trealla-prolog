@@ -1,0 +1,12 @@
+[2]
+3
+4
+not_in_user
+instantiation_error
+type_error(callable,3)
+permission_error(modify,static_procedure,atom_length/2)
+assert(:)
+'ab12.5'
+[a,b,c]
+'x, y'
+instantiation_error

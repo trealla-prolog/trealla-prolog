@@ -294,6 +294,14 @@ read_from_chars(Cs, T) :-
 
 :- help(read_from_chars(+chars,?term), [iso(false)]).
 
+% Legacy, as in SWI's library(backcomp) (LPTP's SWI adapter uses it)
+
+concat_atom(L, A) :- atomic_list_concat(L, A).
+concat_atom(L, Sep, A) :- atomic_list_concat(L, Sep, A).
+
+:- help(concat_atom(+list,?atom), [iso(false)]).
+:- help(concat_atom(?list,+atomic,?atom), [iso(false)]).
+
 % Qualified with the caller's module, as in SWI, for a module's own view.
 
 :- meta_predicate(predicate_property(:, ?)).
@@ -743,6 +751,14 @@ append(F) :- '$edin_stream'(F, output, append, append/1, S), set_output(S).
 % that counts only by name and arity. Each record is a clause of '$record'/2, so
 % its reference is a clause reference that erase/1 and instance/2 take. It is
 % qualified with user:, where this file is, so lists:recorda/2 records there too.
+
+% Legacy assert/1, as assertz/1, which SWI still has (LPTP's SWI adapter uses it); qualified with the caller's module.
+
+:- meta_predicate(assert(:)).
+
+assert(C) :- assertz(C).
+
+:- help(assert(+term), [iso(false)]).
 
 :- help(recorda(+term,?term), [iso(false)]).
 :- help(recorda(+term,?term,-term), [iso(false)]).
