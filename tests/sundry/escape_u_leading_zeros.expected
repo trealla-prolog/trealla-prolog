@@ -1,0 +1,10 @@
+u_plain-[65]
+u_zero-[0]
+u_zero_digit-[0,48]
+u_zero_hex-[0,65]
+u_zero_two-[0,52,49]
+u_digit_after-[65,48]
+u_short-refused
+big_u_zero-[0]
+big_u_zero_hex-[0,65]
+big_u_max-[1114111,48]

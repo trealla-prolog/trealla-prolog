@@ -4258,15 +4258,17 @@ static int get_hex(const char **srcptr, unsigned n, bool *error)
 	unsigned orig_n = n;
 	int v = 0;
 
-	while (*src == '0') {
+	// No further than n digits, zeros included, where n ran past 0 and \u0000 took the hex digit after it
+
+	while ((*src == '0') && n) {
 		src++; n--;
 	}
 
 	// Past the largest code stop adding, so a long escape can't wrap back into range
 
-	while (((*src >= '0') && (*src <= '9')) ||
+	while (n && (((*src >= '0') && (*src <= '9')) ||
 		((*src >= 'a') && (*src <= 'f')) ||
-		((*src >= 'A') && (*src <= 'F'))) {
+		((*src >= 'A') && (*src <= 'F')))) {
 		char ch = *src++;
 		n--;
 		int d;
@@ -4280,9 +4282,6 @@ static int get_hex(const char **srcptr, unsigned n, bool *error)
 
 		if (v <= 0x10FFFF)
 			v = (v * 16) + d;
-
-		if (!n)
-			break;
 	}
 
 	if (n && ((orig_n == 4) || (orig_n == 8))) {
