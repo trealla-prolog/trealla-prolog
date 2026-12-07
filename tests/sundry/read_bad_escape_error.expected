@@ -1,0 +1,2 @@
+string([err(syntax_error(illegal_character_escape)),next1,err(syntax_error(illegal_character_escape)),next2,err(syntax_error(illegal_character_escape)),next3,err(syntax_error(illegal_character_escape)),next4,err(syntax_error(unexpected_char)),next5,ok])
+file(same)

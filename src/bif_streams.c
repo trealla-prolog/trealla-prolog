@@ -2267,6 +2267,8 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		return read_term_interrupted(q, str);
 
 	if (str->p->error || !str->p->end_of_term) {
+		const bool had_error = str->p->error;
+		const char *error_type = str->p->error_type, *error_desc = str->p->error_desc;
 		str->p->error = false;
 
 		if (!str->p->fp || !isatty(fileno(str->p->fp))) {
@@ -2282,6 +2284,13 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			str->p->fp = save_fp;
 			str->p->strm = save_strm;
 			str->p->did_getline = false;
+		}
+
+		// The first error is the one to report, not a syntax error met skipping the rest of the term, though an octet that is
+		// no character is a representation error wherever it is met (8.12.1.3 i)
+		if (had_error && (!str->p->error || !str->p->error_type || strcmp(str->p->error_type, "representation_error"))) {
+			str->p->error_type = error_type;
+			str->p->error_desc = error_desc;
 		}
 
 		str->p->do_read_term = false;
