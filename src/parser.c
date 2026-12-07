@@ -1540,15 +1540,7 @@ static bool directives(parser *p, cell *d)
 	if (!is_interned(c))
 		return false;
 
-	const char *dirname = C_STR(p, c);
-
-	if (is_list(c)) {
-		printf("WARNING: directive to load '%s' not allowed\n", C_STR(p, c+1));
-		p->error = true;
-		return false;
-	}
-
-	cell *arg = c + 1;
+	// A :- [File] directive is a goal like any other, so it loads relative to this file, as in SWI
 
 	d->val_off = new_atom(p->pl, "$directive");
 	CLR_OP(d);
