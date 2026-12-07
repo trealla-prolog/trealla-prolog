@@ -1,0 +1,30 @@
+v '!leq' w    same
+1 '!leq' 2    same
+0 '!leq' 1    same
+'A' '!leq' 'B'    same
+a '!leq' 'B'    same
+v '!leq' a '!leq' b    same
+1 'a b' 2    same
+1 '[]x' 2    same
+'!neg' a    same
+'!neg' 1    same
+b 'x!'    same
+1 '' 2    same
+0 '' 1    same
+a,b    same
+a|b    same
+(a**b)xf    same
+(a^b)xf    same
+(a xf)xf    same
+(1**2)'x!'    same
+v!leq w
+1!leq 2
+1 a b 2
+!neg a
+!neg A
+b x!
+1 2
+c(v '!leq' w).
+c('!neg' a).
+c(b 'x!').
+c('A' '!leq' 0).

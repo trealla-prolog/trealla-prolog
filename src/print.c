@@ -180,6 +180,22 @@ static bool starts_with_symbol_char(const char *src)
 	return *src && strchr(SYMBOL_CHARS, *src);
 }
 
+// Whether the last character is a letter, digit or _, which an alphanumeric operand would run into
+
+static bool ends_alnum(const char *src, size_t len)
+{
+	if (!len)
+		return false;
+
+	const char *s = src + len - 1;
+
+	while ((s > src) && ((*s & 0xC0) == 0x80))
+		s--;
+
+	int ch = peek_char_utf8(s);
+	return iswalnum(ch) || (ch == '_');
+}
+
 // portray(true): offer c to portray/1, and if it takes c write what it wrote. The hook may make atoms, so the pool
 // is pinned under C_STR()s held up the stack, and other threads aren't kept waiting on the lock while it runs.
 
@@ -1903,6 +1919,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		int ch = peek_char_utf8(src);
 		if (iswalpha(ch)) space = true;
 		if (lhs_pri > my_priority) { parens = true; space = false; }
+		if ((lhs_pri == my_priority) && IS_XF(my_specifier)) { parens = true; space = false; }	// xf takes only a lower one: (a**b)xf
 
 		// An operand whose own operator could take the postfix one into its right side, so fy 1 yf reads back as fy(yf(1)) and 1 xfy 2 yf as xfy(1,yf(2))
 		if (((get_arity(lhs) == 1) && IS_PREFIX(lhs_specifier)) || ((get_arity(lhs) == 2) && IS_INFIX(lhs_specifier))) {
@@ -1951,7 +1968,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 			q->last_thing = WAS_SPACE;
 		}
 
-		int quote = q->quoted && needs_quoting(q->st.m, src, src_len);
+		int quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
 		if (quote) {
 			if (!parens && (q->last_thing != WAS_SPACE)) emit(q, " ");
 			emit(q, quote?"'":"");
@@ -1959,8 +1976,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 		emit_n(q, src, srclen);
 		if (quote) { emit(q, quote?"'":""); }
-		//if (q->last_thing != WAS_SPACE) { emit(q, " "); q->last_thing = WAS_SPACE; }
-		else q->last_thing = WAS_OTHER;
+		q->last_thing = WAS_OTHER;		// after a closing quote too, or a quoted infix op next ran into it: 'x!''[]x'
 		return true;
 	}
 
@@ -1986,7 +2002,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool space = (c->val_off == g_minus_s) && (is_number(rhs) || is_op_rhs);
 		if ((c->val_off == g_plus_s) && is_op_rhs) space = true;
 		int ch = peek_char_utf8(src);
-		if (iswalpha(ch)) space = true;
+		if (iswalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
 		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
 		if ((is_interned(rhs) || is_atom_operand(rhs)) && !iswalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
 
@@ -2003,7 +2019,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 		if (!strcmp(src, "?-") || !strcmp(src, ":-")) space = 1;
 
-		bool quote = q->quoted && needs_quoting(q->st.m, src, src_len);
+		bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
 
 		if (is_atom_operand(rhs) && !parens) {
 			if (!iswalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
@@ -2065,8 +2081,9 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	const char *lhs_src = C_STR(q, lhs);
 	const char *rhs_src = C_STR(q, rhs);
 
-	int quote = q->quoted && has_spaces(src, src_len);
-	if (op_needs_quoting(q->st.m, src, src_len)) quote = 1;
+	// Quoted when an atom would be ('!leq', '[]x'; listing quotes too), but never , or |, and never by write/1
+	bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && strcmp(src, ",") && strcmp(src, "|")
+		&& (needs_quoting(q->st.m, src, src_len) || op_needs_quoting(q->st.m, src, src_len));
 
 	// Print LHS..
 
@@ -2155,16 +2172,29 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		q->last_thing = WAS_SPACE;
 	}
 
-	if (quote) { emit(q, quote?"'":""); }
+	// A quoted operator is spaced off both operands, as GNU does: 0'!leq'1 would read as 0'! and 'A''x''B' as one atom
+
+	if (quote) {
+		if (q->last_thing != WAS_SPACE) emit(q, " ");
+		emit(q, "'");
+	}
+
 	emit_n(q, src, srclen);
-	if (quote) { emit(q, quote?"'":""); }
-	q->last_thing = strcmp(src, "|") ? WAS_SYMBOL : WAS_OTHER;
+
+	if (quote) {
+		emit(q, "' ");
+		q->last_thing = WAS_SPACE;
+	} else
+		q->last_thing = strcmp(src, "|") ? WAS_SYMBOL : WAS_OTHER;
 
 	if (q->listing && !depth && !strcmp(src, ":-")) {
 		emit(q, "\n  ");
 	}
 
 	if (extra_space)
+		space = true;
+
+	if (!quote && ends_alnum(src, src_len))		// v!leq w, not v!leqw
 		space = true;
 
 	if ((q->last_thing != WAS_SPACE) && space && !quote) {
