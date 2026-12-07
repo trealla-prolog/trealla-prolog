@@ -4233,10 +4233,13 @@ static int get_octal(const char **srcptr)
 	while (*src == '0')
 		src++;
 
+	// Past the largest code stop adding, so a long escape can't wrap back into range
+
 	while ((*src >= '0') && (*src <= '7')) {
-		v *= 8;
 		char ch = *src++;
-		v += ch - '0';
+
+		if (v <= 0x10FFFF)
+			v = (v * 8) + (ch - '0');
 	}
 
 	*srcptr = src;
@@ -4259,19 +4262,24 @@ static int get_hex(const char **srcptr, unsigned n, bool *error)
 		src++; n--;
 	}
 
+	// Past the largest code stop adding, so a long escape can't wrap back into range
+
 	while (((*src >= '0') && (*src <= '9')) ||
 		((*src >= 'a') && (*src <= 'f')) ||
 		((*src >= 'A') && (*src <= 'F'))) {
-		v *= 16;
 		char ch = *src++;
 		n--;
+		int d;
 
 		if ((ch >= 'a') && (ch <= 'f'))
-			v += 10 + (ch - 'a');
+			d = 10 + (ch - 'a');
 		else if ((ch >= 'A') && (ch <= 'F'))
-			v += 10 + (ch - 'A');
+			d = 10 + (ch - 'A');
 		else
-			v += ch - '0';
+			d = ch - '0';
+
+		if (v <= 0x10FFFF)
+			v = (v * 16) + d;
 
 		if (!n)
 			break;
@@ -4495,7 +4503,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		char *s2 = (char*)s+3;
 		long long v = strtoll(s2, &s2, 8);
 
-		if ((*s2 != '\\') || (v >= INT64_MAX)) {
+		if ((*s2 != '\\') || (v > 0x10FFFF)) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 

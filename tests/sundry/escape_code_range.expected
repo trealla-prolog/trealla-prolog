@@ -1,0 +1,15 @@
+hex_max read [1114111]
+hex_over refused
+hex_wrap refused
+hex_zeros read [65]
+oct_over refused
+oct_wrap refused
+oct_huge refused
+oct_zeros read [65]
+big_u_over refused
+string_wrap refused
+code_max read 1114111
+code_oct_max read 1114111
+code_oct_over refused
+code_oct_wrap refused
+code_hex_wrap refused
