@@ -81,7 +81,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 			SB_trim_ws(pr);
 
 		cell tmpc = {0};
-        int dots = 0, bad = 0;
+		int dots = 0, bad = 0, digits = 0;
 		bool num = params->numbers && !was_quoted;
 
 		if (num && !was_quoted) {
@@ -93,13 +93,15 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 			while (*tmp_src) {
 				if (*tmp_src == '.')
 					dots++;
-				else if (!isdigit((unsigned char)*tmp_src))
+				else if (isdigit((unsigned char)*tmp_src))
+					digits++;
+				else
 					bad++;
 
 				tmp_src++;
 			}
 
-			if (was_quoted || bad || (dots > 1))
+			if (was_quoted || bad || !digits || (dots > 1))
 				num = false;
 		}
 
