@@ -248,11 +248,6 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, p2, p2_ctx, "instantiation_error", "atom");
 			}
 
-			if (is_negative(c)) {
-				TPL_free(tmpbuf);
-				return throw_error(q, p2, p2_ctx, "domain_error", "positive");
-			}
-
 			FMT_EVAL(p1, c);
 			c = &p1;
 
@@ -264,6 +259,18 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			if (!is_integer(c)) {
 				TPL_free(tmpbuf);
 				return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
+			}
+
+			// Checked once evaluated, so -(1) is caught too
+			if (is_negative(c)) {
+				TPL_free(tmpbuf);
+				return throw_error(q, p2, p2_ctx, "domain_error", "positive");
+			}
+
+			// A count past an int can't be honoured, as tab/1 refuses one, where it was cut to a wrong small value
+			if (is_bigint(c) || (get_smallint(c) > INT_MAX)) {
+				TPL_free(tmpbuf);
+				return throw_error(q, c, q->st.cur_ctx, "resource_error", "memory");
 			}
 
 			noargval = 0;
@@ -284,6 +291,13 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			while (iswdigit(ch)) {
 				argval_specified = 1;
 				noargval = 0;
+
+				// As for ~*, where the digits overflowed into some other count
+				if (argval > ((INT_MAX - 9) / 10)) {
+					TPL_free(tmpbuf);
+					return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+				}
+
 				argval *= 10;
 				argval += ch - '0';
 				ch = get_next_char(q, &fmt1);
