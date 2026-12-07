@@ -108,6 +108,10 @@ test_opt_numbers :-
 	fields('1,2,x', [numbers(true)], Fs),
 	chk(opt_numbers, Fs, [1, 2, x]).
 
+test_opt_numbers_non_numeric :-
+	fields('1,,-42,3.14,-,.,-.', [numbers(true)], Fs),
+	chk(opt_numbers_non_numeric, Fs, [1, '', -42, 3.14, '-', '.', '-.']).
+
 test_opt_trim :-
 	fields('  a  ,  b  ', [trim(true)], Fs),
 	chk(opt_trim, Fs, [a, b]).
@@ -214,6 +218,7 @@ main :-
 	                  test_mixed_quoting,
 	                  test_opt_sep,
 	                  test_opt_numbers,
+	                  test_opt_numbers_non_numeric,
 	                  test_opt_trim,
 	                  test_opt_functor,
 	                  test_opt_arity_ok,
