@@ -6281,7 +6281,7 @@ next_token:
 			continue;
 		}
 
-		if (!p->is_quoted /*&& st.is_consing*/ && (p->start_term || last_op) && !SB_strcmp(p->token, "|")) {
+		if (!p->is_quoted /*&& st.is_consing*/ && (p->start_term || (last_op && !st.last_postfix)) && !SB_strcmp(p->token, "|")) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, parsing '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -6513,9 +6513,9 @@ next_token:
 			priority = 0;
 		}
 
-		// Operators in canonical form..
+		// An operator before '(' is a functor, unless it follows a postfix operator, which completed an operand
 
-		if (last_op && priority && paren_next) {
+		if (last_op && !st.last_postfix && priority && paren_next) {
 			p->v.tag = TAG_INTERNED;
 			specifier = 0;
 			priority = 0;
