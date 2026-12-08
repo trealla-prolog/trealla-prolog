@@ -119,7 +119,7 @@ static bool bif_nb_setarg_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,compound);
-	GET_NEXT_ARG(p3,integer);
+	GET_NEXT_ARG(p3,atomic);		// one cell, which fits an argument in place
 
 	unsigned arg_nbr = get_smalluint(p1);
 
@@ -136,14 +136,22 @@ static bool bif_nb_setarg_3(query *q)
 	if (c->num_cells > 1)
 		return throw_error(q, c, p2_ctx, "permission_error", "modify,compound_argument");
 
-	// The term keeps the value past backtracking. Only a heap or global heap cell owns what it held: a compiled body borrows its clause's.
+	// The term keeps the value past backtracking: a slice has no count to take, so it gets bytes of its own.
 
-	share_cell(p3);
+	cell v = *p3;
+
+	if (is_slice(&v)) {
+		if (!unslice_cells(&v, 1))
+			return throw_error(q, p3, p3_ctx, "resource_error", "memory");
+	} else
+		share_cell(&v);
+
+	// Only a heap or global heap cell owns what it held: a compiled body borrows its clause's.
 
 	if (is_managed(c) && (is_on_heap(q, c) || is_kept(q, c)))
 		unshare_cell(c);
 
-	*c = *p3;
+	*c = v;
 	return true;
 }
 
@@ -8384,7 +8392,7 @@ builtins g_other_bifs[] =
 	{"load_text", 2, bif_load_text_2, "+string,+list", false, false, BLAH},
 	{"between", 3, bif_between_3, "+integer,+integer,?integer", false, false, BLAH},
 	{"numlist", 3, bif_numlist_3, "+integer,+integer,?list", false, false, BLAH},
-	{"nb_setarg", 3, bif_nb_setarg_3, "+integer,+term,+integer", false, false, BLAH},
+	{"nb_setarg", 3, bif_nb_setarg_3, "+integer,+compound,+atomic", false, false, BLAH},
 	{"$unify_fresh", 2, bif_sys_unify_fresh_2, "+term,+term", false, false, BLAH},
 
 	{"must_be", 4, bif_must_be_4, "+term,+atom,+term,?any", false, false, BLAH},

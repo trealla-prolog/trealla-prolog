@@ -803,7 +803,7 @@ existence error.
 	split_string/4				# *SWI-Prolog* compatible
 	option/2-3					# *SWI-Prolog* compatible (see library(option))
 	findnsols/4					# *SWI-Prolog* compatible
-	nb_setarg/3					# *SWI-Prolog* compatible (integer values only, not over a compound argument)
+	nb_setarg/3					# *SWI-Prolog* compatible (atomic values only, not over a compound argument)
 	writeln/1					# *SWI-Prolog* compatible
 	writeln/2					# *SWI-Prolog* compatible
 	call_nth/2					# *SWI-Prolog* compatible
@@ -1239,7 +1239,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `multifile/1` | `multifile(+term)` |  |
 | `must_be/2` | `must_be(+atom,+term)` |  |
 | `must_be/4` | `must_be(+term,+atom,+term,?any)` |  |
-| `nb_setarg/3` | `nb_setarg(+integer,+term,+integer)` |  |
+| `nb_setarg/3` | `nb_setarg(+integer,+compound,+atomic)` |  |
 | `nonvar/1` | `nonvar(+term)` | ISO |
 | `number/1` | `number(+term)` | ISO |
 | `number_chars/2` | `number_chars(?number,?list)` | ISO |
