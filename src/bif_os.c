@@ -942,8 +942,6 @@ static bool bif_pclose_1(query *q)
 }
 #endif
 
-char **g_envp = NULL;		// set by the front end, if there is one
-
 #if defined(_WIN32) || (!defined(__wasi__) && !defined(__ANDROID__) && !defined(__riscos__))
 #define TPL_PROCESS_CREATE 1
 #endif
@@ -1158,6 +1156,156 @@ static bool process_create_pipe_opts(query *q, cell *opts, pl_ctx opts_ctx, bool
 	return true;
 }
 
+// The child's environment for env/1 and environment/1, kept NULL-terminated for posix_spawn().
+
+typedef struct {
+	char **v;
+	size_t n, cap;
+} proc_env;
+
+static size_t proc_env_keylen(const char *e)
+{
+	const char *eq = strchr(e + (*e == '='), '=');		// Windows' "=C:=C:\dir" is keyed "=C:"
+	return eq ? (size_t)(eq - e) : strlen(e);
+}
+
+// Adds K=V, replacing any K already there: names are caseless on Windows.
+
+static bool proc_env_put(proc_env *env, char *entry)
+{
+	if (!entry)
+		return false;
+
+	size_t kl = proc_env_keylen(entry);
+
+	for (size_t i = 0; i < env->n; ) {
+#ifdef _WIN32
+		bool same = (proc_env_keylen(env->v[i]) == kl) && !_strnicmp(env->v[i], entry, kl);
+#else
+		bool same = (proc_env_keylen(env->v[i]) == kl) && !strncmp(env->v[i], entry, kl);
+#endif
+
+		if (same) {
+			TPL_free(env->v[i]);
+			env->v[i] = env->v[--env->n];
+		} else
+			i++;
+	}
+
+	if (env->n + 1 >= env->cap) {
+		size_t cap = env->cap ? env->cap * 2 : 64;
+		char **v = TPL_realloc(env->v, sizeof(char*) * cap);
+
+		if (!v) {
+			TPL_free(entry);
+			return false;
+		}
+
+		env->v = v;
+		env->cap = cap;
+	}
+
+	env->v[env->n++] = entry;
+	env->v[env->n] = NULL;
+	return true;
+}
+
+static void proc_env_clear(proc_env *env)
+{
+	for (size_t i = 0; i < env->n; i++)
+		TPL_free(env->v[i]);
+
+	env->n = 0;
+
+	if (env->v)
+		env->v[0] = NULL;
+}
+
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#define TPL_ENVIRON (*_NSGetEnviron())
+#elif !defined(_WIN32)
+extern char **environ;
+#define TPL_ENVIRON environ
+#endif
+
+// This process's environment as it is now, so setenv/2 is seen.
+
+static bool proc_env_inherit(proc_env *env)
+{
+	bool ok = true;
+#ifdef _WIN32
+	char *block = GetEnvironmentStringsA();
+
+	if (!block)
+		return false;
+
+	for (const char *e = block; ok && *e; e += strlen(e) + 1)
+		ok = proc_env_put(env, TPL_strdup(e));
+
+	FreeEnvironmentStringsA(block);
+#else
+	for (char **e = TPL_ENVIRON; ok && e && *e; e++) {
+		if (strchr(*e, '='))
+			ok = proc_env_put(env, TPL_strdup(*e));
+	}
+#endif
+	return ok;
+}
+
+// One K=V of env/1 or environment/1 as "K=V", or NULL if it is not that shape, which is passed over.
+
+static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
+{
+	if (!is_compound(c) || (get_arity(c) != 2) || (c->val_off != g_eq_s))
+		return NULL;
+
+	cell *k = deref(q, c + 1, c_ctx);
+	cell *v = deref(q, c + 1 + c[1].num_cells, c_ctx);
+	SB(pr);
+
+	if (is_atom(k) && is_atom(v)) {
+		SB_sprintf(pr, "%s=%s", C_STR(q, k), C_STR(q, v));
+	} else if (is_atom(k) && is_smallint(v)) {
+		SB_sprintf(pr, "%s=%d", C_STR(q, k), (int)get_smallint(v));
+	} else {
+		SB_free(pr);
+		return NULL;
+	}
+
+	char *s = TPL_strdup(SB_cstr(pr));
+	SB_free(pr);
+	return s;
+}
+
+// env/1 starts from nothing, environment/1 from what this process has; either may come more than once.
+
+static bool proc_env_option(query *q, proc_env *env, bool *use_env, bool fresh, cell *l, pl_ctx l_ctx)
+{
+	if (fresh)
+		proc_env_clear(env);
+	else if (!*use_env && !proc_env_inherit(env))
+		return false;
+
+	*use_env = true;
+	PROLOG_LIST_HANDLER(l);
+
+	while (is_iso_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		cell *kv = deref(q, h, l_ctx);
+		char *entry = proc_env_entry(q, kv, q->latest_ctx);
+
+		if (entry && !proc_env_put(env, entry))
+			return false;
+
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	return true;
+}
+
 #endif
 
 #if TPL_PROCESS_CREATE && !defined(_WIN32)
@@ -1226,9 +1374,10 @@ static bool bif_process_create_3(query *q)
 
 	// Everything taken from here on is given back at done, on the way out of every path.
 
-	int args = 0, envs = 0;
+	int args = 0;
 	char *arguments[MAX_ARGS] = {NULL};
-	char *environments[MAX_ARGS] = {NULL};
+	proc_env env = {0};
+	bool use_env = false;
 	posix_spawn_file_actions_t file_actions;
 	posix_spawnattr_t attrp;
 	bool spawn_init = false, spawned = false, ret = true;
@@ -1257,10 +1406,6 @@ static bool bif_process_create_3(query *q)
 	}
 
 	arguments[args++] = TPL_strdup(filename);
-
-	for (int i = 0; (g_envp[i] != NULL) && (envs < (MAX_ARGS - 1)); i++)
-		environments[envs++] = TPL_strdup(g_envp[i]);
-
 	PROLOG_LIST_HANDLER(p2);
 
 	while (is_iso_list(p2)) {
@@ -1348,77 +1493,9 @@ static bool bif_process_create_3(query *q)
 				posix_spawn_file_actions_addchdir(&file_actions, cwd);
 #endif
 #endif
-			} else if (!CMP_STRING_TO_CSTR(q, c, "env") && is_list_or_nil(name)) {
-				PROLOG_LIST_HANDLER(name);
-
-				for (int i = 0; i < envs; i++)
-					TPL_free(environments[i]);
-
-				memset(environments, 0, sizeof(environments));
-				envs = 0;
-
-				while (is_iso_list(name)) {
-					cell *h = PROLOG_LIST_HEAD(name);
-					cell *c = deref(q, h, name_ctx);
-
-					if (is_compound(c) && (get_arity(c) == 2) && (c->val_off == g_eq_s)) {
-						// Both sides are deref'd, since K=V built from variables holds var cells here.
-
-						pl_ctx kv_ctx = q->latest_ctx;
-						cell *p1 = c + 1, *p2 = p1 + p1->num_cells;
-						p1 = deref(q, p1, kv_ctx);
-						p2 = deref(q, p2, kv_ctx);
-						SB(pr);
-
-						if (is_atom(p1) && is_atom(p2)) {
-							SB_sprintf(pr, "%s=%s", C_STR(q, p1), C_STR(q, p2));
-						} else if (is_atom(p1) && is_smallint(p2)) {
-							SB_sprintf(pr, "%s=%d", C_STR(q, p1), (int)get_smallint(p2));
-						}
-
-						if (envs < (MAX_ARGS - 1))
-							environments[envs++] = TPL_strdup(SB_cstr(pr));
-
-						SB_free(pr);
-					}
-
-					name = PROLOG_LIST_TAIL(name);
-					name = deref(q, name, name_ctx);
-					name_ctx = q->latest_ctx;
-				}
-
-			} else if (!CMP_STRING_TO_CSTR(q, c, "environment") && is_list_or_nil(name)) {
-				PROLOG_LIST_HANDLER(name);
-
-				while (is_iso_list(name)) {
-					cell *h = PROLOG_LIST_HEAD(name);
-					cell *c = deref(q, h, name_ctx);
-
-					if (is_compound(c) && (get_arity(c) == 2) && (c->val_off == g_eq_s)) {
-						// Both sides are deref'd, since K=V built from variables holds var cells here.
-
-						pl_ctx kv_ctx = q->latest_ctx;
-						cell *p1 = c + 1, *p2 = p1 + p1->num_cells;
-						p1 = deref(q, p1, kv_ctx);
-						p2 = deref(q, p2, kv_ctx);
-						SB(pr);
-
-						if (is_atom(p1) && is_atom(p2)) {
-							SB_sprintf(pr, "%s=%s", C_STR(q, p1), C_STR(q, p2));
-						} else if (is_atom(p1) && is_smallint(p2)) {
-							SB_sprintf(pr, "%s=%d", C_STR(q, p1), (int)get_smallint(p2));
-						}
-
-						if (envs < (MAX_ARGS - 1))
-							environments[envs++] = TPL_strdup(SB_cstr(pr));
-
-						SB_free(pr);
-					}
-
-					name = PROLOG_LIST_TAIL(name);
-					name = deref(q, name, name_ctx);
-					name_ctx = q->latest_ctx;
-				}
+			} else if ((!CMP_STRING_TO_CSTR(q, c, "env") || !CMP_STRING_TO_CSTR(q, c, "environment")) && is_list_or_nil(name)) {
+				if (!proc_env_option(q, &env, &use_env, !CMP_STRING_TO_CSTR(q, c, "env"), name, name_ctx))
+					RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "std")) {
 				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_input, 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "null")) {
@@ -1534,10 +1611,13 @@ static bool bif_process_create_3(query *q)
 		p3_ctx = q->latest_ctx;
 	}
 
+	char *no_env[1] = {NULL};
+	char **envp = !use_env ? TPL_ENVIRON : env.v ? env.v : no_env;
+
 	if (found)
-		ok = posix_spawn(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)environments);
+		ok = posix_spawn(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)envp);
 	else
-		ok = posix_spawnp(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)environments);
+		ok = posix_spawnp(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)envp);
 
 	spawned = true;
 
@@ -1556,8 +1636,8 @@ done:
 	for (int i = 0; i < args; i++)
 		TPL_free(arguments[i]);
 
-	for (int i = 0; i < envs; i++)
-		TPL_free(environments[i]);
+	proc_env_clear(&env);
+	TPL_free(env.v);
 
 	if (!spawned)
 		return ret;
@@ -1811,75 +1891,6 @@ static char *win_quote_arg(const char *arg)
 	return out;
 }
 
-typedef struct {
-	char **v;
-	size_t n, cap;
-} win_env;
-
-static size_t win_env_keylen(const char *e)
-{
-	const char *eq = strchr(e + (*e == '='), '=');		// "=C:=C:\dir" is keyed "=C:"
-	return eq ? (size_t)(eq - e) : strlen(e);
-}
-
-// Adds K=V, replacing any K already there: names are caseless on Windows.
-
-static bool win_env_put(win_env *env, char *entry)
-{
-	if (!entry)
-		return false;
-
-	size_t kl = win_env_keylen(entry);
-
-	for (size_t i = 0; i < env->n; ) {
-		if ((win_env_keylen(env->v[i]) == kl) && !_strnicmp(env->v[i], entry, kl)) {
-			TPL_free(env->v[i]);
-			env->v[i] = env->v[--env->n];
-		} else
-			i++;
-	}
-
-	if (env->n == env->cap) {
-		size_t cap = env->cap ? env->cap * 2 : 64;
-		char **v = TPL_realloc(env->v, sizeof(char*) * cap);
-
-		if (!v) {
-			TPL_free(entry);
-			return false;
-		}
-
-		env->v = v;
-		env->cap = cap;
-	}
-
-	env->v[env->n++] = entry;
-	return true;
-}
-
-static void win_env_clear(win_env *env)
-{
-	for (size_t i = 0; i < env->n; i++)
-		TPL_free(env->v[i]);
-
-	env->n = 0;
-}
-
-static bool win_env_inherit(win_env *env)
-{
-	char *block = GetEnvironmentStringsA();
-
-	if (!block)
-		return false;
-
-	bool ok = true;
-
-	for (const char *e = block; ok && *e; e += strlen(e) + 1)
-		ok = win_env_put(env, TPL_strdup(e));
-
-	FreeEnvironmentStringsA(block);
-	return ok;
-}
-
 static int win_env_cmp(const void *a, const void *b)
 {
 	return _stricmp(*(char**)a, *(char**)b);
@@ -1887,7 +1898,7 @@ static int win_env_cmp(const void *a, const void *b)
 
 // The double-NUL-terminated block CreateProcessA() takes, sorted as Windows keeps its own.
 
-static char *win_env_block(win_env *env)
+static char *win_env_block(proc_env *env)
 {
 	size_t len = 2;
 
@@ -1913,31 +1924,6 @@ static char *win_env_block(win_env *env)
 		*dst = '\0';
 
 	return block;
-}
-
-// One K=V of env/1 or environment/1 as "K=V", or NULL if it is not that shape, which POSIX passes over too.
-
-static char *win_env_entry(query *q, cell *c, pl_ctx c_ctx)
-{
-	if (!is_compound(c) || (get_arity(c) != 2) || (c->val_off != g_eq_s))
-		return NULL;
-
-	cell *k = deref(q, c + 1, c_ctx);
-	cell *v = deref(q, c + 1 + c[1].num_cells, c_ctx);
-	SB(pr);
-
-	if (is_atom(k) && is_atom(v)) {
-		SB_sprintf(pr, "%s=%s", C_STR(q, k), C_STR(q, v));
-	} else if (is_atom(k) && is_smallint(v)) {
-		SB_sprintf(pr, "%s=%d", C_STR(q, k), (int)get_smallint(v));
-	} else {
-		SB_free(pr);
-		return NULL;
-	}
-
-	char *s = TPL_strdup(SB_cstr(pr));
-	SB_free(pr);
-	return s;
 }
 
 static HANDLE win_inheritable(HANDLE h)
@@ -2028,7 +2014,7 @@ static bool bif_process_create_3(query *q)
 	HANDLE std_h[3] = {NULL, NULL, NULL};
 	bool std_set[3] = {false, false, false};
 	int our_n[3] = {-1, -1, -1};
-	win_env env = {0};
+	proc_env env = {0};
 	bool use_env = false, detached = false, attempted = false, created = false, ret = true;
 	char *cwd = NULL, *cmdline = NULL, *envblock = NULL, *arg;
 	cell *ppid = NULL;
@@ -2092,28 +2078,8 @@ static bool bif_process_create_3(query *q)
 			if (!(cwd = DUP_STRING(q, name)))
 				RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
 		} else if ((!CMP_STRING_TO_CSTR(q, c, "env") || !CMP_STRING_TO_CSTR(q, c, "environment")) && is_list_or_nil(name)) {
-			// env/1 starts from nothing, environment/1 from what this process has.
-
-			if (!CMP_STRING_TO_CSTR(q, c, "env"))
-				win_env_clear(&env);
-			else if (!use_env && !win_env_inherit(&env))
+			if (!proc_env_option(q, &env, &use_env, !CMP_STRING_TO_CSTR(q, c, "env"), name, name_ctx))
 				RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
-
-			use_env = true;
-			PROLOG_LIST_HANDLER(name);
-
-			while (is_iso_list(name)) {
-				cell *h = PROLOG_LIST_HEAD(name);
-				cell *kv = deref(q, h, name_ctx);
-				char *entry = win_env_entry(q, kv, q->latest_ctx);
-
-				if (entry && !win_env_put(&env, entry))
-					RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
-
-				name = PROLOG_LIST_TAIL(name);
-				name = deref(q, name, name_ctx);
-				name_ctx = q->latest_ctx;
-			}
 		} else if ((idx >= 0) && (is_atom(name) || is_compound(name))) {
 			HANDLE hh = NULL;
 
@@ -2244,7 +2210,7 @@ done:
 		TPL_free(attrs);
 	}
 
-	win_env_clear(&env);
+	proc_env_clear(&env);
 	TPL_free(env.v);
 	TPL_free(envblock);
 	TPL_free(cwd);

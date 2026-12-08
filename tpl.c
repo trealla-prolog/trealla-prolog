@@ -139,8 +139,6 @@ static int daemonize(int argc, char *argv[])
 }
 #endif
 
-extern char **g_envp;
-
 extern int g_index_check;
 extern int g_no_jit_index;
 extern unsigned long g_index_check_lookups, g_index_check_bad;
@@ -341,20 +339,13 @@ static char *read_piped_query(prolog *pl, char **pending, bool *unterminated)
 	}
 }
 
-#ifdef __wasi__
 int main(int ac, char *av[])
 {
-	char **envp = NULL;
-#else
-int main(int ac, char *av[], char * envp[])
-{
-#endif
 
 	srand(time(NULL));
 	setlocale(LC_ALL, "");
 	use_utf8_ctype();
 	setlocale(LC_NUMERIC, "C");
-	g_envp = envp;
 	const char *homedir;
 	g_argv0 = av[0];
 	g_argv = av;

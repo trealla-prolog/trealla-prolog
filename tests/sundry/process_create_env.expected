@@ -1,0 +1,5 @@
+inherit_setenv ok
+environment_replaces ok
+environment_twice ok
+env_only ok
+env_then_environment ok

@@ -23,8 +23,6 @@ bool has_expired_alarm(query *q)
 	return false;
 }
 
-char **g_envp;
-
 // The default for the optional platform service declared in platform.h. A
 // port that cannot idle has nothing to do but spin, and spinning is what the
 // caller's loop already does, so the default is empty rather than clever.

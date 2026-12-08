@@ -1348,7 +1348,7 @@ void pl_destroy(prolog *pl)
 
 // Defined here rather than in tpl.c so that the engine links without a
 // front end: src/prolog.h declares it and src/toplevel.c installs it, so
-// tpl.o was the odd file out. Same reason for g_envp in src/bif_os.c.
+// tpl.o was the odd file out.
 
 void g_sigfn(int s)
 {
