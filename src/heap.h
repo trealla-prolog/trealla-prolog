@@ -53,6 +53,7 @@ cell *clone_term_to_heap(query *q, cell *c, pl_ctx c_ctx);
 cell *copy_term_to_heap(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 cell *copy_term_to_heap_with_replacement(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx);
 cell *import_term(query *q, cell *c, pl_ctx c_ctx);
+cell *import_term_to_heap(query *q, cell *c, pl_ctx c_ctx);
 void free_detached_term(cell *c);
 void abandon_clone_cycles(query *q);
 cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut);
@@ -63,6 +64,7 @@ extern uint64_t g_gc_cells;
 extern unsigned g_gc_every;
 void gc_config(void);
 void gc_at_goal(query *q);
+uint64_t gc_least_trigger(const query *q);
 void gc_poisoned(query *q, const cell *c);
 
 // What start_() checks before a goal: a stack or inference limit, a cancel, or a collection. Whatever sets q->goal_trap

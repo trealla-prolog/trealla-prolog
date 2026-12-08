@@ -1494,7 +1494,7 @@ static bool bif_task_recv_1(query *q)
 
 	while (m) {
 		CHECKED(push_choice(q), if (s) sched_unlock(s));
-		cell *tmp = import_term(q, m->c, q->st.cur_ctx);
+		cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 		CHECKED(tmp, if (s) sched_unlock(s));
 
 		if (unify(q, p1, p1_ctx, tmp, q->st.cur_ctx)) {
@@ -1601,7 +1601,7 @@ static bool bif_task_recv_2(query *q)
 
 		while (m) {
 			CHECKED(push_choice(q), if (s) sched_unlock(s));
-			cell *tmp = import_term(q, m->c, q->st.cur_ctx);
+			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, if (s) sched_unlock(s));
 
 			if (unify(q, p1, p1_ctx, tmp, q->st.cur_ctx)) {

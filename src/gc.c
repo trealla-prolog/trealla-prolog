@@ -15,6 +15,18 @@ static bool g_gc_poison;				// TPL_GC_POISON: overwrite what is vacated, which a
 static bool g_gc_fresh;					// TPL_GC_FRESH: move live cells to a new page and free the old ones, for ASan
 static bool g_gc_trace;					// TPL_GC_TRACE: a line per collection
 
+// A task's share of g_gc_cells: a thread can run hundreds, each keeping its garbage until it reaches its own trigger.
+
+#define GC_TASK_SHARE 1024
+
+uint64_t gc_least_trigger(const query *q)
+{
+	if (!q->is_task)
+		return g_gc_cells;
+
+	return g_gc_cells > GC_TASK_SHARE ? g_gc_cells / GC_TASK_SHARE : 1;
+}
+
 static struct {
 	uint64_t runs, gaveup, region, live, slots, live_slots, trail, kept, ns, max_ns;
 } g_gc;
@@ -944,7 +956,8 @@ static void gc_collect(query *q)
 	q->gc_ns += ns;
 	q->gc_left = total * sizeof(cell) + q->st.g_used * sizeof(slot);
 	q->gc_alloc = 0;
-	q->gc_trigger = m.live * 2 > g_gc_cells ? m.live * 2 : g_gc_cells;
+	const uint64_t least = gc_least_trigger(q);
+	q->gc_trigger = m.live * 2 > least ? m.live * 2 : least;
 
 	g_gc.runs++;
 	g_gc.region += m.region;

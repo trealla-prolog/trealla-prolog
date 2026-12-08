@@ -467,6 +467,23 @@ static cell *bb_import_term_to_heap(query *q, cell *c, pl_ctx c_ctx)
 	return tmp;
 }
 
+// A stored value onto the heap, unless bb_reattach_attv() will point attributes into the copy, which must then last
+// until backtracking, as import_term()'s does.
+
+static cell *bb_import(query *q, cell *val)
+{
+	if (val->flags & FLAG_LIVE)
+		return bb_import_term_to_heap(q, val, q->st.cur_ctx);
+
+	cell *inner = val + 1;
+
+	if (g_bb_attv_s && is_compound(val) && (get_arity(val) == 1)
+		&& is_interned(inner) && (inner->val_off == g_bb_attv_s) && (get_arity(inner) == 2))
+		return import_term(q, val, q->st.cur_ctx);
+
+	return import_term_to_heap(q, val, q->st.cur_ctx);
+}
+
 static bool bif_bb_get_2(query *q)
 {
 	GET_FIRST_ARG(p1,nonvar);
@@ -520,9 +537,7 @@ static bool bif_bb_get_2(query *q)
 	// Copy out before unlocking: a bb_put in another thread frees the old value.
 
 	bool live = val->flags & FLAG_LIVE;
-	cell *tmp = live ?
-		bb_import_term_to_heap(q, val, q->st.cur_ctx) :
-		import_term(q, val, q->st.cur_ctx);
+	cell *tmp = bb_import(q, val);
 	prolog_unlock(q->pl);
 	CHECKED(tmp);
 
@@ -583,9 +598,7 @@ static bool bif_bb_delete_2(query *q)
 		return false;
 	}
 
-	cell *tmp = val->flags & FLAG_LIVE ?
-		bb_import_term_to_heap(q, val, q->st.cur_ctx) :
-		import_term(q, val, q->st.cur_ctx);
+	cell *tmp = bb_import(q, val);
 	CHECKED(tmp, prolog_unlock(q->pl));
 
 	// As bb_get does, re-attach any stored attributes to the imported variables.
@@ -667,9 +680,7 @@ static bool bif_sys_bb_update_3(query *q)
 	}
 
 	bool live = val->flags & FLAG_LIVE;
-	cell *tmp = live ?
-		bb_import_term_to_heap(q, val, q->st.cur_ctx) :
-		import_term(q, val, q->st.cur_ctx);
+	cell *tmp = bb_import(q, val);
 
 	if (tmp && !live && is_compound(tmp) && (get_arity(tmp) == 1))
 		tmp = bb_reattach_attv(q, tmp);
@@ -988,9 +999,7 @@ static bool bif_sys_gvar_get_2(query *q)
 		return throw_error(q, p1, p1_ctx, "existence_error", "variable");
 
 	bool live = g->val->flags & FLAG_LIVE;
-	cell *tmp = live ?
-		bb_import_term_to_heap(q, g->val, q->st.cur_ctx) :
-		import_term(q, g->val, q->st.cur_ctx);
+	cell *tmp = bb_import(q, g->val);
 	CHECKED(tmp);
 
 	if (!live && is_compound(tmp) && (get_arity(tmp) == 1)) {

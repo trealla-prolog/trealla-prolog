@@ -51,6 +51,10 @@ Nothing below the floor moves, so no choicepoint is ever touched.
 
 - After a collection leaves L live cells, the next one is due after
   max(`TPL_GC_CELLS`, 2·L) more global heap cells.
+- A task uses 1/1024 of `TPL_GC_CELLS` in place of it, 976 cells by default. A
+  thread can run hundreds of tasks, and at the full trigger each would keep up
+  to a million cells of garbage: samples/fireflies.pl's 684 tasks grew without
+  levelling off.
 - It is then deferred until the region holds at least half that, which is the
   existing deferral rule.
 - `tests/misc/put_chars_backpressure.pl` keeps an 8M-element list live, so it

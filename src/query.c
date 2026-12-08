@@ -180,6 +180,12 @@ static const unsigned INITIAL_NBR_CHOICES = 100;
 static const unsigned INITIAL_NBR_FRAMES = 100;
 static const unsigned INITIAL_NBR_CELLS = 100;
 
+// A task starts smaller, as a thread can run hundreds: each page doubles as it fills, as a query's does.
+
+static const unsigned TASK_NBR_SLOTS = 100;
+static const unsigned TASK_NBR_TRAILS = 100;
+static const unsigned TASK_NBR_CHOICES = 10;
+
 int g_tpl_interrupt = 0;
 
 typedef enum { CALL, EXIT, REDO, NEXT, FAIL } box_t;
@@ -397,7 +403,7 @@ static bool check_choice(query *q)
 		return false;
 	}
 
-	a->page_size = q->choice_current ? q->choice_current->page_size * 2 : INITIAL_NBR_CHOICES;
+	a->page_size = q->choice_current ? q->choice_current->page_size * 2 : q->is_task ? TASK_NBR_CHOICES : INITIAL_NBR_CHOICES;
 	a->entries = TPL_calloc(a->page_size, sizeof(choice));
 
 	if (!a->entries) {
@@ -684,7 +690,7 @@ bool check_trail(query *q)
 		return false;
 	}
 
-	a->page_size = q->trail_current ? q->trail_current->page_size * 2 : INITIAL_NBR_TRAILS;
+	a->page_size = q->trail_current ? q->trail_current->page_size * 2 : q->is_task ? TASK_NBR_TRAILS : INITIAL_NBR_TRAILS;
 	a->entries = TPL_calloc(a->page_size, sizeof(trail));
 
 	if (!a->entries) {
@@ -4455,7 +4461,7 @@ void query_destroy(query *q)
 	TPL_free(q);
 }
 
-static query *query_create_(module *m, bool is_toplevel)
+static query *query_create_(module *m, bool is_task)
 {
 #ifdef INDEX_PROFILE
 	if (!g_index_profile_registered) {
@@ -4475,7 +4481,8 @@ static query *query_create_(module *m, bool is_toplevel)
 	q->parser_m = m;
 	q->depth_limit = g_max_depth;
 	q->goal_trap = g_gc_every != 0;
-	q->gc_trigger = g_gc_cells;
+	q->is_task = is_task;
+	q->gc_trigger = gc_least_trigger(q);
 	q->out_of = g_running;				// a directive's or an expansion's writes are its caller's output
 
 	q->pl = m->pl;
@@ -4545,8 +4552,9 @@ static query *query_create_(module *m, bool is_toplevel)
 	if (!q->frame_pages[0])
 		BAIL_OUT();
 
+	const unsigned nslots = is_task ? TASK_NBR_SLOTS : INITIAL_NBR_SLOTS;
 	q->slot_pages = TPL_calloc(1, sizeof(slot_page));
-	slot *slots = TPL_calloc(INITIAL_NBR_SLOTS, sizeof(slot));
+	slot *slots = TPL_calloc(nslots, sizeof(slot));
 
 	if (!q->slot_pages || !slots) {
 		TPL_free(q->slot_pages);
@@ -4557,7 +4565,7 @@ static query *query_create_(module *m, bool is_toplevel)
 	#undef BAIL_OUT
 
 	q->slot_pages->slots = q->st.sp = slots;
-	q->slot_pages->end = slots + INITIAL_NBR_SLOTS;
+	q->slot_pages->end = slots + nslots;
 	q->st.sp_page = q->slot_pages;
 
 	for (unsigned i = 0; i < FRAME_PAGE_SIZE; i++)
@@ -4579,7 +4587,7 @@ static query *query_create_(module *m, bool is_toplevel)
 
 query *query_create(module *m)
 {
-	return query_create_(m, true);
+	return query_create_(m, false);
 }
 
 query *query_create_threaded(module *m)
@@ -4595,9 +4603,9 @@ query *query_create_threaded(module *m)
 	return t;
 }
 
-query *query_create_subquery(query *q, cell *instr)
+static query *create_subquery(query *q, cell *instr, bool is_task)
 {
-	query *subq = query_create_(q->st.m, false);
+	query *subq = query_create_(q->st.m, is_task);
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->out_of = q;
@@ -4623,11 +4631,15 @@ query *query_create_subquery(query *q, cell *instr)
 	return subq;
 }
 
+query *query_create_subquery(query *q, cell *instr)
+{
+	return create_subquery(q, instr, false);
+}
+
 query *query_create_task(query *q, cell *instr)
 {
-	query *t = query_create_subquery(q, instr);
+	query *t = create_subquery(q, instr, true);
 	if (!t) return NULL;
-	t->is_task = true;
 	t->sig_block = 0;						// a task runs apart from its spawner
 	return t;
 }
@@ -4640,9 +4652,9 @@ query *query_create_task(query *q, cell *instr)
 // frame is sized from the goal itself, the way execute() does it for a
 // thread.
 
-query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars)
+static query *create_subquery_rebased(query *q, cell *instr, unsigned num_vars, bool is_task)
 {
-	query *subq = query_create_(q->st.m, false);
+	query *subq = query_create_(q->st.m, is_task);
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->out_of = q;
@@ -4672,11 +4684,15 @@ query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars)
 	return subq;
 }
 
+query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars)
+{
+	return create_subquery_rebased(q, instr, num_vars, false);
+}
+
 query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 {
-	query *t = query_create_subquery_rebased(q, instr, num_vars);
+	query *t = create_subquery_rebased(q, instr, num_vars, true);
 	if (!t) return NULL;
-	t->is_task = true;
 	t->sig_block = 0;						// a task runs apart from its spawner
 	return t;
 }

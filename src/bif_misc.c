@@ -214,7 +214,7 @@ static bool bif_engine_next_2(query *q)
 	// Stopped at an engine_yield/1, whose term is the answer: the next call resumes just after it.
 
 	if (str->engine->yielded) {
-		cell *tmp = import_term(q, str->cur_yield, q->st.cur_ctx);
+		cell *tmp = import_term_to_heap(q, str->cur_yield, q->st.cur_ctx);
 		CHECKED(tmp);
 		free_detached_term(str->cur_yield);
 		str->cur_yield = NULL;
@@ -231,7 +231,7 @@ static bool bif_engine_next_2(query *q)
 
 	cell *img = engine_detach_term(str->engine, str->pattern, 0);
 	CHECKED(img);
-	cell *tmp = import_term(q, img, q->st.cur_ctx);
+	cell *tmp = import_term_to_heap(q, img, q->st.cur_ctx);
 	free_detached_term(img);
 	CHECKED(tmp);
 	return unify(q, p1, p1_ctx, tmp, q->st.cur_ctx);
@@ -295,7 +295,7 @@ static bool bif_engine_fetch_1(query *q)
 		return throw_error(q, &self, q->st.cur_ctx, "existence_error", "term,delivery");
 	}
 
-	cell *tmp = import_term(q, str->cur_post, q->st.cur_ctx);
+	cell *tmp = import_term_to_heap(q, str->cur_post, q->st.cur_ctx);
 	CHECKED(tmp);
 	free_detached_term(str->cur_post);
 	str->cur_post = NULL;
