@@ -966,6 +966,12 @@ For example...
 	?-
 ```
 
+process_create/3's +cmd is an atom, which the system looks up in PATH
+unless it names a file, or path(Exe), as in *SWI-Prolog*: Exe is looked
+up in this process's PATH (on Windows also with each PATHEXT extension)
+and the child is started by that full name, an existence_error naming
+path(Exe) if there is none.
+
 process_create/3's +opts accepts stdin(Std), stdout(Std) and stderr(Std),
 where Std is one of std (share the OS-level stream, the default), null,
 stream(Stream) (an already-open stream), pipe(Stream), or
@@ -1681,7 +1687,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `now/1` | `now(-integer)` |  |
 | `pclose/1` | `pclose(+stream)` |  |
 | `popen/4` | `popen(+source_sink,+atom,--stream,+list)` |  |
-| `process_create/3` | `process_create(+atom,+list,+list)` |  |
+| `process_create/3` | `process_create(+source_sink,+list,+list)` |  |
 | `process_kill/1` | `process_kill(+integer)` |  |
 | `process_kill/2` | `process_kill(+integer,+integer)` |  |
 | `setenv/2` | `setenv(+atom,+atom)` |  |

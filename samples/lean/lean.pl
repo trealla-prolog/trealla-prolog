@@ -476,7 +476,7 @@ write_chunks_([chunk(Tag, Text)|Cs], S, L0, [range(Tag, L0, Le)|Rs]) :-
 % Running Lean on a file, which works on its own too
 
 lean_check(LeanFile, Status, Lines) :-
-	process_create(lean, [LeanFile], [stdout(pipe(Out)), stderr(pipe(Err)), process(Pid)]),
+	process_create(path(lean), [LeanFile], [stdout(pipe(Out)), stderr(pipe(Err)), process(Pid)]),
 	read_lines(Out, L1),
 	close(Out),
 	read_lines(Err, L2),

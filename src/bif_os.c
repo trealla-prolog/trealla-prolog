@@ -17,6 +17,7 @@
 
 #if !defined(_WIN32) && !defined(__wasi__) && !defined(__ANDROID__) && !defined(__riscos__)
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #endif
 
@@ -949,6 +950,135 @@ char **g_envp = NULL;		// set by the front end, if there is one
 
 #if TPL_PROCESS_CREATE
 
+#ifdef _WIN32
+#define PATH_LIST_SEP ';'
+#define PATH_DIR_SEP '\\'
+
+static bool is_runnable_file(const char *name)
+{
+	DWORD a = GetFileAttributesA(name);
+	return (a != INVALID_FILE_ATTRIBUTES) && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+#else
+#define PATH_LIST_SEP ':'
+#define PATH_DIR_SEP '/'
+
+static bool is_runnable_file(const char *name)
+{
+	struct stat st;
+	return !stat(name, &st) && S_ISREG(st.st_mode) && !access(name, X_OK);
+}
+#endif
+
+// process_create/3's path(Exe), as SWI does: the first Dir/Exe that can be run, Dir from the parent's PATH (empty is
+// the current directory), on Windows also Exe with each PATHEXT extension. The name is to TPL_free, NULL if none.
+
+static char *find_in_path(const char *exe)
+{
+	const char *path = getenv("PATH");
+
+	if (!path || !*exe)
+		return NULL;
+
+#ifdef _WIN32
+	const char *exts = getenv("PATHEXT");
+
+	if (!exts || !*exts)
+		exts = ".COM;.EXE;.BAT;.CMD";
+
+	const char *base = exe + strcspn(exe, "/\\");
+	bool has_ext = strchr(base, '.') != NULL;
+#else
+	const char *exts = "";
+	bool has_ext = true;
+#endif
+
+	size_t exe_len = strlen(exe), exts_len = strlen(exts);
+
+	for (const char *p = path;; ) {
+		const char *end = strchr(p, PATH_LIST_SEP);
+		size_t dir_len = end ? (size_t)(end - p) : strlen(p);
+		const char *dir = dir_len ? p : ".";
+
+		if (!dir_len)
+			dir_len = 1;
+
+		char *name = TPL_malloc(dir_len + 1 + exe_len + exts_len + 1);
+
+		if (!name)
+			return NULL;
+
+		memcpy(name, dir, dir_len);
+		size_t len = dir_len;
+
+		if ((name[len-1] != '/') && (name[len-1] != PATH_DIR_SEP))
+			name[len++] = PATH_DIR_SEP;
+
+		memcpy(name+len, exe, exe_len);
+		len += exe_len;
+		name[len] = '\0';
+
+		if (has_ext && is_runnable_file(name))
+			return name;
+
+		for (const char *e = exts; *e; ) {
+			size_t e_len = strcspn(e, ";");
+			memcpy(name+len, e, e_len);
+			name[len+e_len] = '\0';
+
+			if (e_len && is_runnable_file(name))
+				return name;
+
+			e += e_len;
+
+			if (*e)
+				e++;
+		}
+
+		TPL_free(name);
+
+		if (!end)
+			return NULL;
+
+		p = end + 1;
+	}
+}
+
+// The executable: an atom is used as it is (*resolved left NULL), path(Exe) found by find_in_path(); false if thrown
+
+static bool resolve_process_exe(query *q, cell *p1, pl_ctx p1_ctx, char **resolved)
+{
+	*resolved = NULL;
+
+	if (is_atom(p1))
+		return true;
+
+	if ((get_arity(p1) != 1) || CMP_STRING_TO_CSTR(q, p1, "path")) {
+		throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return false;
+	}
+
+	cell *c = deref(q, FIRST_ARG(p1), p1_ctx);
+	pl_ctx c_ctx = q->latest_ctx;
+
+	if (is_var(c)) {
+		throw_error(q, c, c_ctx, "instantiation_error", "not_sufficiently_instantiated");
+		return false;
+	}
+
+	if (!is_atom(c)) {
+		throw_error(q, c, c_ctx, "type_error", "atom");
+		return false;
+	}
+
+	if (!(*resolved = find_in_path(C_STR(q, c)))) {
+		throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
+		return false;
+	}
+
+	return true;
+}
+
 // pipe(Stream, StreamOptions): only type(+Type) and encoding(+Encoding) are
 // recognised, the same subset SWI-Prolog documents for SICStus compatibility
 // (issue #1153). Trealla is UTF-8 throughout - stream_property/2 always
@@ -1085,11 +1215,14 @@ static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actio
 
 static bool bif_process_create_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_ARG(p1,atom_or_compound);
 	GET_NEXT_ARG(p2,list_or_nil);
 	GET_NEXT_ARG(p3,list_or_nil);
 	char *src = NULL;
 	char *filename;
+
+	if (!resolve_process_exe(q, p1, p1_ctx, &src))
+		return false;
 
 	// Everything taken from here on is given back at done, on the way out of every path.
 
@@ -1104,8 +1237,11 @@ static bool bif_process_create_3(query *q)
 	pl_ctx ppid_ctx = 0;
 	pid_t pid;
 	int ok = 0;
+	bool found = src != NULL;	// path(Exe), so spawned by its full name with no search of PATH
 
-	if (is_atom(p1))
+	if (found)
+		filename = src;
+	else if (is_atom(p1))
 		filename = src = DUP_STRING(q, p1);
 	else
 		RETURN_CLEANUP(throw_error(q, p1, p1_ctx, "domain_error", "source_sink"));
@@ -1398,7 +1534,11 @@ static bool bif_process_create_3(query *q)
 		p3_ctx = q->latest_ctx;
 	}
 
-	ok = posix_spawnp(&pid, C_STR(q, p1), &file_actions, &attrp, (char * const*)arguments, (char * const*)environments);
+	if (found)
+		ok = posix_spawn(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)environments);
+	else
+		ok = posix_spawnp(&pid, filename, &file_actions, &attrp, (char * const*)arguments, (char * const*)environments);
+
 	spawned = true;
 
 done:
@@ -1423,7 +1563,7 @@ done:
 		return ret;
 
 	if (ok != 0)
-		return throw_error(q, p1, p1_ctx, "system_error", "posix_spawnp");
+		return throw_error(q, p1, p1_ctx, "system_error", found ? "posix_spawn" : "posix_spawnp");
 
 	if (ppid) {
 		cell tmp;
@@ -1875,9 +2015,13 @@ static bool win_pipe(query *q, bool to_child, bool binary, HANDLE *child_h, int 
 
 static bool bif_process_create_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_ARG(p1,atom_or_compound);
 	GET_NEXT_ARG(p2,list_or_nil);
 	GET_NEXT_ARG(p3,list_or_nil);
+	char *resolved;
+
+	if (!resolve_process_exe(q, p1, p1_ctx, &resolved))
+		return false;
 
 	// Everything taken from here on is given back at done, on the way out of every path.
 
@@ -1893,8 +2037,10 @@ static bool bif_process_create_3(query *q)
 	LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
 	DWORD err = 0;
 	SB(cmd);
+	arg = win_quote_arg(resolved ? resolved : C_STR(q, p1));
+	TPL_free(resolved);
 
-	if (!(arg = win_quote_arg(C_STR(q, p1))))
+	if (!arg)
 		RETURN_CLEANUP(throw_error(q, p1, p1_ctx, "resource_error", "memory"));
 
 	SB_strcat(cmd, arg);
@@ -2282,7 +2428,7 @@ builtins g_os_bifs[] =
 #endif
 
 #if TPL_PROCESS_CREATE
-	{"process_create", 3, bif_process_create_3, "+atom,+list,+list", false, false, BLAH},
+	{"process_create", 3, bif_process_create_3, "+source_sink,+list,+list", false, false, BLAH},
 	{"$process_wait", 3, bif_process_wait_3, "+integer,-term,+list", false, false, BLAH},
 	{"process_kill", 2, bif_process_kill_2, "+integer,+integer", false, false, BLAH},
 	{"process_kill", 1, bif_process_kill_1, "+integer", false, false, BLAH},
