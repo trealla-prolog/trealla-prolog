@@ -1436,3 +1436,16 @@ cell *import_term(query *q, cell *c, pl_ctx c_ctx)
 	undo_on_backtrack(q, tmp, UNDO_CELLS);
 	return tmp;
 }
+
+// As import_term(), but on the heap, which a frame's return frees and not only backtracking: for a copy only unified
+// with an argument. A loop receiving messages or reading a global variable would otherwise keep every copy.
+
+cell *import_term_to_heap(query *q, cell *c, pl_ctx c_ctx)
+{
+	cell *tmp = alloc_heap(q, c->num_cells);
+	if (!tmp) return NULL;
+	dup_cells_by_ref(tmp, c, c_ctx, c->num_cells);
+	const frame *f = GET_CURR_FRAME();
+	rebase_term(q, tmp, f->actual_slots, false);
+	return tmp;
+}

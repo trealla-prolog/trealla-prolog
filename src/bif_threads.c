@@ -1043,7 +1043,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 		while (m) {
 			CHECKED(push_choice(q), release_lock(&t->guard));
-			cell *tmp = import_term(q, m->c, q->st.cur_ctx);
+			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, release_lock(&t->guard));
 			GET_FIRST_ARG(p1,queue);
 			GET_NEXT_ARG(p2,any);
