@@ -243,6 +243,7 @@ typedef struct {
 	size_t nruns, runs_cap;
 	page *fresh;
 	uint64_t live, live_slots, region, kept;
+	uint64_t roots;					// slots, heap cells and trail entries the roots scan reads, however little is live
 	uint64_t t_roots, t_mark;
 	bool fix;						// rewriting rather than marking
 	bool tidy;						// no residue mark is open, so trail positions can change
@@ -487,6 +488,9 @@ static void gc_roots(gc_state *m)
 		for (unsigned i = 0; i < f->actual_slots; i++)
 			gc_slot_cell(m, &get_slot(q, f, i)->c, ctx);
 
+		if (!m->fix)
+			m->roots += f->actual_slots;
+
 		if (!m->fix && f->instr && gc_find(m, f->instr))
 			m->odd = true;
 
@@ -497,6 +501,9 @@ static void gc_roots(gc_state *m)
 	// The heap in a line: every cell carries its own tag.
 
 	for (const page *a = q->heap_pages; !m->oom && a; a = a->next) {
+		if (!m->fix)
+			m->roots += a->idx;
+
 		for (pl_idx i = 0; i < a->idx; i += GC_DRAIN_AT) {
 			gc_cells(m, a->cells + i, MIN_OF(GC_DRAIN_AT, a->idx - i), 0);
 
@@ -509,6 +516,9 @@ static void gc_roots(gc_state *m)
 	// scans list. A region slot an entry names is kept with it.
 
 	const pl_idx nt = m->old_tp - m->floor_tp;
+
+	if (!m->fix)
+		m->roots += nt;
 
 	for (pl_idx j = m->fix ? bit_next(m->tkeep, 0, nt, true) : 0; !m->oom && (j < nt); j = m->fix ? bit_next(m->tkeep, j + 1, nt, true) : j + 1) {
 		trail *tr = get_trail(q, m->floor_tp + j);
@@ -819,6 +829,22 @@ static void gc_free(gc_state *m)
 	TPL_free(m->runs);
 }
 
+// Cells to allocate before the next collection: twice what survived, and no fewer than the roots scan just read, which a
+// big heap or a deep stack makes cost more than a task's small least trigger would pay for.
+
+static uint64_t gc_next_trigger(const query *q, const gc_state *m)
+{
+	uint64_t t = gc_least_trigger(q);
+
+	if ((m->live * 2) > t)
+		t = m->live * 2;
+
+	if (m->roots > t)
+		t = m->roots;
+
+	return t;
+}
+
 static void gc_collect(query *q)
 {
 	const uint64_t t0 = gc_ns();
@@ -908,6 +934,13 @@ static void gc_collect(query *q)
 		if (g_gc_trace)
 			fprintf(stderr, "%% gc: gave up (%s)\n", m.odd ? "odd" : "out of memory");
 
+		// Only raised: the scan was paid for even so, and an attempt that never got that far knows nothing new.
+
+		const uint64_t next = gc_next_trigger(q, &m);
+
+		if (next > q->gc_trigger)
+			q->gc_trigger = next;
+
 		gc_free(&m);
 		q->gc_alloc = 0;
 		return;
@@ -956,8 +989,7 @@ static void gc_collect(query *q)
 	q->gc_ns += ns;
 	q->gc_left = total * sizeof(cell) + q->st.g_used * sizeof(slot);
 	q->gc_alloc = 0;
-	const uint64_t least = gc_least_trigger(q);
-	q->gc_trigger = m.live * 2 > least ? m.live * 2 : least;
+	q->gc_trigger = gc_next_trigger(q, &m);
 
 	g_gc.runs++;
 	g_gc.region += m.region;

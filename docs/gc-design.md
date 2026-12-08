@@ -55,6 +55,11 @@ Nothing below the floor moves, so no choicepoint is ever touched.
   thread can run hundreds of tasks, and at the full trigger each would keep up
   to a million cells of garbage: samples/fireflies.pl's 684 tasks grew without
   levelling off.
+- It is never less than what the collection's roots scan read: every frame's
+  slots, the heap's cells and the trail above the floor. The scan costs that
+  however little is live, so a task holding a 1M-cell term on its heap
+  otherwise rescanned it every 976 cells, 100 times slower than without the
+  share. A collection that gives up only raises the trigger this way.
 - It is then deferred until the region holds at least half that, which is the
   existing deferral rule.
 - `tests/misc/put_chars_backpressure.pl` keeps an 8M-element list live, so it
