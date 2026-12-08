@@ -1,3 +1,4 @@
 echo_sum:right
 task_collected:right
+task_left_small:right
 reads_sum:right

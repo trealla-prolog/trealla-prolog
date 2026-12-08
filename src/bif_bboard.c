@@ -475,9 +475,14 @@ static cell *bb_import(query *q, cell *val)
 	if (val->flags & FLAG_LIVE)
 		return bb_import_term_to_heap(q, val, q->st.cur_ctx);
 
+	// Interned here too, so this and bb_reattach_attv() always agree on which values carry attributes.
+
+	if (!g_bb_attv_s)
+		g_bb_attv_s = new_atom(q->pl, "$bb_attv");
+
 	cell *inner = val + 1;
 
-	if (g_bb_attv_s && is_compound(val) && (get_arity(val) == 1)
+	if (is_compound(val) && (get_arity(val) == 1)
 		&& is_interned(inner) && (inner->val_off == g_bb_attv_s) && (get_arity(inner) == 2))
 		return import_term(q, val, q->st.cur_ctx);
 

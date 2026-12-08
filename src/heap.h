@@ -46,7 +46,7 @@ void abandon_list_made(query *q);
 
 cell *init_tmp_heap(query *q);
 
-// These are malloc'd spaces that get freed on backtracking...
+// Heap space, freed on backtracking or when its frame returns; import_term() mallocs a block only backtracking frees.
 
 cell *alloc_heap(query *q, unsigned num_cells);
 cell *clone_term_to_heap(query *q, cell *c, pl_ctx c_ctx);

@@ -1525,8 +1525,8 @@ void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
 // nothing drains q->dirty until teardown, and only an actual retry drains the undo list.
 //
 // A clause reaches here already delinked and with no reader inside its predicate, so iteration
-// cannot reach it. is_purgeable rules out a binding pointing into its cells. What is left is code
-// running out of them, which is this scan. Another thread's query is not scanned, so this only
+// cannot reach it. nothing_binds_into() rules out a binding pointing into its cells. What is left is
+// code running out of them, which is this scan. Another thread's query is not scanned, so this only
 // runs single-threaded; the concurrent case still waits, as before.
 
 #define PURGE_DIRTY_AT 512
@@ -1559,6 +1559,15 @@ static bool clause_holds_instr(const query *q, const clause *cl, const rule *r)
 	return false;
 }
 
+// A fact with only atomic arguments can't be bound into, nor can a clause no call has matched, as retract/1 and
+// clause/2 match a copy of a compound one; only a clause made in a dynamic predicate has every match touch_rule()'d.
+// Neither has a compiled block that could be live: a fact has none, and the other never ran.
+
+static bool nothing_binds_into(const rule *r)
+{
+	return r->cl.is_purgeable || (r->cl.is_touch_tracked && !touch_load(&r->touch_qid));
+}
+
 // A retracted rule on an undo list is freed when backtracking undoes past it, which a
 // deterministic loop never does. The undo item's whole action is that free, so releasing it
 // early is the same work done sooner - the same two roots have to be ruled out as for
@@ -1572,7 +1581,7 @@ static void purge_undo_rules(query *q, list *l)
 	while (u) {
 		undo_item *next = list_next(u);
 
-		if (u->is_rule && u->r->cl.is_purgeable && !clause_holds_instr(q, &u->r->cl, u->r)) {
+		if (u->is_rule && nothing_binds_into(u->r) && !clause_holds_instr(q, &u->r->cl, u->r)) {
 			list_remove(l, u);
 			clear_clause(&u->r->cl);
 			TPL_free(u->r);
@@ -1611,7 +1620,7 @@ static void purge_reclaimed(query *q)
 	while (r) {
 		rule *next = list_next(r);
 
-		if (r->cl.is_purgeable && !clause_holds_instr(q, &r->cl, r)) {
+		if (nothing_binds_into(r) && !clause_holds_instr(q, &r->cl, r)) {
 			// reclaim_rule() only drops index entries while the predicate still has clauses,
 			// so an index can still name this rule. query_purge_dirty_list() does the same
 			// before freeing; skipping it leaves the skiplist pointing into freed cells.
@@ -3393,7 +3402,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		bool needs_true = false;
 		p1 = orig_p1;
 
-		cell *tmp = import_term(q, c, q->st.cur_ctx);
+		cell *tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 		CHECKED(tmp);
 		c = tmp;
 		cell *head = get_head(c);
@@ -3504,20 +3513,16 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		CHECKED(push_choice(q));
 		GET_CURR_CHOICE()->owns_pr = true;
 
-		// import_term() detaches a copy because unifying against the clause can leave the
-		// caller pointing into cells that retract is about to take away, and it keeps that
-		// copy until backtracking undoes past it - which a deterministic loop never does,
-		// so a retract loop kept one copy and one undo item per call. A fact whose arguments
-		// are all atomic cannot be pointed into: unify() copies such values into the caller's
-		// slots. Match against the clause itself and allocate nothing. clause/2 still gets a
-		// copy, since it hands the body back to its caller.
+		// A copy on the heap, as copy_term/2 makes, so the caller can't be left pointing into cells retract takes
+		// away; backtracking or the frame's return frees it. A fact with only atomic arguments can't be pointed into,
+		// as unify() copies those values, so it matches the clause itself; clause/2 always copies, for the body.
 
 		cell *tmp;
 
 		if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC) && cl->is_purgeable) {
 			tmp = c;
 		} else {
-			tmp = import_term(q, c, q->st.cur_ctx);
+			tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 			CHECKED(tmp);
 		}
 

@@ -218,7 +218,7 @@ static bool bif_clause_3(query *q)
 
 			// A renamed copy, as match_clause() makes, so the clause's variables are not the caller's slots.
 
-			cell *tmp = import_term(q, r->cl.cells, q->st.cur_ctx);
+			cell *tmp = import_term_to_heap(q, r->cl.cells, q->st.cur_ctx);
 			CHECKED(tmp);
 			body = get_body(tmp);
 

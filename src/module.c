@@ -2782,11 +2782,13 @@ bool module_dump_term(module* m, cell *p1)
 
 // Whether a retracted copy of this clause could be freed without waiting for the query to end.
 // Two things can reach a clause that nothing is iterating: a variable bound into its cells, and
-// code running out of them. A head argument that is a compound can be bound to, by retract/1 or
-// by matching, and the binding outlives the call - so every argument has to be atomic, and then
-// nothing can point in. A body means both a cell range to run and a compiled block (cl->alt)
-// whose length is not recorded, so only a fact qualifies; what remains to check is whether any
-// live instruction pointer is inside it, which purge_reclaimed() does.
+// code running out of them. A head argument that is a compound can be bound to by matching, and
+// the binding outlives the call - so every argument has to be atomic, and then nothing can point
+// in. (retract/1 matches a copy of such a clause, so one no call has matched, as is_touch_tracked
+// can show, qualifies too.)
+// A body means both a cell range to run and a compiled block (cl->alt) whose length is not
+// recorded, so only a fact qualifies; what remains to check is whether any live instruction
+// pointer is inside it, which purge_reclaimed() does.
 
 static bool clause_is_purgeable(cell *cells)
 {
@@ -2970,6 +2972,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	r->cl.num_vars = num_vars;
 	head_signatures(pr, get_head(r->cl.cells), r->cl.arg_sig);
 	r->cl.is_purgeable = clause_is_purgeable(r->cl.cells);
+	r->cl.is_touch_tracked = pr->is_dynamic;
 	r->cl.num_allocated_cells = p1->num_cells;
 	r->cl.cidx = p1->num_cells+1;
 	r->dbgen_created = ++m->pl->dbgen;

@@ -497,6 +497,7 @@ struct clause_ {
 	bool is_fact:1;
 	bool is_deleted:1;
 	bool is_purgeable:1;				// a fact whose head holds no compound: see purge_reclaimed()
+	bool is_touch_tracked:1;			// made in a dynamic predicate, so every match marks it: see touch_rule()
 	bool is_indexed:1;					// linked into pr's current index: its key chains or overflows
 	cell cells[];						// 'num_allocated_cells'
 };

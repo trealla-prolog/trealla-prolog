@@ -1695,13 +1695,13 @@ static bool bif_thread_join_2(query *q)
 
 	// Status, in the same vocabulary thread_property(_, status(S)) uses:
 	// exception/1 for an uncaught ball, exited/1 for thread_exit/1,
-	// otherwise the plain true or false the goal ended with. Both
-	// allocators below can move the heap, so the arguments are always
-	// re-fetched after allocating and never before.
+	// otherwise the plain true or false the goal ended with. A heap
+	// allocation adds a page and moves no cells, so the imported ball
+	// is still there to copy.
 
 	if (t->is_exception && t->ball) {
 		// Import the detached ball into this query first: a plain copy keeps its variables numbered against the dead thread's frames.
-		cell *ball = import_term(q, t->ball, q->st.cur_ctx);
+		cell *ball = import_term_to_heap(q, t->ball, q->st.cur_ctx);
 		CHECKED(ball);
 		cell *tmp = alloc_heap(q, 1+ball->num_cells);
 		CHECKED(tmp);
@@ -1712,7 +1712,7 @@ static bool bif_thread_join_2(query *q)
 		unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 	} else if (t->exit_code) {
 		const frame *f = GET_CURR_FRAME();
-		cell *tmp = import_term(q, t->exit_code, q->st.cur_ctx);
+		cell *tmp = import_term_to_heap(q, t->exit_code, q->st.cur_ctx);
 		CHECKED(tmp);
 		GET_FIRST_ARG(p1,nonvar);
 		GET_NEXT_ARG(p2,any);
@@ -1787,7 +1787,7 @@ bool do_signal(query *q, void *thread_ptr)
 
 	release_lock(&t->guard);
 	THREAD_DEBUG DUMP_TERM("do_signal", m->c, q->st.cur_ctx, 0);
-	cell *c = import_term(q, m->c, q->st.cur_ctx);
+	cell *c = import_term_to_heap(q, m->c, q->st.cur_ctx);
 	CHECKED(c);
 	unshare_cells(m->c, m->c->num_cells);	// FIX: release cell refs (was leaked)
 	TPL_free(m);
