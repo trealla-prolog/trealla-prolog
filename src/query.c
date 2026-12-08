@@ -839,8 +839,8 @@ void make_call_redo(query *q, cell *tmp)
 // the clone made to check it has it, every variable in it dereferenced at
 // the time of the call (ISO 7.6.2), so a cut nested behind one still cuts,
 // but each leaf goal by reference from the original, so the terms its
-// arguments are bound to stay the caller's, for nb_setarg/3. The walk
-// follows the clone, which is finite even where the goal is cyclic.
+// arguments are bound to are the caller's, not copies. The walk follows
+// the clone, which is finite even where the goal is cyclic.
 
 // A control construct by its functor, not by the builtin flag, which a
 // goal built as data, say by unifying a clause head (A;B), does not carry.

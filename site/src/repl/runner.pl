@@ -44,19 +44,19 @@ web_repl_echo(Text) :-
 web_repl_strip([C|Cs], T) :- memberchk(C, [' ', '\t', '\n', '\r']), !, web_repl_strip(Cs, T).
 web_repl_strip(Cs, Cs).
 
-% The counter is built fresh: nb_setarg/3 on an n(0) written in the clause would change the clause.
+% call_nth/2 numbers the answers; a global variable keeps the count past the last one, for how false. is set out.
 web_repl_answers(Goal, Vs) :-
-	functor(N, n, 1), nb_setarg(1, N, 0),
-	(   call_cleanup(user:Goal, Det = true),
-		arg(1, N, N0), N1 is N0 + 1, nb_setarg(1, N, N1),
-		( N1 =:= 1 -> write('   ') ; write(';  ') ),
+	nb_setval(web_repl_answers, 0),
+	(   call_nth(call_cleanup(user:Goal, Det = true), N),
+		nb_setval(web_repl_answers, N),
+		( N =:= 1 -> write('   ') ; write(';  ') ),
 		web_repl_bindings(Vs),
 		(   Det == true -> write('.'), nl
-		;   N1 >= 25 -> nl, write('   ... stopped after 25 answers.'), nl
+		;   N >= 25 -> nl, write('   ... stopped after 25 answers.'), nl
 		;   nl, flush_output, fail
 		)
 	->  true
-	;   ( arg(1, N, 0) -> write('   ') ; write(';  ') ),
+	;   ( nb_getval(web_repl_answers, 0) -> write('   ') ; write(';  ') ),
 		write('false.'), nl
 	).
 

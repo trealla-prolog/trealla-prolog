@@ -115,46 +115,6 @@ static bool host_is_unix(void)
 		&& strcmp(os, "unknown");
 }
 
-static bool bif_nb_setarg_3(query *q)
-{
-	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,compound);
-	GET_NEXT_ARG(p3,atomic);		// one cell, which fits an argument in place
-
-	unsigned arg_nbr = get_smalluint(p1);
-
-	if ((arg_nbr == 0) || (arg_nbr > get_arity(p2)))
-		return false;
-
-	cell *c = p2 + 1;
-
-	for (unsigned i = 1; i < arg_nbr; i++)
-		c += c->num_cells;
-
-	// A compound argument is cells the term can't give up, and what is bound to it points at them: refuse, don't corrupt.
-
-	if (c->num_cells > 1)
-		return throw_error(q, c, p2_ctx, "permission_error", "modify,compound_argument");
-
-	// The term keeps the value past backtracking: a slice has no count to take, so it gets bytes of its own.
-
-	cell v = *p3;
-
-	if (is_slice(&v)) {
-		if (!unslice_cells(&v, 1))
-			return throw_error(q, p3, p3_ctx, "resource_error", "memory");
-	} else
-		share_cell(&v);
-
-	// Only a heap or global heap cell owns what it held: a compiled body borrows its clause's.
-
-	if (is_managed(c) && (is_on_heap(q, c) || is_kept(q, c)))
-		unshare_cell(c);
-
-	*c = v;
-	return true;
-}
-
 static bool bif_sys_list_1(query *q);
 
 static bool bif_findnsols_ge_2(query *q)
@@ -168,14 +128,7 @@ static bool bif_findnsols_ge_2(query *q)
 	if (is_bigint(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "small_integer_range");
 
-	int num = get_smallint(p1), count;
-
-	if (is_integer(p2)) {
-		count = get_smallint(p2);
-	} else {
-		p2 = deref(q, p2+1, p2_ctx);
-		count = get_smallint(p2);
-	}
+	int num = get_smallint(p1), count = get_smallint(p2);
 
 	if (num < count) {
 		set_smallint(p1, num+1);
@@ -193,16 +146,10 @@ static bool bif_findnsols_4(query *q)
 	GET_NEXT_ARG(p2,callable);
 	GET_NEXT_ARG(p3,list_or_nil_or_var);
 	int nsols = 0;
-	cell *p01 = NULL;
 
 	if (!q->retry) {
-		if (is_compound(p0) && (get_arity(p0) == 1) && (p0->val_off == g_count_s))
-			p01 = deref(q, p0+1, p0_ctx);
-
 		if (is_smallint(p0)) {
 			nsols = get_smallint(p0);
-		} else if (is_compound(p0) && (get_arity(p0) == 1) && (p0->val_off == g_count_s) && is_smallint(p01)) {
-			nsols = get_smallint(p01);
 		} else
 			return throw_error(q, p0, p0_ctx, "type_error", "integer");
 
@@ -217,8 +164,7 @@ static bool bif_findnsols_4(query *q)
 			return throw_error(q, p3, p3_ctx, "type_error", "list");
 
 		// Rename template and goal together so the goal's bindings don't show between chunks.
-		// A variable bound to a ground compound is shared instead, as SWI does: the copy
-		// keeps an indirect as it is, so nb_setarg/3 on that term reaches the caller's.
+		// A variable bound to a ground compound is shared instead: the copy keeps an indirect as it is.
 
 		cell *pair = alloc_heap(q, 1+p1->num_cells+p2->num_cells);
 		CHECKED(pair);
@@ -257,25 +203,14 @@ static bool bif_findnsols_4(query *q)
 		cell *tmp;
 		pl_idx num_cells;
 
-		if (is_integer(p0)) {
-			tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+3+1+p3->num_cells+1);
-			CHECKED(tmp, drop_queuen(q));
-			num_cells = tmp2->num_cells;
-			make_instr(tmp+num_cells++, g_sys_queue_s, bif_sys_queue_1, 1, p1->num_cells);
-			num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
-			make_instr(tmp+num_cells++, g_ge_s, bif_findnsols_ge_2, 2, 2);
-			make_int(tmp+num_cells++, 1);
-			make_int(tmp+num_cells++, nsols);
-		} else {
-			tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+3+1+p3->num_cells+1);
-			CHECKED(tmp, drop_queuen(q));
-			num_cells = tmp2->num_cells;
-			make_instr(tmp+num_cells++, g_sys_queue_s, bif_sys_queue_1, 1, p1->num_cells);
-			num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
-			make_instr(tmp+num_cells++, g_ge_s, bif_findnsols_ge_2, 2, 2);
-			make_int(tmp+num_cells++, 1);
-			make_indirect(tmp+num_cells++, p0, p0_ctx);
-		}
+		tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+3+1+p3->num_cells+1);
+		CHECKED(tmp, drop_queuen(q));
+		num_cells = tmp2->num_cells;
+		make_instr(tmp+num_cells++, g_sys_queue_s, bif_sys_queue_1, 1, p1->num_cells);
+		num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
+		make_instr(tmp+num_cells++, g_ge_s, bif_findnsols_ge_2, 2, 2);
+		make_int(tmp+num_cells++, 1);
+		make_int(tmp+num_cells++, nsols);
 
 		make_instr(tmp+num_cells++, g_sys_list_s, bif_sys_list_1, 1, p3->num_cells);
 		num_cells += dup_cells_by_ref(tmp+num_cells, p3, p3_ctx, p3->num_cells);
@@ -579,31 +514,6 @@ bool bif_iso_unify_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
-	return unify(q, p1, p1_ctx, p2, p2_ctx);
-}
-
-// =/2 in a clause that calls nb_setarg/3 (see process_clause()): a compound written as a side is copied before it is bound.
-
-static cell *fresh_written(query *q, cell *p, pl_ctx p_ctx, const cell *written)
-{
-	if ((p != written) || !is_interned(p) || !get_arity(p))
-		return p;
-
-	cell *tmp = alloc_heap(q, p->num_cells);
-
-	if (tmp)
-		dup_cells_by_ref(tmp, p, p_ctx, p->num_cells);
-
-	return tmp;
-}
-
-bool bif_sys_unify_fresh_2(query *q)
-{
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,any);
-	const cell *a1 = q->st.instr + 1, *a2 = a1 + a1->num_cells;
-	CHECKED(p1 = fresh_written(q, p1, p1_ctx, a1));
-	CHECKED(p2 = fresh_written(q, p2, p2_ctx, a2));
 	return unify(q, p1, p1_ctx, p2, p2_ctx);
 }
 
@@ -8392,8 +8302,6 @@ builtins g_other_bifs[] =
 	{"load_text", 2, bif_load_text_2, "+string,+list", false, false, BLAH},
 	{"between", 3, bif_between_3, "+integer,+integer,?integer", false, false, BLAH},
 	{"numlist", 3, bif_numlist_3, "+integer,+integer,?list", false, false, BLAH},
-	{"nb_setarg", 3, bif_nb_setarg_3, "+integer,+compound,+atomic", false, false, BLAH},
-	{"$unify_fresh", 2, bif_sys_unify_fresh_2, "+term,+term", false, false, BLAH},
 
 	{"must_be", 4, bif_must_be_4, "+term,+atom,+term,?any", false, false, BLAH},
 	{"must_be", 2, bif_must_be_2, "+atom,+term", false, false, BLAH},

@@ -335,9 +335,8 @@ bool bif_iso_call_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
-	// Check a clone, but run the goal through prepare_checked_call(): the
-	// clone alone holds its own copy of every term a variable was bound to,
-	// so nb_setarg/3 on one would not reach the caller's.
+	// Check a clone, but run the goal through prepare_checked_call(), which
+	// takes each leaf goal from the original rather than the clone's copy.
 
 	cell *p1_clone = NULL;
 
@@ -395,9 +394,8 @@ static bool bif_iso_once_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
-	// Check a clone, but run the goal through prepare_checked_call(): the
-	// clone alone holds its own copy of every term a variable was bound to,
-	// so nb_setarg/3 on one would not reach the caller's.
+	// Check a clone, but run the goal through prepare_checked_call(), which
+	// takes each leaf goal from the original rather than the clone's copy.
 
 	cell *p1_clone = NULL;
 

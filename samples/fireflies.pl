@@ -12,9 +12,10 @@
 % on the next thread, so the rhythm crosses threads by task_send/2 to spread. The threads come from the
 % cpu_count_performance flag, as the efficiency cores of a mixed chip would only lag; the main thread draws.
 %
-% Every loop here that runs for the whole show is failure-driven, with what it keeps in nb_setarg/3 integers, so
-% backtracking frees each round's lists: a deterministic recursion would hold them all until the end.
+% Every loop here that runs for the whole show is a tail recursion carrying its state, and the collector frees each
+% round's terms as it goes.
 
+:- use_module(library(assoc)).
 :- use_module(library(lists)).
 :- use_module(library(pairs)).
 :- use_module(library(random)).
@@ -61,10 +62,10 @@ run(Secs, Mode) :-
 		arg(I, Qs, Self),
 		task_send(Self, start(Ns))
 	)),
-	functor(Last, last, Count),
+	empty_assoc(Last),
 	get_time(Start),
 	End is Start + Secs,
-	setup_call_cleanup(begin(Mode, Count, NT), watch(Mode, NT, Last, Start, End), end(Mode)),
+	setup_call_cleanup(begin(Mode, Count, NT), watch(Mode, NT, Last, 0, Start, End), end(Mode)),
 	forall(member(Q, QList), task_send(Q, stop)).
 
 % Fireflies go to threads by column, so each thread's band is a strip of the meadow.
@@ -88,35 +89,33 @@ meadow(Main, Ids) :-
 	task_send(Main, band(IdQs)),
 	task_wait.
 
-% A firefly keeps the time of its next flash, in microseconds, in Next.
+% A firefly carries the time of its next flash.
 firefly(Main, Id) :-
 	task_recv(start(Ns), []),
 	period(P),
 	random(R),
 	get_time(Now),
-	Us is round((Now + R*P) * 1.0e6),
-	Next = next(Us),
-	repeat,
-	arg(1, Next, Us0),
-	fly(Main, Id, Ns, Us0, Us1),
-	(	Us1 == stop -> ! ; nb_setarg(1, Next, Us1), fail ).
+	Next is Now + R*P,
+	fly(Main, Id, Ns, Next).
+
+fly(Main, Id, Ns, Next) :-
+	wait(Main, Id, Ns, Next, Next1),
+	(	Next1 == stop -> true ; fly(Main, Id, Ns, Next1) ).
 
 % Wait for the flash; a message first is either a neighbour's flash or the end.
-fly(Main, Id, Ns, Us0, Us1) :-
-	Next is Us0 / 1.0e6,
+wait(Main, Id, Ns, Next, Next1) :-
 	get_time(Now),
 	Wait is max(0.0, Next-Now),
 	(	task_recv(Msg, [timeout(Wait)])
 	->	(	Msg == stop
-		->	Us1 = stop
+		->	Next1 = stop
 		;	get_time(T),
-			nudged(Main, Id, Ns, Next, T, Next1),
-			Us1 is round(Next1 * 1.0e6)
+			nudged(Main, Id, Ns, Next, T, Next1)
 		)
 	;	flash(Main, Id, Ns),
 		period(P),
 		get_time(T),
-		Us1 is round(max(Next+P, T+P/2) * 1.0e6)
+		Next1 is max(Next+P, T+P/2)
 	).
 
 % State x = f(phase) is concave; a flash adds the nudge to x, and reaching 1 means flashing now.
@@ -141,35 +140,33 @@ flash(Main, Id, Ns) :-
 	maplist([Q]>>task_send(Q, flash), Ns),
 	task_send(Main, flashed(Id)).
 
-% The main thread: every 40ms take in the flashes that came, then draw the meadow or, once a second, a line.
-watch(Mode, NT, Last, Start, End) :-
-	Shown = shown(0),
-	repeat,
+% The main thread: every 40ms take in the flashes that came, then draw the meadow or, once a second, a line. Last
+% maps each firefly that has flashed to when it last did, in ms; Shown is the last second a line was printed for.
+watch(Mode, NT, Last0, Shown0, Start, End) :-
 	get_time(Now),
 	(	Now >= End
-	->	!
-	;	drain(Last, Start),
-		show(Mode, NT, Last, Shown, Start, Now),
+	->	true
+	;	drain(Last0, Start, Last),
+		show(Mode, NT, Last, Shown0, Shown, Start, Now),
 		(	task_recv(never, [timeout(0.04)]) -> true ; true ),
-		fail
+		watch(Mode, NT, Last, Shown, Start, End)
 	).
 
-drain(Last, Start) :-
+drain(Last0, Start, Last) :-
 	(	task_recv(flashed(Id))
 	->	get_time(T),
 		Ms is round((T-Start)*1000),
-		I is Id+1,
-		nb_setarg(I, Last, Ms),
-		drain(Last, Start)
-	;	true
+		put_assoc(Id, Last0, Ms, Last1),
+		drain(Last1, Start, Last)
+	;	Last = Last0
 	).
 
 % How in step they are: the length of the mean of each firefly's phase as a unit vector, 0 scattered to 1 together.
 sync(Last, Start, Now, R) :-
 	period(P),
 	Ms is (Now-Start)*1000,
-	Last =.. [_|Ls],
-	findall(C-S, (member(L, Ls), integer(L), A is 2*pi*(Ms-L)/(1000*P), C is cos(A), S is sin(A)), CSs),
+	assoc_to_values(Last, Ls),
+	findall(C-S, (member(L, Ls), A is 2*pi*(Ms-L)/(1000*P), C is cos(A), S is sin(A)), CSs),
 	length(CSs, N),
 	(	N =:= 0
 	->	R = 0.0
@@ -177,16 +174,16 @@ sync(Last, Start, Now, R) :-
 		R is sqrt(SC*SC + SS*SS)/N
 	).
 
-show(plain, _, Last, Shown, Start, Now) :-
+show(plain, _, Last, Shown0, Shown, Start, Now) :-
 	Secs is floor(Now-Start),
-	(	arg(1, Shown, S0), Secs > S0
-	->	nb_setarg(1, Shown, Secs),
+	(	Secs > Shown0
+	->	Shown = Secs,
 		sync(Last, Start, Now, R),
 		bar(R, Bar),
 		format("~t~d~3| s  sync ~2f  ~s~n", [Secs, R, Bar])
-	;	true
+	;	Shown = Shown0
 	).
-show(draw, NT, Last, _, Start, Now) :-
+show(draw, NT, Last, Shown, Shown, Start, Now) :-
 	width(W),
 	height(H),
 	Ms is (Now-Start)*1000,
@@ -195,8 +192,8 @@ show(draw, NT, Last, _, Start, Now) :-
 	format("\e[H", []),
 	forall(between(0, H1, Y), (
 		forall(between(0, W1, X), (
-			I is Y*W + X + 1,
-			arg(I, Last, L),
+			Id is Y*W + X,
+			(	get_assoc(Id, Last, L) -> true ; true ),
 			B is X*NT // W,
 			cell(L, Ms, B)
 		)),

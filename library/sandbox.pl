@@ -637,7 +637,6 @@ safe_primitive(random(_)).
 safe_primitive(random_between(_,_,_)).
 										% term handling
 safe_primitive(arg(_,_,_)).
-safe_primitive(nb_setarg(_,_,_)).
 safe_primitive(functor(_,_,_)).
 safe_primitive(_ =.. _).
 safe_primitive(compound_name_arity(_,_,_)).
