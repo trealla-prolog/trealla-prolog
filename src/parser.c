@@ -4792,7 +4792,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	*srcptr = s;
 	ch = peek_char_utf8(s);
 
-	while (iswspace(ch)) {
+	while (is_space_utf8(ch)) {
 		s++;
 		ch = peek_char_utf8(s);
 	}
@@ -4920,7 +4920,7 @@ char *eat_space(parser *p)
 
 		int ch = peek_char_utf8(src);
 
-		while (iswspace(ch)) {
+		while (is_space_utf8(ch)) {
 			if (ch == '\n')
 				p->line_num++;
 
@@ -5027,7 +5027,7 @@ char *eat_space(parser *p)
 
 static bool check_space_before_function(parser *p, int ch, const char *src)
 {
-	if (iswspace(ch) && (SB_strcmp(p->token, ".") || p->is_quoted)) {
+	if (is_space_utf8(ch) && (SB_strcmp(p->token, ".") || p->is_quoted)) {
 		p->srcptr = (char*)src;
 		//src = eat_space(p);
 		bool nl = false;
@@ -5412,16 +5412,8 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 	int ch = peek_char_utf8(src);
 
-	if (iswalpha(ch)
-#ifdef __APPLE__
-		|| iswideogram(ch)
-#endif
-		|| (ch == '_')) {
-		while (iswalnum(ch)
-#ifdef __APPLE__
-			|| iswideogram(ch)
-#endif
-			|| (ch == '_')) {
+	if (uni_isalpha(ch) || (ch == '_')) {
+		while (uni_isidcont(ch)) {
 			get_char_utf8(&src);
 			SB_putchar(p->token, ch);
 			ch = peek_char_utf8(src);
@@ -5429,7 +5421,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		int ch_start = peek_char_utf8(SB_cstr(p->token));
 
-		if ((!p->flags.var_prefix && !p->flags.json && iswupper(ch_start)) || (ch_start == '_')) {
+		if ((!p->flags.var_prefix && !p->flags.json && uni_isupper(ch_start)) || (ch_start == '_')) {
 			if (!p->is_number_chars) p->is_var = true;
 		} else if (parser_search_op(p, SB_cstr(p->token), NULL, false)) {
 			if (!p->is_number_chars) p->is_op = true;
@@ -5443,6 +5435,18 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		src = p->srcptr;
 		return true;
+	}
+
+	// A digit other than 0-9, or a combining mark, can't start a name, as in SWI and Scryer: '١a' needs quotes
+
+	if ((ch >= 0x80) && ((uni_class(ch) == UNI_DIGIT) || (uni_class(ch) == UNI_MARK))) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: syntax error, unexpected character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error_desc = "unexpected_char";
+		p->error = true;
+		p->srcptr = (char*)src;
+		return false;
 	}
 
 	ch = get_char_utf8(&src);
@@ -5504,7 +5508,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	do {
 		SB_putchar(p->token, ch);
 
-		if (((ch < 256) && strchr(g_solo, ch)) || iswspace(ch))
+		if (((ch < 256) && strchr(g_solo, ch)) || is_space_utf8(ch))
 			break;
 
 		int ch_next = peek_char_utf8(src);
@@ -5523,7 +5527,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		ch = ch_next;
 
-		if (((ch < 256) && strchr(g_solo, ch)) || iswspace(ch) || iswalnum(ch) || (ch == '_'))
+		if (((ch < 256) && strchr(g_solo, ch)) || is_space_utf8(ch) || uni_isalnum(ch) || (ch == '_'))
 			break;
 
 		ch = get_char_utf8(&src);

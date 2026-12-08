@@ -62,24 +62,72 @@ extern int put_len_utf8(int ch);								// returns #bytes
 extern bool is_char_utf8(const char *src);
 extern size_t len_char_utf8(const char *src);					// returns #bytes
 
-// Trealla is UTF-8 only, so the C library's classification is usable
-// directly here and there is no need to write Unicode's White_Space
-// property out by hand. The one addition is U+0085 NEXT LINE, which
-// iswspace() reports as false in every locale.
-//
-// is_blank_utf8 is the horizontal form, for the places the tokenizer
-// counts line breaks separately. Note the two do not agree on U+00A0:
-// iswblank says no and iswspace says yes, which is the library's call,
-// not ours.
+// Character classes from Unicode itself rather than the C library's isw*(), whose tables differ between macOS,
+// WASI and Windows and with the locale, so the reader and writer agree everywhere. Layout is Unicode's
+// White_Space; the rest come from the table util/gen_unicode.py writes into utf8.c.
 
-static inline bool is_blank_utf8(int ch)
-{
-	return iswblank(ch);
-}
+enum { UNI_OTHER, UNI_UPPER, UNI_LOWER, UNI_LETTER, UNI_DIGIT, UNI_MARK };	// Lu Lt, Ll, Lm Lo, Nd, Mn Mc
+
+extern int uni_class(int ch);
 
 static inline bool is_space_utf8(int ch)
 {
-	return iswspace(ch) || (ch == 0x85);		// NEXT LINE
+	if (ch < 0x80)
+		return (ch == ' ') || ((ch >= '\t') && (ch <= '\r'));
+
+	return (ch == 0x85) || (ch == 0xA0) || (ch == 0x1680) || ((ch >= 0x2000) && (ch <= 0x200A))
+		|| (ch == 0x2028) || (ch == 0x2029) || (ch == 0x202F) || (ch == 0x205F) || (ch == 0x3000);
+}
+
+// The horizontal ones, for the places the tokenizer counts line breaks separately
+
+static inline bool is_blank_utf8(int ch)
+{
+	return is_space_utf8(ch) && ((ch < '\n') || (ch > '\r')) && (ch != 0x85) && (ch != 0x2028) && (ch != 0x2029);
+}
+
+static inline bool uni_isupper(int ch)
+{
+	return (ch < 0x80) ? (ch >= 'A') && (ch <= 'Z') : uni_class(ch) == UNI_UPPER;
+}
+
+static inline bool uni_islower(int ch)
+{
+	return (ch < 0x80) ? (ch >= 'a') && (ch <= 'z') : uni_class(ch) == UNI_LOWER;
+}
+
+static inline bool uni_isdigit(int ch)
+{
+	return (ch < 0x80) ? (ch >= '0') && (ch <= '9') : uni_class(ch) == UNI_DIGIT;
+}
+
+static inline bool uni_isalpha(int ch)
+{
+	if (ch < 0x80)
+		return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z'));
+
+	int k = uni_class(ch);
+	return (k >= UNI_UPPER) && (k <= UNI_LETTER);
+}
+
+static inline bool uni_isalnum(int ch)
+{
+	return uni_isalpha(ch) || uni_isdigit(ch);
+}
+
+static inline bool is_ascii_graph(int ch)
+{
+	return (ch > ' ') && (ch < 0x7F);
+}
+
+// What may follow an identifier's first letter: letters, digits, marks (a decomposed à is a then U+0300) and _
+
+static inline bool uni_isidcont(int ch)
+{
+	if (ch < 0x80)
+		return uni_isalnum(ch) || (ch == '_');
+
+	return uni_class(ch) != UNI_OTHER;
 }
 
 /*

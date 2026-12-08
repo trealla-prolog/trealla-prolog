@@ -535,7 +535,7 @@ void dump_vars(query *q, bool partial)
 				const char *src = C_STR(q, c);
 				int ch = peek_char_utf8(src);
 
-				if (!iswalpha(ch) && (ch != '_'))
+				if (!uni_isalpha(ch) && (ch != '_'))
 					want_space = true;
 			}
 		}
@@ -544,7 +544,7 @@ void dump_vars(query *q, bool partial)
 			const char *src = C_STR(q, c);
 			int ch = peek_char_utf8(src);
 
-			if (!iswalpha(ch) && (ch != '_'))
+			if (!uni_isalpha(ch) && (ch != '_'))
 				want_space = true;
 		}
 

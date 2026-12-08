@@ -6667,15 +6667,15 @@ static bool bif_char_type_2(query *q)
 		ch = get_smallint(p1);
 
 	if (!CMP_STRING_TO_CSTR(q, p2, "alpha"))
-		return iswalpha(ch);
+		return uni_isalpha(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphabetic"))
-		return iswalpha(ch);
+		return uni_isalpha(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alnum"))
-		return iswalpha(ch) || iswdigit(ch);
+		return uni_isalpha(ch) || iswdigit(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphanumeric"))
-		return iswalpha(ch) || iswdigit(ch);
+		return uni_isalpha(ch) || iswdigit(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "prolog"))
-		return iswalpha(ch) || iswdigit(ch) || iswgraph(ch);
+		return uni_isalpha(ch) || iswdigit(ch) || iswgraph(ch);
 	// 'ch' is a full codepoint, so the wide forms: the narrow ctype
 	// functions are undefined for anything outside unsigned char, and on
 	// some libcs that is a table overrun and a crash rather than the
@@ -6693,9 +6693,9 @@ static bool bif_char_type_2(query *q)
 	else if (!CMP_STRING_TO_CSTR(q, p2, "whitespace"))
 		return is_space_utf8(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "lower") && !get_arity(p2))
-		return iswlower(ch);
+		return uni_islower(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "upper") && !get_arity(p2))
-		return iswupper(ch);
+		return uni_isupper(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "lower") && get_arity(p2)) {
 		cell *arg21 = deref(q, p2+1, p2_ctx);
 		pl_ctx arg21_ctx = q->latest_ctx;
@@ -6739,7 +6739,7 @@ static bool bif_char_type_2(query *q)
 	else if (!CMP_STRING_TO_CSTR(q, p2, "octet"))
 		return ch < 256;
 	else if (!CMP_STRING_TO_CSTR(q, p2, "layout"))
-		return iswspace(ch) || (ch == '\t') || (ch == '\v') || (ch == '\f') || (ch == '\r') || (ch == '\n');
+		return is_space_utf8(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "exponent"))
 		return (ch == 'e') || (ch == 'E');
 	else if (!CMP_STRING_TO_CSTR(q, p2, "sign"))

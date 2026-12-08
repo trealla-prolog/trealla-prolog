@@ -4477,7 +4477,7 @@ static bool is_layout_only(const char *src)
 	while (*src) {
 		int ch = peek_char_utf8_strict(src);
 
-		if ((ch != UTF8_INVALID) && iswspace(ch))
+		if ((ch != UTF8_INVALID) && is_space_utf8(ch))
 			get_char_utf8(&src);
 		else if (*src == '%') {
 			while (*src && (*src != '\n'))

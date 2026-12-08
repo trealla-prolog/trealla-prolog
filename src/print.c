@@ -193,7 +193,7 @@ static bool ends_alnum(const char *src, size_t len)
 		s--;
 
 	int ch = peek_char_utf8(s);
-	return iswalnum(ch) || (ch == '_');
+	return uni_isidcont(ch);
 }
 
 // portray(true): offer c to portray/1, and if it takes c write what it wrote. The hook may make atoms, so the pool
@@ -337,10 +337,12 @@ bool needs_quoting(module *m, const char *src, int srclen)
 
 	int first_ch = peek_char_utf8(src);
 
-	if (!iswalnum(first_ch) && strchr(src, '_'))
+	if (!uni_isalnum(first_ch) && strchr(src, '_'))
 		return true;
 
-	if (iswupper(first_ch) || iswdigit(first_ch) || (first_ch == '_'))
+	// A name can't start with a capital, a digit (١ too) or a combining mark, as the reader has it
+
+	if (uni_isupper(first_ch) || uni_isdigit(first_ch) || (uni_class(first_ch) == UNI_MARK) || (first_ch == '_'))
 		return true;
 
 	if (!strcmp(src, "{}") || !strcmp(src, "[]")
@@ -356,14 +358,12 @@ bool needs_quoting(module *m, const char *src, int srclen)
 		slen -= len_char_utf8(s);
 		int ch = get_char_utf8(&s);
 
-		if (((ch < 256) && strchr(g_solo, ch))
-			|| iswspace(ch) || iswblank(ch)
-			|| (ch == 0xa0) || (ch == 0x85)
-			|| (ch == 0x2007) || (ch == 0x202f)
-			)
+		if (((ch < 256) && strchr(g_solo, ch)) || is_space_utf8(ch))
 			return true;
 
-		if (!iswalnum(ch) && (ch != '_') && !(iswgraph(ch) && (ch <= 255)))
+		// Only ASCII symbol chars go unquoted: the reader joins × or → with - into one token, so -(×) must be -'×'
+
+		if (!uni_isidcont(ch) && !is_ascii_graph(ch))
 			return true;
 	}
 
@@ -374,18 +374,9 @@ bool needs_quoting(module *m, const char *src, int srclen)
 		int ch = get_char_utf8(&src);
 		cnt++;
 
-		if (iswalnum(ch)
-#ifdef __APPLE__
-			|| iswideogram(ch)
-#endif
-			|| (ch == '_')
-			)
+		if (uni_isidcont(ch))
 			alphas++;
-		else if ((ch < 256) && iswgraph(ch) && (ch != '%'))
-			graphs++;
-		else if (iswgraph(ch) && (ch != '%')
-			//&& (cnt == 1)	// Hack
-			)
+		else if (is_ascii_graph(ch) && (ch != '%'))
 			graphs++;
 	}
 
@@ -408,7 +399,7 @@ static bool op_needs_quoting(module *m, const char *src, int srclen)
 
 	int first_ch = peek_char_utf8(src);
 
-	if (iswupper(first_ch) || iswdigit(first_ch) || (first_ch == '_'))
+	if (uni_isupper(first_ch) || uni_isdigit(first_ch) || (uni_class(first_ch) == UNI_MARK) || (first_ch == '_'))
 		return true;
 
 	if (match_op(m, src, NULL, false))
@@ -422,7 +413,7 @@ static bool op_needs_quoting(module *m, const char *src, int srclen)
 			|| !strcmp(src, "{")
 			|| !strcmp(src, "}");
 
-	if (!iswlower(first_ch) || !iswalpha(first_ch)) { // NO %/
+	if (!uni_islower(first_ch)) { // NO %/
 		static const char *s_symbols = "+-*<>=@#^~\\:$.";
 		int quote = false;
 
@@ -443,7 +434,7 @@ static bool op_needs_quoting(module *m, const char *src, int srclen)
 		int ch = get_char_utf8(&src);
 		srclen -= lench;
 
-		if (!iswalnum(ch) && (ch != '_'))
+		if (!uni_isidcont(ch))
 			return true;
 	}
 
@@ -462,7 +453,7 @@ static bool has_spaces(const char *src, int srclen)
 
 		// A codepoint, so the wide form: isspace() is undefined past
 		// unsigned char and overruns its table on some libcs.
-		if (iswspace(ch))
+		if (is_space_utf8(ch))
 			return true;
 	}
 
@@ -497,7 +488,7 @@ static bool format_into(stringbuf *sb, const char *src, int srclen, bool dq, boo
 		} else if (ch == (dq?'"':'\'')) {
 			if (!sb_try_putchar(sb, '\\')) return false;
 			if (!sb_try_putchar(sb, ch)) return false;
-		} else if ((!json && (ch > 127) && (iswblank(ch) || iswspace(ch)))
+		} else if ((!json && (ch > 127) && is_space_utf8(ch))
 			|| (!json && ((ch == 0x85) || (ch == 0xA0) || (ch == 0x2007) || (ch == 0x202f)))
 			|| (!json && (ch < ' '))) {
 			snprintf(tmpbuf, sizeof(tmpbuf), "\\x%x\\", ch);
@@ -1743,7 +1734,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 			q->last_thing = WAS_OTHER;
 	} else {
 		int ch = peek_char_utf8(src);
-		bool is_symbol = !needs_quoting(q->st.m, src, src_len) && !iswalpha(ch)
+		bool is_symbol = !needs_quoting(q->st.m, src, src_len) && !uni_isalpha(ch)
 			&& strcmp(src, "\\") && strcmp(src, ",") && strcmp(src, ";")
 			&& strcmp(src, "[]") && strcmp(src, "{}") && !q->parens;
 
@@ -1917,7 +1908,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool space = (c->val_off == g_minus_s) && (is_number(lhs) || is_op_lhs);
 		if ((c->val_off == g_plus_s) && is_op_lhs) space = true;
 		int ch = peek_char_utf8(src);
-		if (iswalpha(ch)) space = true;
+		if (uni_isalpha(ch)) space = true;
 		if (lhs_pri > my_priority) { parens = true; space = false; }
 		if ((lhs_pri == my_priority) && IS_XF(my_specifier)) { parens = true; space = false; }	// xf takes only a lower one: (a**b)xf
 
@@ -2002,9 +1993,9 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool space = (c->val_off == g_minus_s) && (is_number(rhs) || is_op_rhs);
 		if ((c->val_off == g_plus_s) && is_op_rhs) space = true;
 		int ch = peek_char_utf8(src);
-		if (iswalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
+		if (uni_isalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
 		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
-		if ((is_interned(rhs) || is_atom_operand(rhs)) && !iswalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
+		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
 
 		bool parens = false;
 		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
@@ -2022,7 +2013,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
 
 		if (is_atom_operand(rhs) && !parens) {
-			if (!iswalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
+			if (!uni_isalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
 				space = 1;
 		}
 
@@ -2030,7 +2021,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		emit_n(q, src, srclen);
 		if (quote)
 			{ emit(q, quote?"' ":""); q->last_thing = WAS_SPACE; }
-		else if (!iswalpha(peek_char_utf8(src)))
+		else if (!uni_isalpha(peek_char_utf8(src)))
 			q->last_thing = WAS_SYMBOL;
 		else
 			q->last_thing = WAS_OTHER;
@@ -2128,7 +2119,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	bool space = false;
 
 	if (is_atom_operand(lhs) && !lhs_parens) {
-		if (!iswalpha(peek_char_utf8(lhs_src)) && !iswdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
+		if (!uni_isalpha(peek_char_utf8(lhs_src)) && !uni_isdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
 			&& strcmp(src, ",") && strcmp(src, ";")
 			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}")
 			)
@@ -2145,7 +2136,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 	int ch = peek_char_utf8(src);
 	bool is_symbol = !needs_quoting(q->st.m, src, src_len)
-		&& !iswalpha(ch) && strcmp(src, ",") && strcmp(src, ";")
+		&& !uni_isalpha(ch) && strcmp(src, ",") && strcmp(src, ";")
 		&& strcmp(src, "[]") && strcmp(src, "{}") && !q->parens;
 
 	if (!*src || ((q->last_thing == WAS_SYMBOL) && is_symbol && !lhs_parens && !q->parens))
@@ -2159,7 +2150,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	// Print OP..
 
 	//q->last_thing_was_symbol += is_symbol;
-	space = iswalpha(peek_char_utf8(src)) || ((q->last_thing == WAS_SYMBOL) && strcmp(src, ","));	// a solo , never joins a symbol
+	space = uni_isalpha(peek_char_utf8(src)) || ((q->last_thing == WAS_SYMBOL) && strcmp(src, ","));	// a solo , never joins a symbol
 
 	if (!strcmp(lhs_src, "!"))
 		space = false;
@@ -2213,7 +2204,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		space = true;
 
 	bool rhs_is_symbol = is_atom_operand(rhs)
-		&& !iswalpha(peek_char_utf8(rhs_src))
+		&& !uni_isalpha(peek_char_utf8(rhs_src))
 		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs))
 		&& strcmp(C_STR(q, rhs), "[]") && strcmp(C_STR(q, rhs), "{}")
 		&& !rhs_parens;
@@ -2225,7 +2216,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	// would otherwise run into the operator: a:>>(b,c,d) reads as a :>> ...
 
 	if (is_interned(rhs) && get_arity(rhs) && ((get_arity(rhs) > 2) || !is_op(rhs)) && !is_iso_list(rhs)
-		&& !iswalpha(peek_char_utf8(rhs_src)) && (peek_char_utf8(rhs_src) != '{')
+		&& !uni_isalpha(peek_char_utf8(rhs_src)) && (peek_char_utf8(rhs_src) != '{')
 		&& (peek_char_utf8(rhs_src) != '[')
 		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs)))
 		space = true;
