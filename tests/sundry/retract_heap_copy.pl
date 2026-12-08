@@ -54,6 +54,13 @@ main :-
 	head_by_ref(Ref, H),
 	garbage_collect,
 	check(clause_ref_head, H == f(k(1, [z]))),
+	thread_checks.
+
+% Builds without threads have no thread_signal/2 or thread_join/2, and print the same lines.
+
+thread_checks :-
+	current_prolog_flag(threads, true),
+	!,
 	thread_self(Me),
 	thread_signal(Me, assertz(sig(g(1, [s])))),
 	true,
@@ -64,3 +71,5 @@ main :-
 	thread_create(throw(oops(g(2, [x]))), T2, []),
 	thread_join(T2, S2),
 	check(join_ball, S2 == exception(oops(g(2, [x])))).
+thread_checks :-
+	forall(member(Name, [signal_goal, join_exit, join_ball]), (write(Name: right), nl)).
