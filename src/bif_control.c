@@ -1516,14 +1516,14 @@ static void restore_streams(query *q, cell *ball)
 	TPL_free(buf);
 }
 
-static cell *parse_to_heap_(query *q, const char *src)
+static cell *parse_to_heap_(query *q, const char *src, int *vars_at)
 {
 	SB(s);
 	SB_sprintf(s, "%s.", src);
 	parser *p2 = parser_create(q->st.m);
 	check_error(p2, SB_free(s));
 	frame *f = GET_CURR_FRAME();
-	p2->read_term_slots = f->actual_slots;
+	p2->read_term_slots = *vars_at >= 0 ? (unsigned)*vars_at : f->actual_slots;
 	p2->skip = true;
 	p2->flags.double_quote_chars = true;				// as print_ball_to_strbuf() wrote its strings
 	p2->flags.double_quote_codes = p2->flags.double_quote_atom = false;
@@ -1533,13 +1533,16 @@ static cell *parse_to_heap_(query *q, const char *src)
 	p2->read_term_slots = 0;
 	SB_free(s);
 
-	if (p2->num_vars) {
-		if (create_vars(q, p2->num_vars) < 0) {
+	if (p2->num_vars && (*vars_at < 0)) {
+		int at = create_vars(q, p2->num_vars);
+
+		if (at < 0) {
 			parser_destroy(p2);
 			return NULL;
 		}
-	}
 
+		*vars_at = at;
+	}
 
 	cell *tmp = alloc_heap(q, p2->cl->cells->num_cells);
 	check_error(tmp, parser_destroy(p2));
@@ -1550,17 +1553,18 @@ static cell *parse_to_heap_(query *q, const char *src)
 }
 
 // The throw may be a memory error, so a ball that can't be read back spends a block of the reserve and tries again,
-// clearing the flags the failed try set.
+// clearing the flags the failed try set and reusing any variables it made.
 
 static cell *parse_to_heap(query *q, const char *src)
 {
 	bool oom = q->oom, error = q->error;
-	cell *c = parse_to_heap_(q, src);
+	int vars_at = -1;
+	cell *c = parse_to_heap_(q, src, &vars_at);
 
 	if (!c && release_oom_reserve(q)) {
 		q->oom = oom;
 		q->error = error;
-		c = parse_to_heap_(q, src);
+		c = parse_to_heap_(q, src, &vars_at);
 	}
 
 	return c;

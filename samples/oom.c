@@ -115,13 +115,13 @@ static char *run_in(const char *src, const char *goal, size_t lo, size_t hi, siz
 	prolog *pl = pl_create();
 	int saved = dup(1);
 
-	if (!pl || (saved < 0) || (src && !pl_consult_text(pl, src, strlen(src), "oom")))
+	if (!pl || (saved < 0) || (src && !pl_consult_text(pl, src, strlen(src), "oom")) || !freopen(TMPFILE, "w+", stdout)) {
+		if (saved >= 0) { dup2(saved, 1); close(saved); }
+		if (pl) pl_destroy(pl);
 		return NULL;
+	}
 
 	set_dump_vars(pl, 0);		// the goal writes what we check
-
-	if (!freopen(TMPFILE, "w+", stdout))
-		return NULL;
 
 	pl_sub_query *subq = NULL;
 	pl_allocator_stats st;

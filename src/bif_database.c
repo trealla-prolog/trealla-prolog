@@ -893,9 +893,9 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 	if (!r) {
 		bool refused = !g_assert_oom;
 
-		// The head as the db left it, a module qualifier stripped in place, copied out before parser_destroy() frees it.
+		// The head as the db left it, its module qualifier stripped in place and any further one kept, copied out before parser_destroy() frees it.
 
-		h = copy_term_to_heap(q, get_db_head(get_head(p->cl->cells)), q->st.cur_ctx, false);
+		h = copy_term_to_heap(q, get_head(p->cl->cells), q->st.cur_ctx, false);
 
 		// Nothing took the cells, so let go of what they hold. By their own count: a dropped module qualifier leaves stale cells past it
 		unshare_cells(p->cl->cells, p->cl->cells->num_cells);
