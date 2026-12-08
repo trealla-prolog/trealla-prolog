@@ -1875,6 +1875,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	get_builtin_term(q->st.m, c, &is_builtin, &evaluable);
 	bool is_op = search_op(q->st.m, C_STR(q, c), NULL, true) > 0;
 
+	// A clause a static predicate won't take or give up names it as Name/Arity, as ISO, Scryer and GNU do; a culprit
+	// that already is one is kept.
+
+	bool is_pi = is_compound(c) && (get_arity(c) == 2) && !CMP_STRING_TO_CSTR(q, c, "/")
+		&& is_atom(FIRST_ARG(c)) && is_integer(NEXT_ARG(FIRST_ARG(c)));
+	bool want_pi = !strcmp(err_type, "permission_error") && !strcmp(expected, "modify,static_procedure")
+		&& (is_compound(c) || is_atom(c)) && !is_pi;
+
 	cell *tmp;
 
 	// An unbound culprit is an instantiation error whatever was expected, and names the predicate as in SWI and Scryer.
@@ -1965,7 +1973,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
-	} else if (!strcmp(err_type, "permission_error") && (is_builtin || (is_op && get_arity(c))) && !is_abolish) {
+	} else if (!strcmp(err_type, "permission_error") && (is_builtin || (is_op && get_arity(c)) || want_pi) && !is_abolish) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9+extra);
 		CHECKED(tmp);

@@ -819,20 +819,6 @@ static predicate *assert_target(query *q, cell *h)
 	return find_predicate(m, h);
 }
 
-// Whether the db turned h's clause away, not memory: a predicate not dynamic, or a builtin it can't make one for.
-
-static bool assert_refused(query *q, cell *h)
-{
-	predicate *pr = assert_target(q, h);
-
-	if (pr)
-		return !pr->is_dynamic;
-
-	bool found = false, evaluable = false;
-	get_builtin_term(q->st.m, get_db_head(h), &found, &evaluable);
-	return found;
-}
-
 // Goal expansion failed while compiling the clause: raise rather than store it half-expanded (#1175).
 
 static bool throw_expansion_error(query *q, parser *p, cell *tmp)
@@ -905,13 +891,11 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 	p->cl->cidx = 0;
 
 	if (!r) {
-		bool refused = assert_refused(q, h);
+		bool refused = !g_assert_oom;
 
-		// h points into p->cl, so copy it out BEFORE parser_destroy()
-		// frees that. Only the static-procedure error path reads h,
-		// which is why this stayed latent.
+		// The head as the db left it, a module qualifier stripped in place, copied out before parser_destroy() frees it.
 
-		h = copy_term_to_heap(q, h, q->st.cur_ctx, false);
+		h = copy_term_to_heap(q, get_db_head(get_head(p->cl->cells)), q->st.cur_ctx, false);
 
 		// Nothing took the cells, so let go of what they hold. By their own count: a dropped module qualifier leaves stale cells past it
 		unshare_cells(p->cl->cells, p->cl->cells->num_cells);

@@ -523,8 +523,10 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 
 	pr = is_interned(c) ? revive_buried(m, c) : NULL;
 
-	if (!pr && !(pr = TPL_calloc(1, sizeof(predicate))))
+	if (!pr && !(pr = TPL_calloc(1, sizeof(predicate)))) {
+		g_assert_oom = true;
 		return NULL;
+	}
 
 	list_push_back(&m->predicates, pr);
 
@@ -2808,10 +2810,13 @@ static bool clause_is_purgeable(cell *cells)
 	return true;
 }
 
+pl_thread_local bool g_assert_oom;
+
 static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consulting)
 {
 	bool is_dirty = false;
 	cell *c = p1;
+	g_assert_oom = false;
 
 	if (!is_check_directive(c)) {
 		c = get_head(p1);
@@ -2831,8 +2836,10 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 			// As in SWI, a clause for a module that doesn't exist yet creates it.
 
-			if (!tmp_m && !(tmp_m = module_create(m->pl, name)))
+			if (!tmp_m && !(tmp_m = module_create(m->pl, name))) {
+				g_assert_oom = true;
 				return NULL;
+			}
 
 			m = tmp_m;
 
@@ -2862,8 +2869,10 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 			const char *name = C_STR(m, FIRST_ARG(c));
 			module *tmp_m = find_module(m->pl, name);
 
-			if (!tmp_m && !(tmp_m = module_create(m->pl, name)))
+			if (!tmp_m && !(tmp_m = module_create(m->pl, name))) {
+				g_assert_oom = true;
 				return NULL;
+			}
 
 			m = tmp_m;
 
@@ -2888,8 +2897,10 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 	predicate *pr = find_predicate(m, c);
 
-	if (pr && pr->is_thread_local && !(pr = thread_local_shadow(pr)))
+	if (pr && pr->is_thread_local && !(pr = thread_local_shadow(pr))) {
+		g_assert_oom = true;
 		return NULL;
+	}
 
 	if (pr && !consulting && !pr->is_dynamic)
 		return NULL;
@@ -2963,8 +2974,10 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	size_t dbe_size = sizeof(rule) + (sizeof(cell) * (p1->num_cells+1));
 	rule *r = TPL_calloc(1, dbe_size);
 
-	if (!r)
+	if (!r) {
+		g_assert_oom = true;
 		return NULL;
+	}
 
 	copy_cells(r->cl.cells, p1, p1->num_cells);
 	r->cl.cells[p1->num_cells] = (cell){0};

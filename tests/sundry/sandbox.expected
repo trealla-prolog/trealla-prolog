@@ -69,4 +69,4 @@ safe_call(shell,ls)-permission_error(call,sandboxed,shell(A))
 assertz(term_expansion(a,b))-permission_error(call,sandboxed,assertz(A))
 (A=sbpriv:hidden(B),call(A))-permission_error(call,sandboxed,sbpriv:hidden(C))
 (sbpriv:pub(secret)=sbpriv:pub(secret),call(sbpriv:pub(secret)),secret==secret)-yes
-(sandbox:assertz(safe_global_variable(gv)))-permission_error(modify,static_procedure,safe_global_variable(gv))
+(sandbox:assertz(safe_global_variable(gv)))-permission_error(modify,static_procedure,safe_global_variable/1)

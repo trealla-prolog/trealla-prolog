@@ -1732,6 +1732,9 @@ bool source_exists(const char *filename);
 // The file this thread is reading, an included one too, while it loads one
 extern pl_thread_local const char *g_load_base;
 
+// The last assert on this thread failed for want of memory, not because the db turned the clause away
+extern pl_thread_local bool g_assert_oom;
+
 // For prolog_load_context/2: the file being loaded and the one being read, NULL outside loading and, as in SWI, its initialization goals
 extern pl_thread_local const char *g_load_source, *g_load_file;
 
