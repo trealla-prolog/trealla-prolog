@@ -1338,6 +1338,9 @@ void pl_destroy(prolog *pl)
 
 	parser_destroy(pl->p);
 
+	for (unsigned i = 0; i < OOM_RESERVE_SLOTS; i++)
+		TPL_free(pl->oom_reserve[i]);
+
 	if (!--g_tpl_count)
 		g_destroy();
 

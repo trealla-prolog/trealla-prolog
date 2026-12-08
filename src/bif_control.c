@@ -1516,12 +1516,12 @@ static void restore_streams(query *q, cell *ball)
 	TPL_free(buf);
 }
 
-static cell *parse_to_heap(query *q, const char *src)
+static cell *parse_to_heap_(query *q, const char *src)
 {
 	SB(s);
 	SB_sprintf(s, "%s.", src);
 	parser *p2 = parser_create(q->st.m);
-	check_error(p2);
+	check_error(p2, SB_free(s));
 	frame *f = GET_CURR_FRAME();
 	p2->read_term_slots = f->actual_slots;
 	p2->skip = true;
@@ -1542,12 +1542,28 @@ static cell *parse_to_heap(query *q, const char *src)
 
 
 	cell *tmp = alloc_heap(q, p2->cl->cells->num_cells);
-	if (!tmp) return NULL;
-	dup_cells(tmp, p2->cl->cells, p2->cl->cells->num_cells);
 	check_error(tmp, parser_destroy(p2));
+	dup_cells(tmp, p2->cl->cells, p2->cl->cells->num_cells);
 	parser_destroy(p2);
 	restore_streams(q, tmp);
 	return tmp;
+}
+
+// The throw may be a memory error, so a ball that can't be read back spends a block of the reserve and tries again,
+// clearing the flags the failed try set.
+
+static cell *parse_to_heap(query *q, const char *src)
+{
+	bool oom = q->oom, error = q->error;
+	cell *c = parse_to_heap_(q, src);
+
+	if (!c && release_oom_reserve(q)) {
+		q->oom = oom;
+		q->error = error;
+		c = parse_to_heap_(q, src);
+	}
+
+	return c;
 }
 
 // Non-static so a bif can raise a ball it built itself, rather than one
@@ -1726,6 +1742,20 @@ bool find_exception_handler_(query *q, char *ball)
 	return false;
 }
 
+static bool is_memory_error_ball(query *q, cell *c, pl_ctx c_ctx)
+{
+	if (!is_compound(c) || (get_arity(c) != 2) || CMP_STRING_TO_CSTR(q, c, "error"))
+		return false;
+
+	cell *e = deref(q, c+1, c_ctx);
+
+	if (!is_compound(e) || (get_arity(e) != 1) || CMP_STRING_TO_CSTR(q, e, "resource_error"))
+		return false;
+
+	cell *what = deref(q, e+1, q->latest_ctx);
+	return is_atom(what) && !CMP_STRING_TO_CSTR(q, what, "memory");
+}
+
 static bool bif_iso_throw_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1733,11 +1763,21 @@ static bool bif_iso_throw_1(query *q)
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "var");
 
-	// This may be a saved memory error rethrown by call_cleanup/2. More
-	// generally, an explicit throw can itself happen under memory pressure.
+	// A memory error, as call_cleanup/2 rethrows one, spends a block of the reserve before its ball is printed and
+	// read back; any other ball spends one only if printing it fails.
 
-	release_oom_reserve(q);
+	if (is_memory_error_ball(q, p1, p1_ctx))
+		release_oom_reserve(q);
+
+	bool oom = q->oom, error = q->error;
 	char *ball = print_ball_to_strbuf(q, p1, p1_ctx);
+
+	if (!ball && release_oom_reserve(q)) {
+		q->oom = oom;
+		q->error = error;
+		ball = print_ball_to_strbuf(q, p1, p1_ctx);
+	}
+
 	CHECKED(ball);
 
 	if (!find_exception_handler(q, ball)) {
@@ -2097,8 +2137,8 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 		&& expected && !strcmp(expected, "memory");
 
 	// Exception handling prints and reparses the ball after unwinding to
-	// the catcher. Release the query's emergency reserve before doing
-	// any of that work; push_catcher() rearms it after recovery is ready.
+	// the catcher. Spend a block of the reserve before doing any of that
+	// work; push_catcher() rearms it after recovery is ready.
 
 	if (is_memory_error)
 		release_oom_reserve(q);

@@ -194,17 +194,77 @@ typedef enum { CALL, EXIT, REDO, NEXT, FAIL } box_t;
 #define REDUCE_PRESSURE 1
 #define TRACE_MEM 0
 #define OOM_RESERVE_SIZE (1024U * 1024U)
+#define OOM_RESERVE_SPARE 2
+
+// Rather than a block per query, the instance keeps one for the main thread and each thread_create/3 one, as they can
+// run out of memory at once, and a spare for an error a cleanup rethrows; tasks, engines and the parser's queries
+// share them. A slot is taken by exchange and filled by compare-and-swap, so the check every catch/3 makes is loads.
+
+static unsigned oom_reserve_wanted(prolog *pl)
+{
+	unsigned want = OOM_RESERVE_SPARE + __atomic_load_n(&pl->oom_threads, __ATOMIC_RELAXED);
+	return want < OOM_RESERVE_SLOTS ? want : OOM_RESERVE_SLOTS;
+}
 
 static void rearm_oom_reserve(query *q)
 {
-	if (!q->oom_reserve)
-		q->oom_reserve = TPL_malloc(OOM_RESERVE_SIZE);
+	prolog *pl = q->pl;
+	unsigned want = oom_reserve_wanted(pl);
+
+	for (unsigned i = 0; i < want; i++) {
+		if (__atomic_load_n(&pl->oom_reserve[i], __ATOMIC_RELAXED))
+			continue;
+
+		void *block = TPL_malloc(OOM_RESERVE_SIZE);
+
+		if (!block)
+			return;
+
+		void *empty = NULL;
+
+		if (!__atomic_compare_exchange_n(&pl->oom_reserve[i], &empty, block, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			TPL_free(block);
+	}
 }
 
-void release_oom_reserve(query *q)
+static bool take_oom_reserve(prolog *pl, unsigned i)
 {
-	TPL_free(q->oom_reserve);
-	q->oom_reserve = NULL;
+	void *block = __atomic_load_n(&pl->oom_reserve[i], __ATOMIC_RELAXED)
+		? __atomic_exchange_n(&pl->oom_reserve[i], NULL, __ATOMIC_RELAXED) : NULL;
+
+	bool taken = block != NULL;
+	TPL_free(block);
+	return taken;
+}
+
+// Gives a block back to the allocator, for the next allocation on any thread to use; false if none was left.
+
+bool release_oom_reserve(query *q)
+{
+	for (unsigned i = 0; i < OOM_RESERVE_SLOTS; i++) {
+		if (take_oom_reserve(q->pl, i))
+			return true;
+	}
+
+	return false;
+}
+
+// A thread's query adds a block to the reserve while it lives.
+
+static void oom_reserve_thread(query *q, bool starting)
+{
+	prolog *pl = q->pl;
+
+	if (starting) {
+		__atomic_add_fetch(&pl->oom_threads, 1, __ATOMIC_RELAXED);
+		rearm_oom_reserve(q);
+		return;
+	}
+
+	__atomic_sub_fetch(&pl->oom_threads, 1, __ATOMIC_RELAXED);
+
+	for (unsigned i = oom_reserve_wanted(pl); i < OOM_RESERVE_SLOTS; i++)
+		take_oom_reserve(pl, i);
 }
 
 void dump_term(query *q, const char *s, const cell *c)
@@ -4321,6 +4381,9 @@ void query_destroy(query *q)
 
 	q->done = true;
 
+	if (q->is_thread)
+		oom_reserve_thread(q, false);
+
 	// Off the registry before anything else, so a lookup from another
 	// thread can never resolve to a query that is mid-teardown. Safe to
 	// call unconditionally: unregister_task()/drain_mailbox() are no-ops
@@ -4448,7 +4511,6 @@ void query_destroy(query *q)
 	TPL_free(q->tabs);
 	TPL_free(q->unify_seen);
 	TPL_free(q->vgens);
-	release_oom_reserve(q);
 
 	if (q->owns_top) {
 		parser_destroy(q->top);
@@ -4603,6 +4665,7 @@ query *query_create_threaded(module *m)
 		return NULL;
 
 	t->is_thread = true;
+	oom_reserve_thread(t, true);
 	t->depth_limit = THREAD_STACK_SIZE / 1024;	// made here but run on the new thread's stack
 	t->out_of = NULL;					// and its output is its own
 	return t;

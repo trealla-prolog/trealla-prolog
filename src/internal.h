@@ -1120,7 +1120,6 @@ struct query_ {
 	char *engine_ball;					// an engine's or callback's uncaught ball as throw/1 printed it, for its caller to rethrow
 	char *ffi_ball;						// a foreign callback's error, raised once the foreign call returns
 	uint8_t ffi_pending;				// what a foreign callback left for the foreign call to raise: FFI_PENDING_*
-	void *oom_reserve;					// emergency headroom for constructing a memory error
 	cell *clone_root;					// the term copy_term/2 is copying, for cycles back to it
 	cell *clone_outer;					// a portray copy's whole printed term, a second root for cycles
 	bool cycle_dropped;					// a clone hit a cycle it could not represent and truncated it
@@ -1505,6 +1504,8 @@ struct module_ {
 #define OP_NAMES_BITS 8192
 #define OP_NAMES_BYTES (OP_NAMES_BITS / 8)
 
+#define OOM_RESERVE_SLOTS 16
+
 struct prolog_ {
 	stream streams[MAX_STREAMS];
 	skiplist *threads;
@@ -1528,6 +1529,8 @@ struct prolog_ {
 	uint64_t s_last, s_cnt, seed, thr_cnt;
 	pl_refcnt q_cnt, dbgen;
 	pl_atomic bool is_multithreaded;
+	void *oom_reserve[OOM_RESERVE_SLOTS];	// headroom a memory error spends, for every query: see rearm_oom_reserve()
+	unsigned oom_threads;				// threads' queries alive, each wanting a block of the reserve
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned task_time_slice;			// ms a task runs before it is preempted, 0 for never

@@ -31,10 +31,18 @@ static const char *g_goals[] = {
 	ATOM "catch((write_canonical_to_atom(B,A,[]),write(B),nl),_,(write(oom),nl)).",
 };
 
-static size_t g_lo, g_hi;
+static size_t g_lo, g_hi, g_cap;
+
+// By size, or past a cap on everything held, which only the reserve leaves room under for building the error
 
 static bool fails(size_t size)
 {
+	if (g_cap) {
+		pl_allocator_stats st;
+		pl_get_allocator_stats(&st);
+		return st.current_bytes + size > g_cap;
+	}
+
 	return g_hi && (size >= g_lo) && (size <= g_hi);
 }
 
@@ -100,14 +108,14 @@ static size_t attr_leak(size_t cap)
 	return after.current_bytes - before.current_bytes;
 }
 
-// Run the goal with stdout on a file, and hand back what it wrote.
+// Run the goal with stdout on a file, and hand back what it wrote. A cap is that much over what loading src left held.
 
-static char *run(const char *goal, size_t lo, size_t hi, size_t *len)
+static char *run_in(const char *src, const char *goal, size_t lo, size_t hi, size_t cap, size_t *len)
 {
 	prolog *pl = pl_create();
 	int saved = dup(1);
 
-	if (!pl || (saved < 0))
+	if (!pl || (saved < 0) || (src && !pl_consult_text(pl, src, strlen(src), "oom")))
 		return NULL;
 
 	set_dump_vars(pl, 0);		// the goal writes what we check
@@ -116,9 +124,11 @@ static char *run(const char *goal, size_t lo, size_t hi, size_t *len)
 		return NULL;
 
 	pl_sub_query *subq = NULL;
-	g_lo = lo; g_hi = hi;
+	pl_allocator_stats st;
+	pl_get_allocator_stats(&st);
+	g_lo = lo; g_hi = hi; g_cap = cap ? st.current_bytes + cap : 0;
 	pl_query(pl, goal, &subq, 0);
-	g_lo = g_hi = 0;
+	g_lo = g_hi = g_cap = 0;
 
 	if (subq)
 		pl_done(subq);
@@ -139,6 +149,22 @@ static char *run(const char *goal, size_t lo, size_t hi, size_t *len)
 	*len = got;
 	return buf;
 }
+
+static char *run(const char *goal, size_t lo, size_t hi, size_t *len)
+{
+	return run_in(NULL, goal, lo, hi, 0, len);
+}
+
+// Asserting until nothing is left, then catching the memory error: a cleanup's rethrow needs a second block of the
+// reserve, and the assert that ran out must say memory, not that the predicate is static.
+
+#define FILL_SRC ":- dynamic(blob/1).\n" \
+	"fill :- between(1, 100000000, N), assertz(blob(N-\"0123456789012345678901234567890123456789\")), fail.\n"
+
+static const char *g_filled[] = {
+	"catch(fill, error(E, _), true), write(E), nl.",
+	"catch(call_cleanup(fill, true), error(E, _), true), write(E), nl.",
+};
 
 int main(void)
 {
@@ -167,6 +193,19 @@ int main(void)
 
 		if (!out || strcmp(out, "oom\n")) {
 			fprintf(stderr, "oom: goal %zu: expected a caught resource_error, got \"%.40s\"\n",
+				i, out ? out : "(null)");
+			return 1;
+		}
+
+		free(out);
+	}
+
+	for (size_t i = 0; i < sizeof(g_filled)/sizeof(g_filled[0]); i++) {
+		size_t len = 0;
+		char *out = run_in(FILL_SRC, g_filled[i], 0, 0, 4*1024*1024, &len);
+
+		if (!out || strcmp(out, "resource_error(memory)\n")) {
+			fprintf(stderr, "oom: filled %zu: expected a caught resource_error, got \"%.60s\"\n",
 				i, out ? out : "(null)");
 			return 1;
 		}
