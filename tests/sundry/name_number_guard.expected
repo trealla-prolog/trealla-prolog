@@ -1,0 +1,54 @@
+'1' 1 number 1
+'007' 7 number 7
+'1.5' 1.5 number 1.5
+'1.0e3' 1000.0 number 1000.0
+'1e3' '1e3' atom failed
+'1_000' 1000 number 1000
+'1 000' '1 000' atom failed
+'0\'a' 97 number 97
+'0x1F' 31 number 31
+'0b101' 5 number 5
+'0o17' 15 number 15
+'-1' -1 number -1
+'-0x1F' -31 number -31
+'- 1' '- 1' atom -1
+- - atom failed
+'-a' '-a' atom failed
+'-/**/1' '-/**/1' atom failed
+'+1' '+1' atom failed
++ + atom failed
+'/**/1' 1 number 1
+'/**/ -2' -2 number -2
+'/*x' '/*x' atom failed
+/ / atom failed
+// // atom failed
+'%c\n1' 1 number 1
+'%' '%' atom failed
+' 1' ' 1' atom 1
+'\t1' '\t1' atom 1
+' 1 ' ' 1 ' atom failed
+' a' ' a' atom failed
+'\xa0\1' 1 number 1
+'\x2003\1' 1 number 1
+'\x3000\1' 1 number 1
+'\x85\1' 1 number 1
+'​1' '​1' atom failed
+'﻿1' '﻿1' atom failed
+a a atom failed
+a1 a1 atom failed
+'1a' '1a' atom failed
+inf inf atom failed
+nan nan atom failed
+'\'1\'' '\'1\'' atom failed
+'(1)' '(1)' atom failed
+'-(1)' '-(1)' atom failed
+[] [] atom failed
+'−1' '−1' atom failed
+'١' '١' atom failed
+'１' '１' atom failed
+'1.0e400' representation_error(max_float) other representation_error(max_float)
+'' '' atom failed
+42
+foo
+'42'
+failed

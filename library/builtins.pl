@@ -256,7 +256,20 @@ name(X, Cs) :-
 '$name_number'([C|Cs], N) :-
 	C > 0' ,
 	\+ (C =:= 0'-, Cs = [D|_], D =< 0' ),
+	'$number_start'([C|Cs]),
 	catch(number_codes(N, [C|Cs]), error(syntax_error(_), _), fail).
+
+% Only text starting with a digit, a minus, a comment, layout or a non-ASCII character (number_codes/2 skips Unicode spaces)
+% can read as a number; name/2 and atom_number/2 skip the rest, and the syntax error number_codes/2 would throw.
+
+'$number_start'([C|Cs]) :-
+	(	C >= 0'0, C =< 0'9 -> true
+	;	C =:= 0'- -> Cs = [_|_]
+	;	C =:= 0'/ -> Cs = [0'*|_]
+	;	C =:= 0'% -> true
+	;	0'  >= C -> true
+	;	C > 0x7F
+	).
 
 atom_to_term(A, T, Bs) :-
 	(	var(A) -> throw(error(instantiation_error, atom_to_term/3))
@@ -1015,6 +1028,7 @@ atom_number(A, N) :-
 	atom(A),
 	!,
 	atom_codes(A, Codes),
+	'$number_start'(Codes),
 	catch(number_codes(N, Codes), error(syntax_error(_),_), fail).
 atom_number(A, N) :-
 	number(N),
