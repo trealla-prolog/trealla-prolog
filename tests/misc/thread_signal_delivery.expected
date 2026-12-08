@@ -3,4 +3,9 @@ t_no_skip: true/100000
 t_sleep: exception(stop)
 t_cancel: hook_ran
 t_cancel_joined: exited(cancelled)
+t_recv_cancel: exited(cancelled)
+t_recv_exit: exited(bye)
+t_recv_throw: exception(stop)
+t_recv_signal: true/[signal,got]
+t_queue_cancel: exited(cancelled)
 t_exit_in_catch: exited(x)

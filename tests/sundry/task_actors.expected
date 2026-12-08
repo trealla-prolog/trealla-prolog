@@ -7,4 +7,7 @@ cancel_through_goal_catch: ok
 open_ball: ok
 link_to_dead_gets_noproc: ok
 send_to_dead_is_dropped: ok
+links_are_a_set: ok
+mutual_link_is_one: ok
+link_bad_pid: ok
 supervisor_reports_giving_up: ok

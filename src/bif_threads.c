@@ -1016,14 +1016,15 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 		if (interrupt_pending(q) && check_interrupt(q))
 			return false;
 
-		acquire_lock(&t->guard);
+		// A signal for this thread, not the queue's owner, is run by the
+		// engine as between goals, and then this goal again. Running it in
+		// a nested start() let a thread_exit/1 halt only that run: this
+		// returned false and the goal's failure branch went on running.
 
-		if (!q->sig_block && list_count(&t->signals)) {
-			release_lock(&t->guard);
-			do_signal(t->q, t);
-			start(t->q);
-			continue;
-		}
+		if (q->thread_ptr && !q->sig_block && list_count(&q->thread_ptr->signals))
+			return retry_after_signal(q);
+
+		acquire_lock(&t->guard);
 
 		if (!list_count(&t->queue)) {
 			release_lock(&t->guard);
@@ -1965,6 +1966,14 @@ static bool bif_thread_cancel_1(query *q)
 	alert_thread(t);
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
+}
+
+// For library(actors/threads): whether thread_cancel/1 asked this thread to end, so its own thread_exit(cancelled) is told apart.
+
+static bool bif_sys_thread_cancelled_0(query *q)
+{
+	thread *t = q->thread_ptr;
+	return t && t->cancel_requested;
 }
 
 static bool bif_thread_detach_1(query *q)
@@ -3181,6 +3190,8 @@ builtins g_threads_bifs[] =
 #if !defined(__ANDROID__)
 	{"thread_cancel", 1, bif_thread_cancel_1, "+thread", false, false, BLAH},
 #endif
+
+	{"$thread_cancelled", 0, bif_sys_thread_cancelled_0, NULL, false, false, BLAH},
 
 	{"mutex_create", 2, bif_mutex_create_2, "-mutex,+list", false, false, BLAH},
 	{"mutex_destroy", 1, bif_mutex_destroy_1, "+mutex", false, false, BLAH},

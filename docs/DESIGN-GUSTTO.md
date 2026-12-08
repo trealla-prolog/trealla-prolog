@@ -1073,7 +1073,17 @@ or `tests/misc/thread_actors.pl`.
   goal that succeeded: `'$actor_died'` defaulted to `true` when the body
   recorded nothing. It now reads the thread's status, so a cancel gives
   `cancelled` and `thread_exit(T)` gives `exited(T)`. Erlang says
-  `killed`.
+  `killed`. `thread_cancel/1` is a `thread_exit(cancelled)` signal, so
+  the goal's own `thread_exit(cancelled)` is told apart by
+  `'$thread_cancelled'/0`, which reads the flag `thread_cancel/1` sets.
+  A cancel of an actor already waiting in `actor_recv/1` still gave
+  `false`: `thread_get_message/2` ran a signal in a nested engine run,
+  where `thread_exit/1` halted only that run, and the receive failed into
+  the goal's failure branch. That run also checked the queue's owner, not
+  the receiving thread, so a cancel never reached a thread waiting on a
+  message queue, and a signal that didn't throw ran twice. The receive
+  now hands the signal back to the engine and is called again after it,
+  as other blocking waits do (`retry_after_signal()`).
 - *Linking to an actor that had already died gave no notice*, on either
   backend, and left its facts behind. Now `exit(Pid, noproc)`, as in
   Erlang. The linker asserts its link, then checks the actor is alive;
@@ -1081,8 +1091,17 @@ or `tests/misc/thread_actors.pl`.
   down once its status stops being `running`, which is set before its
   at_exit goal runs. A task is down after `'$task_actor_down'/0`, which
   `'$task_alive'/1` reads under the same lock. Whichever side retracts
-  the link fact sends the one notice. `link_race` in
-  `tests/misc/thread_actors.pl` runs that race 200 times.
+  the link fact sends the one notice, and the actor drops both
+  directions before sending any. `link_race` in
+  `tests/misc/thread_actors.pl` runs that race 200 times, the delay
+  before each link growing after a `true` and shrinking after a
+  `noproc`, so all three ways `actor_link/1` can go are taken (here
+  about 85 alive, 20 lost to the dying side, 95 `noproc`).
+- *Links were a bag, not a set*: linking twice, or from both ends, as
+  every mutual link does, doubled each notice. A link already there is
+  now left alone, checked and added under a mutex (`'$actor_links'`, and
+  `'$task_actor_links'` where there are threads), as Erlang links are a
+  set.
 - *Sending to a dead actor* raised `existence_error` on both backends.
   Erlang never fails a send to a pid, so a sender racing a death does
   not crash, and now neither does `actor_send/2` or

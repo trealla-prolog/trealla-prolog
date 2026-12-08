@@ -176,6 +176,53 @@ send_to_dead_is_dropped :-
 	catch((task_actor_send(P, hi), R = ok), E, R = E),
 	report(send_to_dead_is_dropped, R, ok).
 
+% Links are a set: linking again, or from both ends, still gives one notice.
+
+notices(P, N) :-
+	findall(R, task_actor_recv(exit(P, R), [timeout(0.05)]), Rs),
+	length(Rs, N).
+
+links_are_a_set :-
+	task_actor_spawn(task_actor_recv(go), P, [link(true)]),
+	task_actor_link(P),
+	task_actor_send(P, go),
+	task_wait,
+	notices(P, N),
+	report(links_are_a_set, N, 1).
+
+link_back(Main) :-
+	task_actor_recv(link(O)),
+	task_actor_link(O),
+	task_actor_send(Main, linked),
+	task_actor_recv(exit(O, _)),
+	notices(O, N0),
+	N is N0 + 1,
+	task_actor_send(Main, got(N)).
+
+mutual_link(N) :-
+	task_actor_self(Me),
+	task_actor_spawn(link_back(Me), A),
+	task_actor_spawn(link_back(Me), B),
+	task_actor_send(A, link(B)),
+	task_actor_send(B, link(A)),
+	task_actor_recv(linked),
+	task_actor_recv(linked),
+	task_cancel(B),
+	( task_actor_recv(got(N), [timeout(2)]) -> true ; N = timeout ).
+
+mutual_link_is_one :-
+	task_create((mutual_link(N), bb_put(mutual, N)), _),
+	task_wait,
+	bb_get(mutual, N),
+	report(mutual_link_is_one, N, 1).
+
+% A Pid that is not a task id is an error, and links nothing.
+
+link_bad_pid :-
+	catch((task_actor_link(foo), R = linked), error(type_error(integer, foo), task_actor_link/1), R = raised),
+	no_links(L),
+	report(link_bad_pid, R/L, raised/none).
+
 % A supervisor that runs out of restarts says so to whoever is linked to it.
 
 supervisor_reports_giving_up :-
@@ -197,4 +244,7 @@ main :-
 	open_ball,
 	link_to_dead_gets_noproc,
 	send_to_dead_is_dropped,
+	links_are_a_set,
+	mutual_link_is_one,
+	link_bad_pid,
 	supervisor_reports_giving_up.

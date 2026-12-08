@@ -7,7 +7,11 @@ unlink_stops_notice: ok
 restart_budget_is_respected: ok
 steady_child_not_restarted: ok
 cancel_reports_cancelled: ok
+cancel_while_waiting: ok
 exit_reports_exited: ok
+own_exit_is_not_a_cancel: ok
+links_are_a_set: ok
+mutual_link_is_one: ok
 link_to_dead_gets_noproc: ok
 send_to_dead_is_dropped: ok
 send_to_unknown_alias_raises: ok

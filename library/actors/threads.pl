@@ -23,6 +23,10 @@
 :- dynamic('$actor_link'/2).		% when A dies, tell B
 :- dynamic('$actor_reason'/2).
 
+% Held while a link is added, so two actors linking each other at once make one.
+
+:- initialization(catch(mutex_create(_, [alias('$actor_links')]), _, true)).
+
 actor_self(Pid) :- thread_self(Pid).
 
 % As in Erlang, a send to an actor that has ended succeeds and is dropped,
@@ -88,7 +92,8 @@ actor_spawn(Goal, Pid, Opts) :-
 	assertz('$actor_reason'(Me, R)).
 
 % Runs on the dying actor, whatever way it ended. With no reason recorded
-% the goal was cut short, by thread_cancel/1 or thread_exit/1.
+% the goal was cut short, by thread_cancel/1 or thread_exit/1. Both link
+% directions go before any notice, so whoever gets one finds none left.
 
 '$actor_died' :-
 	thread_self(Me),
@@ -96,28 +101,40 @@ actor_spawn(Goal, Pid, Opts) :-
 	;	thread_property(Me, status(S)) -> '$actor_status_reason'(S, R)
 	;	R = true
 	),
-	forall(retract('$actor_link'(Me, Other)), actor_send(Other, exit(Me, R))),
-	retractall('$actor_link'(_, Me)).
+	findall(Other, retract('$actor_link'(Me, Other)), Others),
+	retractall('$actor_link'(_, Me)),
+	forall(member(Other, Others), actor_send(Other, exit(Me, R))).
 
-'$actor_status_reason'(exited(cancelled), cancelled) :- !.
+% thread_cancel/1 ends a thread with thread_exit(cancelled), so that status
+% is a cancel only if one was asked for.
+
+'$actor_status_reason'(exited(cancelled), cancelled) :- '$thread_cancelled', !.
 '$actor_status_reason'(S, S).
 
 % Links are bidirectional: either death notifies the other. A Pid
 % already down gets exit(Pid, noproc), from whichever side retracts the
 % link first, so one notice either way. A thread stops running before
-% its at_exit goal sends the notices, which then see this link.
+% its at_exit goal sends the notices, which then see this link. As in
+% Erlang, links are a set: linking again changes nothing.
 
 actor_link(Pid) :-
+	( var(Pid) -> throw(error(instantiation_error, actor_link/1)) ; true ),
 	thread_self(Me),
-	assertz('$actor_link'(Me, Pid)),
-	assertz('$actor_link'(Pid, Me)),
-	(	catch(thread_property(Pid, status(running)), _, fail)
-	->	true
-	;	retract('$actor_link'(Pid, Me))
-	->	retractall('$actor_link'(Me, Pid)),
-		actor_send(Me, exit(Pid, noproc))
-	;	retractall('$actor_link'(Me, Pid))
+	(	sig_atomic(with_mutex('$actor_links', '$actor_link_new'(Me, Pid)))
+	->	(	catch(thread_property(Pid, status(running)), _, fail)
+		->	true
+		;	retract('$actor_link'(Pid, Me))
+		->	retractall('$actor_link'(Me, Pid)),
+			actor_send(Me, exit(Pid, noproc))
+		;	retractall('$actor_link'(Me, Pid))
+		)
+	;	true
 	).
+
+'$actor_link_new'(Me, Pid) :-
+	\+ '$actor_link'(Me, Pid),
+	assertz('$actor_link'(Me, Pid)),
+	assertz('$actor_link'(Pid, Me)).
 
 actor_unlink(Pid) :-
 	thread_self(Me),

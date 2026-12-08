@@ -40,6 +40,11 @@
 
 :- dynamic('$task_actor_link'/2).		% when A dies, tell B
 
+% Held while a link is added, so tasks of two threads linking each other at
+% once make one link. Tasks of one thread need only sig_atomic/1.
+
+:- initialization(catch(mutex_create(_, [alias('$task_actor_links')]), _, true)).
+
 task_actor_self(Pid) :- task_self(Pid).
 
 % As in Erlang, a send to an actor that has ended succeeds and is dropped.
@@ -98,31 +103,51 @@ task_actor_spawn(Goal, Pid, Opts) :-
 
 % Links come in pairs, so with no Me-Other fact there is nothing to do,
 % and a link made from now on finds Me down and sends itself noproc.
+% Both directions go before any notice, so whoever gets one finds none left.
 
 '$task_actor_died'(Me, R) :-
 	'$task_actor_down',
 	(	'$task_actor_link'(Me, _)
 	->	sig_atomic((
-			forall(retract('$task_actor_link'(Me, Other)), task_actor_send(Other, exit(Me, R))),
-			retractall('$task_actor_link'(_, Me))
+			findall(Other, retract('$task_actor_link'(Me, Other)), Others),
+			retractall('$task_actor_link'(_, Me)),
+			forall(member(Other, Others), task_actor_send(Other, exit(Me, R)))
 		))
 	;	true
 	).
 
 % Links are bidirectional: either death notifies the other. A Pid
 % already down gets exit(Pid, noproc), from whichever side retracts the
-% link first, so one notice either way.
+% link first, so one notice either way. As in Erlang, links are a set:
+% linking again changes nothing.
 
 task_actor_link(Pid) :-
+	(	integer(Pid) -> true
+	;	var(Pid) -> throw(error(instantiation_error, task_actor_link/1))
+	;	throw(error(type_error(integer, Pid), task_actor_link/1))
+	),
 	task_self(Me),
-	sig_atomic((assertz('$task_actor_link'(Me, Pid)), assertz('$task_actor_link'(Pid, Me)))),
-	(	'$task_alive'(Pid)
-	->	true
-	;	retract('$task_actor_link'(Pid, Me))
-	->	retractall('$task_actor_link'(Me, Pid)),
-		task_actor_send(Me, exit(Pid, noproc))
-	;	retractall('$task_actor_link'(Me, Pid))
+	(	sig_atomic('$task_actor_link_new'(Me, Pid))
+	->	(	'$task_alive'(Pid)
+		->	true
+		;	retract('$task_actor_link'(Pid, Me))
+		->	retractall('$task_actor_link'(Me, Pid)),
+			task_actor_send(Me, exit(Pid, noproc))
+		;	retractall('$task_actor_link'(Me, Pid))
+		)
+	;	true
 	).
+
+'$task_actor_link_new'(Me, Pid) :-
+	(	current_prolog_flag(threads, true)
+	->	with_mutex('$task_actor_links', '$task_actor_link_add'(Me, Pid))
+	;	'$task_actor_link_add'(Me, Pid)
+	).
+
+'$task_actor_link_add'(Me, Pid) :-
+	\+ '$task_actor_link'(Me, Pid),
+	assertz('$task_actor_link'(Me, Pid)),
+	assertz('$task_actor_link'(Pid, Me)).
 
 task_actor_unlink(Pid) :-
 	task_self(Me),
