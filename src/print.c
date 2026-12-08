@@ -2846,7 +2846,10 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 		src += nbytes;
 	}
 
-	fflush(fp);
+	// A regular file flushes as its buffer fills and on close, as in SWI; flushing every term was 17% of LPTP's time
+	if (!str || !str->is_file)
+		fflush(fp);
+
 	SB_free(q->sb);
 	return true;
 }

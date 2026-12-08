@@ -456,6 +456,7 @@ int new_stream(prolog *pl)
 		str->is_alias = false;
 		str->is_engine = false;
 		str->is_string = false;
+		str->is_file = false;
 		str->ssl = false;				// a recycled slot must not look like its old TLS socket
 		str->sslptr = NULL;
 		str->idx = i;
@@ -1456,6 +1457,11 @@ static bool bif_iso_open_4(query *q)
 
 	if (S_ISFIFO(st.st_mode))
 		setvbuf(str->fp, NULL, _IONBF, 0);
+
+	// Not update, where stdio needs a flush between a write and a read
+	struct stat fst;
+	str->is_file = (!strcmp(str->mode, "write") || !strcmp(str->mode, "append"))
+		&& !fstat(fileno(str->fp), &fst) && S_ISREG(fst.st_mode);
 
 	if (start)
 		fseeko(str->fp, start, SEEK_SET);

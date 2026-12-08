@@ -869,6 +869,7 @@ struct stream_ {
 	bool str_eof:1;
 	bool is_engine:1;
 	bool is_alias:1;
+	bool is_file:1;						// a regular file opened to write or append, which sb_flush() leaves to stdio to flush
 };
 
 // An open_string/2 stream reads its text from sb and has no FILE, so
