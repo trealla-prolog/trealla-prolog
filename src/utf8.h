@@ -120,6 +120,13 @@ static inline bool is_ascii_graph(int ch)
 	return (ch > ' ') && (ch < 0x7F);
 }
 
+// Not iswdigit(), which FreeBSD's and Windows' C libraries make true for other decimal digits such as ١
+
+static inline bool is_ascii_digit(int ch)
+{
+	return (ch >= '0') && (ch <= '9');
+}
+
 // What may follow an identifier's first letter: letters, digits, marks (a decomposed à is a then U+0300) and _
 
 static inline bool uni_isidcont(int ch)

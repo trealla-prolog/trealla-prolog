@@ -40,7 +40,10 @@ number_codes(133,1)
 [8594] -> '→'
 [215] -> '×'
 round_trips_done
-1633 []
+55 [alnum,decimal_digit,numeric]
+95 [ascii_punctuation]
+1633 [alnum,numeric]
+65297 [alnum,numeric]
 768 []
 8544 []
 20013 [alpha,alnum]
@@ -48,6 +51,7 @@ round_trips_done
 201 [alpha,alnum,upper]
 233 [alpha,alnum,lower]
 160 [layout]
+161 []
 133 [layout]
 8232 [layout]
 8203 []

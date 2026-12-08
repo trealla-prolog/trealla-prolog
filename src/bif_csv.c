@@ -67,7 +67,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 		int ch = get_char_utf8(&src);
 
 		if (params->trim) {
-			while (!quoted && !chars && iswspace(ch))
+			while (!quoted && !chars && is_space_utf8(ch))
 				ch = get_char_utf8(&src);
 		}
 

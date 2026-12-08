@@ -1,7 +1,8 @@
 % Non-ASCII characters are classified from Unicode itself (src/utf8.c, made by util/gen_unicode.py), not the C
 % library, so the reader and writer agree with each other and on every platform. A digit other than 0-9 (Nd) or a
 % combining mark can't start a name, as in SWI and Scryer, and writeq quotes an atom starting with one; marks
-% continue a name (a decomposed a-grave); layout is Unicode's White_Space.
+% continue a name (a decomposed a-grave); layout is Unicode's White_Space. char_type/2's alnum and numeric take
+% any decimal digit, decimal_digit only 0-9, as in Scryer (FreeBSD's and Windows' iswdigit() differ).
 
 :- initialization(main).
 :- use_module(library(charsio)).
@@ -28,7 +29,7 @@ round_trip(Cs) :-
 
 types(C) :-
 	char_code(Ch, C),
-	findall(T, (member(T, [alpha, alnum, upper, lower, layout]), char_type(Ch, T)), Ts),
+	findall(T, (member(T, [alpha, alnum, upper, lower, layout, decimal_digit, numeric, ascii_punctuation]), char_type(Ch, T)), Ts),
 	write(C), write(' '), write(Ts), nl.
 
 main :-
@@ -44,4 +45,4 @@ main :-
 	forall(member(Cs, [[0x661], [0'a, 0x661], [0x661, 0'a], [0'a, 0x300], [0x300], [0x300, 0'a], [0x4E2D], [0x4E2D, 0x661], [0x1C5], [0xE9],
 		[0x2160], [0xA0], [0x85], [0x2028], [0x3000, 0'a], [0x2192], [0xD7], [0xD7, 0xD7], [0x200B], [0x1F600]]), round_trip(Cs)),
 	write(round_trips_done), nl,
-	forall(member(C, [0x661, 0x300, 0x2160, 0x4E2D, 0x1C5, 0xC9, 0xE9, 0xA0, 0x85, 0x2028, 0x200B]), types(C)).
+	forall(member(C, [0'7, 0'_, 0x661, 0xFF11, 0x300, 0x2160, 0x4E2D, 0x1C5, 0xC9, 0xE9, 0xA0, 0xA1, 0x85, 0x2028, 0x200B]), types(C)).

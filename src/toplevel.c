@@ -118,9 +118,9 @@ int check_interrupt(query *q)
 			goto LOOP;
 		}
 
-		if (iswdigit(ch)) {
+		if (is_ascii_digit(ch)) {
 			q->fail_on_retry = true;
-			q->autofail_n = iswdigit(ch) ? (unsigned)ch - '0' : INT_MAX;
+			q->autofail_n = is_ascii_digit(ch) ? (unsigned)ch - '0' : INT_MAX;
 			break;
 		}
 
@@ -226,14 +226,14 @@ bool check_redo(query *q)
 	printf(" ");
 #endif
 
-		if ((ch == 'a') || (ch == 'f') || iswdigit(ch)) {
+		if ((ch == 'a') || (ch == 'f') || is_ascii_digit(ch)) {
 			printf(" ");
 			fflush(stdout);
 			q->is_redo = true;
 			q->retry = QUERY_RETRY;
 			q->pl->did_dump_vars = false;
 			q->fail_on_retry = true;
-			q->autofail_n = iswdigit(ch) ? (unsigned)ch - '0' : ch == 'f' ? 5-(q->retries%5) : INT_MAX;
+			q->autofail_n = is_ascii_digit(ch) ? (unsigned)ch - '0' : ch == 'f' ? 5-(q->retries%5) : INT_MAX;
 			break;
 		}
 
@@ -262,9 +262,9 @@ bool check_redo(query *q)
 			break;
 		}
 
-		if (iswdigit(ch)) {
+		if (is_ascii_digit(ch)) {
 			q->fail_on_retry = true;
-			q->autofail_n = iswdigit(ch) ? (unsigned)ch - '0' : INT_MAX;
+			q->autofail_n = is_ascii_digit(ch) ? (unsigned)ch - '0' : INT_MAX;
 			break;
 		}
 

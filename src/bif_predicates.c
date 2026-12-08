@@ -6671,25 +6671,20 @@ static bool bif_char_type_2(query *q)
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphabetic"))
 		return uni_isalpha(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alnum"))
-		return uni_isalpha(ch) || iswdigit(ch);
+		return uni_isalnum(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphanumeric"))
-		return uni_isalpha(ch) || iswdigit(ch);
+		return uni_isalnum(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "prolog"))
-		return uni_isalpha(ch) || iswdigit(ch) || iswgraph(ch);
-	// 'ch' is a full codepoint, so the wide forms: the narrow ctype
-	// functions are undefined for anything outside unsigned char, and on
-	// some libcs that is a table overrun and a crash rather than the
-	// harmless false it reads as. iswdigit and iswxdigit are ASCII-only
-	// in every locale by definition, so this is not a widening of what
-	// they match. There is no iswoctdigit, hence the range test.
+		return uni_isalnum(ch) || iswgraph(ch);
+	// The digit types are ASCII, as in Scryer, and numeric takes any decimal digit (١ too), not what the C library says
 	else if (!CMP_STRING_TO_CSTR(q, p2, "hexadecimal_digit"))
-		return iswxdigit(ch);
+		return is_ascii_digit(ch) || ((ch >= 'a') && (ch <= 'f')) || ((ch >= 'A') && (ch <= 'F'));
 	else if (!CMP_STRING_TO_CSTR(q, p2, "octal_digit"))
 		return (ch >= '0') && (ch <= '7');
 	else if (!CMP_STRING_TO_CSTR(q, p2, "decimal_digit"))
-		return iswdigit(ch);
+		return is_ascii_digit(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "numeric"))
-		return iswdigit(ch);
+		return uni_isdigit(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "whitespace"))
 		return is_space_utf8(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "lower") && !get_arity(p2))
@@ -6735,7 +6730,7 @@ static bool bif_char_type_2(query *q)
 	else if (!CMP_STRING_TO_CSTR(q, p2, "ascii"))
 		return ch < 128;
 	else if (!CMP_STRING_TO_CSTR(q, p2, "ascii_punctuation"))
-		return iswpunct(ch);
+		return is_ascii_graph(ch) && !isalnum(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "octet"))
 		return ch < 256;
 	else if (!CMP_STRING_TO_CSTR(q, p2, "layout"))
