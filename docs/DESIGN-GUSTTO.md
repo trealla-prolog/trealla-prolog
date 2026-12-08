@@ -1050,15 +1050,25 @@ or `tests/misc/thread_actors.pl`.
   links*, whether it had started or not. `'$task_actor_body'/1` sent the
   notices after its `catch/3`, and a cancelled task ends once the
   recovery has run (`cancel_not_swallowed` in
-  `tests/sundry/task_cancel.pl`), so that code never ran. Now the
-  recovery sends them. The actor is made by `'$task_create_held'/2`,
+  `tests/sundry/task_cancel.pl`), so that code never ran. Now a
+  handler sends them. The actor is made by `'$task_create_held'/2`,
   which starts it with signals held, as inside `sig_atomic/1`, and it
-  lets go only for its own goal, inside the `catch/3`, so a cancel lands
-  there even before the first goal. Reason `cancelled`. Sending them
-  from a `setup_call_cleanup/3` cleanup also worked, but cost skynet
+  lets go only for its own goal, inside the handler, so a cancel lands
+  there even before the first goal. Reason `cancelled`.
+
+  The handler is `'$call_cleanup'/3`'s, not `catch/3`'s. A first fix
+  with `catch/3` missed an actor whose goal has a `catch/3` of its own:
+  once that recovers from the cancel it is rethrown as
+  `error('$abort'(...), _)`, which `catch/3` frames further out skip and
+  only cleanups see (`find_exception_handler_()`, `bif_control.c`). The
+  handler rethrows a cancel, as `catch/3` would, so the task still
+  ends. It is matched with `==` and `functor/3`, as unifying with the
+  goal's own ball took `error(_, _)` for a cancel.
+
+  A `setup_call_cleanup/3` cleanup also worked, but cost skynet
   (`samples/skynet_tasks.pl`, 1.11M actors) 24%. Skipping the link work
   for an actor with no links, which every actor used to do, leaves
-  skynet slightly faster than before (5.75 s to 5.6 s).
+  skynet slightly faster than before (5.7 s to 5.45 s).
 - *`thread_cancel/1` on a thread actor reported reason `true`*, as for a
   goal that succeeded: `'$actor_died'` defaulted to `true` when the body
   recorded nothing. It now reads the thread's status, so a cancel gives
@@ -1074,8 +1084,10 @@ or `tests/misc/thread_actors.pl`.
   the link fact sends the one notice. `link_race` in
   `tests/misc/thread_actors.pl` runs that race 200 times.
 - *Sending to a dead actor* raised `existence_error` on both backends.
-  Erlang never fails a send, so a sender racing a death does not crash,
-  and now neither does `actor_send/2` or `task_actor_send/2`. It mattered
+  Erlang never fails a send to a pid, so a sender racing a death does
+  not crash, and now neither does `actor_send/2` or
+  `task_actor_send/2`. A send to a thread alias nothing has still
+  raises, as one to an unregistered name does in Erlang. It mattered
   inside the libraries too: one failed send in a dying actor's notice
   loop stopped the rest.
 - *A supervisor that gave up ended with reason `true`*, so whoever was

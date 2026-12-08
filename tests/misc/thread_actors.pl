@@ -129,6 +129,12 @@ send_to_dead_is_dropped :-
 	catch((actor_send(P, hi), R = ok), E, R = E),
 	report(send_to_dead_is_dropped, R, ok).
 
+% An alias nothing has is an error, unlike an ended actor's id.
+
+send_to_unknown_alias_raises :-
+	catch((actor_send(no_such_actor, hi), R = sent), error(existence_error(thread_object, no_such_actor), _), R = raised),
+	report(send_to_unknown_alias_raises, R, raised).
+
 % Linking while the actor dies: one notice, true or noproc, and no links left, every time.
 
 link_race_once(Bad0, Bad) :-
@@ -169,5 +175,6 @@ main :-
 	exit_reports_exited,
 	link_to_dead_gets_noproc,
 	send_to_dead_is_dropped,
+	send_to_unknown_alias_raises,
 	link_race,
 	supervisor_reports_giving_up.

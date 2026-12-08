@@ -10,5 +10,6 @@ cancel_reports_cancelled: ok
 exit_reports_exited: ok
 link_to_dead_gets_noproc: ok
 send_to_dead_is_dropped: ok
+send_to_unknown_alias_raises: ok
 link_race: ok
 supervisor_reports_giving_up: ok

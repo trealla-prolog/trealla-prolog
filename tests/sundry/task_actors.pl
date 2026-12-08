@@ -132,6 +132,34 @@ cancel_notifies :-
 	bb_get(r1, R1), bb_get(r2, R2), no_links(L),
 	report(cancel_notifies, R1/R2/L, cancelled/cancelled/none).
 
+% A goal with its own catch/3 around the work still reports a cancel,
+% and still stops: what follows its catch/3 does not run.
+
+catches :- catch(spinner, _, true), bb_put(after, ran).
+
+cancel_caught_by_goal(R) :-
+	bb_put(in, false),
+	task_actor_spawn(catches, P, [link(true)]),
+	wait_in(1000),
+	task_cancel(P),
+	( task_actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+cancel_through_goal_catch :-
+	bb_put(after, no),
+	task_create((cancel_caught_by_goal(R), bb_put(r3, R)), _),
+	task_wait,
+	bb_get(r3, R), bb_get(after, A), no_links(L),
+	report(cancel_through_goal_catch, R/A/L, cancelled/no/none).
+
+% A ball of the goal's own with variables in it is an exception, not a cancel.
+
+open_ball :-
+	task_actor_spawn(throw(error(_, _)), P, [link(true)]),
+	task_wait,
+	( task_actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ),
+	( R = exception(error(F, C)), var(F), var(C) -> G = exception ; G = R ),
+	report(open_ball, G, exception).
+
 % An actor already gone: a link gets noproc and leaves nothing behind, and a send is dropped.
 
 link_to_dead_gets_noproc :-
@@ -165,6 +193,8 @@ main :-
 	recv_timeout_option,
 	restart_budget_exhausted,
 	cancel_notifies,
+	cancel_through_goal_catch,
+	open_ball,
 	link_to_dead_gets_noproc,
 	send_to_dead_is_dropped,
 	supervisor_reports_giving_up.

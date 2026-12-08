@@ -25,9 +25,14 @@
 
 actor_self(Pid) :- thread_self(Pid).
 
-% As in Erlang, a send to an actor that has ended succeeds and is dropped.
+% As in Erlang, a send to an actor that has ended succeeds and is dropped,
+% but one to an alias nothing has is an error.
 
-actor_send(Pid, Msg) :- catch(thread_send_message(Pid, Msg), error(existence_error(thread_object, _), _), true).
+actor_send(Pid, Msg) :-
+	(	atom(Pid)
+	->	thread_send_message(Pid, Msg)
+	;	catch(thread_send_message(Pid, Msg), error(existence_error(thread_object, _), _), true)
+	).
 
 actor_recv(Msg) :- thread_self(Me), thread_get_message(Me, Msg).
 

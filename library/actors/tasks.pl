@@ -65,25 +65,41 @@ task_actor_spawn(Goal, Pid, Opts) :-
 :- meta_predicate(task_actor_spawn(0,-,+)).
 
 % Signals stay held, as the task started, everywhere but the actor's own
-% goal, so a cancel lands inside the catch/3, and its recovery sends the
-% notices: a cancelled task ends once the recovery has run.
+% goal. '$call_cleanup'/3 is the catcher rather than catch/3 because it
+% also sees a cancel that a catch/3 in the goal already recovered from,
+% which catch/3 frames further out skip.
 
 '$task_actor_body'(Goal) :-
 	task_self(Me),
-	(	catch('$task_actor_run'(Goal, R), E, ('$sig_unblock'(1), R = exception(E), '$task_actor_died'(Me, R)))
-	->	( R = exception(_) -> true ; '$task_actor_died'(Me, R) )
-	;	true
-	).
+	'$call_cleanup'('$task_actor_run'(Goal, R), E, '$task_actor_caught'(Me, E, R)),
+	( R = exception(_) -> true ; '$task_actor_died'(Me, R) ).
 
 '$task_actor_run'(Goal, R) :-
 	'$sig_unblock'(0),
 	( Goal -> '$sig_unblock'(1), R = true ; '$sig_unblock'(1), R = false ).
 
+% A cancel is rethrown, as catch/3 would, so the task still ends.
+
+'$task_actor_caught'(Me, E, R) :-
+	'$sig_unblock'(1),
+	(	'$task_actor_cancel'(E)
+	->	'$task_actor_died'(Me, cancelled),
+		throw(E)
+	;	R = exception(E),
+		'$task_actor_died'(Me, R)
+	).
+
+% The cancel's own ball, or the '$abort' one it becomes once a catch/3
+% in the goal has recovered from it. Compared, not unified, so a ball of
+% the goal's own with variables in it is not taken for one.
+
+'$task_actor_cancel'(E) :- E == error(unwind(abort), task_cancel/1), !.
+'$task_actor_cancel'(error(A, _)) :- nonvar(A), functor(A, '$abort', _).
+
 % Links come in pairs, so with no Me-Other fact there is nothing to do,
 % and a link made from now on finds Me down and sends itself noproc.
 
-'$task_actor_died'(Me, R0) :-
-	( R0 = exception(error(unwind(abort), task_cancel/1)) -> R = cancelled ; R = R0 ),
+'$task_actor_died'(Me, R) :-
 	'$task_actor_down',
 	(	'$task_actor_link'(Me, _)
 	->	sig_atomic((

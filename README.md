@@ -3173,7 +3173,8 @@ A linked actor's end arrives as `exit(Pid, Reason)`. Reason is `true`,
 `false` or `exception(E)` for how its goal ended, `cancelled` after
 `thread_cancel/1` or `task_cancel/1`, `exited(T)` after `thread_exit(T)`,
 and `noproc` for a link to an actor that had already ended. As in
-Erlang, a send to an actor that has ended succeeds and is dropped. A
+Erlang, a send to an actor that has ended succeeds and is dropped,
+while one to a thread alias nothing has raises. A
 supervisor restarts a child however it ended, as OTP does its default
 permanent children, and one out of restarts ends with
 `exception(max_restarts)`.
