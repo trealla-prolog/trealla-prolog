@@ -2,3 +2,7 @@ spawn_send_recv: ok
 link_exit_reasons: ok
 recv_timeout_option: ok
 restart_budget_exhausted: ok
+cancel_notifies: ok
+link_to_dead_gets_noproc: ok
+send_to_dead_is_dropped: ok
+supervisor_reports_giving_up: ok

@@ -1119,8 +1119,11 @@ static bool bif_task_call_n(query *q)
 // Qid is always the second and only other argument, and a caller
 // wanting extra goal arguments just builds the compound itself, e.g.
 // task_create(worker(A,B,C), Qid).
+//
+// Held, it starts with signals held, as in sig_atomic/1, until its goal calls '$sig_unblock'(0):
+// an actor enters its catch/3 first, so a cancel before its first goal still reaches the recovery.
 
-static bool bif_task_create_2(query *q)
+static bool do_task_create(query *q, bool held)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
@@ -1190,6 +1193,7 @@ static bool bif_task_create_2(query *q)
 	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
+	if (held) task->sig_block = 1;
 	CHECKED(push_task(q, task));
 
 	if (!register_task(task))
@@ -1199,6 +1203,50 @@ static bool bif_task_create_2(query *q)
 	cell tmp_qid;
 	make_int(&tmp_qid, (pl_int)task->task_id);
 	return unify(q, p2, p2_ctx, &tmp_qid, q->st.cur_ctx);
+}
+
+static bool bif_task_create_2(query *q)
+{
+	return do_task_create(q, false);
+}
+
+static bool bif_sys_task_create_held_2(query *q)
+{
+	return do_task_create(q, true);
+}
+
+// Whether a task id, on any thread, names a task not yet '$task_actor_down'. Both go under the owner's
+// tasks_guard, so a link asserted before a live answer is seen by the notices sent after going down.
+
+static bool bif_sys_task_alive_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	uint64_t task_id = (uint64_t)get_smallint(p1);
+	thread *owner = find_task_owner(q, task_id);
+
+	if (!owner)
+		return false;
+
+	acquire_lock(&owner->tasks_guard);
+	const void *v = NULL;
+	bool found = owner->tasks
+		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
+	bool alive = found && !((query*)v)->actor_down;
+	release_lock(&owner->tasks_guard);
+	return alive;
+}
+
+static bool bif_sys_task_actor_down_0(query *q)
+{
+	thread *owner = q->is_registered ? q->task_owner : NULL;
+
+	if (!owner)
+		return true;
+
+	acquire_lock(&owner->tasks_guard);
+	q->actor_down = true;
+	release_lock(&owner->tasks_guard);
+	return true;
 }
 
 static bool bif_task_fork_0(query *q)
@@ -1603,6 +1651,9 @@ builtins g_tasks_bifs[] =
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
+	{"$task_create_held", 2, bif_sys_task_create_held_2, ":callable,-integer", false, false, BLAH},
+	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
+	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
 	{"task_call", 2, bif_task_call_n, ":callable,?term", false, false, BLAH},

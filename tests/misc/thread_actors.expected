@@ -6,3 +6,9 @@ unlinked_is_silent: ok
 unlink_stops_notice: ok
 restart_budget_is_respected: ok
 steady_child_not_restarted: ok
+cancel_reports_cancelled: ok
+exit_reports_exited: ok
+link_to_dead_gets_noproc: ok
+send_to_dead_is_dropped: ok
+link_race: ok
+supervisor_reports_giving_up: ok

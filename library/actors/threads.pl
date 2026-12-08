@@ -25,7 +25,9 @@
 
 actor_self(Pid) :- thread_self(Pid).
 
-actor_send(Pid, Msg) :- thread_send_message(Pid, Msg).
+% As in Erlang, a send to an actor that has ended succeeds and is dropped.
+
+actor_send(Pid, Msg) :- catch(thread_send_message(Pid, Msg), error(existence_error(thread_object, _), _), true).
 
 actor_recv(Msg) :- thread_self(Me), thread_get_message(Me, Msg).
 
@@ -80,20 +82,37 @@ actor_spawn(Goal, Pid, Opts) :-
 	),
 	assertz('$actor_reason'(Me, R)).
 
-% Runs on the dying actor, whatever way it ended.
+% Runs on the dying actor, whatever way it ended. With no reason recorded
+% the goal was cut short, by thread_cancel/1 or thread_exit/1.
 
 '$actor_died' :-
 	thread_self(Me),
-	( retract('$actor_reason'(Me, R)) -> true ; R = true ),
+	(	retract('$actor_reason'(Me, R)) -> true
+	;	thread_property(Me, status(S)) -> '$actor_status_reason'(S, R)
+	;	R = true
+	),
 	forall(retract('$actor_link'(Me, Other)), actor_send(Other, exit(Me, R))),
 	retractall('$actor_link'(_, Me)).
 
-% Links are bidirectional: either death notifies the other.
+'$actor_status_reason'(exited(cancelled), cancelled) :- !.
+'$actor_status_reason'(S, S).
+
+% Links are bidirectional: either death notifies the other. A Pid
+% already down gets exit(Pid, noproc), from whichever side retracts the
+% link first, so one notice either way. A thread stops running before
+% its at_exit goal sends the notices, which then see this link.
 
 actor_link(Pid) :-
 	thread_self(Me),
 	assertz('$actor_link'(Me, Pid)),
-	assertz('$actor_link'(Pid, Me)).
+	assertz('$actor_link'(Pid, Me)),
+	(	catch(thread_property(Pid, status(running)), _, fail)
+	->	true
+	;	retract('$actor_link'(Pid, Me))
+	->	retractall('$actor_link'(Me, Pid)),
+		actor_send(Me, exit(Pid, noproc))
+	;	retractall('$actor_link'(Me, Pid))
+	).
 
 actor_unlink(Pid) :-
 	thread_self(Me),
@@ -115,7 +134,9 @@ actor_unlink(Pid) :-
 % one_for_one only, and a restart budget - max_restarts(N) within
 % period(Seconds), defaulting to 5 in 5. Without the budget a child that
 % dies immediately on start spins forever, which is the part people get
-% wrong writing this by hand. Exhausting it stops the supervisor.
+% wrong writing this by hand. Exhausting it stops the supervisor, which
+% ends with exception(max_restarts). Every child is restarted however it
+% ended, as OTP's default permanent children are.
 
 supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
 
@@ -146,7 +167,8 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 	include('$sup_recent'(Cutoff), Hist, Recent),
 	length(Recent, N),
 	(	N >= M
-	->	forall(member(Other-_, Rest), catch(thread_cancel(Other), _, true))
+	->	forall(member(Other-_, Rest), catch(thread_cancel(Other), _, true)),
+		throw(max_restarts)
 	;	actor_spawn(Goal, New, [link(true)]),
 		'$sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
 	).

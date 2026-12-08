@@ -96,6 +96,66 @@ steady_child_not_restarted :-
 	sleep(0.2),
 	report(steady_child_not_restarted, N, 1).
 
+% A cancel or a thread_exit/1 cuts the goal short, and the notice says which.
+
+waiter :- actor_recv(never).
+
+cancel_reports_cancelled :-
+	actor_spawn(waiter, P, [link(true)]),
+	thread_cancel(P),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ),
+	report(cancel_reports_cancelled, R, cancelled).
+
+exit_reports_exited :- died(thread_exit(bye), R), report(exit_reports_exited, R, exited(bye)).
+
+% An actor already gone: a link gets noproc and leaves nothing behind, and a send is dropped.
+
+wait_down(P) :-
+	between(1, 200, _),
+	( catch(thread_property(P, status(running)), _, fail) -> sleep(0.01), fail ; true ),
+	!.
+
+link_to_dead_gets_noproc :-
+	actor_spawn(true, P),
+	wait_down(P),
+	actor_link(P),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ),
+	( threads:'$actor_link'(_, _) -> L = left ; L = none ),
+	report(link_to_dead_gets_noproc, R/L, noproc/none).
+
+send_to_dead_is_dropped :-
+	actor_spawn(true, P),
+	wait_down(P),
+	catch((actor_send(P, hi), R = ok), E, R = E),
+	report(send_to_dead_is_dropped, R, ok).
+
+% Linking while the actor dies: one notice, true or noproc, and no links left, every time.
+
+link_race_once(Bad0, Bad) :-
+	actor_spawn(true, P),
+	actor_link(P),
+	(	actor_recv(exit(P, R), [timeout(2)]), memberchk(R, [true, noproc]),
+		\+ actor_recv(exit(P, _), [timeout(0.01)]),
+		\+ threads:'$actor_link'(_, _)
+	->	Bad = Bad0
+	;	Bad is Bad0 + 1
+	).
+
+link_races(0, Bad, Bad) :- !.
+link_races(N, Bad0, Bad) :- link_race_once(Bad0, Bad1), N1 is N - 1, link_races(N1, Bad1, Bad).
+
+link_race :- link_races(200, 0, Bad), report(link_race, Bad, 0).
+
+% A supervisor that runs out of restarts says so to whoever is linked to it.
+
+slow_flaky :- sleep(0.05), fail.
+
+supervisor_reports_giving_up :-
+	supervisor_start([slow_flaky], Sup, [max_restarts(2), period(5)]),
+	actor_link(Sup),
+	( actor_recv(exit(Sup, R), [timeout(3)]) -> true ; R = timeout ),
+	report(supervisor_reports_giving_up, R, exception(max_restarts)).
+
 main :-
 	roundtrip,
 	link_reports_success,
@@ -104,4 +164,10 @@ main :-
 	unlinked_is_silent,
 	unlink_stops_notice,
 	restart_budget_is_respected,
-	steady_child_not_restarted.
+	steady_child_not_restarted,
+	cancel_reports_cancelled,
+	exit_reports_exited,
+	link_to_dead_gets_noproc,
+	send_to_dead_is_dropped,
+	link_race,
+	supervisor_reports_giving_up.

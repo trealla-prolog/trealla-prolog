@@ -102,8 +102,69 @@ restart_budget_exhausted :-
 	% before the budget is called exhausted and the supervisor stops.
 	report(restart_budget_exhausted, Count, 4).
 
+% A cancel sends cancelled to the links and leaves none behind, even
+% when it lands before the actor has run a goal.
+
+spinner :- bb_put(in, true), spin.
+spin :- task_yield, spin.
+
+wait_in(0) :- !.
+wait_in(N) :- ( bb_get(in, true) -> true ; task_yield, N1 is N - 1, wait_in(N1) ).
+
+no_links(L) :- ( tasks:'$task_actor_link'(_, _) -> L = left ; L = none ).
+
+cancel_started(R) :-
+	bb_put(in, false),
+	task_actor_spawn(spinner, P, [link(true)]),
+	wait_in(1000),
+	task_cancel(P),
+	( task_actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+cancel_unstarted(R) :-
+	task_actor_spawn(spinner, P, [link(true)]),
+	task_cancel(P),
+	( task_actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+cancel_notifies :-
+	task_create((cancel_started(R1), bb_put(r1, R1)), _),
+	task_create((cancel_unstarted(R2), bb_put(r2, R2)), _),
+	task_wait,
+	bb_get(r1, R1), bb_get(r2, R2), no_links(L),
+	report(cancel_notifies, R1/R2/L, cancelled/cancelled/none).
+
+% An actor already gone: a link gets noproc and leaves nothing behind, and a send is dropped.
+
+link_to_dead_gets_noproc :-
+	task_actor_spawn(true, P),
+	task_wait,
+	task_actor_link(P),
+	( task_actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ),
+	no_links(L),
+	report(link_to_dead_gets_noproc, R/L, noproc/none).
+
+send_to_dead_is_dropped :-
+	task_actor_spawn(true, P),
+	task_wait,
+	catch((task_actor_send(P, hi), R = ok), E, R = E),
+	report(send_to_dead_is_dropped, R, ok).
+
+% A supervisor that runs out of restarts says so to whoever is linked to it.
+
+supervisor_reports_giving_up :-
+	retractall(run_count(_)),
+	assertz(run_count(0)),
+	task_supervisor_start([flaky], Sup, [max_restarts(2), period(5)]),
+	task_actor_link(Sup),
+	task_wait,
+	( task_actor_recv(exit(Sup, R), [timeout(2)]) -> true ; R = timeout ),
+	report(supervisor_reports_giving_up, R, exception(max_restarts)).
+
 main :-
 	spawn_send_recv,
 	link_exit_reasons,
 	recv_timeout_option,
-	restart_budget_exhausted.
+	restart_budget_exhausted,
+	cancel_notifies,
+	link_to_dead_gets_noproc,
+	send_to_dead_is_dropped,
+	supervisor_reports_giving_up.

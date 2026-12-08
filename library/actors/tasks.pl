@@ -39,11 +39,12 @@
 :- use_module(library(lists)).
 
 :- dynamic('$task_actor_link'/2).		% when A dies, tell B
-:- dynamic('$task_actor_reason'/2).
 
 task_actor_self(Pid) :- task_self(Pid).
 
-task_actor_send(Pid, Msg) :- task_send(Pid, Msg).
+% As in Erlang, a send to an actor that has ended succeeds and is dropped.
+
+task_actor_send(Pid, Msg) :- catch(task_send(Pid, Msg), error(existence_error(task, _), _), true).
 
 task_actor_recv(Msg) :- task_recv(Msg, []).
 
@@ -51,28 +52,61 @@ task_actor_recv(Msg, Opts) :- task_recv(Msg, Opts).
 
 task_actor_spawn(Goal, Pid) :- task_actor_spawn(Goal, Pid, []).
 
+% The actor starts with signals held, so even a cancel before its first
+% goal waits until it is inside its catch/3, and its links still hear.
+
 task_actor_spawn(Goal, Pid, Opts) :-
 	sig_atomic((
-		task_create('$task_actor_body'(Goal), Pid),
+		'$task_create_held'('$task_actor_body'(Goal), Pid),
 		( memberchk(link(true), Opts) -> task_actor_link(Pid) ; true )
 	)).
 
 :- meta_predicate(task_actor_spawn(0,-)).
 :- meta_predicate(task_actor_spawn(0,-,+)).
 
+% Signals stay held, as the task started, everywhere but the actor's own
+% goal, so a cancel lands inside the catch/3, and its recovery sends the
+% notices: a cancelled task ends once the recovery has run.
+
 '$task_actor_body'(Goal) :-
 	task_self(Me),
-	( catch(Goal, E, true) -> ( var(E) -> R = true ; R = exception(E) ) ; R = false ),
-	sig_atomic((
-		forall(retract('$task_actor_link'(Me, Other)), task_actor_send(Other, exit(Me, R))),
-		retractall('$task_actor_link'(_, Me))
-	)).
+	(	catch('$task_actor_run'(Goal, R), E, ('$sig_unblock'(1), R = exception(E), '$task_actor_died'(Me, R)))
+	->	( R = exception(_) -> true ; '$task_actor_died'(Me, R) )
+	;	true
+	).
 
-% Links are bidirectional: either death notifies the other.
+'$task_actor_run'(Goal, R) :-
+	'$sig_unblock'(0),
+	( Goal -> '$sig_unblock'(1), R = true ; '$sig_unblock'(1), R = false ).
+
+% Links come in pairs, so with no Me-Other fact there is nothing to do,
+% and a link made from now on finds Me down and sends itself noproc.
+
+'$task_actor_died'(Me, R0) :-
+	( R0 = exception(error(unwind(abort), task_cancel/1)) -> R = cancelled ; R = R0 ),
+	'$task_actor_down',
+	(	'$task_actor_link'(Me, _)
+	->	sig_atomic((
+			forall(retract('$task_actor_link'(Me, Other)), task_actor_send(Other, exit(Me, R))),
+			retractall('$task_actor_link'(_, Me))
+		))
+	;	true
+	).
+
+% Links are bidirectional: either death notifies the other. A Pid
+% already down gets exit(Pid, noproc), from whichever side retracts the
+% link first, so one notice either way.
 
 task_actor_link(Pid) :-
 	task_self(Me),
-	sig_atomic((assertz('$task_actor_link'(Me, Pid)), assertz('$task_actor_link'(Pid, Me)))).
+	sig_atomic((assertz('$task_actor_link'(Me, Pid)), assertz('$task_actor_link'(Pid, Me)))),
+	(	'$task_alive'(Pid)
+	->	true
+	;	retract('$task_actor_link'(Pid, Me))
+	->	retractall('$task_actor_link'(Me, Pid)),
+		task_actor_send(Me, exit(Pid, noproc))
+	;	retractall('$task_actor_link'(Me, Pid))
+	).
 
 task_actor_unlink(Pid) :-
 	task_self(Me),
@@ -92,7 +126,9 @@ task_actor_unlink(Pid) :-
 % restart budget - max_restarts(N) within period(Seconds), default 5
 % in 5 - so a child that dies immediately on start spins forever
 % instead of taking the supervisor down with it. Exhausting it stops
-% the supervisor. What made this port possible is task_cancel/1: the
+% the supervisor, which ends with exception(max_restarts). Every child
+% is restarted however it ended, as OTP's default permanent children
+% are. What made this port possible is task_cancel/1: the
 % thread version leans on thread_cancel/1 to kill the children when
 % stopping or when the budget is blown, and until task_cancel/1
 % existed there was no equivalent for a task.
@@ -147,7 +183,8 @@ task_supervisor_stop(Sup) :- task_actor_send(Sup, '$sup_stop').
 	include('$task_sup_recent'(Cutoff), Hist, Recent),
 	length(Recent, N),
 	(	N >= M
-	->	forall(member(Other-_, Rest), catch(task_cancel(Other), _, true))
+	->	forall(member(Other-_, Rest), catch(task_cancel(Other), _, true)),
+		throw(max_restarts)
 	;	task_actor_spawn(Goal, New, [link(true)]),
 		'$task_sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
 	).
