@@ -38,10 +38,6 @@ pl_atomic unsigned g_atom_pins = 0;
 static char **s_retired_atoms = NULL;
 static size_t s_retired_cnt = 0;
 
-#define MAX_PROLOGS 64
-
-prolog *g_prologs[MAX_PROLOGS] = {0};
-
 pl_idx g_empty_s, g_dot_s, g_cut_s, g_nil_s, g_true_s, g_fail_s;
 pl_idx g_anon_s, g_neck_s, g_eof_s, g_lt_s, g_gt_s, g_eq_s, g_false_s;
 pl_idx g_sys_elapsed_s, g_sys_queue_s, g_braces_s, g_call_s, g_braces_s;
@@ -1367,8 +1363,6 @@ prolog *pl_create()
 	gc_config();
 	pl->gc = true;
 	pl->opt = 1;
-
-	g_prologs[g_tpl_count] = pl;
 
 	if (!g_tpl_count++)
 		g_init(pl);
