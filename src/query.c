@@ -193,7 +193,7 @@ typedef enum { CALL, EXIT, REDO, NEXT, FAIL } box_t;
 #define YIELD_INTERVAL 100000	// Goal interval between yield and pressure checks
 #define REDUCE_PRESSURE 1
 #define TRACE_MEM 0
-#define OOM_RESERVE_SIZE (1024U * 1024U)
+#define OOM_RESERVE_SIZE (64U * 1024U)
 #define OOM_RESERVE_SPARE 2
 
 // Rather than a block per query, the instance keeps one for the main thread and each thread_create/3 one, as they can
