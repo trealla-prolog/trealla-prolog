@@ -173,11 +173,11 @@ bool ensure_queuen(query *q, unsigned qnum)
 	q->queues_alloc = wanted;
 	return true;
 }
+
 static const unsigned INITIAL_NBR_HEAP_CELLS = 100;
 static const unsigned INITIAL_NBR_SLOTS = 1000;
 static const unsigned INITIAL_NBR_TRAILS = 1000;
 static const unsigned INITIAL_NBR_CHOICES = 100;
-static const unsigned INITIAL_NBR_FRAMES = 100;
 static const unsigned INITIAL_NBR_CELLS = 100;
 
 // A task starts smaller, as a thread can run hundreds: each page doubles as it fills, as a query's does.
