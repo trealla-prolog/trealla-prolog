@@ -41,7 +41,7 @@
 
 :- use_module(library(lists)).
 
-:- dynamic('$actor_kind'/2).		% Pid is ours: task, or thread(T)
+:- dynamic('$actor_thread'/2).		% Pid is a thread actor, of thread T
 :- dynamic('$actor_trap'/1).		% Pid traps exits
 :- dynamic('$actor_link'/2).		% when A dies, tell B
 :- dynamic('$actor_monitor'/3).	% Target, Ref, Watcher
@@ -50,6 +50,10 @@
 :- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
 :- dynamic('$actor_name'/2).		% Name, Pid
 :- dynamic('$actor_named'/2).		% Pid, Name: the name a Pid holds, for its death to drop
+
+% Each fact naming a Pid goes in after '$task_actor_facts'(Pid) marks it, so
+% a task actor that none names, as most are, dies without the database. Its
+% kind is kept on its query by '$task_create_actor'/2, so it needs no fact.
 
 % Held while a link is added, so actors of two threads linking each other
 % at once make one link. Actors of one thread need only sig_atomic/1.
@@ -87,8 +91,7 @@ actor_spawn(Goal, Pid, Opts) :-
 
 '$actor_spawn_task'(Goal, Pid, Opts) :-
 	sig_atomic((
-		'$task_create_held'('$actor_task_body'(Goal), Pid),
-		assertz('$actor_kind'(Pid, task)),
+		'$task_create_actor'('$actor_task_body'(Goal), Pid),
 		'$actor_spawn_opts'(Pid, Opts)
 	)).
 
@@ -99,7 +102,8 @@ actor_spawn(Goal, Pid, Opts) :-
 	'$actor_ref'(Ref),
 	thread_create('$actor_thread_body'(Goal, Me, Ref), T, [detached(true), at_exit('$actor_thread_died')]),
 	task_recv('$actor_pid'(Ref, Pid), []),
-	assertz('$actor_kind'(Pid, thread(T))),
+	'$task_actor_facts'(Pid),
+	assertz('$actor_thread'(Pid, T)),
 	'$actor_spawn_opts'(Pid, Opts),
 	task_send(Pid, '$actor_go').
 
@@ -108,7 +112,7 @@ actor_spawn(Goal, Pid, Opts) :-
 	->	catch(actor_register(N, Pid), E, ('$actor_kind'(Pid, K), '$actor_cancel'(K, Pid), throw(E)))
 	;	true
 	),
-	( memberchk(trap_exit(true), Opts) -> assertz('$actor_trap'(Pid)) ; true ),
+	( memberchk(trap_exit(true), Opts) -> '$task_actor_facts'(Pid), assertz('$actor_trap'(Pid)) ; true ),
 	( memberchk(link(true), Opts) -> actor_link(Pid) ; true ),
 	( memberchk(monitor(Ref), Opts) -> actor_monitor(Pid, Ref) ; true ).
 
@@ -171,16 +175,20 @@ actor_spawn(Goal, Pid, Opts) :-
 % The one death path. A cancel from a link carries its reason in a fact,
 % which is taken however the actor ended, so none is left behind. Links
 % come in pairs, so with no Me-Other fact there is nothing to do, and a link
-% or monitor made from now on finds Me down and answers noproc itself.
+% or monitor made from now on finds Me down and answers noproc itself. With
+% no mark, no fact names Me.
 
 '$actor_died'(Me, R0) :-
-	'$task_actor_down',
+	'$task_actor_down'(Noted),
+	( Noted == true -> '$actor_died_facts'(Me, R0) ; true ).
+
+'$actor_died_facts'(Me, R0) :-
 	(	retract('$actor_exit_reason'(Me, Why))
 	->	retractall('$actor_exit_reason'(Me, _)),
 		( R0 == cancelled -> R = Why ; R = R0 )
 	;	R = R0
 	),
-	retractall('$actor_kind'(Me, _)),
+	retractall('$actor_thread'(Me, _)),
 	retractall('$actor_trap'(Me)),
 	( retract('$actor_named'(Me, Name)) -> retractall('$actor_name'(Name, Me)) ; true ),
 	(	'$actor_link'(Me, _)
@@ -215,12 +223,17 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_traps'(Pid) :- '$actor_trap'(Pid), !.
 '$actor_traps'(Pid) :- \+ '$actor_kind'(Pid, _).
 
+% Pid is ours and alive: task, or thread(T).
+
+'$actor_kind'(Pid, task) :- '$task_actor'(Pid), !.
+'$actor_kind'(Pid, thread(T)) :- '$actor_thread'(Pid, T).
+
 % The reason goes in before the cancel, for the victim's death path to take.
 % If the victim has gone meanwhile nothing will, so it is taken back.
 
 '$actor_kill'(To, From, R) :-
 	(	'$actor_kind'(To, Kind)
-	->	( '$actor_exit_reason'(To, _) -> true ; assertz('$actor_exit_reason'(To, R)) ),
+	->	( '$actor_exit_reason'(To, _) -> true ; '$task_actor_facts'(To), assertz('$actor_exit_reason'(To, R)) ),
 		(	'$task_alive'(To)
 		->	'$actor_cancel'(Kind, To)
 		;	retractall('$actor_exit_reason'(To, _))
@@ -261,6 +274,8 @@ actor_link(P) :-
 
 '$actor_link_add'(Me, Pid) :-
 	\+ '$actor_link'(Me, Pid),
+	'$task_actor_facts'(Me),
+	'$task_actor_facts'(Pid),
 	assertz('$actor_link'(Me, Pid)),
 	assertz('$actor_link'(Pid, Me)).
 
@@ -278,6 +293,8 @@ actor_monitor(P, Ref) :-
 	'$actor_resolve'(P, Pid, actor_monitor/2),
 	task_self(Me),
 	'$actor_ref'(Ref),
+	'$task_actor_facts'(Me),
+	'$task_actor_facts'(Pid),
 	sig_atomic((assertz('$actor_watch'(Me, Pid, Ref)), assertz('$actor_monitor'(Pid, Ref, Me)))),
 	(	'$task_alive'(Pid)
 	->	true
@@ -325,7 +342,7 @@ actor_flag(F, B) :-
 	(	var(B)
 	->	( '$actor_traps'(Me) -> B = true ; B = false )
 	;	B == true
-	->	( '$actor_trap'(Me) -> true ; '$actor_kind'(Me, _) -> assertz('$actor_trap'(Me)) ; true )
+	->	( '$actor_trap'(Me) -> true ; '$actor_kind'(Me, _) -> '$task_actor_facts'(Me), assertz('$actor_trap'(Me)) ; true )
 	;	B == false
 	->	retractall('$actor_trap'(Me))
 	;	throw(error(type_error(boolean, B), actor_flag/2))
@@ -402,6 +419,7 @@ actor_register(Name, P) :-
 		retractall('$actor_named'(Old, Name))
 	;	true
 	),
+	'$task_actor_facts'(Pid),
 	assertz('$actor_name'(Name, Pid)),
 	assertz('$actor_named'(Pid, Name)).
 

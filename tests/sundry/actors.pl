@@ -140,6 +140,7 @@ calls :-
 
 flaky :- throw(flaky).
 steady(Me) :- actor_send(Me, started), actor_recv(_).
+steady_pid(Me) :- actor_self(P), actor_send(Me, started(P)), actor_recv(_).
 
 supervisors :-
 	actor_self(Me),
@@ -152,12 +153,12 @@ supervisors :-
 	supervisor_stop(Sup2),
 	recv(down(Ref2, Sup2, R2), _),
 	report(supervisor_stops, R2, true),
-	supervisor_start([steady(Me)], Sup3),
-	recv(started, _),
+	supervisor_start([steady_pid(Me)], Sup3),
+	recv(started(Child), _),
+	actor_monitor(Child, Ref3),
 	actor_exit(Sup3, kill),
-	task_wait,
-	findall(x, actors:'$actor_kind'(_, _), L4),
-	report(children_die_with_supervisor, L4, []).
+	recv(down(Ref3, Child, R3), _),
+	report(children_die_with_supervisor, R3, killed).
 
 main :-
 	spawn_and_recv,
@@ -166,5 +167,5 @@ main :-
 	calls,
 	supervisors,
 	task_wait,
-	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
+	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).

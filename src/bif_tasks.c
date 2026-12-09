@@ -1175,7 +1175,7 @@ static bool bif_task_call_n(query *q)
 // Held, it starts with signals held, as in sig_atomic/1, until its goal calls '$sig_unblock'(0):
 // an actor enters its catch/3 first, so a cancel before its first goal still reaches the recovery.
 
-static bool do_task_create(query *q, bool held)
+static bool do_task_create(query *q, bool held, bool actor)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
@@ -1246,6 +1246,7 @@ static bool do_task_create(query *q, bool held)
 	CHECKED(task);
 	task->yielded = task->spawned = true;
 	if (held) task->sig_block = 1;
+	task->actor_task = actor;
 	CHECKED(push_task(q, task));
 
 	if (!register_task(task))
@@ -1259,12 +1260,40 @@ static bool do_task_create(query *q, bool held)
 
 static bool bif_task_create_2(query *q)
 {
-	return do_task_create(q, false);
+	return do_task_create(q, false, false);
 }
 
 static bool bif_sys_task_create_held_2(query *q)
 {
-	return do_task_create(q, true);
+	return do_task_create(q, true, false);
+}
+
+// Held, and marked as a library(actors) task actor for '$task_actor'/1, which spares the library a fact per actor.
+
+static bool bif_sys_task_create_actor_2(query *q)
+{
+	return do_task_create(q, true, true);
+}
+
+// The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
+
+static query *lock_task(query *q, uint64_t task_id, thread **owner)
+{
+	thread *t = find_task_owner(q, task_id);
+
+	if (!t)
+		return NULL;
+
+	acquire_lock(&t->tasks_guard);
+	const void *v = NULL;
+
+	if (!t->tasks || !sl_get(t->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v)) {
+		release_lock(&t->tasks_guard);
+		return NULL;
+	}
+
+	*owner = t;
+	return (query*)v;
 }
 
 // Whether a task id, on any thread, names a task not yet '$task_actor_down'. Both go under the owner's
@@ -1273,19 +1302,49 @@ static bool bif_sys_task_create_held_2(query *q)
 static bool bif_sys_task_alive_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	uint64_t task_id = (uint64_t)get_smallint(p1);
-	thread *owner = find_task_owner(q, task_id);
+	thread *owner;
+	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
 
-	if (!owner)
+	if (!task)
 		return false;
 
-	acquire_lock(&owner->tasks_guard);
-	const void *v = NULL;
-	bool found = owner->tasks
-		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
-	bool alive = found && !((query*)v)->actor_down;
+	bool alive = !task->actor_down;
 	release_lock(&owner->tasks_guard);
 	return alive;
+}
+
+// Whether a task id names a task actor ('$task_create_actor') that is alive as '$task_alive' means it.
+
+static bool bif_sys_task_actor_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	thread *owner;
+	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+
+	if (!task)
+		return false;
+
+	bool ok = task->actor_task && !task->actor_down;
+	release_lock(&owner->tasks_guard);
+	return ok;
+}
+
+// Notes, before library(actors) asserts a fact naming a task, that its death path has facts to look for. As
+// with '$task_alive', a mark made before a live answer is seen by '$task_actor_down'/1; one made after
+// it is for a fact the asserter itself takes back. A task that has ended needs none.
+
+static bool bif_sys_task_actor_facts_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	thread *owner;
+	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+
+	if (task) {
+		task->actor_facts = true;
+		release_lock(&owner->tasks_guard);
+	}
+
+	return true;
 }
 
 // How many messages wait for a task, read under the locks a send takes; for library(actors)' actor_property/2.
@@ -1294,23 +1353,12 @@ static bool bif_sys_task_mailbox_size_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,any);
-	uint64_t task_id = (uint64_t)get_smallint(p1);
-	thread *owner = find_task_owner(q, task_id);
+	thread *owner;
+	query *target = lock_task(q, (uint64_t)get_smallint(p1), &owner);
 
-	if (!owner)
+	if (!target)
 		return false;
 
-	acquire_lock(&owner->tasks_guard);
-	const void *v = NULL;
-	bool found = owner->tasks
-		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
-
-	if (!found) {
-		release_lock(&owner->tasks_guard);
-		return false;
-	}
-
-	query *target = (query*)v;
 	scheduler *s = sched_get(target);
 	if (s) sched_lock(s);
 	pl_int n = (pl_int)list_count(&target->mailbox);
@@ -1332,6 +1380,27 @@ static bool bif_sys_task_actor_down_0(query *q)
 	q->actor_down = true;
 	release_lock(&owner->tasks_guard);
 	return true;
+}
+
+// '$task_actor_down', unifying Noted with whether '$task_actor_facts'/1 marked this task first; true
+// for a query that is not registered, which cannot be told.
+
+static bool bif_sys_task_actor_down_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	thread *owner = q->is_registered ? q->task_owner : NULL;
+	bool noted = true;
+
+	if (owner) {
+		acquire_lock(&owner->tasks_guard);
+		q->actor_down = true;
+		noted = q->actor_facts;
+		release_lock(&owner->tasks_guard);
+	}
+
+	cell tmp;
+	make_atom(&tmp, noted ? g_true_s : g_false_s);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
 // The hidden variable an instruction sets afresh: a choice index, or $member/3's place in its list
@@ -2003,8 +2072,12 @@ builtins g_tasks_bifs[] =
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_create_held", 2, bif_sys_task_create_held_2, ":callable,-integer", false, false, BLAH},
+	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
+	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
+	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
+	{"$task_actor_down", 1, bif_sys_task_actor_down_1, "-atom", false, false, BLAH},
 	{"$task_mailbox_size", 2, bif_sys_task_mailbox_size_2, "+integer,?integer", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
