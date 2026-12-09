@@ -271,6 +271,10 @@ root. Low risk once 1 and 3 are in.
 
 **Recommendation: do**, after 1 and 3. Add `from(Pid)` at the same time.
 
+`from(Pid)` done 2026-12-09, unified as part of the match, so a bound Pid
+takes only that sender's messages, and a sender with no id yet is
+registered by its send.
+
 ### 3. Receive on several patterns
 
 **What is there.** `task_recv/1,2` and `thread_get_message/2,3` take one
@@ -315,6 +319,8 @@ risk, but it is the receive path, so check `samples/skynet_tasks.pl` (1.11M
 actors) shows no change when the option is absent.
 
 **Recommendation: do**, early. It is small and item 2 needs it.
+
+Done 2026-12-09, as designed, in `tests/sundry/task_recv_options.pl`.
 
 ### 4. Exit propagation
 
@@ -694,7 +700,7 @@ None of the ten brings back anything declined, but several come near:
 |---|---|---|---|
 | 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue (done) | C | small, separate |
 | 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe (done) | C | ~110 lines |
-| 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` | C | ~60 lines |
+| 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` (both done) | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 | C + Prolog | ~200 lines with tests |
 | 5 | Item 7 over tasks; item 9's restart types and named children | Prolog | ~150 lines with tests |

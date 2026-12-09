@@ -31,6 +31,17 @@ thread_root_runs_its_tasks :-
 	thread_join(Th, _),
 	report(thread_root_runs_its_tasks, M, hi).
 
+% A thread's goal that never called task_self/1 gets an id at its first send, which from(F) hands to the receiver.
+answer_unregistered_thread :-
+	task_self(Me),
+	thread_create((task_send(Me, ping), task_recv(R, [timeout(5)]), task_send(Me, thread_got(R))), Th, []),
+	task_recv(ping, [from(F), timeout(5)]),
+	task_send(F, pong),
+	( task_recv(thread_got(R), [timeout(5)]) -> true ; R = timeout ),
+	thread_join(Th, _),
+	report(answer_unregistered_thread, R, pong).
+
 main :-
 	round_trips,
-	thread_root_runs_its_tasks.
+	thread_root_runs_its_tasks,
+	answer_unregistered_thread.

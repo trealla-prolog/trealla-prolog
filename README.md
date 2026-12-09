@@ -3156,6 +3156,12 @@ as an address once it calls `task_self/1` to learn its own:
 `task_recv/1` never blocks; `task_recv/2` does, with *timeout(+float)* in opts
 for a bound or none for indefinite. Selective receive scans the
 mailbox in place - a message that does not match stays where it is.
+With *any(+list)* in opts a message matches if it unifies with any of
+the patterns: the earliest such message is taken, and the first pattern
+it unifies with, as well as the first argument; *any([])* with a timeout
+just waits. With *from(?integer)* the sender's qid is unified too, so a
+bound one takes only that sender's messages. A sender that never called
+`task_self/1` gets its qid when it sends, so it can be answered.
 Outside a task, as in a directive or a thread's own goal, `task_recv/2`
 runs the thread's tasks while it waits, as `task_wait/0` does, so one of
 them can be what answers, and a send from another thread wakes it at once.

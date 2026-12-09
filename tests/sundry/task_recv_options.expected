@@ -1,0 +1,11 @@
+earliest_message_wins: ok
+first_pattern_breaks_a_tie: ok
+first_argument_filters_too: ok
+empty_any_times_out: ok
+any_not_a_list: ok
+any_unbound: ok
+any_partial_list: ok
+from_not_an_integer: ok
+from_gives_the_sender: ok
+from_filters_on_the_sender: ok
+unregistered_sender_answerable: ok

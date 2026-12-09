@@ -1618,6 +1618,13 @@ static bool bif_task_send_2(query *q)
 	if (!owner)
 		return throw_error(q, p1, p1_ctx, "existence_error", "task");
 
+	// A sender that never called task_self/1 gets its id now, so the receiver's from(Pid) names something it can answer.
+
+	if (!q->is_registered) {
+		CHECKED(register_task(q));
+		q->is_registered = true;
+	}
+
 	// Built before the lock, not under it: cloning the term and
 	// allocating the message are the expensive half of a send, and the
 	// owner's registry is exactly what a busy thread's own tasks are
@@ -1767,6 +1774,49 @@ static bool bif_task_recv_1(query *q)
 // deadline recomputed there would reset the clock every time; q->retry
 // - already true on that re-entry - is what stops that.
 
+// Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
+// and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
+
+static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid)
+{
+	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx))
+		return 0;
+
+	if (from) {
+		cell tmp;
+		make_int(&tmp, (pl_int)from_qid);
+
+		if (!unify(q, from, from_ctx, &tmp, q->st.cur_ctx))
+			return 0;
+	}
+
+	if (!any)
+		return 1;
+
+	PROLOG_LIST_HANDLER(any);
+
+	while (is_iso_list(any)) {
+		cell *h = PROLOG_LIST_HEAD(any);
+		h = deref(q, h, any_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (!push_choice(q))
+			return -1;
+
+		if (unify(q, h, h_ctx, msg, q->st.cur_ctx)) {
+			drop_choice(q);
+			return 1;
+		}
+
+		retry_choice(q);
+		any = PROLOG_LIST_TAIL(any);
+		any = deref(q, any, any_ctx);
+		any_ctx = q->latest_ctx;
+	}
+
+	return 0;
+}
+
 static bool bif_task_recv_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1775,6 +1825,8 @@ static bool bif_task_recv_2(query *q)
 	cell *p2_orig = p2;
 	pl_ctx p2_orig_ctx = p2_ctx;
 	double timeout = -1.0;
+	cell *any = NULL, *from = NULL;
+	pl_ctx any_ctx = 0, from_ctx = 0;
 
 	while (is_iso_list(p2)) {
 		cell *h = PROLOG_LIST_HEAD(p2);
@@ -1791,6 +1843,30 @@ static bool bif_task_recv_2(query *q)
 				return throw_error(q, c1, h_ctx, "type_error", "read_option");
 
 			timeout = is_float(c1) ? get_float(c1) : get_smallint(c1);
+		} else if (!CMP_STRING_TO_CSTR(q, h, "any") && (get_arity(h) == 1)) {
+			any = deref(q, FIRST_ARG(h), h_ctx);
+			any_ctx = q->latest_ctx;
+			cell *l = any;
+			pl_ctx l_ctx = any_ctx;
+			PROLOG_LIST_HANDLER(l);
+
+			while (is_iso_list(l)) {
+				l = PROLOG_LIST_TAIL(l);
+				l = deref(q, l, l_ctx);
+				l_ctx = q->latest_ctx;
+			}
+
+			if (is_var(l))
+				return throw_error(q, any, any_ctx, "instantiation_error", "list");
+
+			if (!is_nil(l))
+				return throw_error(q, any, any_ctx, "type_error", "list");
+		} else if (!CMP_STRING_TO_CSTR(q, h, "from") && (get_arity(h) == 1)) {
+			from = deref(q, FIRST_ARG(h), h_ctx);
+			from_ctx = q->latest_ctx;
+
+			if (!is_var(from) && !is_integer(from))
+				return throw_error(q, from, from_ctx, "type_error", "integer");
 		} else
 			return throw_error(q, h, h_ctx, "domain_error", "read_option");
 
@@ -1823,8 +1899,10 @@ static bool bif_task_recv_2(query *q)
 			CHECKED(push_choice(q), if (s) sched_unlock(s));
 			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, if (s) sched_unlock(s));
+			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid);
+			CHECKED(ok >= 0, if (s) sched_unlock(s));
 
-			if (unify(q, p1, p1_ctx, tmp, q->st.cur_ctx)) {
+			if (ok) {
 				q->cur_task_qid = m->from_qid;
 				list_remove(&q->mailbox, m);
 				if (s) sched_unlock(s);
