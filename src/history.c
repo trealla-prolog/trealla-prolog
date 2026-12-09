@@ -41,6 +41,37 @@
 #include "history.h"
 #include "prolog.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+
+// A console reads a line at a time, so a key waited for Enter, which then answered the next prompt as well, ending the
+// enumeration after two answers. Read key presses from the console itself, unechoed, as the termios path below does;
+// keys that type nothing, such as Shift or an arrow, are passed over, and Enter comes as '\r'.
+
+static bool console_getch(int fd, int *ch)
+{
+	HANDLE h = (HANDLE)_get_osfhandle(fd);
+	DWORD mode, n;
+	INPUT_RECORD r;
+
+	if ((h == INVALID_HANDLE_VALUE) || !GetConsoleMode(h, &mode))
+		return false;
+
+	*ch = EOF;
+
+	while (ReadConsoleInputW(h, &r, 1, &n) && n) {
+		if ((r.EventType != KEY_EVENT) || !r.Event.KeyEvent.bKeyDown || !r.Event.KeyEvent.uChar.UnicodeChar)
+			continue;
+
+		*ch = r.Event.KeyEvent.uChar.UnicodeChar == '\r' ? '\n' : r.Event.KeyEvent.uChar.UnicodeChar;
+		break;
+	}
+
+	return true;
+}
+#endif
+
 // Turning off line buffering and echo only applies to a terminal. When
 // input is a pipe or a file there is nothing to turn off, so read it as
 // it comes rather than failing: bailing out here handed the caller a -1
@@ -48,6 +79,12 @@
 
 int history_getch_fd(int fd)
 {
+#ifdef _WIN32
+	int key;
+
+	if (console_getch(fd, &key))
+		return key;
+#endif
 #if !defined(_WIN32) && !defined(__wasi__)
 	struct termios oldattr, newattr;
 	bool is_tty = !tcgetattr(fd, &oldattr);
