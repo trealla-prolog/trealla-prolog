@@ -1112,55 +1112,12 @@ or `tests/misc/thread_actors.pl`.
 - *A supervisor that gave up ended with reason `true`*, so whoever was
   linked to it could not tell it failed. Now `exception(max_restarts)`.
   It still restarts a child that finished normally, as OTP does its
-  default permanent children; restart types are item 9 below.
+  default permanent children; restart types are item 9 of
+  `docs/DESIGN-GUSTTO-missing.md`.
 
-**Missing, roughly by value.**
-
-1. *Monitors.* `actor_monitor(Pid, Ref)` giving `down(Ref, Pid, Reason)`,
-   one way, any number per pair, removable, and answered at once with
-   `noproc` for a dead Pid. Links are the wrong tool for a client
-   watching a server it does not own. Monitors are what a call with a
-   timeout is built on.
-2. *Synchronous call.* `actor_call(Pid, Request, Reply, Timeout)`: tag
-   the request with a fresh ref, monitor the callee, wait for the reply
-   or its death, raise on either failure. Half the plumbing exists:
-   every message records its sender (`from_qid`, `bif_tasks.c`), and a
-   receive copies it into `q->cur_task_qid`, which nothing reads. A
-   `from(Pid)` option on `task_recv/2` would expose it, as phase 5
-   deferred "until there's a concrete need".
-3. *Receive on several patterns.* Erlang's `receive` takes the first
-   message, in mailbox order, that matches any clause. One unification
-   pattern cannot say `reply(Ref, _)` or `down(Ref, _, _)`, and taking
-   messages out to test them loses their order. A list of patterns in
-   `task_recv/2`'s options, matched in C, needs no nested `start()`.
-4. *Exit propagation.* Here every actor in effect traps exits: a linked
-   actor's crash becomes a message that may never be read, and the
-   partner runs on (probed: the middle of a chain stays alive). Erlang's
-   default kills linked actors on an abnormal exit unless they trap,
-   which is what lets a group fail as one. That needs a trap flag per
-   actor and `actor_exit(Pid, Reason)` for sending an exit with a reason
-   (`kill` untrappable). Making it the default changes current
-   behaviour.
-5. *Names.* Thread actors take `alias(A)`; task actors refuse a non
-   integer (`type_error(integer, foo)` from `task_send/2`). Supervisor
-   children cannot be named on either backend, so a restarted child gets
-   a new Pid nobody can find. Without names, restarts mostly do not help.
-6. *One Pid space.* A thread actor that calls `task_self/1` already
-   answers `task_send/2` (probed). A single library over task ids, with
-   a spawn option choosing a thread or a task, would make Pids
-   interchangeable, let one supervisor watch both kinds and replace two
-   copies of the same 160 lines.
-7. *Timers.* `send_after(Delay, Pid, Msg, TRef)` and a cancel, on the
-   timer heap tasks already have, rather than a sleeping task per timer.
-8. *Introspection.* Whether a Pid is alive, its mailbox length, its links
-   and monitors, the live actors. `message_queue_property/2` gives a
-   size for thread queues; task mailboxes have nothing.
-9. *More supervision.* Restart types (transient would stop the
-   restart of a child that finished normally), one_for_all and rest_for_one, children
-   added while running, a list of children with current Pids, shutdown
-   with a grace period, nested supervisors that report failure upward.
-10. *A server behaviour.* A loop with call, cast and info handlers over a
-   state, on top of 1 and 2.
+**Missing.** Ten things Erlang processes have that these actors lack,
+from monitors and a synchronous call down to a server behaviour, are
+listed, each with a design, in `docs/DESIGN-GUSTTO-missing.md`.
 
 **Structural, deferred for recorded reasons.** Erlang processes are
 cheap and parallel at once; here a program chooses threads or tasks,
