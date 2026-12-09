@@ -231,37 +231,46 @@ static bool bif_get_atts_2(query *q)
 	return is_minus ? true : false;
 }
 
+static bool attributed_slot(query *q, slot *e)
+{
+	cell *c = deref(q, &e->c, e->c.val_ctx);
+
+	if (!is_empty(c) || !c->val_attrs)
+		return false;
+
+	for (cell *v = c->val_attrs; is_iso_list(v); v += (v+1)->num_cells + 1) {
+		//  Ignore \== created by dif/2, but what are they?
+
+		if (!is_op(v + 1))
+			return true;
+	}
+
+	return false;
+}
+
+// Frame 0 and the stack, as the collector's roots, then the global store below g_used: a global slot past it was
+// taken back by backtracking, and may still point into a global heap page trim_gheap() has freed (issue #1201).
+
 bool any_attributed(query *q)
 {
-	for (unsigned j = 0; j < q->st.fp; j++) {
+	for (pl_ctx j = 0; j < q->st.fp; j = j ? j + 1 : FIRST_STACK_FRAME) {
 		const frame *f = GET_FRAME(j);
 
 		for (unsigned i = 0; i < f->actual_slots; i++) {
-			slot *e = get_slot(q, f, i);
-			cell *c = deref(q, &e->c, e->c.val_ctx);
+			if (attributed_slot(q, get_slot(q, f, i)))
+				return true;
+		}
+	}
 
-			if (!is_empty(c) || !c->val_attrs)
-				continue;
+	for (pl_idx k = 1, base = 0, size = GLOBAL_CHUNK_SLOTS; (k <= MAX_GLOBAL_CHUNKS) && (base < q->st.g_used); k++, base += size, size *= 2) {
+		if (!q->g_chunks[k])
+			continue;
 
-			cell *v = c->val_attrs;
-			bool any = false;
+		pl_idx n = q->st.g_used - base < size ? q->st.g_used - base : size;
 
-			while (is_iso_list(v)) {
-				cell *h = v + 1;
-
-				//  Ignore \== created by dif/2, but what are they?
-
-				if (!is_op(h))
-					any = true;
-
-				v = v + 1;
-				v += v->num_cells;
-			}
-
-			if (!any)
-				continue;
-
-			return true;
+		for (pl_idx i = 0; i < n; i++) {
+			if (attributed_slot(q, &q->g_chunks[k][i]))
+				return true;
 		}
 	}
 
