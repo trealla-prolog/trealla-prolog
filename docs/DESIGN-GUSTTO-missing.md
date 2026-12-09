@@ -820,6 +820,8 @@ go under the owner's `tasks_guard`, as `'$task_alive'/1` does, so a mark
 made before a live answer is seen by the death path, and a fact asserted
 after the actor went down is taken back by its asserter, as before.
 Skynet now takes 2195 ms on four threads and 4930 ms on one, best of
-three, a gain of 2.2x. On four threads the one wait left in a profile is
-the atom table's lock, which a meta-predicate call takes to intern its
-module's name.
+three, a gain of 2.2x. On four threads the one wait then left in a profile was
+the atom table's lock, which a meta-predicate call took to intern its
+module's name. A module now interns its name once, when it is created,
+and skynet takes 2131 ms on four threads and 4813 ms on one, best of
+five, against 2209 and 5009 ms before.

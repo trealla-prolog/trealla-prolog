@@ -2853,7 +2853,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 			cell *new_body = p1 + 1 + head_num_cells;
 			make_instr(new_body, g_colon_s, bif_iso_qualify_2, 2, 1+body->num_cells);
 			SET_OP(new_body, OP_XFY);
-			make_atom(new_body+1, new_atom(m->pl, save_m->name));
+			make_atom(new_body+1, save_m->name_idx);
 			is_dirty = true;
 			//module_dump_term(save_m, p1);
 			c = get_head(p1);
@@ -4499,6 +4499,7 @@ module *module_create(prolog *pl, const char *name)
 
 	m->filename = set_known(m, name);
 	m->name = set_known(m, name);
+	m->name_idx = new_atom(pl, name);
 	m->flags.unknown = UNK_ERROR;
 	m->flags.syntax_error = UNK_ERROR;
 	m->flags.double_quote_chars = true;
@@ -4536,7 +4537,7 @@ module *module_create(prolog *pl, const char *name)
 		parser_destroy(p);
 	}
 
-	if (!m->name || !m->p || m->error || !p) {
+	if (!m->name || (m->name_idx == ERR_IDX) || !m->p || m->error || !p) {
 		module_destroy(m);
 		m = NULL;
 		return m;

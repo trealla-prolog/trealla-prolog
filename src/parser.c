@@ -3897,11 +3897,11 @@ static void expand_meta_predicate(parser *p, predicate *pr, cell *goal)
 		else if (is_interned(m) && (m->val_off == g_colon_s)) {
 			make_instr(tmpbuf+0, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmpbuf+0, OP_XFY);;
-			make_atom(tmpbuf+1, new_atom(p->pl, p->m->name));
+			make_atom(tmpbuf+1, p->m->name_idx);
 		} else if (is_smallint(m) && is_positive(m) && (get_smallint(m) <= 9)) {
 			make_instr(tmpbuf+0, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmpbuf+0, OP_XFY);
-			make_atom(tmpbuf+1, new_atom(p->pl, p->m->name));
+			make_atom(tmpbuf+1, p->m->name_idx);
 		} else
 			continue;
 

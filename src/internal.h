@@ -1473,6 +1473,7 @@ struct module_ {
 	parser *p;
 	FILE *fp;
 	const char *filename, *name, *actual_filename;
+	pl_idx name_idx;						// name as an atom, interned once so a meta call qualifying with it takes no atom table lock
 	skiplist *index, *ops, *defops, *keyval;
 	skiplist *props;					// which name/arity have $predicate_property clauses
 	loaded_file *loaded_files;

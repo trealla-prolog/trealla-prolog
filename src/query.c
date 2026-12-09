@@ -2917,11 +2917,11 @@ static bool expand_meta_predicate(query *q, predicate *pr)
 		else if (is_interned(m) && (m->val_off == g_colon_s)) {
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
-			make_atom(tmp++, new_atom(q->pl, q->st.m->name));
+			make_atom(tmp++, q->st.m->name_idx);
 		} else if (meta_arg_wants_module(q, m)) {
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
-			make_atom(tmp++, new_atom(q->pl, q->st.m->name));
+			make_atom(tmp++, q->st.m->name_idx);
 		}
 
 		tmp += dup_cells_by_ref(tmp, k, q->st.key_ctx, k->num_cells);

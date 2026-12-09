@@ -21,8 +21,8 @@
 % Every actor reports exactly once, result/1 or failed/1, so a failure ends the run instead of leaving a parent
 % waiting. Links would do it Erlang's way, at two more database facts per actor.
 %
-% At size=1000000 div=10 on an Apple M4 (4 performance and 6 efficiency cores), best of three: 2195 ms on four
-% threads and 4930 ms on one. An actor that nothing links to, monitors or names keeps no database facts, so the
+% At size=1000000 div=10 on an Apple M4 (4 performance and 6 efficiency cores), best of five: 2131 ms on four
+% threads and 4813 ms on one. An actor that nothing links to, monitors or names keeps no database facts, so the
 % threads share no database lock.
 
 :- use_module(library(lists)).

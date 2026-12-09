@@ -2555,7 +2555,7 @@ static bool bif_foreign_callback_4(query *q)
 	// M:Closure, the module the innermost qualification names or the caller's, and an atom closure interned so
 	// that it can take arguments.
 
-	pl_idx mod = new_atom(q->pl, q->st.m->name);
+	pl_idx mod = q->st.m->name_idx;
 	cell *g = p1;
 	pl_ctx g_ctx = p1_ctx;
 

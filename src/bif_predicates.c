@@ -7014,7 +7014,7 @@ static bool bif_current_module_1(query *q)
 		CHECKED(push_choice(q));
 		module *m = q->current_m = list_front(&q->pl->modules);
 		cell tmp;
-		make_atom(&tmp, new_atom(q->pl, m->name));
+		make_atom(&tmp, m->name_idx);
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -7028,7 +7028,7 @@ static bool bif_current_module_1(query *q)
 
 	CHECKED(push_choice(q));
 	cell tmp;
-	make_atom(&tmp, new_atom(q->pl, m->name));
+	make_atom(&tmp, m->name_idx);
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
@@ -7305,7 +7305,7 @@ static bool bif_strip_module_3(query *q)
 
 #if 0
 	cell tmp;
-	make_atom(&tmp, new_atom(q->pl, q->st.m->name));
+	make_atom(&tmp, q->st.m->name_idx);
 
 	if (!unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 		return false;
@@ -7320,7 +7320,7 @@ bool bif_sys_module_1(query *q)
 
 	if (is_var(p1)) {
 		cell tmp;
-		make_atom(&tmp, new_atom(q->pl, q->st.m->name));
+		make_atom(&tmp, q->st.m->name_idx);
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -7353,7 +7353,7 @@ static bool bif_sys_modules_1(query *q)
 			continue;
 
 		cell tmp;
-		make_atom(&tmp,  new_atom(q->pl, m->name));
+		make_atom(&tmp, m->name_idx);
 		append_list(q, &tmp);
 	}
 
