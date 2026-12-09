@@ -1058,10 +1058,6 @@ Higher-order and control:
 	actors       Erlang-style actors on tasks or threads under one kind of Pid:
 	             actor_spawn/2,3, actor_send/2, actor_recv/1,2, actor_monitor/2,
 	             actor_call/3, actor_send_after/4, supervisor_start/2 ...
-	threads      deprecated, use actors: actors on threads, actor_spawn/2 ...
-	             (library(actors/threads))
-	tasks        deprecated, use actors: actors on tasks, task_actor_spawn/2 ...
-	             (library(actors/tasks))
 	sandbox      safe_goal/1, safe_call/1-8, safe_load/2: run untrusted code
 	             with SWI-Prolog's safe_primitive hooks
 	error        must_be/2, can_be/2 and the error-throwing helpers type_error/2,
@@ -3212,58 +3208,22 @@ thrown at the task's next goal, so `setup_call_cleanup/3` cleanups and
 A task whose goal succeeds with choices left runs their cleanups first,
 as a thread does.
 
-Two older actor libraries sit on top, same shape, different backend.
-Both are deprecated: they are kept, frozen, for code that uses them, and
-new code should use `library(actors)`, below, which does what both do
-under one kind of Pid and adds monitors, Erlang's exit propagation,
-calls, names and timers.
-
-	library(actors/threads)	# actors are real OS threads
-	library(actors/tasks)		# actors are cooperative tasks
-
-`library(actors/threads)` gives real parallelism, at whatever ceiling
-the platform puts on live threads. `library(actors/tasks)` trades that
-for scale - tasks are heap-allocated query structs, not OS threads, so
-an actor count the thread version cannot reach is fine. There can be millions
-of tasks. Both export `_spawn/2,3`, `_self/1`, `_send/2`,
-`_recv/1,2`, `_link/1`, `_unlink/1`, and a minimal one-for-one
-`_supervisor_start/2,3` / `_supervisor_stop/1`, under their own
-`actor_` / `task_actor_` prefix.
-
-A linked actor's end arrives as `exit(Pid, Reason)`. Reason is `true`,
-`false` or `exception(E)` for how its goal ended, `cancelled` after
-`thread_cancel/1` or `task_cancel/1`, `exited(T)` after `thread_exit(T)`,
-and `noproc` for a link to an actor that had already ended. As in
-Erlang, links are a set, so linking again or from both ends still gives
-one notice, and a send to an actor that has ended succeeds and is
-dropped, while one to a thread alias nothing has raises. A
-supervisor restarts a child however it ended, as OTP does its default
-permanent children, and one out of restarts ends with
-`exception(max_restarts)`.
-
-```prolog
-:- use_module(library(actors/tasks)).
-
-pong(Parent) :- task_actor_recv(ping), task_actor_send(Parent, pong).
-
-:- task_actor_self(Me),
-   task_actor_spawn(pong(Me), Pid),
-   task_actor_send(Pid, ping),
-   task_wait,
-   task_actor_recv(pong),
-   writeln(got_pong).
-```
-
-The third, `library(actors)`, puts both kinds under one kind of Pid, a task
-id, so links, monitors, calls and one supervisor work across them. An
-actor is a task unless spawned with *thread(true)*. It follows Erlang
-where the other two do not: an actor that does not trap exits dies when
-one it is linked to dies abnormally, with the same reason, so a group
-fails together, and `actor_flag(trap_exit, true)`, or *trap_exit(true)*
-at spawn, turns that into an `exit/2` message. Only a goal that succeeded
-is a normal end. A directive or a thread's own goal always gets the
-message, as nothing can make it die. The other two libraries keep their
-own links, with every actor trapping exits, and do not mix with this one.
+`library(actors)` sits on top: Erlang-style actors under one kind of
+Pid, a task id, whether an actor is a task or a thread, so links,
+monitors, calls and one supervisor work across both. An actor is a task
+unless spawned with *thread(true)*. A thread gives real parallelism, at
+whatever ceiling the platform puts on live threads; a task trades that
+for scale, as tasks are heap-allocated query structs and there can be
+millions of them. An actor that does not trap exits dies when one it is
+linked to dies abnormally, with the same reason, so a group fails
+together, and `actor_flag(trap_exit, true)`, or *trap_exit(true)* at
+spawn, turns that into an `exit(Pid, Reason)` message. Reason is `true`,
+`false` or `exception(E)` for how the actor's goal ended, `cancelled`
+after `thread_cancel/1` or `task_cancel/1`, and `noproc` for a link to
+an actor that had already ended. Only a goal that succeeded is a normal
+end. A directive or a thread's own goal always gets the message, as
+nothing can make it die. As in Erlang, links are a set, and a send to an
+actor that has ended succeeds and is dropped.
 
 	actor_spawn/2,3			# actor_spawn(:callable,-integer[,+opts])
 	actor_self/1			# actor_self(-integer)
