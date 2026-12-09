@@ -121,8 +121,8 @@ thread *find_thread_by_id(prolog *pl, int chan)
 	// under prolog_lock() when it recycles a struct; this lookup used to
 	// run with no lock at all, so a concurrent sl_del() could free the
 	// node this is mid-traversal through. Traced from an intermittent
-	// heap-use-after-free under concurrent thread churn - see
-	// samples/skynet.pl.
+	// heap-use-after-free under concurrent thread churn, skynet with a
+	// thread per actor.
 
 	const bool mt = pl->is_multithreaded;
 
@@ -849,7 +849,7 @@ static bool do_send_message(query *q, unsigned chan, cell *c, pl_ctx c_ctx, bool
 	// find_thread_by_id() can return NULL - the id may already have
 	// been retired and reused for something else by the time this
 	// runs. Fail rather than dereference it: this was crashing under
-	// concurrent thread churn (samples/skynet.pl).
+	// concurrent thread churn (skynet with a thread per actor).
 
 	if (!t)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "existence_error", "thread_object");
@@ -1426,7 +1426,7 @@ static void *start_routine_thread_create(thread *t)
 	// let a second thread mutate a locked mutex, and let this release
 	// unlock a mutex that by then belonged to whoever grabbed t next.
 	// Traced from an intermittent SIGSEGV/SIGBUS under concurrent
-	// thread churn - see samples/skynet.pl.
+	// thread churn, skynet with a thread per actor.
 	release_lock(&t->guard);
 	retire_thread(t->pl, t);
     return 0;

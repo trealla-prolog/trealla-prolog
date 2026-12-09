@@ -995,8 +995,8 @@ struct thread_ {
 	// registry lock is uncontended in the case that matters. One
 	// skiplist per prolog instance under prolog_lock() was the previous
 	// arrangement, and it serialised every task create, destroy and
-	// send in the process against every other; see the header of
-	// samples/skynet_mixed.pl for what that cost.
+	// send in the process against every other, and four threads running
+	// samples/skynet.pl could not beat one.
 	//
 	// tasks_guard, not t->guard: the thread guard is held across thread
 	// operations that can reach into a task, and a second lock with no

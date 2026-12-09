@@ -296,7 +296,7 @@ static void pop_task(query *q, query *task);
 // That used to be settled by taking prolog_lock() for the whole
 // function, which put a process-wide mutex on the hottest path there
 // is: every task create, send, recv, wait and destroy calls this, so
-// samples/skynet_mixed.pl was paying six or seven acquisitions of one
+// samples/skynet.pl was paying six or seven acquisitions of one
 // global lock per task, and four threads spent 27% more instructions
 // than one to finish in the same wall time. The lock was only ever
 // guarding the lazy allocation below, which happens once per thread
@@ -931,7 +931,7 @@ void sched_release(query *q)
 // workload that spawns tasks in bulk - addressed by its owning thread,
 // so all three take a lock nobody else wants. What they used to take
 // was prolog_lock(), one process-wide mutex, three times per task:
-// samples/skynet_mixed.pl spends its whole run creating, sending to and
+// samples/skynet.pl spends its whole run creating, sending to and
 // destroying 1.11M tasks, and four threads doing that could not go
 // faster than one.
 //

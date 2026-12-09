@@ -62,7 +62,7 @@ static int s_locked;
 // unconditional store to s_locked. Atomic read-modify-writes on shared
 // cache lines do not show up as lock contention, in sys time or as
 // spinning; they simply make every allocation wait its turn for the
-// line. On samples/skynet_mixed.pl - millions of allocations across
+// line. On samples/skynet.pl - millions of allocations across
 // several threads - that alone was worth 1.5x at four threads and 2.1x
 // at ten, and was what stopped ten threads from beating one.
 //

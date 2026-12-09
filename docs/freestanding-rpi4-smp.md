@@ -25,7 +25,7 @@ hazard is newlib, which keeps C library state that every core would share.
   thread that's waiting for console or network input arrives only once the
   input does (see Devices).
 - It suits a few hard threads with many tasks inside each, as in
-  `samples/skynet_mixed.pl`. Tasks stay on their thread's core and switch
+  `samples/skynet.pl`. Tasks stay on their thread's core and switch
   cooperatively, as they do hosted.
 - A single-threaded program gains nothing. The console and the network stay
   on core 0.
