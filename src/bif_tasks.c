@@ -590,12 +590,16 @@ static void sched_expire_timers(scheduler *s, uint64_t now)
 // this sleeps until one of them comes up or until the nearest deadline,
 // whichever is sooner, the cap only bounding how long an interrupt can
 // go unnoticed. Without it this is a check that returns immediately.
+// A nonzero `until` is one more deadline: a root's receive giving up.
 
-static void sched_wait(query *q, scheduler *s, uint64_t now, bool block)
+static void sched_wait(query *q, scheduler *s, uint64_t now, bool block, uint64_t until)
 {
 	unsigned n = 0;
 	sched_lock(s);
 	uint64_t deadline = s->timers_used ? s->timers[0]->tmo_msecs + 1 : 0;
+
+	if (until && (!deadline || (until < deadline)))
+		deadline = until;
 
 #if USE_POLL
 	// Slot 0 is always the wake pipe, so any sleep below can be ended by
@@ -758,6 +762,85 @@ static void reap_task(query *task)
 	}
 }
 
+// One turn of the scheduler: run a ready task, or with none sleep until
+// one may be, by `until` at the latest if nonzero. sched_run() and a
+// root's task_recv/2 share it. False when nothing is left to wake us.
+
+static bool sched_step(query *q, scheduler *s, uint64_t until)
+{
+	uint64_t now = wall_time_in_usec() / 1000;
+
+	sched_lock(s);
+	sched_expire_timers(s, now);
+	query *task = sched_ready_pop(s);
+	bool idle = !task && !s->timers_used && !s->io_head;
+
+	// A yield goes straight back on the ready queue, so a task that
+	// yields in a loop would keep this queue occupied and we would
+	// never reach the blocking wait below - leaving anyone parked on
+	// a descriptor unheard. Look at them anyway, without blocking,
+	// and at most once a millisecond so this stays off the hot path.
+
+	bool peek_io = task && s->io_head && (now > s->last_poll);
+
+	if (peek_io)
+		s->last_poll = now;
+
+	sched_unlock(s);
+
+	if (!task) {
+		if (idle)
+			return false;			// nothing left to wake us
+
+		sched_wait(q, s, now, true, until);
+		return true;
+	}
+
+	if (peek_io)
+		sched_wait(q, s, now, false, 0);
+
+	task->tmo_msecs = 0;
+	task->waiting_io = false;
+
+	// The one place task_cancel/1's request actually takes effect:
+	// single-threaded here, relative to this task, so arming its
+	// trap is safe in a way writing the task's flags directly from
+	// whatever foreign thread called task_cancel/1 would not be.
+	// The trap throws unwind(abort) at its next goal, so its cleanups run, as abort/0's do.
+
+	if (task->cancel_requested && !task->cancel_taken)
+		task->cancel_taken = task->cancel_due = task->goal_trap = true;
+
+	// A goal that succeeded leaves its choices' cleanups to run first, as a thread's do in SWI. They may yield.
+
+	if ((!task->yielded || !task->st.instr || task->error)
+		&& (task->error || !arm_leftover_cleanups(task))) {
+		raise_cleanup_ball(task);
+
+		if (task->tasks)
+			keep_for_tasks(task);
+		else
+			reap_task(task);
+
+		return true;
+	}
+
+	unsigned slice = __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED);		// set_prolog_flag/2 may run on another thread
+
+	if (slice)
+		do_yield_at(task, slice);
+
+	// Deliberately outside the lock: this runs arbitrary Prolog and
+	// can re-enter the scheduler.
+
+	start(task);
+
+	sched_lock(s);
+	sched_park(s, task, now);
+	sched_unlock(s);
+	return true;
+}
+
 // Run until the caller's own subtree is done. There used to be a second
 // mode that stopped as soon as one task "signalled" - yielded without
 // asking for a deadline - which is how await/0 heard about send/1. All
@@ -769,76 +852,9 @@ static void sched_run(query *q)
 
 	while (q->num_subtasks && !q->end_wait) {
 		CHECK_INTERRUPT();
-		uint64_t now = wall_time_in_usec() / 1000;
 
-		sched_lock(s);
-		sched_expire_timers(s, now);
-		query *task = sched_ready_pop(s);
-		bool idle = !task && !s->timers_used && !s->io_head;
-
-		// A yield goes straight back on the ready queue, so a task that
-		// yields in a loop would keep this queue occupied and we would
-		// never reach the blocking wait below - leaving anyone parked on
-		// a descriptor unheard. Look at them anyway, without blocking,
-		// and at most once a millisecond so this stays off the hot path.
-
-		bool peek_io = task && s->io_head && (now > s->last_poll);
-
-		if (peek_io)
-			s->last_poll = now;
-
-		sched_unlock(s);
-
-		if (!task) {
-			if (idle)
-				break;					// nothing left to wake us
-
-			sched_wait(q, s, now, true);
-			continue;
-		}
-
-		if (peek_io)
-			sched_wait(q, s, now, false);
-
-		task->tmo_msecs = 0;
-		task->waiting_io = false;
-
-		// The one place task_cancel/1's request actually takes effect:
-		// single-threaded here, relative to this task, so arming its
-		// trap is safe in a way writing the task's flags directly from
-		// whatever foreign thread called task_cancel/1 would not be.
-		// The trap throws unwind(abort) at its next goal, so its cleanups run, as abort/0's do.
-
-		if (task->cancel_requested && !task->cancel_taken)
-			task->cancel_taken = task->cancel_due = task->goal_trap = true;
-
-		// A goal that succeeded leaves its choices' cleanups to run first, as a thread's do in SWI. They may yield.
-
-		if ((!task->yielded || !task->st.instr || task->error)
-			&& (task->error || !arm_leftover_cleanups(task))) {
-			raise_cleanup_ball(task);
-
-			if (task->tasks)
-				keep_for_tasks(task);
-			else
-				reap_task(task);
-
-			continue;
-		}
-
-		unsigned slice = __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED);		// set_prolog_flag/2 may run on another thread
-
-		if (slice)
-			do_yield_at(task, slice);
-
-		// Deliberately outside the lock: this runs arbitrary Prolog and
-		// can re-enter the scheduler.
-
-		start(task);
-
-		sched_lock(s);
-		sched_park(s, task, now);
-		sched_unlock(s);
+		if (!sched_step(q, s, 0))
+			break;
 	}
 
 	q->end_wait = false;
@@ -1722,6 +1738,7 @@ static bool bif_task_recv_1(query *q)
 // yet, per its own comment), so this is not the wakeup path in the
 // ordinary case - it only bounds how long a missed promote (this task
 // not yet parked at the moment a concurrent send() calls it) costs.
+// A root's receive polls at this rate only where there is no wake pipe.
 
 #define TASK_RECV_POLL_MS 5
 
@@ -1740,9 +1757,11 @@ static bool bif_task_recv_1(query *q)
 //
 // So: q->is_task parks via do_yield() and returns to the scheduler,
 // same as task_recv/1's plain wait would if it had one; otherwise this
-// blocks the real OS thread directly, sleeping and rescanning in a
-// plain C loop, the same as do_wait_message()'s non-task branch calls
-// suspend_thread() instead of parking. The deadline still has to live
+// loops in C, running the thread's tasks between scans, as task_wait/0
+// does, since one of them may be what answers; with none ready it sleeps
+// on the wake pipe that task_send/2's sched_promote() writes to. It used
+// to nap 5 ms at a time, so its own tasks never ran and a reply from
+// another thread took up to a nap to be seen. The deadline still has to live
 // on the query (q->msg_deadline), not a local, because a parked task
 // is retried from the top of this function on its next entry, and a
 // deadline recomputed there would reset the clock every time; q->retry
@@ -1826,19 +1845,34 @@ static bool bif_task_recv_2(query *q)
 		if (deadline && (now >= deadline))
 			return false;
 
-		uint64_t left = deadline ? deadline - now : 0;
-		uint64_t nap = TASK_RECV_POLL_MS;
+		if (q->is_task) {
+			uint64_t left = deadline ? deadline - now : 0;
+			uint64_t nap = TASK_RECV_POLL_MS;
 
-		if (deadline && (nap > left))
-			nap = left;
+			if (deadline && (nap > left))
+				nap = left;
 
-		if (nap < 1)
-			nap = 1;
+			return do_yield(q, nap < 1 ? 1 : (int)nap);
+		}
 
-		if (q->is_task)
-			return do_yield(q, (int)nap);
+		// A surrounding call_with_time_limit/2 fires only here: this loop reaches no CHECK_INTERRUPT().
 
-		msleep((int)nap);
+		if (interrupt_pending(q) && check_interrupt(q))
+			return false;
+
+		if (!s) {
+			msleep(TASK_RECV_POLL_MS);
+			continue;
+		}
+
+		uint64_t until = deadline;
+#if !USE_POLL
+		if (!until || (until > now + TASK_RECV_POLL_MS))
+			until = now + TASK_RECV_POLL_MS;		// no wake pipe: a send from another thread is seen by polling
+#endif
+
+		if (!sched_step(q, s, until))
+			sched_wait(q, s, now, true, until);
 	}
 
 	return false;

@@ -109,7 +109,10 @@ Five things that are not on the list but shape it, and a sixth below.
   `task_actor_recv(M, [timeout(1)])` from a directive times out, and
   works only with a `task_wait` in between. That is the starvation
   `library/actors/tasks.pl` documents for supervisors, but it applies to any
-  root that spawns a task actor and waits for its reply.
+  root that spawns a task actor and waits for its reply. Fixed 2026-12-09
+  (item 6): the round trip takes 0.008 ms, the directive gets its reply,
+  and a `call_with_time_limit/2` around such a receive, which never fired,
+  fires.
 - *`message_queue_property/2` fails on a thread's queue.* `size(N)` works on
   a queue from `message_queue_create/2`, but fails for `main` and for a
   created thread, where SWI answers. Item 8 in the list above says it
@@ -426,20 +429,22 @@ actor's life is bounded by its spawner's (first finding).
 
 **Design.** Two halves.
 
-*C half.* The non-task path of `task_recv/2` stops sleeping in 5 ms slices.
-Instead it runs the calling thread's own tasks while it waits, as
-`task_wait/0` does, and when none is ready it sleeps in `sched_wait()` on
-the wake pipe, with the earlier of its own deadline and the timer heap's.
-`task_send/2` already calls `sched_promote()`, which ends in
-`sched_wake(owner)`, so the wakeup is there. The work is splitting one pass
-of `sched_run()`'s loop into a step function that both callers use, and
-giving `sched_wait()` an extra deadline. `sched_promote()` on a root query
-only wakes the thread and never queues the query: a calloc'd query starts
-at `SCHED_READY`, which is 0, and is left alone (checked). Builds without
-`USE_POLL` (freestanding, WASI) keep the sleep loop, as they have no wake
-pipe. A receive inside `with_output_to/2` or a `~@` would run the
-scheduler from a nested `start()`, as `task_wait/0` there already does;
-worth a test.
+*C half.* Done 2026-12-09. The non-task path of `task_recv/2` no longer
+sleeps in 5 ms slices. It runs the calling thread's tasks while it waits,
+as `task_wait/0` does, and when none is ready it sleeps in `sched_wait()`
+on the wake pipe, with the earliest of its own deadline, the timer heap's
+and any `call_with_time_limit/2`'s. `task_send/2` already calls
+`sched_promote()`, which ends in `sched_wake(owner)`, so the wakeup was
+there. One turn of `sched_run()`'s loop is now `sched_step()`, which both
+use, and `sched_wait()` takes the extra deadline. `sched_promote()` on a
+root query only wakes the thread and never queues the query: a calloc'd
+query starts at `SCHED_READY`, which is 0, and is left alone. Builds
+without `USE_POLL` (freestanding, WASI, Windows) run the tasks too but
+still look for a send from another thread every 5 ms, having no wake pipe.
+A receive inside `with_output_to/2` works (tested); `format/2` has no
+`~@`. Tests: `tests/sundry/task_root_recv.pl` and
+`tests/misc/task_root_recv_threads.pl`. skynet is unchanged (82.86G
+instructions before, 82.93G after).
 
 The same half has to stop a task actor dying with its spawner (first
 finding). Done 2026-12-09: a task that ends while its
@@ -688,7 +693,7 @@ None of the ten brings back anything declined, but several come near:
 | Step | What | Where | Size |
 |---|---|---|---|
 | 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue (done) | C | small, separate |
-| 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe | C | ~110 lines |
+| 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe (done) | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 | C + Prolog | ~200 lines with tests |

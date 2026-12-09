@@ -3156,6 +3156,9 @@ as an address once it calls `task_self/1` to learn its own:
 `task_recv/1` never blocks; `task_recv/2` does, with *timeout(+float)* in opts
 for a bound or none for indefinite. Selective receive scans the
 mailbox in place - a message that does not match stays where it is.
+Outside a task, as in a directive or a thread's own goal, `task_recv/2`
+runs the thread's tasks while it waits, as `task_wait/0` does, so one of
+them can be what answers, and a send from another thread wakes it at once.
 `task_create/2` hands back the new task's qid immediately, unlike
 `task_self/1`, which only the task itself can call. `task_cancel/1`
 works across threads; being cooperative, it lands at the task's next

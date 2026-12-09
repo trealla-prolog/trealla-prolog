@@ -177,7 +177,8 @@ task_actor_unlink(Pid) :-
 % One thing the port does not get for free: a thread-based supervisor
 % runs in the background just by existing - it is a real, preemptively
 % scheduled thread. A task-based one only makes progress while its
-% owning thread drives the scheduler (task_wait/0, or a caller that keeps
+% owning thread drives the scheduler (task_wait/0, a blocking
+% task_recv/2 or task_actor_recv/2, or a caller that keeps
 % yielding it turns), so task_supervisor_start/2,3 called directly from
 % a thread that then goes on to do other things leaves it starved -
 % spawned, registered, never actually run. Host it on a thread of its
