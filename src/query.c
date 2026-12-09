@@ -4704,14 +4704,6 @@ query *query_create_subquery(query *q, cell *instr)
 	return create_subquery(q, instr, false);
 }
 
-query *query_create_task(query *q, cell *instr)
-{
-	query *t = create_subquery(q, instr, true);
-	if (!t) return NULL;
-	t->sig_block = 0;						// a task runs apart from its spawner
-	return t;
-}
-
 // For a goal that has already been cloned and rebased into a numbering
 // of its own. query_create_subquery() copies by reference against the
 // caller's context, and a context is just a frame index - meaningless in
@@ -4720,7 +4712,7 @@ query *query_create_task(query *q, cell *instr)
 // frame is sized from the goal itself, the way execute() does it for a
 // thread.
 
-static query *create_subquery_rebased(query *q, cell *instr, unsigned num_vars, bool is_task)
+static query *create_subquery_rebased(query *q, cell *instr, pl_idx num_cells, unsigned num_vars, bool is_task)
 {
 	query *subq = query_create_(q->st.m, is_task);
 	if (!subq) return NULL;
@@ -4731,7 +4723,6 @@ static query *create_subquery_rebased(query *q, cell *instr, unsigned num_vars, 
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
-	pl_idx num_cells = instr->num_cells;
 	cell *tmp = alloc_heap(subq, num_cells+1);
 
 	if (!tmp) {
@@ -4754,14 +4745,24 @@ static query *create_subquery_rebased(query *q, cell *instr, unsigned num_vars, 
 
 query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars)
 {
-	return create_subquery_rebased(q, instr, num_vars, false);
+	return create_subquery_rebased(q, instr, instr->num_cells, num_vars, false);
 }
 
 query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 {
-	query *t = create_subquery_rebased(q, instr, num_vars, true);
+	query *t = create_subquery_rebased(q, instr, instr->num_cells, num_vars, true);
 	if (!t) return NULL;
 	t->sig_block = 0;						// a task runs apart from its spawner
+	return t;
+}
+
+// As query_create_task_rebased(), for a run of goals rather than one: task_fork/0's continuation.
+
+query *query_create_task_code(query *q, cell *code, pl_idx num_cells, unsigned num_vars)
+{
+	query *t = create_subquery_rebased(q, code, num_cells, num_vars, true);
+	if (!t) return NULL;
+	t->sig_block = 0;
 	return t;
 }
 

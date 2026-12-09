@@ -132,7 +132,7 @@ One more turned up while testing that fix, unrelated to actors:
 clause. `( task_fork, assertz(p(1)), assertz(p(2)), fail ; true ),
 task_wait` leaves `p(1)` alone, from a clause or from a task, with or
 without a yield between, and bindings made before the fork are lost. It
-has done that since 2022. Fixed in a second uncommitted patch: the task
+has done that since 2022. Fixed 2026-12-09: the task
 gets the rest of the clause as compiled cells, its variables renumbered
 into its own frame and bound to copies of their values.
 

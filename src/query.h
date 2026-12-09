@@ -13,7 +13,6 @@ typedef struct {
 query *query_create(module *m);
 query *query_create_threaded(module *m);
 query *query_create_subquery(query *q, cell *instr);
-query *query_create_task(query *q, cell *instr);
 void query_destroy(query *q);
 bool release_oom_reserve(query *q);
 
@@ -30,6 +29,7 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src);
 query *query_create_subquery_rebased(query *q, cell *instr, unsigned num_vars);
 query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars);
+query *query_create_task_code(query *q, cell *code, pl_idx num_cells, unsigned num_vars);
 query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars);
 query *query_running(void);
 

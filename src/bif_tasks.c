@@ -1281,10 +1281,175 @@ static bool bif_sys_task_actor_down_0(query *q)
 	return true;
 }
 
+// The hidden variable an instruction sets afresh: a choice index, or $member/3's place in its list
+
+static const cell *opened_var(const cell *c)
+{
+	if (!is_interned(c) || !get_arity(c))
+		return NULL;
+
+	unsigned a = get_arity(c);
+	const cell *v = c + 1;
+
+	if ((c->val_off == g_sys_member_s) && (a == 3))
+		v += v->num_cells, v += v->num_cells;
+	else if (!(((c->val_off == g_sys_succeed_on_retry_s) && (a == 4))
+		|| ((c->val_off == g_sys_fail_on_retry_s) && (a == 3))
+		|| ((c->val_off == g_sys_catch_s) && (a == 5))))
+		return NULL;
+
+	return is_var(v) ? v : NULL;
+}
+
+// One that reads a choice index back, from such a variable or given outright
+
+static bool is_closer(const cell *c)
+{
+	if (!is_interned(c) || (get_arity(c) != 1) || (!is_var(c+1) && !is_integer(c+1)))
+		return false;
+
+	return (c->val_off == g_sys_cut_s) || (c->val_off == g_sys_drop_barrier_s)
+		|| (c->val_off == g_sys_block_catcher_s) || (c->val_off == g_sys_catch_exit_s);
+}
+
+typedef struct { pl_ctx ctx; unsigned num; bool opened; } fork_var;
+
+// The task runs the rest of the clause as its compiled cells, so a $jump's offset still lands. Its variables are
+// renumbered into the task's frame, and a prologue of =/2 goals binds them to copies of their values here.
+
+static query *fork_task(query *q, cell *start, pl_idx code_cells, fork_var *vars, unsigned *idx)
+{
+	unsigned n = 0, nb = 0;
+
+	for (pl_idx i = 0; i < code_cells; i++) {
+		const cell *c = start + i;
+
+		if (!is_var(c))
+			continue;
+
+		pl_ctx ctx = is_ref(c) ? c->val_ctx : q->st.cur_ctx;
+		unsigned k = 0;
+
+		while ((k < n) && ((vars[k].ctx != ctx) || (vars[k].num != c->var_num)))
+			k++;
+
+		if (k == n)
+			vars[n++] = (fork_var){ctx, c->var_num, false};
+
+		idx[i] = k;
+	}
+
+	// A construct opened after the fork runs whole in the task: its hidden variable starts unbound there.
+
+	for (const cell *c = start; c < (start + code_cells); c += c->num_cells) {
+		const cell *v = opened_var(c);
+
+		if (v)
+			vars[idx[v - start]].opened = true;
+	}
+
+	unsigned num_vars = n;
+	cell *vals = NULL;
+
+	for (unsigned k = 0; k < n; k++) {
+		if (vars[k].opened)
+			continue;
+
+		cell r;
+		make_ref(&r, vars[k].num, vars[k].ctx);
+
+		if (!(nb++ ? append_list(q, &r) : allocate_list(q, &r)))
+			return NULL;
+	}
+
+	pl_idx size = code_cells;
+
+	if (nb) {
+		cell *l = end_list(q);
+		if (!l || !init_tmp_heap(q)) return NULL;
+		cell *clone = clone_term_to_tmp(q, l, q->st.cur_ctx);
+		if (!clone) return NULL;
+		vals = prepare_call(q, CALL_SKIP, clone, q->st.cur_ctx, 0);
+		if (!vals) return NULL;
+		num_vars = rebase_term(q, vals, n, false);
+
+		for (const cell *v = vals; !is_nil(v); v = v + 1 + v[1].num_cells)
+			size += 2 + v[1].num_cells;
+	}
+
+	cell *blk = TPL_malloc(sizeof(cell) * (size + 1)), *dst = blk;
+	if (!blk) return NULL;
+	const cell *v = vals;
+
+	for (unsigned k = 0; k < n; k++) {
+		if (vars[k].opened)
+			continue;
+
+		const cell *h = v + 1;
+		make_instr(dst, g_unify_s, bif_iso_unify_2, 2, 1 + h->num_cells);
+		dst++;
+		make_var(dst, g_anon_s, k);
+		dst->flags &= ~FLAG_VAR_ANON;					// it occurs again, in the code
+		dst++;
+		dst += copy_cells(dst, h, h->num_cells);
+		v = h + h->num_cells;
+	}
+
+	cell *code = dst;
+	dst += copy_cells(dst, start, code_cells);
+
+	for (pl_idx i = 0; i < code_cells; i++) {
+		cell *c = code + i;
+
+		if (!is_var(c))
+			continue;
+
+		c->var_num = idx[i];
+		c->flags &= ~FLAG_VAR_REF;
+	}
+
+	// One whose opener ran before the fork reads a choice the task doesn't have: the task is outside that construct.
+
+	for (cell *c = code; c < dst; c += c->num_cells) {
+		if (is_closer(c) && (!is_var(c+1) || !vars[c[1].var_num].opened)) {
+			make_instr(c, g_true_s, bif_iso_true_0, 0, 0);
+			make_instr(c+1, g_true_s, bif_iso_true_0, 0, 0);
+		}
+	}
+
+	if (dst == blk)
+		make_instr(dst++, g_true_s, bif_iso_true_0, 0, 0);	// nothing after the fork: a body of END alone isn't callable
+
+	query *task = query_create_task_code(q, blk, dst - blk, num_vars);
+	TPL_free(blk);
+	return task;
+}
+
 static bool bif_task_fork_0(query *q)
 {
-	cell *instr = q->st.instr + q->st.instr->num_cells;
-	query *task = query_create_task(q, instr);
+	cell *start = q->st.instr + q->st.instr->num_cells, *end = start;
+
+	while (!is_end(end))
+		end += end->num_cells;
+
+	// In a goal a builtin built at run time, which returns from its end, the goal stops where the builtin's own instructions start.
+
+	if (end->ret_instr) {
+		for (cell *c = start; c < end; c += c->num_cells) {
+			if (is_builtin(c) && c->bif_ptr && (c->bif_ptr->name[0] == '$')) {
+				end = c;
+				break;
+			}
+		}
+	}
+
+	pl_idx code_cells = end - start;
+	fork_var *vars = TPL_malloc(sizeof(fork_var) * (code_cells + 1));
+	unsigned *idx = TPL_malloc(sizeof(unsigned) * (code_cells + 1));
+	query *task = vars && idx ? fork_task(q, start, code_cells, vars, idx) : NULL;
+	TPL_free(idx);
+	TPL_free(vars);
+	CHECKED(task);
 	task->yielded = true;
 	CHECKED(push_task(q, task));
 	return false;

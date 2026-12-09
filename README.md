@@ -3072,6 +3072,13 @@ These, with *task_send/2* and *task_recv/1,2* below, were *call_task/N*,
 before taking the *task_* prefix. That leaves the plain names free for
 programs and libraries to define, an actor library's *send/2* for one.
 
+*task_fork/0* fails in the caller and starts a task that runs the rest of
+the clause, with copies of the values its variables have, as in
+`( between(1, 4, I), task_fork, work(I), fail ; true ), task_wait`. In a
+goal that *call/N*, *findall/3* or another builtin builds at run time, the
+task runs the rest of that goal only. A *catch/3* the fork is inside does
+not catch the task's errors.
+
 A task that never yields keeps its thread's other tasks waiting. Setting
 the flag *task_time_slice* to a number of milliseconds (0, the default,
 turns it off) makes a task that has run that long give way. The check is

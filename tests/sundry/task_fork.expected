@@ -1,0 +1,16 @@
+directive: ok
+plain: ok
+bindings: ok
+shared: ok
+loop: ok
+from_task: ok
+condition: ok
+soft: ok
+catch_goal: ok
+recovery: ok
+later: ok
+again: ok
+runtime_call: ok
+runtime_findall: ok
+runtime_once: ok
+empty: ok
