@@ -36,12 +36,20 @@
 % authority and a path.
 
 uri_components(URI, Components) :-
-	var(Components),
+	nonvar(URI),
 	!,
-	'$uri_parse'(URI, Scheme, Auth, Path, Search, Fragment),
-	(	urn_parts(Scheme, Path, NID, NSS)
-	->	Components = urn_components(Scheme, NID, NSS, Search, Fragment)
+	(	var(Components)
+	->	'$uri_parse'(URI, Scheme, Auth, Path, Search, Fragment),
+		(	urn_parts(Scheme, Path, NID, NSS)
+		->	Components = urn_components(Scheme, NID, NSS, Search, Fragment)
+		;	Components = uri_components(Scheme, Auth, Path, Search, Fragment)
+		)
 	;	Components = uri_components(Scheme, Auth, Path, Search, Fragment)
+	->	'$uri_parse'(URI, Scheme, Auth, Path, Search, Fragment),
+		\+ urn_parts(Scheme, Path, _, _)
+	;	Components = urn_components(Scheme, NID, NSS, Search, Fragment)
+	->	'$uri_parse'(URI, Scheme, _, Path, Search, Fragment),
+		urn_parts(Scheme, Path, NID, NSS)
 	).
 uri_components(URI, Components) :-
 	components_parts(Components, Scheme, Auth, Path, Search, Fragment),
@@ -195,10 +203,10 @@ parse_query(String, Query) :-
 % uri_authority_components(?Authority, ?Components)
 
 uri_authority_components(Authority, Components) :-
-	var(Components),
+	nonvar(Authority),
 	!,
-	'$uri_authority_parse'(Authority, User, Password, Host, Port),
-	Components = uri_authority(User, Password, Host, Port).
+	Components = uri_authority(User, Password, Host, Port),
+	'$uri_authority_parse'(Authority, User, Password, Host, Port).
 uri_authority_components(Authority, uri_authority(User, Password, Host, Port)) :-
 	'$uri_authority_build'(Authority, User, Password, Host, Port).
 

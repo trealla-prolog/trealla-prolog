@@ -67,4 +67,12 @@ main :-
     ed(search([a=1]),'http://h/p'), ed(scheme(https),'http://h/p'),
     ed(user(bob),'http://h/p'),
     en(path,'a b'), en(query_value,'a&b'), de(path,'a%20b'), de(query_value,'a+b'),
-    ii('http://x/%C3%A9').
+    ii('http://x/%C3%A9'),
+    t(cm,(uri_components('http://h:80/p?q=1#f',uri_components(S,A,P,Q,F)),w("cm ~q ~q ~q ~q ~q~n",[S,A,P,Q,F]))),
+    t(cm2,(uri_components('http://h/p',uri_components(_,_,_,bogus,_)),w("cm2 bad~n",[]))),
+    t(cm3,(uri_components('urn:isbn:0451',urn_components(S2,NID,NSS,Q2,F2)),w("cm3 ~q ~q ~q ~q ~q~n",[S2,NID,NSS,Q2,F2]))),
+    t(am,(uri_authority_components('u@h:80',uri_authority(U,Pw,H,Pt)),w("am ~q ~q ~q ~q~n",[U,Pw,H,Pt]))),
+    t(am2,(uri_authority_components('h:80',uri_authority(bob,_,h,80)),w("am2 bad~n",[]))),
+    ab(uri_authority(_,_,h,-1)),
+    ab(uri_authority(_,_,h,70000)),
+    ab(uri_authority(_,_,h,99999999999999999999999)).

@@ -435,6 +435,9 @@ static bool bif_sys_uri_authority_build_5(query *q)
 	GET_NEXT_ARG(p4,any);
 	GET_NEXT_ARG(p5,integer_or_var);
 
+	if (is_integer(p5) && (!is_smallint(p5) || (get_smallint(p5) < 0) || (get_smallint(p5) > 65535)))
+		return throw_error(q, p5, p5_ctx, "domain_error", "uri_port");
+
 	cell *args[3] = {p2, p3, p4};
 	pl_ctx ctxs[3] = {p2_ctx, p3_ctx, p4_ctx};
 	char *part[3] = {NULL, NULL, NULL};

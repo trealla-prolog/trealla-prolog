@@ -68,3 +68,11 @@ enc query_value 'a&b' | 'a%26b'
 dec path 'a%20b' | 'a b'
 dec query_value 'a+b' | 'a b'
 u2i 'http://x/%C3%A9' | 'http://x/é'
+cm http 'h:80' '/p' 'q=1' f
+cm2 FAIL
+cm3 urn isbn '0451' '_' '_'
+am u '_' h 80
+am2 FAIL
+ab ERR error(domain_error(uri_port,-1),'$uri_authority_build'/5)
+ab ERR error(domain_error(uri_port,70000),'$uri_authority_build'/5)
+ab ERR error(domain_error(uri_port,99999999999999999999999),'$uri_authority_build'/5)
