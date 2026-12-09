@@ -605,6 +605,17 @@ ended; that is fixed.
 **Recommendation: do the Prolog form; defer the C heap** until a program
 needs thousands of timers pending at once.
 
+Done 2026-12-09 in `library(actors)`: `actor_send_after/4` and
+`actor_cancel_timer/1`, as above, with a negative delay a domain error.
+A timer that fired had not always ended when its message arrived, so a
+cancel then still found it alive and succeeded; the timer now marks
+itself down (`'$task_actor_down'`) just before it sends, so that cancel
+fails. On the timer's own thread that is exact; a cancel from another
+thread can still cross a send already under way, which would need the
+two to test and set under one lock in C. The tests are those listed,
+with 1,000 timers two milliseconds apart: the timer heap keys on
+milliseconds, and ties come out in any order.
+
 ### 8. Introspection
 
 **What is there.** `'$task_alive'/1`, private. `thread_property(T,
@@ -689,6 +700,15 @@ the strategies, through the exits a supervisor causes itself.
 **Recommendation: do restart types and named children; defer the
 strategies, dynamic children and graceful shutdown** under phase 4's rule.
 
+Done 2026-12-09 in `library(actors)`: `child(Goal, Opts)` takes
+`restart(permanent|transient|temporary)`, checked in the caller, and
+`name(N)`, which stands in for the `Id` of `child(Id, Goal, Opts)`. A
+child's death drops its name before its exit reaches the supervisor, so
+the restart takes the name again. `transient` counts `true`, `shutdown`
+and `shutdown(_)` as normal ends, as OTP does. Stopping a supervisor
+still kills its children without waiting for them, so a named child's
+name can outlast the supervisor's own `down` by a moment.
+
 ### 10. A server behaviour
 
 **What is there.** Nothing.
@@ -741,7 +761,7 @@ None of the ten brings back anything declined, but several come near:
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` (both done) | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release (done) | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 (done) | C + Prolog | ~200 lines with tests |
-| 5 | Item 7 over tasks; item 9's restart types and named children | Prolog | ~150 lines with tests |
+| 5 | Item 7 over tasks; item 9's restart types and named children (done) | Prolog | ~150 lines with tests |
 | later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
 
 Steps 0 to 2 are each worth having alone. They change behaviour only

@@ -118,9 +118,33 @@ names :-
 	thread_signal(T, throw(stop)),
 	thread_join(T, _).
 
+% A thread actor's timers are tasks on its own thread, so they fire while it
+% receives, and it can cancel them exactly; a name is looked up on firing.
+
+own_timer(Me) :-
+	actor_self(S),
+	actor_send_after(0.02, S, tick, _),
+	( actor_recv(tick, [timeout(5)]) -> R1 = tick ; R1 = timeout ),
+	actor_send_after(0.05, S, late, T),
+	( actor_cancel_timer(T) -> C = cancelled ; C = failed ),
+	( actor_recv(late, [timeout(0.1)]) -> R2 = late ; R2 = none ),
+	actor_send(Me, own(R1, C/R2)).
+
+timers :-
+	actor_self(Me),
+	actor_spawn(own_timer(Me), _, [thread(true)]),
+	recv(own(R1, R2), _),
+	report(thread_actor_own_timer, R1, tick),
+	report(thread_actor_cancels_own_timer, R2, cancelled/none),
+	actor_send_after(0.05, late_name, go, _),
+	actor_spawn(wait_for(go), P, [thread(true), name(late_name), monitor(Ref)]),
+	recv(down(Ref, P, R3), _),
+	report(timer_name_looked_up_on_firing, R3, true).
+
 main :-
 	thread_actors,
 	names,
+	timers,
 	calls,
 	supervisor_of_both,
 	link_and_monitor_race,

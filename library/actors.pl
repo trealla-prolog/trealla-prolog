@@ -20,6 +20,8 @@
 	actor_whereis/2,
 	actor_alive/1,
 	actor_property/2,
+	actor_send_after/4,
+	actor_cancel_timer/1,
 	supervisor_start/2,
 	supervisor_start/3,
 	supervisor_stop/1
@@ -463,11 +465,46 @@ actor_property(P, Prop) :-
 '$actor_prop'(trap_exit(B), Pid) :- ( '$actor_traps'(Pid) -> B = true ; B = false ).
 '$actor_prop'(backend(B), Pid) :- '$actor_kind'(Pid, K), ( K = thread(_) -> B = thread ; B = task ).
 
+% A timer is a task that sleeps and then sends, so it outlives an actor that
+% set it and ends, as Erlang's do, though not the directive or thread whose
+% tasks it is among. Its ref is that task's id, which is never reused, so a
+% stale one cannot cancel another timer. A name is looked up when it fires.
+
+actor_send_after(Secs, P, Msg, TRef) :-
+	(	number(Secs) -> true
+	;	var(Secs) -> throw(error(instantiation_error, actor_send_after/4))
+	;	throw(error(type_error(number, Secs), actor_send_after/4))
+	),
+	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
+	( var(P) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
+	task_create('$actor_timer'(Secs, P, Msg), TRef).
+
+'$actor_timer'(Secs, P, Msg) :-
+	sleep(Secs),
+	'$task_actor_down',		% from here a cancel fails
+	catch(actor_send(P, Msg), error(existence_error(actor, _), _), true).
+
+% Fails if the timer has already fired, or ended by an earlier cancel. On the
+% timer's own thread a cancel that succeeds stops the message; from another
+% thread it can cross one already being sent.
+
+actor_cancel_timer(TRef) :-
+	(	integer(TRef) -> true
+	;	var(TRef) -> throw(error(instantiation_error, actor_cancel_timer/1))
+	;	throw(error(type_error(integer, TRef), actor_cancel_timer/1))
+	),
+	'$task_alive'(TRef),
+	catch(task_cancel(TRef), _, fail).
+
 % one_for_one, as library(actors/tasks)' supervisor, with a restart budget
 % of max_restarts(N) within period(Seconds), default 5 in 5. It traps exits
 % and links to each child, so a child of either kind that dies is restarted
-% however it ended, and the children die with it if it dies. A child is a
-% goal, or child(Goal, Opts) with actor_spawn/3 options such as thread(true).
+% as its restart type says, and the children die with it if it dies. A child
+% is a goal, or child(Goal, Opts) with actor_spawn/3 options such as
+% thread(true) or name(N), and restart(Type): permanent, the default, is
+% restarted however it ended, transient only if it ended abnormally (not
+% true, shutdown or shutdown(_)), and temporary never. A named child's
+% restart takes the name again, which its death has already dropped.
 % Stopping it, or running out of budget, ends the children as shutdown
 % whether they trap or not; the second ends it as exception(max_restarts).
 
@@ -475,6 +512,7 @@ supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
 
 supervisor_start(Children, Sup, Opts) :-
 	must_be(list, Children),
+	maplist('$sup_check', Children),
 	must_be(list, Opts),
 	( memberchk(max_restarts(M), Opts) -> true ; M = 5 ),
 	( memberchk(period(P), Opts) -> true ; P = 5 ),
@@ -490,8 +528,34 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 	findall(Pid-Spec, (member(Spec, Children), '$sup_spawn'(Spec, Pid)), Running),
 	'$sup_loop'(Running, M, P, []).
 
-'$sup_spawn'(child(G, O), Pid) :- !, actor_spawn(G, Pid, [link(true)|O]).
+'$sup_check'(child(_, O)) :-
+	!,
+	must_be(list, O),
+	(	memberchk(restart(T), O)
+	->	(	var(T) -> throw(error(instantiation_error, supervisor_start/3))
+		;	memberchk(T, [permanent, transient, temporary]) -> true
+		;	throw(error(domain_error(restart_type, T), supervisor_start/3))
+		)
+	;	true
+	).
+'$sup_check'(_).
+
+'$sup_spawn'(child(G, O), Pid) :- !, exclude('$sup_child_opt', O, SO), actor_spawn(G, Pid, [link(true)|SO]).
 '$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]).
+
+'$sup_child_opt'(restart(_)).
+
+'$sup_restarts'(child(_, O), Why) :-
+	!,
+	( memberchk(restart(T), O) -> true ; T = permanent ),
+	(	T == permanent -> true
+	;	T == transient -> \+ '$sup_normal_end'(Why)
+	).
+'$sup_restarts'(_, _).
+
+'$sup_normal_end'(true).
+'$sup_normal_end'(shutdown).
+'$sup_normal_end'(shutdown(_)).
 
 '$sup_loop'(Running, M, P, Hist) :-
 	actor_recv(Msg),
@@ -500,6 +564,12 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 '$sup_msg'('$sup_stop', Running, _, _, _) :-
 	!,
 	'$sup_shutdown'(Running).
+
+'$sup_msg'(exit(Pid, Why), Running, M, P, Hist) :-
+	selectchk(Pid-Spec, Running, Rest),
+	\+ '$sup_restarts'(Spec, Why),
+	!,
+	'$sup_loop'(Rest, M, P, Hist).
 
 '$sup_msg'(exit(Pid, _), Running, M, P, Hist) :-
 	selectchk(Pid-Spec, Running, Rest),
@@ -545,6 +615,8 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 :- help(actor_whereis(+atom,-integer), [iso(false)]).
 :- help(actor_alive(+integer), [iso(false)]).
 :- help(actor_property(+integer,?term), [iso(false)]).
+:- help(actor_send_after(+number,+integer,+term,-integer), [iso(false)]).
+:- help(actor_cancel_timer(+integer), [iso(false)]).
 :- help(supervisor_start(+list,-integer), [iso(false)]).
 :- help(supervisor_start(+list,-integer,+list), [iso(false)]).
 :- help(supervisor_stop(+integer), [iso(false)]).

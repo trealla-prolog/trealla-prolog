@@ -8,6 +8,9 @@ thread_actor_backend: ok
 name_is_not_an_alias: ok
 thread_actor_death_drops_name: ok
 name_seen_across_threads: ok
+thread_actor_own_timer: ok
+thread_actor_cancels_own_timer: ok
+timer_name_looked_up_on_firing: ok
 call_a_thread_actor: ok
 call_from_a_thread_root: ok
 supervisor_restarts_both_kinds: ok
