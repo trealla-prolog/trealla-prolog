@@ -11,3 +11,6 @@ links_are_a_set: ok
 mutual_link_is_one: ok
 link_bad_pid: ok
 supervisor_reports_giving_up: ok
+outlives_spawner: ok
+timer_outlives_maker: ok
+cancelled_spawner: ok

@@ -5,3 +5,4 @@ not_mine: ok
 cancelled: ok
 thread_waits: ok
 across_threads: ok
+kept_releases: ok

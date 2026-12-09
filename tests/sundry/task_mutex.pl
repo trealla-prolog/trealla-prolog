@@ -139,7 +139,21 @@ across_threads :-
 	bb_get(seen, S),
 	report(across_threads, S, thread_first).
 
-checks([sleepers, sliced, relock, not_mine, cancelled, thread_waits, across_threads]).
+% A task that ends holding a mutex, with a task of its own waiting for it, is kept for that task and must let go.
+
+keeper_child :- with_mutex(m, true), bb_put(child_got, true).
+
+keeper :- mutex_lock(m), task_create(keeper_child, _).
+
+kept_releases :-
+	bb_put(child_got, false),
+	task_create(keeper, _),
+	task_wait,
+	bb_get(child_got, R),
+	( mutex_trylock(m) -> mutex_unlock(m), After = free ; After = held ),
+	report(kept_releases, R-After, true-free).
+
+checks([sleepers, sliced, relock, not_mine, cancelled, thread_waits, across_threads, kept_releases]).
 
 main :-
 	checks(Cs),

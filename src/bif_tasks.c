@@ -726,6 +726,34 @@ static void sched_wait(query *q, scheduler *s, uint64_t now, bool block)
 #endif
 }
 
+// A task that ends while its own tasks run is kept until they end; destroying them with it skipped their cleanups and death notices.
+
+static void keep_for_tasks(query *task)
+{
+	unregister_task(task);					// first: a send or cancel now misses, as for an ended task, so no other thread reads it
+#if USE_THREADS
+	if (task->locks_held)
+		release_task_locks(task);			// a mutex it took must not wait on its children
+#endif
+	task->kept_for_tasks = true;
+}
+
+// The last task of a kept one takes it too, and so on up while each is kept with nothing left.
+
+static void reap_task(query *task)
+{
+	while (task) {
+		query *parent = task->parent;
+		pop_task(parent, task);
+		query_destroy(task);
+
+		if (!parent || !parent->kept_for_tasks || parent->tasks)
+			break;
+
+		task = parent;
+	}
+}
+
 // Run until the caller's own subtree is done. There used to be a second
 // mode that stopped as soon as one task "signalled" - yielded without
 // asking for a deadline - which is how await/0 heard about send/1. All
@@ -785,8 +813,12 @@ static void sched_run(query *q)
 		if ((!task->yielded || !task->st.instr || task->error)
 			&& (task->error || !arm_leftover_cleanups(task))) {
 			raise_cleanup_ball(task);
-			pop_task(task->parent, task);
-			query_destroy(task);
+
+			if (task->tasks)
+				keep_for_tasks(task);
+			else
+				reap_task(task);
+
 			continue;
 		}
 

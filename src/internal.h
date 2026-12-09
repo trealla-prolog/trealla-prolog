@@ -1251,6 +1251,7 @@ struct query_ {
 	pl_atomic bool cancel_requested;
 	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once
 	bool actor_down;					// '$task_actor_down': an actor sending its death notices, no longer '$task_alive'
+	bool kept_for_tasks;					// a task that ended with its own tasks still running, kept until the last ends
 	unsigned retries, rand_seed;
 	int autofail_n;
 	pl_ctx latest_ctx, variable_names_ctx, dump_var_ctx, ball_ctx, cont_ctx;

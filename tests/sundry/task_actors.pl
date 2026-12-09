@@ -234,6 +234,48 @@ supervisor_reports_giving_up :-
 	( task_actor_recv(exit(Sup, R), [timeout(2)]) -> true ; R = timeout ),
 	report(supervisor_reports_giving_up, R, exception(max_restarts)).
 
+% A task made by an actor outlives it: the actor's task is kept until its own tasks end. They used to be
+% destroyed with it, mid-run, so an actor spawned by an actor that then ended never sent its death notices.
+
+spawner(Root) :- task_actor_spawn(grandchild(Root), _).
+
+grandchild(Root) :- task_actor_link(Root), task_yield, task_self(G), task_actor_send(Root, alive(G)).
+
+outlives_spawner :-
+	task_actor_self(Me),
+	task_actor_spawn(spawner(Me), _),
+	task_wait,
+	( task_actor_recv(alive(G), [timeout(1)]) -> true ; G = none ),
+	( task_actor_recv(exit(G, R), [timeout(1)]) -> true ; R = none ),
+	no_links(L),
+	report(outlives_spawner, R/L, true/none).
+
+timer_maker(Root) :- task_create((task_yield, task_send(Root, fired)), _).
+
+timer_outlives_maker :-
+	task_actor_self(Me),
+	task_actor_spawn(timer_maker(Me), _),
+	task_wait,
+	( task_actor_recv(fired, [timeout(1)]) -> R = fired ; R = none ),
+	report(timer_outlives_maker, R, fired).
+
+% The cancel lands when the spawner resumes from its yield, and it is reaped a turn later, while the child
+% still has yields to go.
+
+self_cancelling(Root) :-
+	task_actor_spawn((forall(between(1, 5, _), task_yield), task_actor_send(Root, child_ran)), _),
+	task_self(S),
+	task_cancel(S),
+	task_yield,
+	task_actor_recv(never).
+
+cancelled_spawner :-
+	task_actor_self(Me),
+	task_actor_spawn(self_cancelling(Me), _),
+	task_wait,
+	( task_actor_recv(child_ran, [timeout(1)]) -> R = ran ; R = none ),
+	report(cancelled_spawner, R, ran).
+
 main :-
 	spawn_send_recv,
 	link_exit_reasons,
@@ -247,4 +289,7 @@ main :-
 	links_are_a_set,
 	mutual_link_is_one,
 	link_bad_pid,
-	supervisor_reports_giving_up.
+	supervisor_reports_giving_up,
+	outlives_spawner,
+	timer_outlives_maker,
+	cancelled_spawner.

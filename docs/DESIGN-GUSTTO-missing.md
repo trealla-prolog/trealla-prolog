@@ -98,7 +98,7 @@ Five things that are not on the list but shape it, and a sixth below.
   has not shown up because skynet's parents wait for every child and a
   supervisor outlives its children. It is a bug in
   `library(actors/tasks)` today, and items 1, 4, 7 and 9 all assume it is
-  fixed. A fix is prototyped (item 6).
+  fixed. Fixed 2026-12-09 (item 6).
 - *A non-task receive polls, and starves its own tasks.* `task_recv/2`
   called from a directive or a thread's root query sleeps 5 ms at a time
   (`TASK_RECV_POLL_MS`, `bif_tasks.c`) instead of waiting on the
@@ -124,10 +124,10 @@ Five things that are not on the list but shape it, and a sixth below.
   1,000 sleeping tasks and to 225 MB with 10,000. Creating one takes about
   2 µs. This is the number item 7 turns on.
 
-Item 6's C half fixes the first two. The other three are separate,
-small, and worth doing whatever happens to the list.
+Item 6's C half fixes the first two; the first is done. The other three
+are separate, small, and worth doing whatever happens to the list.
 
-One more turned up while testing the prototype, unrelated to actors:
+One more turned up while testing that fix, unrelated to actors:
 `task_fork/0`'s continuation runs only the first goal of the rest of the
 clause. `( task_fork, assertz(p(1)), assertz(p(2)), fail ; true ),
 task_wait` leaves `p(1)` alone, from a clause or from a task, with or
@@ -440,7 +440,7 @@ scheduler from a nested `start()`, as `task_wait/0` there already does;
 worth a test.
 
 The same half has to stop a task actor dying with its spawner (first
-finding). Prototyped 2026-12-09, uncommitted: a task that ends while its
+finding). Done 2026-12-09: a task that ends while its
 own tasks still run is kept, not destroyed, until the last of them ends,
 and the last one out takes it, and any kept ancestor left with nothing,
 too. Keeping it means it is unregistered at once, so a send or cancel
@@ -466,8 +466,8 @@ the node).
 
 The receive change is worth doing alone. It removes the 340× latency and
 the starvation, and a directive that spawns a task actor and waits for its
-answer starts to work. The keeping fix is worth doing alone too; it is a
-bug fix for `library(actors/tasks)` today.
+answer starts to work. The keeping fix, done, was worth doing alone too,
+as a bug fix for `library(actors/tasks)`.
 
 *Prolog half.* One library, `library(actors)`, with the names of
 `library(actors/threads)` (`actor_spawn/2,3`, `actor_send/2`,
@@ -535,7 +535,8 @@ apart from any process.
   then ends normally never fires, because it is destroyed with its creator
   (first finding); Erlang's timers outlive whoever set them. With item 6's
   keeping fix a plain `task_create/2` child outlives its creator, and the
-  prototype's `timer_outlives_maker` test shows it firing. About 15 lines.
+  `timer_outlives_maker` test in `tests/sundry/task_actors.pl` shows it
+  firing. About 15 lines.
   The timer fires
   while its thread runs its scheduler, which after item 6's C half
   includes a root waiting in a receive. At 21 KB each this is fine for
@@ -683,7 +684,7 @@ None of the ten brings back anything declined, but several come near:
 | Step | What | Where | Size |
 |---|---|---|---|
 | 0 | `sched_release()` quadratic unlink; `message_queue_property/2` on a thread's queue | C | small, separate |
-| 1 | Item 6, C half: a finished task is kept until its own tasks end (prototyped); a non-task receive runs its tasks and waits on the wake pipe | C | ~110 lines |
+| 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 | C + Prolog | ~200 lines with tests |
@@ -691,9 +692,9 @@ None of the ten brings back anything declined, but several come near:
 | later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
 
 Steps 0 to 2 are each worth having alone. They change behaviour only
-where it is broken now: a task's own tasks outlive it instead of vanishing,
-so `task_wait/0` waits for them, and a root's receive starts running its
-own tasks. Step 3 is the one with a decision in it, whether
+where it is broken now, as the done part of step 1 did (a task's own tasks
+outlive it instead of vanishing, so `task_wait/0` waits for them): a root's
+receive starts running its own tasks. Step 3 is the one with a decision in it, whether
 `library(actors/threads)` becomes a shim or freezes. Each step runs `make
 test` and `make misc`, both under ASan, with thread parts of tests gated on
 the `threads` flag.
@@ -702,7 +703,7 @@ the `threads` flag.
 
 - Shim or freeze for `library(actors/threads)` (item 6).
 - Whether a kept task should give back most of its memory while it waits
-  (item 6). It needs only its place in the tree; the prototype keeps all of
+  (item 6). It needs only its place in the tree; the fix keeps all of
   it, about 21 KB.
 - Whether a directive's tasks should outlive the directive. Today a
   directive that creates tasks and never waits or receives ends without
