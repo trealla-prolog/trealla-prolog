@@ -1,0 +1,11 @@
+thread_actor_round_trip: ok
+thread_actor_exception: ok
+thread_actor_killed: ok
+task_death_kills_thread_actor: ok
+thread_death_kills_task_actor: ok
+call_a_thread_actor: ok
+call_from_a_thread_root: ok
+supervisor_restarts_both_kinds: ok
+supervisor_of_both_stops: ok
+link_and_monitor_race: ok
+no_facts_left: ok

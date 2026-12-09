@@ -1,0 +1,438 @@
+:- module(actors, [
+	actor_spawn/2,
+	actor_spawn/3,
+	actor_self/1,
+	actor_send/2,
+	actor_recv/1,
+	actor_recv/2,
+	actor_link/1,
+	actor_unlink/1,
+	actor_monitor/2,
+	actor_demonitor/1,
+	actor_demonitor/2,
+	actor_flag/2,
+	actor_exit/2,
+	actor_call/3,
+	actor_call/4,
+	actor_reply/2,
+	supervisor_start/2,
+	supervisor_start/3,
+	supervisor_stop/1
+	]).
+
+% Actors with one kind of Pid, a task id, whether the actor is a task (the
+% default) or has a thread of its own (thread(true)), so one supervisor can
+% watch both. Erlang's rules: links are two-way and a monitor one-way, and
+% an actor that does not trap exits dies when a linked one dies abnormally,
+% with the same reason. Only a goal that succeeded is a normal end. A query
+% this library did not spawn, such as a directive or a thread's own goal,
+% cannot be made to die, so it always hears of a linked death as a message.
+%
+% library(actors/tasks) and library(actors/threads) are separate and keep
+% their own links, with every actor trapping exits; see
+% docs/DESIGN-GUSTTO-missing.md, items 1, 2, 4 and 6.
+
+:- use_module(library(lists)).
+
+:- dynamic('$actor_kind'/2).		% Pid is ours: task, or thread(T)
+:- dynamic('$actor_trap'/1).		% Pid traps exits
+:- dynamic('$actor_link'/2).		% when A dies, tell B
+:- dynamic('$actor_monitor'/3).	% Target, Ref, Watcher
+:- dynamic('$actor_watch'/3).		% Watcher, Target, Ref: the monitors a watcher holds
+:- dynamic('$actor_exit_reason'/2).	% why a cancelled actor dies, first one wins
+:- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
+
+% Held while a link is added, so actors of two threads linking each other
+% at once make one link. Actors of one thread need only sig_atomic/1.
+
+:- initialization(catch(mutex_create(_, [alias('$actor_links')]), _, true)).
+
+actor_self(Pid) :- task_self(Pid).
+
+% As in Erlang, a send to an actor that has ended succeeds and is dropped.
+
+actor_send(Pid, Msg) :- catch(task_send(Pid, Msg), error(existence_error(task, _), _), true).
+
+actor_recv(Msg) :- task_recv(Msg, []).
+
+actor_recv(Msg, Opts) :- task_recv(Msg, Opts).
+
+actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
+
+actor_spawn(Goal, Pid, Opts) :-
+	must_be(list, Opts),
+	(	memberchk(thread(true), Opts)
+	->	'$actor_spawn_thread'(Goal, Pid, Opts)
+	;	'$actor_spawn_task'(Goal, Pid, Opts)
+	).
+
+:- meta_predicate(actor_spawn(0,-)).
+:- meta_predicate(actor_spawn(0,-,+)).
+
+% A task actor starts with signals held, so even a cancel before its first
+% goal waits until it is inside its catcher, and it has not run when this
+% returns, so nothing can die before the link or monitor is in.
+
+'$actor_spawn_task'(Goal, Pid, Opts) :-
+	sig_atomic((
+		'$task_create_held'('$actor_task_body'(Goal), Pid),
+		assertz('$actor_kind'(Pid, task)),
+		'$actor_spawn_opts'(Pid, Opts)
+	)).
+
+% A thread actor sends its id and waits for '$actor_go', so the same holds.
+
+'$actor_spawn_thread'(Goal, Pid, Opts) :-
+	task_self(Me),
+	'$actor_ref'(Ref),
+	thread_create('$actor_thread_body'(Goal, Me, Ref), T, [detached(true), at_exit('$actor_thread_died')]),
+	task_recv('$actor_pid'(Ref, Pid), []),
+	assertz('$actor_kind'(Pid, thread(T))),
+	'$actor_spawn_opts'(Pid, Opts),
+	task_send(Pid, '$actor_go').
+
+'$actor_spawn_opts'(Pid, Opts) :-
+	( memberchk(trap_exit(true), Opts) -> assertz('$actor_trap'(Pid)) ; true ),
+	( memberchk(link(true), Opts) -> actor_link(Pid) ; true ),
+	( memberchk(monitor(Ref), Opts) -> actor_monitor(Pid, Ref) ; true ).
+
+% Signals stay held, as the task started, everywhere but the actor's own
+% goal. '$call_cleanup'/3 is the catcher rather than catch/3 because it
+% also sees a cancel that a catch/3 in the goal already recovered from.
+
+'$actor_task_body'(Goal) :-
+	task_self(Me),
+	'$call_cleanup'('$actor_run'(Goal, R), E, '$actor_caught'(Me, E, R)),
+	( R = exception(_) -> true ; '$actor_died'(Me, R) ).
+
+'$actor_run'(Goal, R) :-
+	'$sig_unblock'(0),
+	( Goal -> '$sig_unblock'(1), R = true ; '$sig_unblock'(1), R = false ).
+
+% A cancel is rethrown, as catch/3 would, so the task still ends.
+
+'$actor_caught'(Me, E, R) :-
+	'$sig_unblock'(1),
+	(	'$actor_cancel_ball'(E)
+	->	'$actor_died'(Me, cancelled),
+		throw(E)
+	;	R = exception(E),
+		'$actor_died'(Me, R)
+	).
+
+% The cancel's own ball, or the '$abort' one it becomes once a catch/3 in
+% the goal has recovered from it. Compared, not unified, so a ball of the
+% goal's own with variables in it is not taken for one.
+
+'$actor_cancel_ball'(E) :- E == error(unwind(abort), task_cancel/1), !.
+'$actor_cancel_ball'(error(A, _)) :- nonvar(A), functor(A, '$abort', _).
+
+'$actor_thread_body'(Goal, Spawner, Ref) :-
+	task_self(Me),
+	task_send(Spawner, '$actor_pid'(Ref, Me)),
+	task_recv('$actor_go', []),
+	(	catch(Goal, E, true)
+	->	( var(E) -> R = true ; R = exception(E) )
+	;	R = false
+	),
+	assertz('$actor_reason'(Me, R)).
+
+% Runs on the thread's own query, the registered one, however the thread
+% ended. With no reason recorded its goal was cut short by thread_cancel/1
+% or thread_exit/1.
+
+'$actor_thread_died' :-
+	task_self(Me),
+	(	retract('$actor_reason'(Me, R)) -> true
+	;	thread_self(T), thread_property(T, status(S)) -> '$actor_status_reason'(S, R)
+	;	R = true
+	),
+	'$actor_died'(Me, R).
+
+'$actor_status_reason'(exited(cancelled), cancelled) :- '$thread_cancelled', !.
+'$actor_status_reason'(S, S).
+
+% The one death path. A cancel from a link carries its reason in a fact,
+% which is taken however the actor ended, so none is left behind. Links
+% come in pairs, so with no Me-Other fact there is nothing to do, and a link
+% or monitor made from now on finds Me down and answers noproc itself.
+
+'$actor_died'(Me, R0) :-
+	'$task_actor_down',
+	(	retract('$actor_exit_reason'(Me, Why))
+	->	retractall('$actor_exit_reason'(Me, _)),
+		( R0 == cancelled -> R = Why ; R = R0 )
+	;	R = R0
+	),
+	retractall('$actor_kind'(Me, _)),
+	retractall('$actor_trap'(Me)),
+	(	'$actor_link'(Me, _)
+	->	sig_atomic((
+			findall(Other, retract('$actor_link'(Me, Other)), Others),
+			retractall('$actor_link'(_, Me))
+		)),
+		forall(member(Other, Others), '$actor_signal'(Other, Me, R))
+	;	true
+	),
+	(	'$actor_watch'(Me, _, _)
+	->	forall(retract('$actor_watch'(Me, T, Ref)), retractall('$actor_monitor'(T, Ref, Me)))
+	;	true
+	),
+	(	'$actor_monitor'(Me, _, _)
+	->	forall(
+			retract('$actor_monitor'(Me, Ref, W)),
+			( retractall('$actor_watch'(W, Me, Ref)), actor_send(W, down(Ref, Me, R)) )
+		)
+	;	true
+	).
+
+% An exit signal: a message to a trapping actor, or to a query that is not
+% one of ours; nothing for a normal end; otherwise the actor dies with it.
+
+'$actor_signal'(To, From, R) :-
+	(	'$actor_traps'(To) -> actor_send(To, exit(From, R))
+	;	R == true -> true
+	;	'$actor_kill'(To, From, R)
+	).
+
+'$actor_traps'(Pid) :- '$actor_trap'(Pid), !.
+'$actor_traps'(Pid) :- \+ '$actor_kind'(Pid, _).
+
+% The reason goes in before the cancel, for the victim's death path to take.
+% If the victim has gone meanwhile nothing will, so it is taken back.
+
+'$actor_kill'(To, From, R) :-
+	(	'$actor_kind'(To, Kind)
+	->	( '$actor_exit_reason'(To, _) -> true ; assertz('$actor_exit_reason'(To, R)) ),
+		(	'$task_alive'(To)
+		->	'$actor_cancel'(Kind, To)
+		;	retractall('$actor_exit_reason'(To, _))
+		)
+	;	actor_send(To, exit(From, R))
+	).
+
+'$actor_cancel'(task, Pid) :- catch(task_cancel(Pid), _, true).
+'$actor_cancel'(thread(T), _) :- catch(thread_cancel(T), _, true).
+
+% Links are bidirectional: either death notifies the other. A Pid already
+% down is noticed by whichever side retracts the link first, so once: as
+% exit(Pid, noproc) for a caller that traps, and as an existence error for
+% one that does not, as Erlang's link/1 does. As in Erlang, links are a set.
+
+actor_link(Pid) :-
+	'$actor_pid'(Pid, actor_link/1),
+	task_self(Me),
+	(	sig_atomic('$actor_link_new'(Me, Pid))
+	->	(	'$task_alive'(Pid)
+		->	true
+		;	retract('$actor_link'(Pid, Me))
+		->	retractall('$actor_link'(Me, Pid)),
+			(	'$actor_traps'(Me)
+			->	actor_send(Me, exit(Pid, noproc))
+			;	throw(error(existence_error(actor, Pid), actor_link/1))
+			)
+		;	retractall('$actor_link'(Me, Pid))
+		)
+	;	true
+	).
+
+'$actor_link_new'(Me, Pid) :-
+	(	current_prolog_flag(threads, true)
+	->	with_mutex('$actor_links', '$actor_link_add'(Me, Pid))
+	;	'$actor_link_add'(Me, Pid)
+	).
+
+'$actor_link_add'(Me, Pid) :-
+	\+ '$actor_link'(Me, Pid),
+	assertz('$actor_link'(Me, Pid)),
+	assertz('$actor_link'(Pid, Me)).
+
+actor_unlink(Pid) :-
+	task_self(Me),
+	sig_atomic((retractall('$actor_link'(Me, Pid)), retractall('$actor_link'(Pid, Me)))).
+
+% One-way, and each call makes a new one. A monitor of an actor that is
+% already down answers down(Ref, Pid, noproc) at once.
+
+actor_monitor(Pid, Ref) :-
+	'$actor_pid'(Pid, actor_monitor/2),
+	task_self(Me),
+	'$actor_ref'(Ref),
+	sig_atomic((assertz('$actor_monitor'(Pid, Ref, Me)), assertz('$actor_watch'(Me, Pid, Ref)))),
+	(	'$task_alive'(Pid)
+	->	true
+	;	retract('$actor_monitor'(Pid, Ref, Me))
+	->	retractall('$actor_watch'(Me, Pid, Ref)),
+		actor_send(Me, down(Ref, Pid, noproc))
+	;	true
+	).
+
+actor_demonitor(Ref) :- actor_demonitor(Ref, []).
+
+actor_demonitor(Ref, Opts) :-
+	must_be(list, Opts),
+	task_self(Me),
+	sig_atomic((
+		forall(retract('$actor_watch'(Me, T, Ref)), retractall('$actor_monitor'(T, Ref, Me)))
+	)),
+	( memberchk(flush, Opts) -> ignore(task_recv(down(Ref, _, _), [timeout(0)])) ; true ).
+
+% Refs are '$ref'(Me, N) with N counted in Me's own global variables, which
+% are per task and per thread, so a fresh one needs no lock.
+
+'$actor_ref'('$ref'(Me, N)) :-
+	task_self(Me),
+	( nb_current('$actor_ref_seq', N0) -> true ; N0 = 0 ),
+	N is N0 + 1,
+	nb_setval('$actor_ref_seq', N).
+
+'$actor_pid'(Pid, Ctx) :-
+	(	integer(Pid) -> true
+	;	var(Pid) -> throw(error(instantiation_error, Ctx))
+	;	throw(error(type_error(integer, Pid), Ctx))
+	).
+
+% Only an actor this library spawned can stop trapping: anything else
+% cannot be made to die, so it traps whatever it asks for.
+
+actor_flag(F, B) :-
+	(	F == trap_exit -> true
+	;	var(F) -> throw(error(instantiation_error, actor_flag/2))
+	;	throw(error(domain_error(actor_flag, F), actor_flag/2))
+	),
+	task_self(Me),
+	(	var(B)
+	->	( '$actor_traps'(Me) -> B = true ; B = false )
+	;	B == true
+	->	( '$actor_trap'(Me) -> true ; '$actor_kind'(Me, _) -> assertz('$actor_trap'(Me)) ; true )
+	;	B == false
+	->	retractall('$actor_trap'(Me))
+	;	throw(error(type_error(boolean, B), actor_flag/2))
+	).
+
+% kill gets through a trap and ends the actor as killed; anything else is
+% an exit signal as from a linked death.
+
+actor_exit(Pid, Reason) :-
+	'$actor_pid'(Pid, actor_exit/2),
+	( var(Reason) -> throw(error(instantiation_error, actor_exit/2)) ; true ),
+	task_self(Me),
+	(	Reason == kill
+	->	'$actor_kill'(Pid, Me, killed)
+	;	'$actor_signal'(Pid, Me, Reason)
+	).
+
+% A synchronous call, as Erlang's gen_server:call/3: the callee gets
+% '$call'(From, Request) and answers with actor_reply(From, Reply). The
+% reply is matched by its ref and unified after, so one that does not unify
+% with Reply fails the call rather than being waited out. Timeout is in
+% seconds, or infinite.
+
+actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
+
+actor_call(Pid, Request, Reply, Timeout) :-
+	'$actor_pid'(Pid, actor_call/4),
+	(	Timeout == infinite -> Opts = []
+	;	number(Timeout) -> Opts = [timeout(Timeout)]
+	;	var(Timeout) -> throw(error(instantiation_error, actor_call/4))
+	;	throw(error(type_error(number, Timeout), actor_call/4))
+	),
+	actor_monitor(Pid, Ref),
+	task_self(Me),
+	actor_send(Pid, '$call'('$from'(Me, Ref), Request)),
+	(	task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts])
+	->	actor_demonitor(Ref, [flush]),
+		(	M = '$reply'(_, R)
+		->	Reply = R
+		;	M = down(_, _, noproc)
+		->	throw(error(existence_error(actor, Pid), actor_call/4))
+		;	M = down(_, _, Why),
+			throw(error(actor_error(Pid, Why), actor_call/4))
+		)
+	;	actor_demonitor(Ref, [flush]),
+		ignore(task_recv('$reply'(Ref, _), [timeout(0)])),
+		throw(error(timeout_error(actor_call, Pid), actor_call/4))
+	).
+
+actor_reply('$from'(Pid, Ref), Reply) :- actor_send(Pid, '$reply'(Ref, Reply)).
+
+% one_for_one, as library(actors/tasks)' supervisor, with a restart budget
+% of max_restarts(N) within period(Seconds), default 5 in 5. It traps exits
+% and links to each child, so a child of either kind that dies is restarted
+% however it ended, and the children die with it if it dies. A child is a
+% goal, or child(Goal, Opts) with actor_spawn/3 options such as thread(true).
+% Stopping it, or running out of budget, ends the children as shutdown
+% whether they trap or not; the second ends it as exception(max_restarts).
+
+supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
+
+supervisor_start(Children, Sup, Opts) :-
+	must_be(list, Children),
+	must_be(list, Opts),
+	( memberchk(max_restarts(M), Opts) -> true ; M = 5 ),
+	( memberchk(period(P), Opts) -> true ; P = 5 ),
+	exclude('$sup_own_opt', Opts, SOpts),		% not findall/3, which would copy a monitor(Ref)'s Ref
+	actor_spawn('$sup_init'(Children, M, P), Sup, [trap_exit(true)|SOpts]).
+
+'$sup_own_opt'(max_restarts(_)).
+'$sup_own_opt'(period(_)).
+
+supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
+
+'$sup_init'(Children, M, P) :-
+	findall(Pid-Spec, (member(Spec, Children), '$sup_spawn'(Spec, Pid)), Running),
+	'$sup_loop'(Running, M, P, []).
+
+'$sup_spawn'(child(G, O), Pid) :- !, actor_spawn(G, Pid, [link(true)|O]).
+'$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]).
+
+'$sup_loop'(Running, M, P, Hist) :-
+	actor_recv(Msg),
+	'$sup_msg'(Msg, Running, M, P, Hist).
+
+'$sup_msg'('$sup_stop', Running, _, _, _) :-
+	!,
+	'$sup_shutdown'(Running).
+
+'$sup_msg'(exit(Pid, _), Running, M, P, Hist) :-
+	selectchk(Pid-Spec, Running, Rest),
+	!,
+	get_time(Now),
+	Cutoff is Now - P,
+	include('$sup_recent'(Cutoff), Hist, Recent),
+	length(Recent, N),
+	(	N >= M
+	->	'$sup_shutdown'(Rest),
+		throw(max_restarts)
+	;	'$sup_spawn'(Spec, New),
+		'$sup_loop'([New-Spec|Rest], M, P, [Now|Recent])
+	).
+
+'$sup_msg'(_, Running, M, P, Hist) :-
+	'$sup_loop'(Running, M, P, Hist).
+
+'$sup_recent'(Cutoff, T) :- T >= Cutoff.
+
+'$sup_shutdown'(Running) :-
+	task_self(Me),
+	forall(member(Pid-_, Running), (actor_unlink(Pid), '$actor_kill'(Pid, Me, shutdown))).
+
+:- help(actor_spawn(+callable,-integer), [iso(false)]).
+:- help(actor_spawn(+callable,-integer,+list), [iso(false)]).
+:- help(actor_self(-integer), [iso(false)]).
+:- help(actor_send(+integer,+term), [iso(false)]).
+:- help(actor_recv(?term), [iso(false)]).
+:- help(actor_recv(?term,+list), [iso(false)]).
+:- help(actor_link(+integer), [iso(false)]).
+:- help(actor_unlink(+integer), [iso(false)]).
+:- help(actor_monitor(+integer,-term), [iso(false)]).
+:- help(actor_demonitor(+term), [iso(false)]).
+:- help(actor_demonitor(+term,+list), [iso(false)]).
+:- help(actor_flag(+atom,?boolean), [iso(false)]).
+:- help(actor_exit(+integer,+term), [iso(false)]).
+:- help(actor_call(+integer,+term,?term), [iso(false)]).
+:- help(actor_call(+integer,+term,?term,+number), [iso(false)]).
+:- help(actor_reply(+term,+term), [iso(false)]).
+:- help(supervisor_start(+list,-integer), [iso(false)]).
+:- help(supervisor_start(+list,-integer,+list), [iso(false)]).
+:- help(supervisor_stop(+integer), [iso(false)]).

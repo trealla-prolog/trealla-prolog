@@ -1,0 +1,105 @@
+% library(actors) with thread actors: a Pid is a task id whatever the
+% actor runs on, so links, monitors, calls and supervisors cross over.
+
+:- initialization(main).
+:- use_module(library(actors)).
+
+report(Name, Got, Expect) :-
+	(	Got == Expect
+	->	format("~w: ok~n", [Name])
+	;	format("~w: FAILED got ~q wanted ~q~n", [Name,Got,Expect])
+	).
+
+recv(M, R) :- ( actor_recv(M, [timeout(5)]) -> R = M ; R = timeout ).
+none(M, R) :- ( actor_recv(M, [timeout(0.05)]) -> R = M ; R = none ).
+err(G, E) :- catch((G, E = none), E0, (E0 = error(E, _) -> true ; E = E0)).
+
+pong(To) :- actor_recv(ping), actor_send(To, pong).
+wait_for(M) :- actor_recv(M).
+boom :- throw(boom).
+leaf_then(G) :- actor_spawn(G, _, [link(true)]), actor_recv(_).
+thread_leaf_then(G) :- actor_spawn(G, _, [link(true), thread(true)]), actor_recv(_).
+started(Me) :- actor_self(P), actor_send(Me, started(P)), actor_recv(_).
+
+server :-
+	actor_recv(Msg),
+	(	Msg = '$call'(From, add(X, Y)) -> Z is X + Y, actor_reply(From, Z), server
+	;	Msg == stop -> true
+	;	server
+	).
+
+thread_actors :-
+	actor_self(Me),
+	actor_spawn(pong(Me), P, [thread(true), monitor(Ref)]),
+	actor_send(P, ping),
+	recv(pong, R1), recv(down(Ref, P, R2), _),
+	report(thread_actor_round_trip, P-R1/R2, P-pong/true),
+	( integer(P) -> true ; report(pid_is_an_integer, P, integer) ),
+	actor_spawn(boom, P3, [thread(true), monitor(Ref3)]),
+	recv(down(Ref3, P3, R3), _),
+	report(thread_actor_exception, R3, exception(boom)),
+	actor_spawn(wait_for(never), P4, [thread(true), monitor(Ref4), trap_exit(true)]),
+	actor_exit(P4, kill),
+	recv(down(Ref4, P4, R4), _),
+	report(thread_actor_killed, R4, killed),
+	actor_spawn(leaf_then(boom), P5, [thread(true), monitor(Ref5)]),
+	recv(down(Ref5, P5, R5), _),
+	report(task_death_kills_thread_actor, R5, exception(boom)),
+	actor_spawn(thread_leaf_then(boom), P6, [monitor(Ref6)]),
+	recv(down(Ref6, P6, R6), _),
+	report(thread_death_kills_task_actor, R6, exception(boom)).
+
+calls :-
+	actor_self(Me),
+	actor_spawn(server, S, [thread(true)]),
+	actor_call(S, add(2, 3), R1),
+	report(call_a_thread_actor, R1, 5),
+	actor_spawn(server, T),
+	thread_create((actor_call(T, add(4, 5), R), actor_send(Me, from_thread(R))), _, [detached(true)]),
+	recv(from_thread(R2), _),
+	report(call_from_a_thread_root, R2, 9),
+	actor_send(S, stop), actor_send(T, stop).
+
+supervisor_of_both :-
+	actor_self(Me),
+	supervisor_start([child(started(Me), [thread(true)]), started(Me)], Sup, [monitor(Ref)]),
+	recv(started(A), _), recv(started(B), _),
+	actor_exit(A, kill), recv(started(A2), _),
+	actor_exit(B, kill), recv(started(B2), _),
+	( A2 \== A, B2 \== B, A2 \== B2 -> R1 = restarted ; R1 = same(A/B/A2/B2) ),
+	report(supervisor_restarts_both_kinds, R1, restarted),
+	supervisor_stop(Sup),
+	recv(down(Ref, Sup, R2), _),
+	report(supervisor_of_both_stops, R2, true).
+
+spin(N) :- ( between(1, N, _), fail ; true ).
+
+% Linking to and monitoring a thread actor as it ends: one notice, and no facts left, however the two land.
+race_once(D0, D, Bad0, Bad) :-
+	actor_spawn(true, P, [thread(true)]),
+	spin(D0),
+	actor_link(P),
+	actor_monitor(P, Ref),
+	(	recv(exit(P, R), _), memberchk(R, [true, noproc]),
+		recv(down(Ref, P, R2), _), memberchk(R2, [true, noproc]),
+		none(exit(P, _), none), none(down(Ref, _, _), none),
+		\+ actors:'$actor_link'(_, _), \+ actors:'$actor_monitor'(_, _, _)
+	->	Bad = Bad0
+	;	Bad is Bad0 + 1
+	),
+	Step is D0 // 8 + 5,
+	( R == noproc -> D is max(0, D0 - Step) ; D is D0 + Step ).
+
+races(0, _, Bad, Bad) :- !.
+races(N, D0, Bad0, Bad) :- race_once(D0, D, Bad0, Bad1), N1 is N - 1, races(N1, D, Bad1, Bad).
+
+link_and_monitor_race :- races(100, 0, 0, Bad), report(link_and_monitor_race, Bad, 0).
+
+main :-
+	thread_actors,
+	calls,
+	supervisor_of_both,
+	link_and_monitor_race,
+	sleep(0.2),
+	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2]), F = N/A, functor(H, N, A), actors:H), Left),
+	report(no_facts_left, Left, []).

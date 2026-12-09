@@ -789,6 +789,7 @@ static void alert_thread(thread *t)
 {
 	t->alerted = true;
 	resume_thread(t);
+	sched_wake(t);						// a task_recv/2 sleeping on its scheduler's pipe
 
 #if !defined(_WIN32) && !defined(__wasi__)
 	static pthread_once_t once = PTHREAD_ONCE_INIT;

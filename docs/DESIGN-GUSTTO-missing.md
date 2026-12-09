@@ -206,6 +206,9 @@ and the race. Low risk: it is the link protocol with one direction.
 
 **Recommendation: do**, in the new library (item 6).
 
+Done 2026-12-09 in `library(actors)`, as designed, with the monitors a
+watcher holds kept in a second fact so its death drops them without a scan.
+
 ### 2. Synchronous call
 
 **What is there.** Every task message records its sender (`from_qid`), and
@@ -273,7 +276,9 @@ root. Low risk once 1 and 3 are in.
 
 `from(Pid)` done 2026-12-09, unified as part of the match, so a bound Pid
 takes only that sender's messages, and a sender with no id yet is
-registered by its send.
+registered by its send. `actor_call/3,4` and `actor_reply/2` done the same
+day in `library(actors)`, with the proposed error terms (decided), and 5 s
+when no timeout is given.
 
 ### 3. Receive on several patterns
 
@@ -382,6 +387,15 @@ normal end does not propagate, and a race test in the style of `link_race`.
 Medium risk: several actors dying at once, each cancelling the others.
 
 **Recommendation: do**, with item 6's library, as its default.
+
+Done 2026-12-09 in `library(actors)`, non-trapping by default and with
+`false` abnormal (both decided). Settled on the way: a query the library
+did not spawn, such as a directive or a thread's own goal, cannot be made
+to die, so it always gets the `exit/2` message; a non-trapping actor that
+links to one already down gets `existence_error(actor, Pid)`, as Erlang's
+`link/1` raises `noproc`; and stopping a supervisor, or its giving up, ends
+the children as `shutdown` whether they trap or not, where OTP sends
+`shutdown` and kills after a timeout.
 
 ### 5. Names
 
@@ -524,6 +538,16 @@ suites under ASan.
 
 **Recommendation: do, first.** The C half now; the Prolog half as the
 release that also carries 1 and 4.
+
+Prolog half done 2026-12-09 as `library(actors)`, with
+`library(actors/threads)` frozen (decided). `library(actors/tasks)` was left
+as it is too, rather than made a shim, so neither old library changes
+behaviour; a shim can follow. Building it turned up one more C bug: a thread
+blocked in a non-task `task_recv/2` never saw `thread_cancel/1` or
+`thread_signal/2`, so a thread actor could not be killed while it waited.
+The receive now checks for both, and `alert_thread()` wakes the scheduler's
+pipe. Tests: `tests/sundry/actors.pl` (32 cases) and
+`tests/misc/actors_threads.pl` (11).
 
 ### 7. Timers
 
@@ -701,7 +725,7 @@ None of the ten brings back anything declined, but several come near:
 | 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue (done) | C | small, separate |
 | 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe (done) | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` (both done) | C | ~60 lines |
-| 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
+| 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release (done) | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 | C + Prolog | ~200 lines with tests |
 | 5 | Item 7 over tasks; item 9's restart types and named children | Prolog | ~150 lines with tests |
 | later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
@@ -716,7 +740,8 @@ the `threads` flag.
 
 ## Open questions
 
-- Shim or freeze for `library(actors/threads)` (item 6).
+- Shim or freeze for `library(actors/threads)` (item 6). Decided
+  2026-12-09: freeze.
 - Whether a kept task should give back most of its memory while it waits
   (item 6). It needs only its place in the tree; the fix keeps all of
   it, about 21 KB.
@@ -724,7 +749,8 @@ the `threads` flag.
   directive that creates tasks and never waits or receives ends without
   running them; the keeping fix does not change that.
 - The error terms for a failed call (item 2): `timeout_error(actor_call,
-  Pid)` and `actor_error(Pid, Reason)` are proposals.
+  Pid)` and `actor_error(Pid, Reason)` are proposals. Decided 2026-12-09:
+  as proposed.
 - Whether `false`, a goal that failed, counts as an abnormal exit for
   propagation (item 4). Erlang has no failure; treating it as abnormal is
-  the safer default.
+  the safer default. Decided 2026-12-09: abnormal.

@@ -1938,6 +1938,11 @@ static bool bif_task_recv_2(query *q)
 		if (interrupt_pending(q) && check_interrupt(q))
 			return false;
 
+		// A thread_cancel/1 ends the thread here, and a thread_signal/2 runs, then this goal again.
+
+		if (cancel_pending(q) || alert_pending(q))
+			return throw_timeout(q);
+
 		if (!s) {
 			msleep(TASK_RECV_POLL_MS);
 			continue;
