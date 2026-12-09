@@ -738,6 +738,20 @@ global variables or in-place update.
 **Recommendation: defer.** Write it first as a sample that exercises 1 to 3,
 and make it a library when someone asks for one.
 
+Done 2026-12-10 as a sample, `samples/actor_server.pl`, with a key-value
+store as its handler and a tour of it. One change from the design: a cast
+or an info answers `noreply(S)` or `stop(Reason, S)`, as OTP's do, rather
+than a bare state, so any message can stop the server, and a call may
+also answer `stop(Reason, S)`, leaving its caller an `actor_error`. A stop
+with `true` ends the server normally and any other reason ends it as
+`actor_exit/2` on itself would; a handler that throws or fails, or answers
+with anything else, ends it as `exception(E)` or `false`. `terminate` runs
+in all of these, but not for a server killed from outside, as a
+supervisor's children are when it stops. `server(Handler, Arg)` is the
+server as a goal, for a supervisor's child. Probed on task and thread
+servers, and with 800,000 casts and calls the loop's peak RSS stays at
+12 MB.
+
 ## Decisions on record this touches
 
 None of the ten brings back anything declined, but several come near:
@@ -769,7 +783,8 @@ None of the ten brings back anything declined, but several come near:
 | 4 | Item 8 and item 5 (done) | C + Prolog | ~200 lines with tests |
 | 5 | Item 7 over tasks; item 9's restart types and named children (done) | Prolog | ~150 lines with tests |
 | 6 | Per-actor database writes, below (done) | C + Prolog | ~120 lines |
-| later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
+| 7 | Item 10 as a sample (done) | Prolog | ~140 lines |
+| later | Item 7's C heap, the rest of item 9, item 10 as a library, a live-actor list, reply aliases | | on demand |
 
 Steps 0 to 2 are each worth having alone. They change behaviour only
 where it is broken now, as the done part of step 1 did (a task's own tasks
