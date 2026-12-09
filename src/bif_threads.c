@@ -823,7 +823,10 @@ static void wake_msg_waiters(thread *t);
 // from the first lookup would then be used by resume_thread() to signal
 // someone else's condvar. One lookup, used immediately, closes that.
 
-static bool queue_to_chan(thread *t, const cell *c, unsigned from_chan, bool is_signal)
+// A cancel sets cancel_requested with its signal, under one lock: set first, a thread waiting in a receive saw it,
+// dropped its signals before this one came, and the late thread_exit(cancelled) ended its at_exit goal unrun.
+
+static bool queue_to_chan(thread *t, const cell *c, unsigned from_chan, bool is_signal, bool is_cancel)
 {
 	msg *m = TPL_malloc(sizeof(msg) + (sizeof(cell)*c->num_cells));
 	if (!m) return false;
@@ -836,6 +839,9 @@ static bool queue_to_chan(thread *t, const cell *c, unsigned from_chan, bool is_
 	} else {
 		list_push_back(&t->queue, m);
 	}
+
+	if (is_cancel)
+		t->cancel_requested = true;		// for a thread blocked in a read or accept too, see tpl_wait_fd()
 
 	wake_msg_waiters(t);
 	release_lock(&t->guard);
@@ -858,7 +864,7 @@ static bool do_send_message(query *q, unsigned chan, cell *c, pl_ctx c_ctx, bool
 	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
 	CHECKED(tmp);
 	rebase_term(q, tmp, 0, false);
-	CHECKED(queue_to_chan(t, tmp, q->my_chan, is_signal));
+	CHECKED(queue_to_chan(t, tmp, q->my_chan, is_signal, false));
 	resume_thread(t);
 	return true;
 }
@@ -1959,11 +1965,10 @@ static bool bif_thread_cancel_1(query *q)
 	}
 
 	release_lock(&t->guard);
-	t->cancel_requested = true;			// for a thread blocked in a read or accept, see tpl_wait_fd()
 	cell goal[2];
 	make_instr(goal, new_atom(q->pl, "thread_exit"), bif_thread_exit_1, 1, 1);
 	make_atom(goal+1, new_atom(q->pl, "cancelled"));
-	CHECKED(queue_to_chan(t, goal, q->my_chan, true));
+	CHECKED(queue_to_chan(t, goal, q->my_chan, true, true));
 	alert_thread(t);
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
