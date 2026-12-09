@@ -801,6 +801,38 @@ static cell *get_db_head(cell *head)
 	return head;
 }
 
+static cell *peel_db_modules(cell *c, bool *peeled)
+{
+	while (is_interned(c) && (c->val_off == g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
+		c = NEXT_ARG(FIRST_ARG(c));
+		*peeled = true;
+	}
+
+	return c;
+}
+
+// In a module-qualified clause copied flat, the head or body part, under its M: prefixes, that is unbound or not callable, else NULL. The callers check unqualified clauses themselves.
+
+static cell *bad_qualified_clause(cell *c)
+{
+	bool peeled = false;
+	c = peel_db_modules(c, &peeled);
+	cell *body = NULL;
+
+	if (is_interned(c) && (c->val_off == g_neck_s) && (get_arity(c) == 2)) {
+		body = NEXT_ARG(FIRST_ARG(c));
+		c = peel_db_modules(FIRST_ARG(c), &peeled);
+	}
+
+	if (!peeled)
+		return NULL;
+
+	if (is_var(c) || !is_callable(c))
+		return c;
+
+	return body ? check_body_callable(body) : NULL;
+}
+
 // The predicate a clause with head h would be added to, if it exists yet.
 
 static predicate *assert_target(query *q, cell *h)
@@ -941,6 +973,11 @@ static bool bif_iso_asserta_1(query *q)
 	if (bad_m)
 		return throw_error(q, bad_m, q->st.cur_ctx, is_var(bad_m) ? "instantiation_error" : "type_error", "module");
 
+	cell *bad = bad_qualified_clause(tmp);
+
+	if (bad)
+		return throw_error(q, bad, q->st.cur_ctx, is_var(bad) ? "instantiation_error" : "type_error", "callable");
+
 	cell *db_head = get_db_head(head);
 
 	if (is_callable(db_head) && (get_arity(db_head) > MAX_PROCEDURE_ARITY))
@@ -987,6 +1024,11 @@ static bool do_assertz_1(query *q)
 
 	if (bad_m)
 		return throw_error(q, bad_m, q->st.cur_ctx, is_var(bad_m) ? "instantiation_error" : "type_error", "module");
+
+	cell *bad = bad_qualified_clause(tmp);
+
+	if (bad)
+		return throw_error(q, bad, q->st.cur_ctx, is_var(bad) ? "instantiation_error" : "type_error", "callable");
 
 	cell *db_head = get_db_head(head);
 
@@ -1066,6 +1108,11 @@ static bool do_asserta_2(query *q)
 	if (q->cycle_dropped)
 		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
 
+	cell *bad = bad_qualified_clause(tmp);
+
+	if (bad)
+		return throw_error(q, bad, q->st.cur_ctx, is_var(bad) ? "instantiation_error" : "type_error", "callable");
+
 	tbl_worker_head(q, get_head(tmp));
 
 	rule *r = NULL;
@@ -1136,6 +1183,11 @@ static bool do_assertz_2(query *q)
 
 	if (q->cycle_dropped)
 		return throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term");
+
+	cell *bad = bad_qualified_clause(tmp);
+
+	if (bad)
+		return throw_error(q, bad, q->st.cur_ctx, is_var(bad) ? "instantiation_error" : "type_error", "callable");
 
 	tbl_worker_head(q, get_head(tmp));
 
