@@ -1,20 +1,27 @@
-% Fireflies: a thread per performance core, a meadow of firefly tasks on each, flashing into step.
+% Fireflies: a thread per performance core, a meadow of firefly actors on each, flashing into step.
 %
 %	tpl samples/fireflies.pl -g run,halt               watch for 30 seconds
 %	tpl samples/fireflies.pl -g 'run(60),halt'
 %	tpl samples/fireflies.pl -g 'run(20,plain),halt'   print how in step they are, once a second
 %
-% Each firefly is a task with its own clock: it waits for its next flash in task_recv/2 with a timeout. A neighbour's
-% flash arriving first pushes the clock forward, a little more the nearer it was to flashing anyway (Mirollo and
-% Strogatz's pulse-coupled oscillators), and from random starts the meadow drifts into flashing together.
+% Each firefly is an actor of library(actors) with its own clock: it waits for its next flash in actor_recv/2 with a
+% timeout. A neighbour's flash arriving first pushes the clock forward, a little more the nearer it was to flashing
+% anyway (Mirollo and Strogatz's pulse-coupled oscillators), and from random starts the meadow drifts into flashing
+% together.
 %
-% The meadow is cut into one band of columns per thread, each band a colour. A firefly at a band's edge has neighbours
-% on the next thread, so the rhythm crosses threads by task_send/2 to spread. The threads come from the
-% cpu_count_performance flag, as the efficiency cores of a mixed chip would only lag; the main thread draws.
+% The meadow is cut into one band of columns per thread, each band a colour and a thread actor whose fireflies are task
+% actors on its thread. A Pid is a Pid whatever the actor runs on, so a firefly at a band's edge flashes to neighbours
+% on the next thread just as to its own, and the rhythm crosses threads to spread. The threads come from the
+% cpu_count_performance flag, as the efficiency cores of a mixed chip would only lag; the main thread draws, on a frame
+% clock of actor_send_after/4.
+%
+% Each band's fireflies are linked to it and the main thread monitors the bands, so at the end it ends each band with
+% actor_exit/2, its fireflies die with it as linked Erlang processes do, and a down message says when it has gone.
 %
 % Every loop here that runs for the whole show is a tail recursion carrying its state, and the collector frees each
 % round's terms as it goes.
 
+:- use_module(library(actors)).
 :- use_module(library(assoc)).
 :- use_module(library(lists)).
 :- use_module(library(pairs)).
@@ -45,28 +52,34 @@ run(Secs, Mode) :-
 	Count is W*H,
 	Count1 is Count-1,
 	NT1 is NT-1,
-	task_self(Main),
-	forall(between(0, NT1, B), (
-		findall(Id, (between(0, Count1, Id), band(Id, NT, B)), Ids),
-		thread_create(meadow(Main, Ids), _, [detached(true)])
-	)),
-	length(Bands, NT),
-	maplist([IdQs]>>task_recv(band(IdQs), []), Bands),
-	append(Bands, Pairs),
+	actor_self(Main),
+	numlist(0, NT1, Bs),
+	maplist(spawn_band(Main, NT), Bs, Bands),
+	length(Reports, NT),
+	maplist([IdPs]>>actor_recv(band(IdPs)), Reports),
+	append(Reports, Pairs),
 	msort(Pairs, Sorted),
-	pairs_values(Sorted, QList),
-	Qs =.. [qs|QList],
+	pairs_values(Sorted, PList),
+	Ps =.. [ps|PList],
 	forall(between(0, Count1, Id), (
-		findall(Q, (neighbour(Id, N), N1 is N+1, arg(N1, Qs, Q)), Ns),
+		findall(P, (neighbour(Id, N), N1 is N+1, arg(N1, Ps, P)), Ns),
 		I is Id+1,
-		arg(I, Qs, Self),
-		task_send(Self, start(Ns))
+		arg(I, Ps, Self),
+		actor_send(Self, start(Ns))
 	)),
 	empty_assoc(Last),
 	get_time(Start),
 	End is Start + Secs,
-	setup_call_cleanup(begin(Mode, Count, NT), watch(Mode, NT, Last, 0, Start, End), end(Mode)),
-	forall(member(Q, QList), task_send(Q, stop)).
+	setup_call_cleanup(begin(Mode, Count, NT), watch(Mode, Main, NT, Last, 0, Start, End), end(Mode)),
+	forall(member(Band-_, Bands), actor_exit(Band, shutdown)),
+	forall(member(Band-Ref, Bands), actor_recv(down(Ref, Band, _))).
+
+spawn_band(Main, NT, B, Band-Ref) :-
+	width(W),
+	height(H),
+	Count1 is W*H-1,
+	findall(Id, (between(0, Count1, Id), band(Id, NT, B)), Ids),
+	actor_spawn(meadow(Main, Ids), Band, [thread(true), monitor(Ref)]).
 
 % Fireflies go to threads by column, so each thread's band is a strip of the meadow.
 band(Id, NT, B) :-
@@ -83,40 +96,34 @@ neighbour(Id, N) :-
 	Y1 is Y+DY, Y1 >= 0, Y1 < H,
 	N is Y1*W + X1.
 
-% A thread: start its fireflies, tell the main thread where they are, then run them until they stop.
+% A band: start its fireflies, tell the main thread where they are, then run them while it waits for nothing.
 meadow(Main, Ids) :-
-	maplist([Id, Id-Q]>>task_create(firefly(Main, Id), Q), Ids, IdQs),
-	task_send(Main, band(IdQs)),
-	task_wait.
+	maplist([Id, Id-P]>>actor_spawn(firefly(Main, Id), P, [link(true)]), Ids, IdPs),
+	actor_send(Main, band(IdPs)),
+	actor_recv(never).
 
-% A firefly carries the time of its next flash.
+% A firefly carries the time of its next flash, and flies until its band ends.
 firefly(Main, Id) :-
-	task_recv(start(Ns), []),
+	actor_recv(start(Ns)),
 	period(P),
 	random(R),
 	get_time(Now),
 	Next is Now + R*P,
 	fly(Main, Id, Ns, Next).
 
+% Wait for the flash; a neighbour's coming first nudges it.
 fly(Main, Id, Ns, Next) :-
-	wait(Main, Id, Ns, Next, Next1),
-	(	Next1 == stop -> true ; fly(Main, Id, Ns, Next1) ).
-
-% Wait for the flash; a message first is either a neighbour's flash or the end.
-wait(Main, Id, Ns, Next, Next1) :-
 	get_time(Now),
 	Wait is max(0.0, Next-Now),
-	(	task_recv(Msg, [timeout(Wait)])
-	->	(	Msg == stop
-		->	Next1 = stop
-		;	get_time(T),
-			nudged(Main, Id, Ns, Next, T, Next1)
-		)
+	(	actor_recv(flash, [timeout(Wait)])
+	->	get_time(T),
+		nudged(Main, Id, Ns, Next, T, Next1)
 	;	flash(Main, Id, Ns),
 		period(P),
 		get_time(T),
 		Next1 is max(Next+P, T+P/2)
-	).
+	),
+	fly(Main, Id, Ns, Next1).
 
 % State x = f(phase) is concave; a flash adds the nudge to x, and reaching 1 means flashing now.
 nudged(Main, Id, Ns, Next, T, Next1) :-
@@ -137,23 +144,25 @@ nudged(Main, Id, Ns, Next, T, Next1) :-
 	).
 
 flash(Main, Id, Ns) :-
-	maplist([Q]>>task_send(Q, flash), Ns),
-	task_send(Main, flashed(Id)).
+	maplist([P]>>actor_send(P, flash), Ns),
+	actor_send(Main, flashed(Id)).
 
-% The main thread: every 40ms take in the flashes that came, then draw the meadow or, once a second, a line. Last
-% maps each firefly that has flashed to when it last did, in ms; Shown is the last second a line was printed for.
-watch(Mode, NT, Last0, Shown0, Start, End) :-
+% The main thread: every 40ms take in the flashes that came, then draw the meadow or, once a second, a line. The frame
+% timer is set first, so drawing does not stretch the frame. Last maps each firefly that has flashed to when it last
+% did, in ms; Shown is the last second a line was printed for.
+watch(Mode, Main, NT, Last0, Shown0, Start, End) :-
 	get_time(Now),
 	(	Now >= End
 	->	true
-	;	drain(Last0, Start, Last),
+	;	actor_send_after(0.04, Main, frame, _),
+		drain(Last0, Start, Last),
 		show(Mode, NT, Last, Shown0, Shown, Start, Now),
-		(	task_recv(never, [timeout(0.04)]) -> true ; true ),
-		watch(Mode, NT, Last, Shown, Start, End)
+		actor_recv(frame),
+		watch(Mode, Main, NT, Last, Shown, Start, End)
 	).
 
 drain(Last0, Start, Last) :-
-	(	task_recv(flashed(Id))
+	(	actor_recv(flashed(Id), [timeout(0)])
 	->	get_time(T),
 		Ms is round((T-Start)*1000),
 		put_assoc(Id, Last0, Ms, Last1),
