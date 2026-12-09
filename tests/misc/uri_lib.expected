@@ -37,6 +37,12 @@ auth h | uri_authority('_','_',h,'_')
 auth '[::1]:8080' | uri_authority('_','_','::1',8080)
 authb uri_authority(u,p,h,80) | 'u:p@h:80'
 authb uri_authority('_','_',h,'_') | h
+authrt 'cafe:70000' | 'cafe:70000'
+authrt 'beef:dead' | 'beef:dead'
+authrt '[2001:db8::1]:8080' | '[2001:db8::1]:8080'
+authrt '[::ffff:192.0.2.1]' | '[::ffff:192.0.2.1]'
+authb uri_authority('_','_','1:2:3:4:5:6:7:8','_') | '[1:2:3:4:5:6:7:8]'
+norm 'http://cafe:70000/' | 'http://cafe:70000/'
 global 'http://x/' | yes
 global '/rel' | no
 global 'a:b' | no

@@ -408,21 +408,75 @@ static bool bif_sys_uri_authority_parse_5(query *q)
 	return ok;
 }
 
-// Hex digits, ':' and '.' only, with at least one ':' - enough to tell
-// an address apart from a host name, without re-validating RFC-4291.
+// RFC-3986 IPv4address (dec-octets, no leading zeros), as the tail of an IPv6 literal.
 
-static bool is_ipv6_literal(const char *s)
+static bool is_ipv4_tail(const char *s)
 {
-	bool colon = false;
+	for (int i = 0; i < 4; i++) {
+		const char *d = s;
+		unsigned n = 0;
 
-	for (const char *p = s; *p; p++) {
-		if (*p == ':')
-			colon = true;
-		else if (!isxdigit((unsigned char)*p) && (*p != '.'))
+		while (isdigit((unsigned char)*s) && ((s - d) < 3))
+			n = (n * 10) + (*s++ - '0');
+
+		if ((s == d) || (n > 255) || ((*d == '0') && ((s - d) > 1)))
+			return false;
+
+		if ((i < 3) && (*s++ != '.'))
 			return false;
 	}
 
-	return colon;
+	return !*s;
+}
+
+// RFC-3986 IPv6address: eight 1-4 digit hex groups, fewer around one "::", the last two maybe dotted IPv4.
+
+static bool is_ipv6_literal(const char *s)
+{
+	unsigned groups = 0;
+	bool gap = false;
+
+	if ((s[0] == ':') && (s[1] == ':')) {
+		gap = true;
+		s += 2;
+	}
+
+	while (*s) {
+		const char *g = s;
+
+		while (isxdigit((unsigned char)*s))
+			s++;
+
+		if (*s == '.') {
+			if (!is_ipv4_tail(g))
+				return false;
+
+			groups += 2;
+			break;
+		}
+
+		if ((s == g) || ((s - g) > 4))
+			return false;
+
+		groups++;
+
+		if (!*s)
+			break;
+
+		if (*s++ != ':')
+			return false;
+
+		if (*s == ':') {
+			if (gap)
+				return false;
+
+			gap = true;
+			s++;
+		} else if (!*s)
+			return false;
+	}
+
+	return gap ? (groups <= 7) : (groups == 8);
 }
 
 // '$uri_authority_build'(-Auth, ?User, ?Password, ?Host, ?Port)

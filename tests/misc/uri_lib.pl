@@ -27,6 +27,7 @@ qp(S) :- t(qp,(uri_query_components(S,Q),w("qparse ~q | ~q~n",[S,Q]))).
 qb(L) :- t(qb,(uri_query_components(S,L),w("qbuild ~q | ~q~n",[L,S]))).
 ac(A) :- t(ac,(uri_authority_components(A,C),w("auth ~q | ~q~n",[A,C]))).
 ab(C) :- t(ab,(uri_authority_components(A,C),w("authb ~q | ~q~n",[C,A]))).
+rt(A) :- t(rt,(uri_authority_components(A,C),uri_authority_components(B,C),w("authrt ~q | ~q~n",[A,B]))).
 g(U) :- ( uri_is_global(U) -> w("global ~q | yes~n",[U]) ; w("global ~q | no~n",[U]) ).
 fn(U) :- ( uri_file_name(U,F) -> w("u2f ~q | ~q~n",[U,F]) ; w("u2f ~q | <fail>~n",[U]) ).
 nf(F) :- t(nf,(uri_file_name(U,F),w("f2u ~q | ~q~n",[F,U]))).
@@ -55,6 +56,8 @@ main :-
     qb([a=1,b='x y',c='&=']), qb([a(1),b-2,c=3]), qb([]),
     ac('u:p@h:80'), ac('h'), ac('[::1]:8080'),
     ab(uri_authority(u,p,h,80)), ab(uri_authority(_,_,h,_)),
+    rt('cafe:70000'), rt('beef:dead'), rt('[2001:db8::1]:8080'), rt('[::ffff:192.0.2.1]'),
+    ab(uri_authority(_,_,'1:2:3:4:5:6:7:8',_)), nz('http://cafe:70000/'),
     g('http://x/'), g('/rel'), g('a:b'), g('c:/x'), g('urn:x:y'),
     fn('file:///etc/hosts'), fn('http://x/y'), fn('file:///a%20b/c'),
     nf('/etc/hosts'), nf('/a b/c'),
