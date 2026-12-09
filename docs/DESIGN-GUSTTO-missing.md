@@ -612,9 +612,15 @@ cancel then still found it alive and succeeded; the timer now marks
 itself down (`'$task_actor_down'`) just before it sends, so that cancel
 fails. On the timer's own thread that is exact; a cancel from another
 thread can still cross a send already under way, which would need the
-two to test and set under one lock in C. The tests are those listed,
-with 1,000 timers two milliseconds apart: the timer heap keys on
-milliseconds, and ties come out in any order.
+two to test and set under one lock in C. The deadline is taken at the
+call: a timer's task first runs only when its thread next runs its
+tasks, so a delay slept from there was stretched by whatever the setter
+did first (a 40 ms frame clock in `samples/fireflies.pl` ran at 52). The
+tests are those listed, with 500 timers 3 ms apart from a quarter of a
+second out: the timer heap keys on whole milliseconds and a task's sleep
+truncates, so timers 2 ms apart can tie, and timers already due when
+their thread first runs them skip the heap and fire in the order they
+were set.
 
 ### 8. Introspection
 

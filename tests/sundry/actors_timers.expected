@@ -4,6 +4,7 @@ cancelled_before_firing: ok
 cancel_after_firing_fails: ok
 to_the_dead_dropped: ok
 deadline_order: ok
+delay_counts_from_the_call: ok
 delay_not_a_number: ok
 delay_negative: ok
 cancel_unbound: ok

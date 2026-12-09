@@ -15,6 +15,7 @@ none(M, R) :- ( actor_recv(M, [timeout(0.1)]) -> R = M ; R = none ).
 err(G, E) :- catch((G, E = none), E0, (E0 = error(E, _) -> true ; E = E0)).
 
 setter(To) :- actor_send_after(0.05, To, from_ended_setter, _).
+spin_until(Until) :- get_time(T), ( T >= Until -> true ; spin_until(Until) ).
 
 timers :-
 	actor_self(Me),
@@ -38,10 +39,17 @@ timers :-
 	actor_send_after(0.01, nobody, lost, _),
 	none(lost, R5),
 	report(to_the_dead_dropped, R5, none),
-	forall(between(1, 1000, I0), (I is 1001 - I0, D is I * 0.002, actor_send_after(D, Me, t(I), _))),
-	findall(X, (between(1, 1000, _), actor_recv(t(X), [timeout(10)])), Xs),
-	numlist(1, 1000, Want),
+	% Set last first, 3 ms apart as the timer heap keys on whole ms, and from
+	% 0.25 s out, as timers already due when first run fire in the order set.
+	forall(between(1, 500, I0), (I is 501 - I0, D is 0.25 + I * 0.003, actor_send_after(D, Me, t(I), _))),
+	findall(X, (between(1, 500, _), actor_recv(t(X), [timeout(10)])), Xs),
+	numlist(1, 500, Want),
 	( Xs == Want -> R6 = in_order ; R6 = Xs ), report(deadline_order, R6, in_order),
+	get_time(T9), U9 is T9 + 0.2,
+	actor_send_after(0.2, Me, from_the_call, _),
+	spin_until(U9),					% runs no tasks, so the timer has not started
+	( actor_recv(from_the_call, [timeout(0.15)]) -> R9 = in_time ; R9 = late ),
+	report(delay_counts_from_the_call, R9, in_time),
 	err(actor_send_after(soon, Me, x, _), E7), report(delay_not_a_number, E7, type_error(number, soon)),
 	err(actor_send_after(-1, Me, x, _), E7b), report(delay_negative, E7b, domain_error(not_less_than_zero, -1)),
 	err(actor_cancel_timer(_), E8), report(cancel_unbound, E8, instantiation_error).

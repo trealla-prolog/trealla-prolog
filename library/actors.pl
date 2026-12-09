@@ -469,6 +469,9 @@ actor_property(P, Prop) :-
 % set it and ends, as Erlang's do, though not the directive or thread whose
 % tasks it is among. Its ref is that task's id, which is never reused, so a
 % stale one cannot cancel another timer. A name is looked up when it fires.
+% The deadline is taken at the call, as the task first runs only when its
+% thread next runs its tasks; timers already due by then fire in the order
+% they were set.
 
 actor_send_after(Secs, P, Msg, TRef) :-
 	(	number(Secs) -> true
@@ -477,9 +480,13 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	),
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
 	( var(P) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
-	task_create('$actor_timer'(Secs, P, Msg), TRef).
+	get_time(Now),
+	At is Now + Secs,
+	task_create('$actor_timer'(At, P, Msg), TRef).
 
-'$actor_timer'(Secs, P, Msg) :-
+'$actor_timer'(At, P, Msg) :-
+	get_time(Now),
+	Secs is max(0, At - Now),
 	sleep(Secs),
 	'$task_actor_down',		% from here a cancel fails
 	catch(actor_send(P, Msg), error(existence_error(actor, _), _), true).

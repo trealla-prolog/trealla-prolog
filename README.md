@@ -3305,7 +3305,8 @@ its children die with it, and stopping it ends them as `shutdown`.
 a ref that `actor_cancel_timer/1` takes; the cancel fails if the timer
 has already fired. A timer is a task on the thread that set it, so it
 outlives an actor that set it and ended, fires while that thread
-receives, and looks a name up when it fires.
+receives, and looks a name up when it fires. Its delay counts from the
+call, to the millisecond.
 
 A name, as Erlang's `register/2`, stands for a Pid wherever one is taken
 and is looked up at the call; one nobody holds raises
