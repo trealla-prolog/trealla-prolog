@@ -3019,7 +3019,10 @@ Note: a queue is also a mutex.
 	message_queue_destroy/1		# message_queue_destroy(+queue)
 	message_queue_property/2	# message_queue_property(+queue,+term)
 
-Where 'opts' can be *alias(+atom)*.
+Where 'opts' can be *alias(+atom)*. The properties are *alias(A)* and
+*size(N)*. As in *SWI-Prolog*, *message_queue_property/2* also takes a
+thread or its alias for the thread's own queue; with the queue unbound
+it enumerates only stand-alone queues.
 
 Create a stand-alone mutex...
 

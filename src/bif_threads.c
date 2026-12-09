@@ -2706,13 +2706,16 @@ static bool bif_message_queue_property_2(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 
-	if (is_nonvar(p1) && !check_queue(p1))
+	// A thread's own queue answers too, as in SWI; a variable queue enumerates only stand-alone ones.
+	bool queue = is_nonvar(p1) && (check_queue(p1) || check_thread(p1));
+
+	if (is_nonvar(p1) && !queue)
 		return false;
 
-	if (check_queue(p1) && !is_var(p2))
+	if (queue && !is_var(p2))
 		return do_message_queue_property_pin_both(q);
 
-	if (check_queue(p1))
+	if (queue)
 		return do_message_queue_property_pin_id(q);
 
 	if (!is_var(p2))

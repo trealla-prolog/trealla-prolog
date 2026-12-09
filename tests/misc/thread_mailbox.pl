@@ -215,6 +215,36 @@ queue_property_enumerates_queues :-
 	;	Leaked = no_mutex
 	),
 	report(queue_property_enumerates_queues, Found-Leaked, queues_found-no_mutex).
+
+% message_queue_property/2 failed on a thread's own queue, where SWI
+% answers. A variable queue still enumerates only stand-alone queues.
+
+thread_queue_properties :-
+	message_queue_property(main, size(N0)),
+	thread_send_message(main, tqp(1)),
+	thread_send_message(main, tqp(2)),
+	message_queue_property(main, size(N1)),
+	thread_get_message(tqp(1)),
+	thread_get_message(tqp(2)),
+	Main is N1 - N0,
+	thread_create(thread_get_message(go), T1, []),
+	thread_create(thread_get_message(go), T2, [alias(tqp_worker)]),
+	thread_send_message(T1, x),
+	thread_send_message(tqp_worker, y),
+	thread_send_message(tqp_worker, z),
+	findall(P1, message_queue_property(T1, P1), L1),
+	findall(P2, message_queue_property(tqp_worker, P2), L2),
+	findall(X, message_queue_property(X, size(_)), L),
+	(	( memberchk(T1, L) ; memberchk(tqp_worker, L) ; memberchk(main, L) )
+	->	Enum = thread_listed
+	;	Enum = queues_only
+	),
+	thread_send_message(T1, go),
+	thread_join(T1, _),
+	thread_send_message(tqp_worker, go),
+	thread_join(T2, _),
+	report(thread_queue_properties, Main/L1/L2/Enum,
+		2/[size(1)]/[alias(tqp_worker),size(2)]/queues_only).
 % A receive inside a *task* must not hold the scheduler.
 %
 % This is the GUSTTO phase 1 property. A task waiting on a queue parks
@@ -302,6 +332,7 @@ main :-
 	unaliased_thread_properties,
 	aliased_queue_properties,
 	queue_property_enumerates_queues,
+	thread_queue_properties,
 	task_receive_yields_to_siblings,
 	parked_task_still_receives,
 	concurrent_task_drain.

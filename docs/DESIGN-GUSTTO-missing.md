@@ -113,7 +113,8 @@ Five things that are not on the list but shape it, and a sixth below.
 - *`message_queue_property/2` fails on a thread's queue.* `size(N)` works on
   a queue from `message_queue_create/2`, but fails for `main` and for a
   created thread, where SWI answers. Item 8 in the list above says it
-  "gives a size for thread queues", which is not so today.
+  "gives a size for thread queues", which was not so. Fixed 2026-12-09:
+  a thread or its alias answers `size(N)`, and `alias(A)` if it has one.
 - *Destroying a query with many unrun tasks is quadratic.*
   `sched_release()` calls `sched_unlink()` once per child, and each walks
   the singly linked ready list. `halt` after creating N tasks that never ran
@@ -566,8 +567,9 @@ needs thousands of timers pending at once.
 ### 8. Introspection
 
 **What is there.** `'$task_alive'/1`, private. `thread_property(T,
-status(S))`. `message_queue_property/2` for explicit queues only (see the
-third finding). Links live in private facts. Task mailboxes have no size.
+status(S))`. `message_queue_property/2` for explicit queues and, since
+the third finding was fixed, a thread's own queue. Links live in private
+facts. Task mailboxes have no size.
 
 **Elsewhere.** SWI has `thread_property/2`, `message_queue_property/2`
 including a thread's queue, and `thread_statistics/3`. Erlang has
@@ -582,10 +584,11 @@ including a thread's queue, and `thread_statistics/3`. Erlang has
   as `'$task_alive'/1` does, so the query cannot be destroyed under it; but
   that lock does not guard the count, so the read also takes the scheduler
   lock, or the count is an atomic. About 30 lines.
-- C: `message_queue_property(Thread, size(N))` answering for a thread's own
-  queue, as SWI does. A thread is already accepted where a queue is
-  expected by `thread_send_message/2`, so this is consistency. About 10
-  lines, and either this or a correction to item 8 in the list.
+- C (done 2026-12-09): `message_queue_property(Thread, size(N))`
+  answering for a thread's own queue, as SWI does. A thread is already
+  accepted where a queue is expected by `thread_send_message/2`, so this
+  is consistency. About 10 lines, and either this or a correction to
+  item 8 in the list.
 - Prolog: `actor_alive(+Pid)` and `actor_property(+Pid, ?Prop)` with
   `mailbox_size(N)`, `links(L)`, `monitors(L)`, `monitored_by(L)`,
   `name(N)`, `trap_exit(B)` and `backend(thread|task)`, all from the C
@@ -684,7 +687,7 @@ None of the ten brings back anything declined, but several come near:
 
 | Step | What | Where | Size |
 |---|---|---|---|
-| 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue | C | small, separate |
+| 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue (done) | C | small, separate |
 | 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
