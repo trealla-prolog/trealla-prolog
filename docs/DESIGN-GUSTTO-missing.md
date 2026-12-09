@@ -768,7 +768,7 @@ None of the ten brings back anything declined, but several come near:
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release (done) | Prolog | ~450 lines with tests |
 | 4 | Item 8 and item 5 (done) | C + Prolog | ~200 lines with tests |
 | 5 | Item 7 over tasks; item 9's restart types and named children (done) | Prolog | ~150 lines with tests |
-| later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
+| later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases; per-actor database writes (below) | | on demand |
 
 Steps 0 to 2 are each worth having alone. They change behaviour only
 where it is broken now, as the done part of step 1 did (a task's own tasks
@@ -795,3 +795,16 @@ the `threads` flag.
 - Whether `false`, a goal that failed, counts as an abnormal exit for
   propagation (item 4). Erlang has no failure; treating it as abnormal is
   the safer default. Decided 2026-12-09: abnormal.
+
+## Possible to-do
+
+- Per-actor database writes in `library(actors)`. A task actor asserts
+  `'$actor_kind'(Pid, task)` when spawned and retracts it when it dies,
+  and its death path makes about six more lookups that usually find
+  nothing. `samples/skynet.pl` at size 1,000,000, div 10, takes 4493 ms
+  on four threads and 6222 ms on one, against 2010 and 4110 ms for the
+  same tree over `library(actors/tasks)`, which kept no per-actor facts.
+  The writes contend for a lock all threads share, so four threads gain
+  only 1.4x over one. Keeping a task actor's kind as a flag on its query
+  in C, as `actor_down` is kept, would take them off the spawn and death
+  paths. Not profiled. Noted 2026-12-09 and left for now.
