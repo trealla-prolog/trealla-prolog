@@ -438,6 +438,12 @@ call per named send. Nothing here needs C.
 **Recommendation: do**, with item 9's named children, which is where it
 pays.
 
+Done 2026-12-09 in `library(actors)`: `actor_register/2`,
+`actor_unregister/1`, `actor_whereis/2` and a `name(N)` spawn option. A name
+is taken wherever a Pid is, so `actor_monitor(foo, R)` with no `foo` now
+raises `existence_error(actor, foo)` where it raised a type error. Named
+supervisor children come with item 9's restart types.
+
 ### 6. One Pid space
 
 **What is there.** Two libraries and two kinds of Pid. A thread actor
@@ -637,6 +643,14 @@ including a thread's queue, and `thread_statistics/3`. Erlang has
 
 **Recommendation: do**, except the live-actor list.
 
+Done 2026-12-09: `'$task_mailbox_size'/2` in C, under the same locks as a
+send, and `actor_alive/1` and `actor_property/2` in `library(actors)`.
+Tests for both items: `tests/sundry/actors_names.pl` (30 cases) and five
+more in `tests/misc/actors_threads.pl`. Soaking that file found a race left
+by step 3: `actor_monitor/2` asserted the monitor before the watch, so a
+target dying on another thread between the two left the watch behind. The
+watch now goes in first.
+
 ### 9. More supervision
 
 **What is there.** `one_for_one`, a restart budget (`max_restarts(N)` in
@@ -726,7 +740,7 @@ None of the ten brings back anything declined, but several come near:
 | 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe (done) | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` (both done) | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release (done) | Prolog | ~450 lines with tests |
-| 4 | Item 8 and item 5 | C + Prolog | ~200 lines with tests |
+| 4 | Item 8 and item 5 (done) | C + Prolog | ~200 lines with tests |
 | 5 | Item 7 over tasks; item 9's restart types and named children | Prolog | ~150 lines with tests |
 | later | Item 7's C heap, the rest of item 9, item 10, a live-actor list, reply aliases | | on demand |
 

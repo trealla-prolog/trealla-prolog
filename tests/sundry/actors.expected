@@ -6,6 +6,7 @@ demonitor_flush: ok
 watcher_death_leaves_no_facts: ok
 monitor_unbound: ok
 monitor_not_a_pid: ok
+monitor_unknown_name: ok
 chain_dies_with_leaf_reason: ok
 failure_is_abnormal: ok
 trapping_middle_gets_message: ok

@@ -1288,6 +1288,39 @@ static bool bif_sys_task_alive_1(query *q)
 	return alive;
 }
 
+// How many messages wait for a task, read under the locks a send takes; for library(actors)' actor_property/2.
+
+static bool bif_sys_task_mailbox_size_2(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,any);
+	uint64_t task_id = (uint64_t)get_smallint(p1);
+	thread *owner = find_task_owner(q, task_id);
+
+	if (!owner)
+		return false;
+
+	acquire_lock(&owner->tasks_guard);
+	const void *v = NULL;
+	bool found = owner->tasks
+		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
+
+	if (!found) {
+		release_lock(&owner->tasks_guard);
+		return false;
+	}
+
+	query *target = (query*)v;
+	scheduler *s = sched_get(target);
+	if (s) sched_lock(s);
+	pl_int n = (pl_int)list_count(&target->mailbox);
+	if (s) sched_unlock(s);
+	release_lock(&owner->tasks_guard);
+	cell tmp;
+	make_int(&tmp, n);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
 static bool bif_sys_task_actor_down_0(query *q)
 {
 	thread *owner = q->is_registered ? q->task_owner : NULL;
@@ -1972,6 +2005,7 @@ builtins g_tasks_bifs[] =
 	{"$task_create_held", 2, bif_sys_task_create_held_2, ":callable,-integer", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
+	{"$task_mailbox_size", 2, bif_sys_task_mailbox_size_2, "+integer,?integer", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
 	{"task_call", 2, bif_task_call_n, ":callable,?term", false, false, BLAH},

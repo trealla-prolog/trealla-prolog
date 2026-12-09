@@ -3,6 +3,11 @@ thread_actor_exception: ok
 thread_actor_killed: ok
 task_death_kills_thread_actor: ok
 thread_death_kills_task_actor: ok
+thread_actor_mailbox_size: ok
+thread_actor_backend: ok
+name_is_not_an_alias: ok
+thread_actor_death_drops_name: ok
+name_seen_across_threads: ok
 call_a_thread_actor: ok
 call_from_a_thread_root: ok
 supervisor_restarts_both_kinds: ok

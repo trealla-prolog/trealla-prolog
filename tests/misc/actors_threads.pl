@@ -18,6 +18,7 @@ pong(To) :- actor_recv(ping), actor_send(To, pong).
 wait_for(M) :- actor_recv(M).
 boom :- throw(boom).
 leaf_then(G) :- actor_spawn(G, _, [link(true)]), actor_recv(_).
+ready_then(To, M) :- actor_send(To, ready), actor_recv(M).
 thread_leaf_then(G) :- actor_spawn(G, _, [link(true), thread(true)]), actor_recv(_).
 started(Me) :- actor_self(P), actor_send(Me, started(P)), actor_recv(_).
 
@@ -95,11 +96,34 @@ races(N, D0, Bad0, Bad) :- race_once(D0, D, Bad0, Bad1), N1 is N - 1, races(N1, 
 
 link_and_monitor_race :- races(100, 0, 0, Bad), report(link_and_monitor_race, Bad, 0).
 
+% A thread actor's name is not also its thread's alias, and a name taken on
+% one thread is seen on another.
+
+names :-
+	actor_self(Me),
+	actor_spawn(ready_then(Me, go), P, [thread(true), name(tw), monitor(Ref)]),
+	recv(ready, _),					% past its start-up handshake
+	actor_send(tw, x),
+	actor_send(tw, y),
+	actor_property(tw, mailbox_size(N)), report(thread_actor_mailbox_size, N, 2),
+	actor_property(P, backend(B)), report(thread_actor_backend, B, thread),
+	err(thread_send_message(tw, z), E), report(name_is_not_an_alias, E, existence_error(thread_object, tw)),
+	actor_send(tw, go),
+	recv(down(Ref, P, _), _),
+	( actor_whereis(tw, _) -> R1 = held ; R1 = dropped ), report(thread_actor_death_drops_name, R1, dropped),
+	thread_create((actor_spawn(wait_for(go), _, [name(from_thread)]), actor_send(Me, named), actor_recv(_)), T, []),
+	recv(named, _),
+	( actor_whereis(from_thread, Q) -> actor_monitor(Q, QRef), actor_send(from_thread, go), recv(down(QRef, Q, R2), _) ; R2 = not_found ),
+	report(name_seen_across_threads, R2, true),
+	thread_signal(T, throw(stop)),
+	thread_join(T, _).
+
 main :-
 	thread_actors,
+	names,
 	calls,
 	supervisor_of_both,
 	link_and_monitor_race,
 	sleep(0.2),
-	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2]), F = N/A, functor(H, N, A), actors:H), Left),
+	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).

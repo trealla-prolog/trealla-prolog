@@ -62,7 +62,8 @@ monitors :-
 	report(watcher_death_leaves_no_facts, L6/L7, []/[]),
 	actor_exit(Target, kill),
 	err(actor_monitor(_, _), E8), report(monitor_unbound, E8, instantiation_error),
-	err(actor_monitor(foo, _), E9), report(monitor_not_a_pid, E9, type_error(integer, foo)).
+	err(actor_monitor(f(x), _), E9), report(monitor_not_a_pid, E9, type_error(integer, f(x))),
+	err(actor_monitor(foo, _), E10), report(monitor_unknown_name, E10, existence_error(actor, foo)).
 
 % A chain dies as one, with the leaf's reason.
 propagation :-
@@ -165,5 +166,5 @@ main :-
 	calls,
 	supervisors,
 	task_wait,
-	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2]), F = N/A, functor(H, N, A), actors:H), Left),
+	findall(F, (member(F, ['$actor_kind'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).
