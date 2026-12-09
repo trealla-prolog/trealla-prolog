@@ -469,6 +469,7 @@ static void sched_ready_push(scheduler *s, query *task)
 {
 	task->sched_where = SCHED_READY;
 	task->sched_next = NULL;
+	task->sched_prev = s->ready_tail;
 	task->waiting_io = false;
 
 	if (s->ready_tail)
@@ -488,15 +489,16 @@ static query *sched_ready_pop(scheduler *s)
 
 	s->ready_head = task->sched_next;
 
-	if (!s->ready_head)
+	if (s->ready_head)
+		s->ready_head->sched_prev = NULL;
+	else
 		s->ready_tail = NULL;
 
 	task->sched_next = NULL;
 	return task;
 }
 
-// Take a task off whichever queue it is currently on. Only needed for
-// cancellation, so the linear walks are not on any hot path.
+// Take a task off whichever queue it is on, in constant time: sched_release() does it for every task of a query going away.
 
 static void sched_unlink(scheduler *s, query *task)
 {
@@ -506,24 +508,21 @@ static void sched_unlink(scheduler *s, query *task)
 	}
 
 	query **head = task->sched_where == SCHED_IO ? &s->io_head : &s->ready_head;
-	query *prev = NULL;
 
-	for (query *t = *head; t; prev = t, t = t->sched_next) {
-		if (t != task)
-			continue;
+	if (!task->sched_prev && (*head != task))
+		return;									// on neither: running, or taken off already
 
-		if (prev)
-			prev->sched_next = task->sched_next;
-		else
-			*head = task->sched_next;
+	if (task->sched_prev)
+		task->sched_prev->sched_next = task->sched_next;
+	else
+		*head = task->sched_next;
 
-		if ((head == &s->ready_head) && (s->ready_tail == task))
-			s->ready_tail = prev;
+	if (task->sched_next)
+		task->sched_next->sched_prev = task->sched_prev;
+	else if (head == &s->ready_head)
+		s->ready_tail = task->sched_prev;
 
-		break;
-	}
-
-	task->sched_next = NULL;
+	task->sched_next = task->sched_prev = NULL;
 }
 
 // Move a task that was parked waiting for a message onto its own
@@ -561,6 +560,11 @@ static void sched_park(scheduler *s, query *task, uint64_t now)
 		if (task->waiting_io) {
 			task->sched_where = SCHED_IO;
 			task->sched_next = s->io_head;
+			task->sched_prev = NULL;
+
+			if (s->io_head)
+				s->io_head->sched_prev = task;
+
 			s->io_head = task;
 			return;
 		}

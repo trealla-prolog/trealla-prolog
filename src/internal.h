@@ -1146,7 +1146,7 @@ struct query_ {
 	frame **frame_pages;
 	query *tasks;						// tasks we spawned, our registry of them
 	unsigned num_subtasks;				// ... and how many live below us, any depth
-	query *sched_next;					// link in the ready FIFO or the io list
+	query *sched_next, *sched_prev;		// links in the ready FIFO or the io list, both NULL when on neither
 	unsigned heap_idx;					// our slot in the timer heap
 	int wait_fd;						// descriptor we parked on, if waiting_io
 	uint64_t msg_deadline;				// absolute ms for a receive we parked in

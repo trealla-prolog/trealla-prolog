@@ -119,7 +119,8 @@ Five things that are not on the list but shape it, and a sixth below.
   the singly linked ready list. `halt` after creating N tasks that never ran
   took 0.45 s at 10k, 3.4 s at 20k and 21 s at 40k, with `sched_unlink` the
   top of every stack in a `sample` of the 40k run. It bites any parent that
-  ends with a large unrun subtree, not only `halt`.
+  ends with a large unrun subtree, not only `halt`. Fixed 2026-12-09: both
+  queues are doubly linked, and 40k takes 0.14 s.
 - *A pending task costs about 21 KB.* RSS went from 11 MB to 32 MB with
   1,000 sleeping tasks and to 225 MB with 10,000. Creating one takes about
   2 µs. This is the number item 7 turns on.
@@ -555,9 +556,9 @@ costs, skynet's included; but that is a separate question.
 fires once, one that fires after the actor that set it has ended, one
 cancelled before firing, a cancel after firing that fails, a timer to a
 dead actor dropped, and 1,000 timers delivered in deadline order. Low risk.
-C: 150 lines, medium risk. Thousands of pending timer tasks also meet the
-quadratic `sched_release()` (fourth finding) when their thread ends, so step
-0 comes first either way.
+C: 150 lines, medium risk. Thousands of pending timer tasks would also have
+met the quadratic `sched_release()` (fourth finding) when their thread
+ended; that is fixed.
 
 **Recommendation: do the Prolog form; defer the C heap** until a program
 needs thousands of timers pending at once.
@@ -683,7 +684,7 @@ None of the ten brings back anything declined, but several come near:
 
 | Step | What | Where | Size |
 |---|---|---|---|
-| 0 | `sched_release()` quadratic unlink; `message_queue_property/2` on a thread's queue | C | small, separate |
+| 0 | `sched_release()` quadratic unlink (done); `message_queue_property/2` on a thread's queue | C | small, separate |
 | 1 | Item 6, C half: a finished task is kept until its own tasks end (done); a non-task receive runs its tasks and waits on the wake pipe | C | ~110 lines |
 | 2 | Item 3: `any(Patterns)` in `task_recv/2`; item 2's `from(Pid)` | C | ~60 lines |
 | 3 | Item 6, Prolog half, with items 1, 4 and 2: `library(actors)`, one release | Prolog | ~450 lines with tests |
