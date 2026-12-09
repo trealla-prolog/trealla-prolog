@@ -1055,10 +1055,12 @@ Higher-order and control:
 	             get_calls/3, get_returns/2, tfindall/3 ...
 	concurrent   futures over tasks: future/3, await/2, future_all/2, future_any/2,
 	             future_cancel/1
-	threads      Erlang-style actors on threads: actor_spawn/2, actor_send/2,
-	             actor_recv/1, actor_link/1, supervisor_start/2
+	actors       Erlang-style actors on tasks or threads under one kind of Pid:
+	             actor_spawn/2,3, actor_send/2, actor_recv/1,2, actor_monitor/2,
+	             actor_call/3, actor_send_after/4, supervisor_start/2 ...
+	threads      deprecated, use actors: actors on threads, actor_spawn/2 ...
 	             (library(actors/threads))
-	tasks        the same actors on lightweight tasks: task_actor_spawn/2 ...
+	tasks        deprecated, use actors: actors on tasks, task_actor_spawn/2 ...
 	             (library(actors/tasks))
 	sandbox      safe_goal/1, safe_call/1-8, safe_load/2: run untrusted code
 	             with SWI-Prolog's safe_primitive hooks
@@ -3210,7 +3212,11 @@ thrown at the task's next goal, so `setup_call_cleanup/3` cleanups and
 A task whose goal succeeds with choices left runs their cleanups first,
 as a thread does.
 
-Two actor libraries sit on top, same shape, different backend:
+Two older actor libraries sit on top, same shape, different backend.
+Both are deprecated: they are kept, frozen, for code that uses them, and
+new code should use `library(actors)`, below, which does what both do
+under one kind of Pid and adds monitors, Erlang's exit propagation,
+calls, names and timers.
 
 	library(actors/threads)	# actors are real OS threads
 	library(actors/tasks)		# actors are cooperative tasks
@@ -3219,7 +3225,7 @@ Two actor libraries sit on top, same shape, different backend:
 the platform puts on live threads. `library(actors/tasks)` trades that
 for scale - tasks are heap-allocated query structs, not OS threads, so
 an actor count the thread version cannot reach is fine. There can be millions
-of tasks. Neither replaces the other. Both export `_spawn/2,3`, `_self/1`, `_send/2`,
+of tasks. Both export `_spawn/2,3`, `_self/1`, `_send/2`,
 `_recv/1,2`, `_link/1`, `_unlink/1`, and a minimal one-for-one
 `_supervisor_start/2,3` / `_supervisor_stop/1`, under their own
 `actor_` / `task_actor_` prefix.
@@ -3248,7 +3254,7 @@ pong(Parent) :- task_actor_recv(ping), task_actor_send(Parent, pong).
    writeln(got_pong).
 ```
 
-A third, `library(actors)`, puts both kinds under one kind of Pid, a task
+The third, `library(actors)`, puts both kinds under one kind of Pid, a task
 id, so links, monitors, calls and one supervisor work across them. An
 actor is a task unless spawned with *thread(true)*. It follows Erlang
 where the other two do not: an actor that does not trap exits dies when

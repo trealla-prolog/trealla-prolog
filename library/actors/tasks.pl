@@ -12,6 +12,9 @@
 	task_supervisor_stop/1
 	]).
 
+% Deprecated: use library(actors), which has these actors on tasks or
+% threads under one kind of Pid. Kept, frozen, for code that uses it.
+%
 % Actors on tasks rather than threads - same shape as library(actors/threads),
 % different backend, so skynet-sized actor counts stay off the OS
 % thread ceiling. Pid is a qid (task_self/1, task_create/2), not a

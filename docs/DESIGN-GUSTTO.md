@@ -842,6 +842,11 @@ one by the other: threads give real parallelism and OS-level isolation
 at a ceiling of a few thousand; tasks give cooperative concurrency that
 scales to skynet-sized actor counts on a handful of threads.
 
+**Update (2026-12-09).** Both are now deprecated for `library(actors)`,
+which puts task and thread actors under one Pid space, so one program
+gets both without choosing (`docs/DESIGN-GUSTTO-missing.md`, item 6).
+They are kept, frozen, for code that uses them.
+
 **`task_create/2`** closes the one gap that stopped `library(actors/tasks)`
 being a near-verbatim port: `call_task/N` never told the spawner the new
 task's qid, only the task itself could learn it (by calling

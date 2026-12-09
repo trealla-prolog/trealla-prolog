@@ -12,6 +12,9 @@
 	supervisor_stop/1
 	]).
 
+% Deprecated: use library(actors), which has these actors on threads or
+% tasks under one kind of Pid. Kept, frozen, for code that uses it.
+%
 % Actors on top of threads. A thread is already a mailbox with
 % order-preserving selective receive, so this adds only what was
 % missing: links, and a death notice carrying why.

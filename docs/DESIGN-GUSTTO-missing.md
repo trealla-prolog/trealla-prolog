@@ -781,7 +781,8 @@ the `threads` flag.
 ## Open questions
 
 - Shim or freeze for `library(actors/threads)` (item 6). Decided
-  2026-12-09: freeze.
+  2026-12-09: freeze, and the docs mark it and `library(actors/tasks)`
+  deprecated for `library(actors)`.
 - Whether a kept task should give back most of its memory while it waits
   (item 6). It needs only its place in the tree; the fix keeps all of
   it, about 21 KB.
