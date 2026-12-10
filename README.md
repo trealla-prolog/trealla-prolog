@@ -878,7 +878,7 @@ existence error.
 
 
 	current_key/1
-	string_concat/3				# string_concat(+string,+string,?string)
+	string_concat/3				# string_concat(?string,?string,?string)
 	string_length/2
 	sleep/1                     # sleep time in secs
 	split/4                     # split(+string,+sep,?left,?right)
@@ -1262,7 +1262,7 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `statistics/0` | `statistics` |  |
 | `statistics/2` | `statistics(+atom,-term)` |  |
 | `string_codes/2` | `string_codes(+string,-list)` |  |
-| `string_concat/3` | `string_concat(+string,+string,?string)` |  |
+| `string_concat/3` | `string_concat(?string,?string,?string)` |  |
 | `string_length/2` | `string_length(+string,?integer)` |  |
 | `string_lower/2` | `string_lower(?string,?string)` |  |
 | `string_upper/2` | `string_upper(?string,?string)` |  |

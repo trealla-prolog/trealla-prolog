@@ -7154,30 +7154,121 @@ static bool bif_call_nth_2(query *q)
 	return true;
 }
 
-static bool bif_string_concat_3(query *q)
+// Text of a string_concat/3 argument, by length as it may hold a NUL: [] is the empty string, a number is written out into *buf.
+
+static const char *string_concat_text(query *q, cell *c, pl_ctx c_ctx, size_t *len, char **buf)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom_or_var);
-	// By length, as either may hold a NUL, and [] is the empty string, not the text "[]".
-	SB(pr);
+	*buf = NULL;
 
-	if (!is_nil(p1))
-		SB_strcatn(pr, C_STR(q, p1), C_STRLEN(q, p1));
+	if (is_nil(c)) {
+		*len = 0;
+		return "";
+	}
 
-	if (!is_nil(p2))
-		SB_strcatn(pr, C_STR(q, p2), C_STRLEN(q, p2));
+	if (is_number(c))
+		return *buf = print_term_to_strbufn(q, c, c_ctx, 1, len);
 
+	*len = C_STRLEN(q, c);
+	return C_STR(q, c);
+}
+
+static bool make_string_piece(cell *d, const char *s, size_t len)
+{
+	if (len)
+		return make_stringn(d, s, len);
+
+	make_atom(d, g_nil_s);
+	return true;
+}
+
+// Both pieces unbound: each split on backtracking, v1 holding where the next one starts.
+
+static bool do_string_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, const char *s3, size_t len3)
+{
+	bool same = is_same_var(p1, p1_ctx, p2, p2_ctx);
+	size_t off = q->retry ? q->st.v1 : 0;
 	cell tmp;
 
-	if (SB_strlen(pr))
-		CHECKED(make_stringn(&tmp, SB_cstr(pr), SB_strlen(pr)), SB_free(pr));
-	else
-		make_atom(&tmp, g_nil_s);
+	if (same) {
+		if ((len3 & 1) || memcmp(s3, s3+len3/2, len3/2))
+			return false;
+
+		off = len3/2;
+	} else if (off < len3) {
+		size_t step = len_char_utf8(s3+off);		// clamped: a lead byte at the end of a byte string may promise more
+		q->st.v1 = off + (step < len3-off ? step : len3-off);
+		CHECKED(push_choice(q));
+	}
+
+	CHECKED(make_string_piece(&tmp, s3, off));
+	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+
+	if (!ok || same)
+		return ok;
+
+	CHECKED(make_string_piece(&tmp, s3+off, len3-off));
+	ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+static bool bif_string_concat_3(query *q)
+{
+	GET_FIRST_ARG(p1,atomic_or_var);
+	GET_NEXT_ARG(p2,atomic_or_var);
+	GET_NEXT_ARG(p3,atomic_or_var);
+
+	if (is_var(p3) && (is_var(p1) || is_var(p2)))
+		return throw_error(q, is_var(p1) ? p1 : p2, is_var(p1) ? p1_ctx : p2_ctx, "instantiation_error", "atomic");
+
+	char *buf1 = NULL, *buf2 = NULL, *buf3 = NULL;
+	size_t len1 = 0, len2 = 0, len3 = 0;
+	const char *s1 = NULL, *s2 = NULL, *s3 = NULL;
+
+	if (!is_var(p1))
+		CHECKED(s1 = string_concat_text(q, p1, p1_ctx, &len1, &buf1));
+
+	if (!is_var(p2))
+		CHECKED(s2 = string_concat_text(q, p2, p2_ctx, &len2, &buf2), TPL_free(buf1));
+
+	if (!is_var(p3))
+		CHECKED(s3 = string_concat_text(q, p3, p3_ctx, &len3, &buf3), TPL_free(buf1), TPL_free(buf2));
+
+	// The one piece to bind, if any: the whole text, or what is left of the third argument.
+	cell *c = NULL;
+	pl_ctx c_ctx = 0;
+	const char *s = NULL;
+	size_t len = 0;
+	bool ok = true;
+	SB(pr);
+
+	if (is_var(p3)) {
+		SB_strcatn(pr, s1, len1);
+		SB_strcatn(pr, s2, len2);
+		c = p3; c_ctx = p3_ctx; s = SB_cstr(pr); len = SB_strlen(pr);
+	} else if (is_var(p1) && is_var(p2))
+		ok = do_string_concat_split(q, p1, p1_ctx, p2, p2_ctx, s3, len3);
+	else if (is_var(p1)) {
+		ok = (len2 <= len3) && !memcmp(s3+len3-len2, s2, len2);
+		c = p1; c_ctx = p1_ctx; s = s3; len = len3-len2;
+	} else if (is_var(p2)) {
+		ok = (len1 <= len3) && !memcmp(s3, s1, len1);
+		c = p2; c_ctx = p2_ctx; s = s3+len1; len = len3-len1;
+	} else
+		ok = (len1+len2 == len3) && !memcmp(s3, s1, len1) && !memcmp(s3+len1, s2, len2);
+
+	if (ok && c) {
+		cell tmp;
+		CHECKED(make_string_piece(&tmp, s, len), SB_free(pr), TPL_free(buf1), TPL_free(buf2), TPL_free(buf3));
+		ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);
+	}
 
 	SB_free(pr);
-	int ok  = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
+	TPL_free(buf1);
+	TPL_free(buf2);
+	TPL_free(buf3);
 	return ok;
 }
 
@@ -8601,7 +8692,7 @@ builtins g_other_bifs[] =
 	{"limit", 2, bif_limit_2, "+integer,:callable", false, false, BLAH},
 	{"offset", 2, bif_offset_2, "+integer,+callable", false, false, BLAH},
 	{"unifiable", 3, bif_sys_unifiable_3, "+term,+term,-list", false, false, BLAH},
-	{"string_concat", 3, bif_string_concat_3, "+string,+string,?string", false, false, BLAH},
+	{"string_concat", 3, bif_string_concat_3, "?string,?string,?string", false, false, BLAH},
 	{"string_length", 2, bif_string_length_2, "+string,?integer", false, false, BLAH},
 	{"crypto_n_random_bytes", 2, bif_crypto_n_random_bytes_2, "+integer,-codes", false, false, BLAH},
 	{"sha_hash", 3, bif_sha_hash_3, "+string,-list,+list", false, false, BLAH},
