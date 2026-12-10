@@ -1065,6 +1065,15 @@ with_output_to(string(Cs), Goal) :-
 		'$capture_output_to_chars'(Cs)
 	), !.
 
+with_output_to(codes(Cs), Goal) :-
+	setup_call_cleanup(
+		'$capture_output',
+		once(Goal),
+		'$capture_output_to_chars'(Chs)
+	), !,
+	string_codes(Chs, Cs0),
+	Cs = Cs0.
+
 with_output_to(atom(Cs), Goal) :-
 	setup_call_cleanup(
 		'$capture_output',

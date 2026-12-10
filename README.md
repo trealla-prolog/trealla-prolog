@@ -792,6 +792,7 @@ existence error.
 
 	with_output_to(chars(Cs), Goal)		# *SWI-Prolog* compatible
 	with_output_to(string(Cs), Goal)	# *SWI-Prolog* compatible
+	with_output_to(codes(Cs), Goal)		# *SWI-Prolog* compatible
 	with_output_to(atom(Atom), Goal)	# *SWI-Prolog* compatible
 	open_string(+Text, -Stream)		# *SWI-Prolog* compatible
 
