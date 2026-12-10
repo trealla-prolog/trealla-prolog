@@ -214,6 +214,15 @@ thread *current_thread(prolog *pl)
 	return g_self_thread ? g_self_thread : pl->main_thread;
 }
 
+// The thread whose thread_signal/2 goals q runs: its own, else the one running it, so main's queries need no
+// thread_self/1 first and a directive or engine in a created thread doesn't take main's. Reads a thread-local, so
+// the engine's loop asks once per start().
+
+thread *signal_thread(const query *q)
+{
+	return q->thread_ptr ? q->thread_ptr : current_thread(q->pl);
+}
+
 // A thread's shadows of thread_local/1 predicates keep their names, for
 // the next thread to get the same id, but lose their clauses with it.
 
@@ -1091,7 +1100,9 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 		// a nested start() let a thread_exit/1 halt only that run: this
 		// returned false and the goal's failure branch went on running.
 
-		if (q->thread_ptr && !q->sig_block && list_count(&q->thread_ptr->signals))
+		thread *self = signal_thread(q);
+
+		if (self && !q->sig_block && list_count(&self->signals))
 			return retry_after_signal(q);
 
 		acquire_lock(&t->guard);

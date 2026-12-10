@@ -3999,6 +3999,9 @@ static bool start_(query *q)
 {
 	q->yielded = false;
 	bool done = false;
+#if USE_THREADS
+	thread *sig_t = signal_thread(q);
+#endif
 
 	while (!done && !q->error) {
 		if ((q->dirty_cnt >= q->purge_at) && !q->pl->is_multithreaded)
@@ -4017,13 +4020,9 @@ static bool start_(query *q)
 		// the choicepoint over the handler, and the signal, already taken
 		// off the queue, was lost. The next pass delivers it.
 
-		if (q->thread_ptr && !q->retry && !q->sig_block) {
-			thread *t = q->thread_ptr;
-
-			if (list_count(&t->signals)) {
-				do_signal(q, t);
-				proceed(q);
-			}
+		if (sig_t && list_count(&sig_t->signals) && !q->retry && !q->sig_block) {
+			do_signal(q, sig_t);
+			proceed(q);
 		}
 #endif
 

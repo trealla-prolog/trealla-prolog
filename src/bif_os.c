@@ -287,7 +287,7 @@ bool bif_sleep_1(query *q)
 		// A thread signal runs now, as in SWI, not when the sleep is over:
 		// go on as sleep(Remaining), so the engine delivers it first.
 
-		thread *t = q->thread_ptr;
+		thread *t = signal_thread(q);
 
 		if (t && !q->sig_block && list_count(&t->signals)) {
 			cell goal[2];

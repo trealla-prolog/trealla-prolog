@@ -1,0 +1,5 @@
+signal_in_sleep: ok
+signal_in_own_queue_wait: ok
+signal_in_other_queue_wait: ok
+throwing_signal_interrupts: ok
+engine_in_thread_leaves_mains_signal: ok
