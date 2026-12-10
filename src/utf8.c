@@ -906,6 +906,18 @@ int peek_char_utf8_strict(const char *src)
 	return xgetc_utf8(getc_str, &src);
 }
 
+// True if ch is one of the characters in the UTF-8 set `set` of setlen bytes, taken by length as it may hold a NUL.
+
+bool char_in_set(const char *set, size_t setlen, int ch)
+{
+	for (const char *end = set + setlen; set < end; ) {
+		if (get_char_utf8(&set) == ch)
+			return true;
+	}
+
+	return false;
+}
+
 int character_at_pos(const char *buffer, size_t buflen, size_t i)
 {
 	const char *src = buffer;

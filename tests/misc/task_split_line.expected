@@ -8,3 +8,10 @@ three_pieces: ok
 gaps_within_timeout: ok
 part_then_eof: ok
 timeout_drops_part: ok
+read_string_3_to_end: ok
+read_string_3_count: ok
+read_string_5: ok
+read_string_5_padded: ok
+read_string_5_utf8_split: ok
+read_string_3_no_task: ok
+read_string_5_no_task: ok

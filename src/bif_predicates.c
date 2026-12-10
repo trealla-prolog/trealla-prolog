@@ -4252,18 +4252,6 @@ static bool bif_statistics_2(query *q)
 	return throw_error(q, p1, p1_ctx, "domain_error", "statistics_key");
 }
 
-// True if ch is one of the characters in the UTF-8 set `set` of setlen bytes, taken by length as it may hold a NUL.
-
-static bool char_in_set(const char *set, size_t setlen, int ch)
-{
-	for (const char *end = set + setlen; set < end; ) {
-		if (get_char_utf8(&set) == ch)
-			return true;
-	}
-
-	return false;
-}
-
 // split_string(+String, +SepChars, +PadChars, -SubStrings)
 //
 // This follows SWI's pl-string.c. The three points that are easy to get

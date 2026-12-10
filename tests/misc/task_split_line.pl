@@ -2,6 +2,7 @@
 % of the line it had as the whole, so a line that came in two packets
 % read as two lines. The part read so far is now kept on the stream
 % until the rest arrives, as a read outside a task waits for it.
+% read_string/3,5 keep theirs the same way, and wait outside a task.
 
 :- use_module(library(socket)).
 :- initialization(main).
@@ -26,12 +27,30 @@ t(Srv, Label, Pieces, Gap, Close, S, Goal) :-
 	close(S),
 	catch(close(SS), _, true).
 
+% As t/7, with Goal run outside a task.
+
+nt(Srv, Label, Pieces, Gap, Close, S, Goal) :-
+	quiet_pair(Srv, S, SS),
+	set_stream(S, timeout(5)),
+	thread_create(writer(SS, Pieces, Gap, Close), W, []),
+	report(Label, Goal, S),
+	thread_join(W, _),
+	close(S),
+	catch(close(SS), _, true).
+
 writer(SS, Pieces, Gap, Close) :-
 	forall(nth1(I, Pieces, P),
 	       (	(I > 1 -> sleep(Gap) ; true),
-		format(SS, "~s", [P]), flush_output(SS)
+		piece(SS, P), flush_output(SS)
 	       )),
 	(Close == close -> close(SS) ; true).
+
+% bytes(Bs) is sent as those octets, to cut a character in two.
+
+piece(SS, bytes(Bs)) :- !,
+	set_stream(SS, type(binary)), maplist(put_byte(SS), Bs), set_stream(SS, type(text)).
+piece(SS, P) :-
+	format(SS, "~s", [P]).
 
 report(Label, Goal, S) :-
 	catch(
@@ -64,4 +83,11 @@ main :-
 		set_stream(S10, timeout(5)),
 		getline(S10, L10), L10 == "c"
 	  )),
+	t(Srv, read_string_3_to_end, ["ab", "c"], 0.1, close, S11, (read_string(S11, N11, L11), N11-L11 == 3-"abc")),
+	t(Srv, read_string_3_count, ["ab", "cd"], 0.1, open, S12, (read_string(S12, 3, L12), L12 == "abc")),
+	t(Srv, read_string_5, ["ab", "c\nd"], 0.1, open, S13, (read_string(S13, "\n", "", P13, L13), P13-L13 == 10-"abc")),
+	t(Srv, read_string_5_padded, ["  a", "b  ", ",x"], 0.1, open, S14, (read_string(S14, ",", " ", P14, L14), P14-L14 == 44-"ab")),
+	t(Srv, read_string_5_utf8_split, [bytes([0'a, 0xc3]), bytes([0xa9, 0'\n])], 0.1, open, S15, (read_string(S15, "\n", "", _, L15), L15 == "aé")),
+	nt(Srv, read_string_3_no_task, ["ab", "c"], 0.1, close, S16, (read_string(S16, N16, L16), N16-L16 == 3-"abc")),
+	nt(Srv, read_string_5_no_task, ["ab", "c\n"], 0.1, open, S17, (read_string(S17, "\n", "", P17, L17), P17-L17 == 10-"abc")),
 	tcp_close_socket(Srv).

@@ -57,6 +57,7 @@ extern int peek_char_utf8(const char *src);
 
 extern int get_char_utf8_strict(const char **src);
 extern int peek_char_utf8_strict(const char *src);
+extern bool char_in_set(const char *set, size_t setlen, int ch);
 extern int put_char_utf8(char *dst, int ch);					// returns #bytes
 extern int put_len_utf8(int ch);								// returns #bytes
 extern bool is_char_utf8(const char *src);

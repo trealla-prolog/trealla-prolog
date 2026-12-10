@@ -19,6 +19,28 @@ extern int tpl_getline(char **lineptr, size_t *n, query *q, stream *str);
 extern int tpl_getline_fp(char **lineptr, size_t *n, FILE *fp);
 extern int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str);
 extern int tpl_getc(stream *str);
+
+// getc() takes the stream's lock for every character. Take it once for the line, or
+// read_string/3's whole read, and read unlocked inside: a line of a .dot file went from 30-odd lock pairs to one.
+
+#if defined(_WIN32)
+#define TPL_FLOCK(fp) _lock_file(fp)
+#define TPL_FUNLOCK(fp) _unlock_file(fp)
+#define TPL_GETC_UNLOCKED(fp) _getc_nolock(fp)
+#elif defined(__wasi__)
+
+// wasi-libc declares flockfile()/funlockfile() but does not define them, so using them
+// links against nothing. There are no threads here to lock against either.
+
+#define TPL_FLOCK(fp) ((void)0)
+#define TPL_FUNLOCK(fp) ((void)0)
+#define TPL_GETC_UNLOCKED(fp) getc(fp)
+#else
+#define TPL_FLOCK(fp) flockfile(fp)
+#define TPL_FUNLOCK(fp) funlockfile(fp)
+#define TPL_GETC_UNLOCKED(fp) getc_unlocked(fp)
+#endif
+
 extern size_t tpl_write(const void *ptr, size_t nbytes, stream *str);
 extern int tpl_close(stream *str);
 

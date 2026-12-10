@@ -908,7 +908,7 @@ static bool do_stream_property(query *q)
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "line_count") && !is_var(pstr)) {
 		cell tmp;
-		make_int(&tmp, str->p->line_num);
+		make_int(&tmp, str->p ? str->p->line_num : 1);		// no parser until the stream is first read
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -7057,6 +7057,385 @@ static bool bif_sys_get_chars_3(query *q)
 	return ok;
 }
 
+// read_string/3,5 take characters as get_char/2 would: one held back, then the rest of the line the parser
+// read, then the bytes a task's read cut short kept (see tpl_getline_task()), then the stream, a file under one
+// lock and a socket by retry_getc(). Ill-formed UTF-8 reads as U+FFFD, as in '$get_chars'/3; binary gives octets.
+
+typedef struct {
+	query *q;
+	stream *str;
+	FILE *locked;						// a file's lock, held for the read, see TPL_FLOCK
+	char *part, *data, *seps, *pads;	// all owned, freed by rs_free()
+	size_t part_len, part_off, len, size;
+	unsigned char cur[MAX_BYTES_PER_CODEPOINT];	// the bytes of the character being read
+	unsigned cur_len;
+	int last;
+} rs_read;
+
+static void rs_unlock(rs_read *r)
+{
+	if (r->locked)
+		TPL_FUNLOCK(r->locked);
+
+	r->locked = NULL;
+}
+
+static void rs_free(rs_read *r)
+{
+	rs_unlock(r);
+	TPL_free(r->part);
+	TPL_free(r->data);
+	TPL_free(r->seps);
+	TPL_free(r->pads);
+}
+
+static bool rs_start(query *q, rs_read *r, stream *str, cell *pstr)
+{
+	if (strcmp(str->mode, "read") && strcmp(str->mode, "update"))
+		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "input,stream");
+
+	r->q = q;
+	r->str = str;
+	r->last = EOF;
+	r->len = 0;
+	r->size = 256;
+	r->data = TPL_malloc(r->size);
+	CHECKED(r->data);
+
+	if (str->line_part) {
+		r->part = str->line_part;
+		r->part_len = str->line_part_len;
+		str->line_part = NULL;
+		str->line_part_len = 0;
+	}
+
+	if (stream_is_tty(str, str->fp) && !str->did_getc && !stream_has_unget(str) && !buffered_left(str) && !r->part) {
+		fprintf(str->fp_out, "%s", PROMPT);
+		fflush(str->fp_out);
+	}
+
+	if (!str->is_string && !str->is_socket && str->fp_in) {
+		r->locked = str->fp_in;
+		TPL_FLOCK(r->locked);
+		errno = 0;
+	}
+
+	return true;
+}
+
+// A byte of the kept part, else of the stream, also kept in cur so a character cut short can be put back whole.
+
+static int rs_byte(void *p)
+{
+	rs_read *r = p;
+	int ch;
+
+	if (r->part_off < r->part_len)
+		ch = (unsigned char)r->part[r->part_off++];
+	else if (r->locked)
+		ch = TPL_GETC_UNLOCKED(r->locked);
+	else {
+		struct retry_ctx_ ctx = { r->q, r->str };
+		ch = retry_getc(&ctx);
+	}
+
+	if ((ch != EOF) && (r->cur_len < sizeof(r->cur)))
+		r->cur[r->cur_len++] = (unsigned char)ch;
+
+	return ch;
+}
+
+// The next character, or EOF at the end or, in a task, for want of a byte.
+
+static int rs_getc(rs_read *r)
+{
+	stream *str = r->str;
+	int ch;
+
+	if (stream_has_unget(str)) {
+		ch = stream_unget_ch(str);
+		stream_clear_unget(str);
+	} else if (!str->binary && buffered_left(str)) {
+		const char **src = (const char**)&str->p->srcptr;
+		ch = !**src ? ((*src)++, 0) : get_char_utf8_strict(src);
+	} else {
+		bool kept = r->part_off < r->part_len;	// its lines counted when this read first took it
+		r->cur_len = 0;
+		ch = str->binary ? rs_byte(r) : xgetc_utf8(rs_byte, r);
+
+		if ((ch != EOF) && r->q->is_task && !stream_eof(str) && stream_error(str))
+			ch = EOF;							// cut short, kept in cur
+
+		if (ch == EOF) {
+			rs_unlock(r);
+			return EOF;
+		}
+
+		if (kept)
+			return ch == UTF8_INVALID ? REPLACEMENT_CHAR : ch;
+	}
+
+	if ((ch == '\n') && str->p)
+		str->p->line_num++;
+
+	return ch == UTF8_INVALID ? REPLACEMENT_CHAR : ch;
+}
+
+// At EOF from rs_getc(): -1 at the end of the input, else what the builtin returns. A task yields for more, with
+// what it read so far kept on the stream as a line cut short is, to be read again on its retry.
+
+static int rs_eof(query *q, rs_read *r)
+{
+	stream *str = r->str;
+
+	if (errno == EINTR) {
+		stream_clearerr(str);
+		return throw_read_timeout(q, str);
+	}
+
+	if (q->is_task && !stream_eof(str) && stream_error(str)) {
+		stream_clearerr(str);
+
+		if (r->len + r->cur_len) {
+			str->line_part_len = r->len + r->cur_len;
+			str->line_part = TPL_malloc(str->line_part_len);
+			ENSURE(str->line_part);
+			memcpy(str->line_part, r->data, r->len);
+			memcpy(str->line_part + r->len, r->cur, r->cur_len);
+		}
+
+		return do_yield_on_read(q, str);
+	}
+
+	stream_clearerr(str);
+	return -1;
+}
+
+static bool rs_put(query *q, rs_read *r, int ch)
+{
+	if ((r->len + MAX_BYTES_PER_CODEPOINT + 1) >= r->size) {
+		char *tmp = TPL_realloc(r->data, r->size * 2);
+		CHECKED(tmp);
+		r->data = tmp;
+		r->size *= 2;
+	}
+
+	if (r->str->binary)
+		r->data[r->len++] = (char)ch;
+	else
+		r->len += put_char_utf8(r->data + r->len, ch);
+
+	return true;
+}
+
+// Puts back what a cut short read kept that this one did not reach, whether or not its string unifies.
+
+static void rs_done(rs_read *r)
+{
+	stream *str = r->str;
+
+	if (r->part_off < r->part_len) {
+		str->line_part_len = r->part_len - r->part_off;
+		str->line_part = TPL_malloc(str->line_part_len);
+		ENSURE(str->line_part);
+		memcpy(str->line_part, r->part + r->part_off, str->line_part_len);
+	}
+
+	str->did_getc = (r->last != EOF) && (r->last != '\n');
+}
+
+static bool rs_string(query *q, rs_read *r, cell *p, pl_ctx p_ctx, size_t len)
+{
+	stream *str = r->str;
+	cell tmp;
+
+	if (!len) {
+		make_atom(&tmp, g_nil_s);
+		return unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	make_stringn(&tmp, r->data, len);
+
+	if (str->binary && is_string(&tmp))
+		tmp.flags |= FLAG_CSTR_BYTES;
+
+	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// read_string(+Stream, ?Length, -String): Length characters, fewer at the end, or all to the end, counted.
+
+static bool bif_read_string_3(query *q)
+{
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	GET_NEXT_ARG(p1,integer_or_var);
+	GET_NEXT_ARG(p2,any);
+	int n = get_input_stream(q, pstr);
+	stream *str = &q->pl->streams[n];
+
+	if (is_negative(p1))
+		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
+
+	size_t max = is_smallint(p1) ? (size_t)get_smallint(p1) : SIZE_MAX, count = 0;
+
+	if (!max) {
+		cell tmp;
+		make_atom(&tmp, g_nil_s);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	rs_read r = {0};
+	bool ok = rs_start(q, &r, str, pstr);
+
+	while (ok && !q->did_throw && (count < max)) {
+		int ch = rs_getc(&r);
+
+		if (ch == EOF) {
+			int res = rs_eof(q, &r);
+
+			if (res >= 0) {
+				rs_free(&r);
+				return res;
+			}
+
+			break;
+		}
+
+		ok = rs_put(q, &r, ch);
+		r.last = ch;
+		count++;
+	}
+
+	if (!ok || q->did_throw) {
+		rs_free(&r);
+		return ok;
+	}
+
+	rs_done(&r);
+
+	if (is_var(p1)) {
+		cell tmp;
+		make_uint(&tmp, count);
+		ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	ok = ok && rs_string(q, &r, p2, p2_ctx, r.len);
+	rs_free(&r);
+	return ok;
+}
+
+// The characters of any text, an atom, a string or a list of characters or codes, copied to *buf.
+
+static bool rs_char_set(query *q, cell *p, pl_ctx p_ctx, char **buf, size_t *len)
+{
+	if (is_var(p))
+		return throw_error(q, p, p_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+	if (is_nil(p)) {
+		*buf = TPL_strdup("");
+		CHECKED(*buf);
+		*len = 0;
+		return true;
+	}
+
+	if (is_atom(p) || is_string(p)) {
+		*len = C_STRLEN(q, p);
+		*buf = TPL_malloc(*len + 1);
+		CHECKED(*buf);
+		memcpy(*buf, C_STR(q, p), *len);
+		(*buf)[*len] = '\0';
+		return true;
+	}
+
+	if (is_list(p) && !is_cyclic_term(q, p, p_ctx)) {
+		bool has_var = false, is_partial = false;
+		size_t n = scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial, NULL);
+
+		if (has_var || is_partial)
+			return throw_error(q, p, p_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+		if (n) {
+			*buf = chars_list_to_string(q, p, p_ctx);
+			CHECKED(*buf);
+			*len = strlen(*buf);
+			return true;
+		}
+	}
+
+	return throw_error(q, p, p_ctx, "type_error", "string");
+}
+
+// read_string(+Stream, +SepChars, +PadChars, -Sep, -String): to the first of SepChars, or the end when Sep is -1,
+// with PadChars skipped before and dropped after, as split_string/4 splits.
+
+static bool bif_read_string_5(query *q)
+{
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	GET_NEXT_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,any);
+	int n = get_input_stream(q, pstr);
+	stream *str = &q->pl->streams[n];
+	rs_read r = {0};
+	size_t seps_len = 0, pads_len = 0, end = 0;
+	bool ok = rs_char_set(q, p1, p1_ctx, &r.seps, &seps_len);
+
+	if (ok && !q->did_throw)
+		ok = rs_char_set(q, p2, p2_ctx, &r.pads, &pads_len);
+
+	if (ok && !q->did_throw)
+		ok = rs_start(q, &r, str, pstr);
+
+	bool skipping = true;
+	int sep = EOF;
+
+	while (ok && !q->did_throw) {
+		int ch = rs_getc(&r);
+
+		if (ch == EOF) {
+			int res = rs_eof(q, &r);
+
+			if (res >= 0) {
+				rs_free(&r);
+				return res;
+			}
+
+			break;
+		}
+
+		r.last = ch;
+
+		if (skipping && char_in_set(r.pads, pads_len, ch))
+			continue;
+
+		skipping = false;
+
+		if (char_in_set(r.seps, seps_len, ch)) {
+			sep = ch;
+			break;
+		}
+
+		ok = rs_put(q, &r, ch);
+
+		if (!char_in_set(r.pads, pads_len, ch))
+			end = r.len;
+	}
+
+	if (!ok || q->did_throw) {
+		rs_free(&r);
+		return ok;
+	}
+
+	rs_done(&r);
+	cell tmp;
+	make_int(&tmp, sep);
+	ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx) && rs_string(q, &r, p4, p4_ctx, end);
+	rs_free(&r);
+	return ok;
+}
+
 // Moves a held-back character onto the end of str->data, as the bytes it took on the stream. It was put at the
 // front, over a partial read kept across a task's yield.
 
@@ -8425,6 +8804,8 @@ builtins g_streams_bifs[] =
 	{"$capture_error_to_atom", 1, bif_sys_capture_to_atom_1, "-atom", false, false, BLAH},
 	{"$readline", 2, bif_sys_readline_2, "+string,-string", false, false, BLAH},
 	{"$get_chars", 3, bif_sys_get_chars_3, "+stream,+integer,-string", false, false, BLAH},
+	{"read_string", 3, bif_read_string_3, "+stream,?integer,-string", false, false, BLAH},
+	{"read_string", 5, bif_read_string_5, "+stream,+string,+string,-integer,-string", false, false, BLAH},
 	{"$bread", 3, bif_sys_bread_3, "+stream,+integer,-string", false, false, BLAH},
 	{"$bflush", 1, bif_sys_bflush_1, "+stream", false, false, BLAH},
 	{"$bwrite", 2, bif_sys_bwrite_2, "+stream,-string", false, false, BLAH},

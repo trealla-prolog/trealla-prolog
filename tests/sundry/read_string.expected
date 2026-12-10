@@ -1,0 +1,31 @@
+count_then_rest-(héllo-16-' wörld\nline two\n')
+zero_reads_nothing-([]-h)
+past_the_end-([]-0-[])
+empty_is_empty_string-true
+unified_after_reading-lo
+count_past_the_end-21
+big_count-21
+fields-[44-'a b',10-c,10-'',-1-d]
+fields_as_codes-[44-'a b',10-c,10-'',-1-d]
+fields_as_chars-[44-'a b',10-c,10-'',-1-d]
+fields_as_atoms-[44-'a b',10-c,10-'',-1-d]
+no_separators_reads_all-[-1-'  a b , c\n\nd']
+padding_skips_blank_lines-[10-x,10-y,-1-'']
+unread_line_count-1
+lines_counted-1/2/3
+after_read-(foo(1)-11-' rest\nnext\n')
+field_after_read-[10-rest,10-next,-1-'']
+after_peek-(f-foo)
+after_unget-zoo
+string_stream-[44-'a b',-1-c]
+binary_octets-(3-[195,169,33])
+text_utf8-(2-[233,33])
+ill_formed_and_nul-(5-[97,65533,98,0,99])
+stream_unbound-instantiation_error
+length_not_integer-type_error(integer,foo)
+length_negative-domain_error(not_less_than_zero,-1)
+output_stream-permission_error(input,stream,user_output)
+separators_unbound-instantiation_error
+separators_partial-instantiation_error
+separators_not_text-type_error(string,foo(x))
+padding_not_text-type_error(string,1.5)
