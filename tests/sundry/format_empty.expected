@@ -1,0 +1,10 @@
+nothing_printed
+atom_sink: ''
+atom_sink_nil: ''
+string_sink_nil: []
+chars_sink_nil: []
+leftover: raised error(domain_error(empty_list,[x]),format/2)
+leftover_nil: raised error(domain_error(empty_list,[x]),format/2)
+leftover_sink: raised error(domain_error(empty_list,[x]),format/3)
+readutil: loaded
+readutil_qualified: [111,110,101]

@@ -797,7 +797,6 @@ existence error.
 
 	divmod/4                    # *SWI-Prolog* compatible
 	read_line_to_codes/2	   	# *SWI-Prolog* compatible
-	read_line_to_codes/3	   	# *SWI-Prolog* compatible
 	read_line_to_string/2		# *SWI-Prolog* compatible
 	read_file_to_string/3		# *SWI-Prolog* compatible
 	read_string/3				# *SWI-Prolog* compatible

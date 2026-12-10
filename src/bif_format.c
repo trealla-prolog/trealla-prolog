@@ -179,8 +179,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 	list_reader_t save_fmt1 = {0}, save_fmt2 = {0};
 	fmt1.p = p1;
 	fmt1.p_ctx = p1_ctx;
-	fmt1.srcbuf = is_atom(p1) ? C_STR(q, p1) : NULL;
-	fmt1.srclen = is_atom(p1) ? C_STRLEN(q, p1) : 0;
+	fmt1.srcbuf = is_nil(p1) ? "" : is_atom(p1) ? C_STR(q, p1) : NULL;	// "" is [], not the text []
+	fmt1.srclen = is_atom(p1) && !is_nil(p1) ? C_STRLEN(q, p1) : 0;
 	fmt1.src = fmt1.srcbuf;
 	fmt2.p = p2;
 	fmt2.p_ctx = p2_ctx;
@@ -1031,13 +1031,6 @@ static bool bif_format_2(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
-	if (is_nil(p1)) {
-		if (is_nil(p2))
-			return true;
-		else
-			return throw_error(q, p2, p2_ctx, "domain_error", "list");
-	}
-
 	return do_format(q, NULL, 0, p1, p1_ctx, !is_nil(p2)?p2:NULL, p2_ctx);
 }
 
@@ -1066,13 +1059,6 @@ static bool bif_format_3(query *q)
 			cell tmp;
 			make_int(&tmp, n);
 			return throw_error(q, &tmp, pstr_ctx, "permission_error", "output,binary_stream");
-		}
-
-		if (is_nil(p1)) {
-			if (is_nil(p2))
-				return true;
-			else
-				return throw_error(q, p2, p2_ctx, "domain_error", "list");
 		}
 	}
 
