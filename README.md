@@ -3301,6 +3301,10 @@ on, or as long as it needs for `infinite`, before it is killed.
 with *shutdown(infinite)*: an abnormal exit from a linked actor that is
 not its child, such as the supervisor above it, stops its children and
 ends it with that reason.
+`supervisor_start/2,3` returns once the children have started, a nested
+supervisor's own included, so their names can be used at once. A child
+that cannot start, such as one whose name is taken, stops those started
+before it, and its error is raised.
 
 `actor_send_after/4` sends a message after a delay in seconds and gives
 a ref that `actor_cancel_timer/1` takes; the cancel fails if the timer

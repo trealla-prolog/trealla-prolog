@@ -541,13 +541,22 @@ actor_cancel_timer(TRef) :-
 % exception(max_restarts), supervisor_stop/1 as true, and an abnormal exit
 % from a linked actor that is not its child, such as a supervisor above it
 % stopping it, with that exit's reason; each stops its children first.
+% supervisor_start/2,3 returns once the children have started, a nested
+% supervisor's own included, as Erlang's start_link does. A child that cannot
+% start stops those before it and is raised there.
 
 supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
 
 supervisor_start(Children, Sup, Opts) :-
 	'$sup_conf'(Children, Opts, Conf, supervisor_start/3),
 	exclude('$sup_own_opt', Opts, SOpts),		% not findall/3, which would copy a monitor(Ref)'s Ref
-	actor_spawn('$sup_init'(Children, Conf), Sup, [trap_exit(true)|SOpts]).
+	actor_spawn('$sup_init'(Children, Conf), Sup, [trap_exit(true)|SOpts]),
+	'$sup_started'(Sup).
+
+% Answered once the supervisor's children have started; one that ended before then raises why.
+
+'$sup_started'(Sup) :-
+	catch(actor_call(Sup, '$sup_children', _, infinite), error(actor_error(_, exception(E)), _), throw(E)).
 
 % The supervisor as a goal, for a supervisor's child: a nested supervisor,
 % which wants shutdown(infinite) to stop its own children in turn.
@@ -594,8 +603,13 @@ supervisor_terminate_child(Sup, Child) :-
 supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children, infinite).
 
 '$sup_init'(Children, Conf) :-
-	findall(Pid-Spec, (member(Spec, Children), '$sup_spawn'(Spec, Pid)), Running),
+	'$sup_start_all'(Children, [], Running),
 	'$sup_loop'(Running, Conf, []).
+
+'$sup_start_all'([], Started, Running) :- reverse(Started, Running).
+'$sup_start_all'([Spec|Specs], Started, Running) :-
+	catch('$sup_spawn'(Spec, Pid), E, (maplist('$sup_stop_child', Started), throw(E))),	% Started is last first
+	'$sup_start_all'(Specs, [Pid-Spec|Started], Running).
 
 '$sup_check'(Ctx, child(_, O)) :-
 	!,
@@ -617,8 +631,17 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 	).
 '$sup_check'(_, _).
 
-'$sup_spawn'(child(G, O), Pid) :- !, exclude('$sup_child_opt', O, SO), actor_spawn(G, Pid, [link(true)|SO]).
-'$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]).
+'$sup_spawn'(child(G, O), Pid) :- !, exclude('$sup_child_opt', O, SO), actor_spawn(G, Pid, [link(true)|SO]), '$sup_nested'(G, Pid).
+'$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]), '$sup_nested'(G, Pid).
+
+% A child that is a supervisor has started once its own children have. One
+% that could not is unlinked and its exit taken back, as it never started.
+
+'$sup_nested'(G, Pid) :-
+	(	( G = supervisor(_, _) ; G = _:supervisor(_, _) )
+	->	catch('$sup_started'(Pid), E, (actor_unlink(Pid), ignore(actor_recv(exit(Pid, _), [timeout(0)])), throw(E)))
+	;	true
+	).
 
 '$sup_child_opt'(restart(_)).
 '$sup_child_opt'(shutdown(_)).

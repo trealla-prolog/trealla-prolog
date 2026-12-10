@@ -1,5 +1,6 @@
 % library(actors)' supervisors: strategies, children started and stopped
-% while running, shutdown with a grace period, and nesting, on task actors.
+% while running, shutdown with a grace period, nesting, and a start that waits
+% for the children, on task actors.
 
 :- initialization(main).
 :- use_module(library(actors)).
@@ -181,6 +182,32 @@ nested :-
 	supervisor_start([supervisor([flaky], [max_restarts(1)])], Sup2, [max_restarts(1), monitor(Ref2)]),
 	recv(down(Ref2, Sup2, R2), _), report(nested_failure_reaches_the_top, R2, exception(max_restarts)).
 
+% supervisor_start/2,3 returns once the children have started, a nested
+% supervisor's own included, and raises the error of one that cannot start,
+% having stopped those started before it.
+
+idle :- actor_recv(M), ( M == quit -> true ; idle ).
+
+named(Name, R) :- ( actor_whereis(Name, _) -> R = held ; R = free ).
+
+start_waits :-
+	supervisor_start([child(idle, [name(s1)]), child(supervisor([child(idle, [name(s2)])], []), [shutdown(infinite)])], Sup,
+		[monitor(Ref)]),
+	named(s1, N1), named(s2, N2), report(start_waits_for_children, N1/N2, held/held),
+	stop(Sup, Ref, _),
+	actor_spawn(idle, H, [monitor(RH)]), actor_register(held, H),
+	err(supervisor_start([child(idle, [name(s3)]), child(idle, [name(held)])], _), E1), named(s3, N3),
+	report(start_raises_a_failed_child, E1/N3, permission_error(create, actor_name, held)/free),
+	err(supervisor_start([child(idle, [name(s4)]), child(supervisor([child(idle, [name(held)])], []), [shutdown(infinite)])], _), E2),
+	named(s4, N4),
+	report(start_raises_a_failed_nested_child, E2/N4, permission_error(create, actor_name, held)/free),
+	supervisor_start([child(idle, [name(s5)])], Sup5, [monitor(Ref5)]),
+	err(supervisor_start_child(Sup5, child(supervisor([child(idle, [name(held)])], []), [shutdown(infinite)]), _), E5),
+	supervisor_children(Sup5, Ch5), length(Ch5, L5),
+	report(failed_nested_start_child_leaves_the_rest, E5/L5, permission_error(create, actor_name, held)/1),
+	stop(Sup5, Ref5, R5), report(failed_nested_start_child_stops_cleanly, R5, true),
+	actor_send(H, quit), recv(down(RH, H, _), _).
+
 main :-
 	strategies,
 	restart_types,
@@ -188,5 +215,6 @@ main :-
 	shutdown,
 	dynamic_children,
 	nested,
+	start_waits,
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).

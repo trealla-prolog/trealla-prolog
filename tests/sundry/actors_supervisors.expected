@@ -33,4 +33,9 @@ strategy_checked: ok
 nested_shutdown_in_turn: ok
 nested_supervisor_ends_as_shutdown: ok
 nested_failure_reaches_the_top: ok
+start_waits_for_children: ok
+start_raises_a_failed_child: ok
+start_raises_a_failed_nested_child: ok
+failed_nested_start_child_leaves_the_rest: ok
+failed_nested_start_child_stops_cleanly: ok
 no_facts_left: ok
