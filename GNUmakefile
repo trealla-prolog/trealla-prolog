@@ -461,6 +461,7 @@ LIBOBJECTS +=  \
 	library/tmp/freeze.o \
 	library/tmp/gensym.o \
 	library/tmp/gen_server.o \
+	library/tmp/gen_statem.o \
 	library/tmp/glpk.o \
 	library/tmp/gsl.o \
 	library/tmp/graphviz.o \

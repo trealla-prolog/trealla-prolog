@@ -792,6 +792,20 @@ Then Erlang's timeouts: *timeout(T)* for a start, which kills a server
 still in `init` and raises `timeout_error(gen_server_start, Pid)`, and
 idle timeouts, `reply(Reply, S, T)` and `noreply(S, T)`, after which
 `info` gets `timeout` unless a message comes first.
+Then `library(gen_statem)`, Erlang's gen_statem with
+handle_event_function: a handler called as `event(Type, Content, S, D,
+Result)`, the transitions `next_state`, `keep_state` and the rest, enter
+events, and actions for replies, postponing, `next_event` and the three
+timeouts. The timeouts are kept in the loop as the times they are due,
+not as `actor_send_after/4` timers: a timer is a task, about 22 KB until
+its thread next yields, and a machine working through a backlog with a
+state timeout per transition grew to 2.2 GB in 100,000 transitions. As
+due times it stays at 12.5 MB for 1,000,000, and a state timeout adds
+about a quarter to a transition. A due timeout goes before messages
+still waiting, as Erlang's zero timeouts do. Tests in
+`tests/sundry/gen_statem.pl` (40 cases) and a thread machine in
+`tests/misc/actors_threads.pl`; `samples/actor_lock.pl` is Erlang's code
+lock.
 
 ## Decisions on record this touches
 

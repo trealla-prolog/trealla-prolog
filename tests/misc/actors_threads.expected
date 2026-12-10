@@ -23,4 +23,10 @@ thread_server_calls: ok
 thread_server_stops: ok
 supervised_thread_server: ok
 supervised_thread_server_shutdown: ok
+thread_machine_backend: ok
+thread_machine_postpones: ok
+thread_machine_state_timeout: ok
+thread_machine_stops: ok
+supervised_thread_machine: ok
+supervised_thread_machine_shutdown: ok
 no_facts_left: ok

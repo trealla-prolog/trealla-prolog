@@ -4,6 +4,7 @@
 :- initialization(main).
 :- use_module(library(actors)).
 :- use_module(library(gen_server)).
+:- use_module(library(gen_statem)).
 
 report(Name, Got, Expect) :-
 	(	Got == Expect
@@ -178,6 +179,35 @@ gen_servers :-
 	supervisor_stop(Sup), recv(down(Ref, Sup, _), _), recv(terminate(T2, _), _),
 	report(supervised_thread_server_shutdown, T2, shutdown).
 
+% A library(gen_statem) door on a thread of its own: a call postponed while
+% it is shut, a state timeout that shuts it again, and a supervisor's
+% shutdown.
+
+door(_, init(_, ok(shut, 0))).
+door(_, event(cast, open, shut, N, next_state(open, N1, [state_timeout(0.05, shut)]))) :- N1 is N + 1.
+door(Me, event(state_timeout, shut, open, N, next_state(shut, N))) :- actor_send(Me, shut_again).
+door(_, event(call(From), pass, open, N, keep_state_and_data([reply(From, N)]))).
+door(_, event(call(_), pass, shut, _, keep_state_and_data(postpone))).
+door(_, event(call(From), state, S, _, keep_state_and_data([reply(From, S)]))).
+door(Me, terminate(R, S, _)) :- actor_send(Me, terminate(R, S)).
+
+passer(Me) :- gen_statem_call(tdoor, pass, N), actor_send(Me, passed(N)).
+
+gen_statems :-
+	actor_self(Me),
+	gen_statem_start(door(Me), [], P, [thread(true), name(tdoor)]),
+	actor_property(P, backend(B)), report(thread_machine_backend, B, thread),
+	actor_spawn(passer(Me), _),
+	( actor_recv(passed(_), [timeout(0.05)]) -> W = early ; W = waiting ),
+	gen_statem_cast(tdoor, open), recv(passed(N), _), report(thread_machine_postpones, W/N, waiting/1),
+	recv(Shut, _), gen_statem_call(tdoor, state, St), report(thread_machine_state_timeout, Shut/St, shut_again/shut),
+	gen_statem_stop(tdoor), recv(terminate(T, S1), _), report(thread_machine_stops, T/S1, true/shut),
+	supervisor_start([child(gen_statem(door(Me), []), [thread(true), name(tsm), trap_exit(true), shutdown(1)])], Sup,
+		[monitor(Ref)]),
+	gen_statem_call(tsm, state, St2), report(supervised_thread_machine, St2, shut),
+	supervisor_stop(Sup), recv(down(Ref, Sup, _), _), recv(terminate(T2, _), _),
+	report(supervised_thread_machine_shutdown, T2, shutdown).
+
 main :-
 	thread_actors,
 	names,
@@ -187,6 +217,7 @@ main :-
 	one_for_all_of_both,
 	link_and_monitor_race,
 	gen_servers,
+	gen_statems,
 	sleep(0.2),
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).

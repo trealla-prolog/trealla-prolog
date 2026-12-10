@@ -107,6 +107,8 @@ extern unsigned char library_concurrent_pl[];
 extern unsigned int library_concurrent_pl_len;
 extern unsigned char library_gen_server_pl[];
 extern unsigned int library_gen_server_pl_len;
+extern unsigned char library_gen_statem_pl[];
+extern unsigned int library_gen_statem_pl_len;
 extern unsigned char library_gensym_pl[];
 extern unsigned int library_gensym_pl_len;
 extern unsigned char library_uuid_pl[];
@@ -185,6 +187,7 @@ library g_libs[] = {
 	 {"freeze", library_freeze_pl, &library_freeze_pl_len},
 	 {"gensym", library_gensym_pl, &library_gensym_pl_len},
 	 {"gen_server", library_gen_server_pl, &library_gen_server_pl_len},
+	 {"gen_statem", library_gen_statem_pl, &library_gen_statem_pl_len},
 	 {"glpk", library_glpk_pl, &library_glpk_pl_len},
 	 {"igraph", library_igraph_pl, &library_igraph_pl_len},
 	 {"duckdb", library_duckdb_pl, &library_duckdb_pl_len},
