@@ -1,9 +1,11 @@
 % crypto_data_hash/3 against Python's hashlib and hmac. hmac(Key) used to refuse every key but a list of codes
 % written in the goal itself, and to hash with an empty key even then. A key is an atom or string as its UTF-8, a
-% list of bytes as they are, or a list of chars as their UTF-8. Skipped in a build without TLS.
+% list of bytes as they are, or a list of chars as their UTF-8. sha1 is the built-in one. Skipped in a build without
+% TLS.
 
 :- initialization(main).
 
+hash(sha1, abc, [algorithm(sha1)], a9993e364706816aba3e25717850c26c9cd0d89d).
 hash(sha256, abc, [], 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad').
 hash(sha384, "abc", [algorithm(sha384)], 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7').
 hash(sha512, abc, [algorithm(sha512)], 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f').
@@ -18,6 +20,11 @@ hash(hmac_bytes, abc, [hmac([0xff, 0, 0x80])], '79d90c266c9245c7aa98764d1dffe313
 hash(hmac_utf8, abc, [hmac('é')], '8d220019b55f606d5633805c71df72a256c1ed5e2e52cbbaec1ebda867edaba9').
 hash(hmac_empty, abc, [hmac([])], 'fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351').
 hash(hmac_last, abc, [hmac(other), hmac(key)], '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab').
+hash(hmac_sha1, abc, [algorithm(sha1), hmac(key)], '4fd0b215276ef12f2b3e4c8ecac2811498b656fc').
+hash(hmac_sha1_empty, abc, [hmac(''), algorithm(sha1)], '9b4a918f398d74d3e367970aba3cbe54e4d2b5d9').
+hash(hmac_sha1_64, abc, [algorithm(sha1), hmac(kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk)], '7c44f6972fe89fcc6df413921b6e3616adffa964').
+hash(hmac_sha1_65, abc, [algorithm(sha1), hmac(kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk)], '5a862526949f6b70acd6243269508b526c52d2a0').
+hash(sha1_then_sha256, abc, [algorithm(sha1), algorithm(sha256)], 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad').
 
 errs([
 	bad_algorithm-[algorithm(md5)]-domain_error(algorithm, md5),

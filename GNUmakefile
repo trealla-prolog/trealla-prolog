@@ -356,6 +356,7 @@ SRCOBJECTS = tpl.o \
 	src/print.o \
 	src/prolog.o \
 	src/query.o \
+	src/sha1.o \
 	src/skiplist.o \
 	src/terms.o \
 	src/toplevel.o \

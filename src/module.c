@@ -1637,6 +1637,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		    || !strcmp(name, "os")
 		    || !strcmp(name, "process")
 		    || !strcmp(name, "readutil")
+		    || !strcmp(name, "sha")
 		    || !strcmp(name, "terms")
 		    ) {
 			// Made real but empty on first use, so M:G finds them (clpz expands X in 1..9 to between:between/3)

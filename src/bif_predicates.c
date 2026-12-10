@@ -19,6 +19,7 @@
 #include "module.h"
 #include "parser.h"
 #include "query.h"
+#include "sha1.h"
 #include "tls.h"
 
 // The host operating system, for current_prolog_flag(os, OS). Every
@@ -5453,6 +5454,228 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
 
+// One code of sha_hash/3's data: as UTF-8, or with octet as a byte, refusing a code over 255.
+
+#define SHA_PUT(pr, ch, octet, err) {				\
+	if (!(octet))									\
+		SB_putchar(pr, ch)							\
+	else if (((ch) < 0) || ((ch) > 255))			\
+		err = "representation_error";				\
+	else {											\
+		char b_ = (char)(ch);						\
+		SB_strcatn(pr, &b_, 1);						\
+	}												\
+}
+
+// sha_hash(+Data, -Hash, +Options), as SWI's library(sha): Hash is the digest as a list of bytes. Data is an atom,
+// a string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code. SHA-1 is
+// built in, the default; sha256, sha384 and sha512 need TLS. Options it doesn't know are skipped, as in SWI.
+
+static bool bif_sha_hash_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,list_or_nil);
+	bool octet = false, use_sha1 = true;
+#if TPL_FEATURE_TLS
+	enum tls_hash algo = TLS_SHA256;
+#endif
+	PROLOG_LIST_HANDLER(p3);
+
+	while (is_iso_list(p3)) {
+		cell *h = PROLOG_LIST_HEAD(p3);
+		h = deref(q, h, p3_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (is_var(h))
+			return throw_error(q, h, h_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+		if (is_compound(h) && (get_arity(h) == 1)) {
+			cell *arg = h+1;
+			arg = deref(q, arg, h_ctx);
+			pl_ctx arg_ctx = q->latest_ctx;
+			bool is_algo = !CMP_STRING_TO_CSTR(q, h, "algorithm"), is_enc = !CMP_STRING_TO_CSTR(q, h, "encoding");
+
+			if ((is_algo || is_enc) && is_var(arg))
+				return throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+			if (is_algo) {
+				if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha1"))
+					use_sha1 = true;
+#if TPL_FEATURE_TLS
+				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha256"))
+					use_sha1 = false, algo = TLS_SHA256;
+				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha384"))
+					use_sha1 = false, algo = TLS_SHA384;
+				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha512"))
+					use_sha1 = false, algo = TLS_SHA512;
+#endif
+				else
+					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
+			} else if (is_enc) {
+				if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "utf8"))
+					octet = false;
+				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "octet"))
+					octet = true;
+				else
+					return throw_error(q, arg, arg_ctx, "domain_error", "encoding");
+			}
+		}
+
+		p3 = PROLOG_LIST_TAIL(p3);
+		p3 = deref(q, p3, p3_ctx);
+		p3_ctx = q->latest_ctx;
+	}
+
+	if (is_var(p3))
+		return throw_error(q, p3, p3_ctx, "instantiation_error", "not_sufficiently_instantiated");
+	else if (!is_nil(p3))
+		return throw_error(q, p3, p3_ctx, "type_error", "list");
+
+	if (is_var(p1))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	SB(pr);
+	const char *err = NULL;
+	cell *culprit = p1;
+	pl_ctx culprit_ctx = p1_ctx;
+
+	if (is_nil(p1)) {
+	} else if (is_atom(p1) && !is_bytes(p1) && !octet) {
+		SB_strcatn(pr, C_STR(q, p1), C_STRLEN(q, p1));
+	} else if (is_atom(p1) && !is_bytes(p1)) {
+		const char *s = C_STR(q, p1), *end = s + C_STRLEN(q, p1);
+
+		while (!err && (s < end)) {
+			int ch = get_char_utf8(&s);
+			SHA_PUT(pr, ch, true, err);
+		}
+	} else if (is_list(p1)) {
+		cell *l = p1;
+		pl_ctx l_ctx = p1_ctx;
+		PROLOG_LIST_HANDLER(l);
+
+		while (!err && is_list(l)) {
+			cell *h = PROLOG_LIST_HEAD(l);
+			h = deref(q, h, l_ctx);
+
+			if (is_var(h)) {
+				err = "instantiation_error";
+				culprit = h, culprit_ctx = q->latest_ctx;
+			} else if (is_smallint(h) && (get_smallint(h) >= 0) && (get_smallint(h) <= MAX_CODEPOINT)) {
+				int ch = (int)get_smallint(h);
+				SHA_PUT(pr, ch, octet, err);
+			} else if (is_atom(h) && C_STRLEN(q, h) && (len_char_utf8(C_STR(q, h)) == C_STRLEN(q, h))) {
+				int ch = peek_char_utf8(C_STR(q, h));
+				SHA_PUT(pr, ch, octet, err);
+			} else {
+				err = "type_error";
+				culprit = h, culprit_ctx = q->latest_ctx;
+			}
+
+			l = PROLOG_LIST_TAIL(l);
+			l = deref(q, l, l_ctx);
+			l_ctx = q->latest_ctx;
+		}
+
+		if (!err && is_var(l))
+			err = "instantiation_error";
+		else if (!err && !is_nil(l))
+			err = "type_error";
+	} else {
+		err = "type_error";
+	}
+
+	if (err) {
+		SB_free(pr);
+
+		if (!strcmp(err, "instantiation_error"))
+			return throw_error(q, culprit, culprit_ctx, err, "not_sufficiently_instantiated");
+		else if (!strcmp(err, "representation_error"))
+			return throw_error(q, p1, p1_ctx, err, "encoding");
+		else
+			return throw_error(q, culprit, culprit_ctx, err, "string");
+	}
+
+	unsigned char digest[64];			// SHA-512's
+	size_t len = SHA1_DIGEST_LEN;
+
+	if (use_sha1)
+		sha1(SB_cstr(pr), SB_strlen(pr), digest);
+#if TPL_FEATURE_TLS
+	else
+		len = tls_hash(algo, NULL, 0, SB_cstr(pr), SB_strlen(pr), digest);
+#endif
+
+	SB_free(pr);
+
+	if (!len)
+		return throw_error(q, p1, p1_ctx, "system_error", "sha_hash");
+
+	CHECKED(init_tmp_heap(q));
+
+	for (size_t i = 0; i < len; i++) {
+		cell tmp;
+		make_int(&tmp, digest[i]);
+		append_list(q, &tmp);
+	}
+
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
+}
+
+// hash_atom(+Bytes, -Hex), as SWI's library(sha): the bytes as an atom of lowercase hex.
+
+static bool bif_hash_atom_2(query *q)
+{
+	GET_FIRST_ARG(p1,list_or_nil);
+	GET_NEXT_ARG(p2,atom_or_var);
+	cell *l = p1;
+	pl_ctx l_ctx = p1_ctx;
+	PROLOG_LIST_HANDLER(l);
+	SB(pr);
+
+	while (is_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		h = deref(q, h, l_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (is_var(h)) {
+			SB_free(pr);
+			return throw_error(q, h, h_ctx, "instantiation_error", "not_sufficiently_instantiated");
+		}
+
+		if (!is_smallint(h) || (get_smallint(h) < 0) || (get_smallint(h) > 255)) {
+			SB_free(pr);
+			return throw_error(q, h, h_ctx, "type_error", "byte");
+		}
+
+		SB_sprintf(pr, "%02x", (unsigned)get_smallint(h));
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	if (!is_nil(l)) {
+		SB_free(pr);
+		return is_var(l) ? throw_error(q, l, l_ctx, "instantiation_error", "not_sufficiently_instantiated")
+			: throw_error(q, p1, p1_ctx, "type_error", "list");
+	}
+
+	cell tmp;
+
+	if (!make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr))) {
+		SB_free(pr);
+		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+	}
+
+	SB_free(pr);
+	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
 #if TPL_FEATURE_TLS
 // hmac(Key): an atom or string as its UTF-8, a list of bytes as they are, a list of chars as their UTF-8. NULL if
 // it's one, else the error to raise.
@@ -5510,6 +5733,7 @@ static bool bif_crypto_data_hash_3(query *q)
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,list_or_nil);
 	enum tls_hash algo = TLS_SHA256;
+	bool use_sha1 = false;			// the built-in one, as the TLS backends need not have it
 	char *key = NULL;
 	size_t keylen = 0;
 	PROLOG_LIST_HANDLER(p3);
@@ -5530,12 +5754,18 @@ static bool bif_crypto_data_hash_3(query *q)
 					make_atom(&tmp, new_atom(q->pl, "sha256"));
 					unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
 					algo = TLS_SHA256;
+					use_sha1 = false;
+				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha1")) {
+					use_sha1 = true;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha256")) {
 					algo = TLS_SHA256;
+					use_sha1 = false;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha384")) {
 					algo = TLS_SHA384;
+					use_sha1 = false;
 				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha512")) {
 					algo = TLS_SHA512;
+					use_sha1 = false;
 				} else {
 					TPL_free(key);
 					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
@@ -5567,7 +5797,15 @@ static bool bif_crypto_data_hash_3(query *q)
 	}
 
 	unsigned char digest[TLS_HASH_MAX];
-	size_t len = tls_hash(algo, key, keylen, C_STR(q, p1), C_STRLEN(q, p1), digest);
+	size_t len = SHA1_DIGEST_LEN;
+
+	if (use_sha1 && key)
+		hmac_sha1(key, keylen, C_STR(q, p1), C_STRLEN(q, p1), digest);
+	else if (use_sha1)
+		sha1(C_STR(q, p1), C_STRLEN(q, p1), digest);
+	else
+		len = tls_hash(algo, key, keylen, C_STR(q, p1), C_STRLEN(q, p1), digest);
+
 	TPL_free(key);
 
 	if (!len)
@@ -8366,6 +8604,8 @@ builtins g_other_bifs[] =
 	{"string_concat", 3, bif_string_concat_3, "+string,+string,?string", false, false, BLAH},
 	{"string_length", 2, bif_string_length_2, "+string,?integer", false, false, BLAH},
 	{"crypto_n_random_bytes", 2, bif_crypto_n_random_bytes_2, "+integer,-codes", false, false, BLAH},
+	{"sha_hash", 3, bif_sha_hash_3, "+string,-list,+list", false, false, BLAH},
+	{"hash_atom", 2, bif_hash_atom_2, "+list,-atom", false, false, BLAH},
 	{"$flag_get", 2, bif_sys_flag_get_2, "+term,-number", false, false, BLAH},
 	{"$inferences", 1, bif_sys_inferences_1, "-integer", false, false, BLAH},
 	{"$inference_limit", 1, bif_sys_inference_limit_1, "-integer", false, false, BLAH},

@@ -1,3 +1,4 @@
+sha1 ok
 sha256 ok
 sha384 ok
 sha512 ok
@@ -12,6 +13,11 @@ hmac_bytes ok
 hmac_utf8 ok
 hmac_empty ok
 hmac_last ok
+hmac_sha1 ok
+hmac_sha1_empty ok
+hmac_sha1_64 ok
+hmac_sha1_65 ok
+sha1_then_sha256 ok
 default ok
 hmac_long ok
 bad_algorithm ok
