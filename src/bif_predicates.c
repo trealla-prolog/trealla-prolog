@@ -1071,7 +1071,7 @@ static bool bif_string_codes_2(query *q)
 	if (!is_var(p2) && is_nil(p2)) {
 		cell tmp;
 		make_atom(&tmp, g_empty_s);
-		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+		return unify(q, p1, p1_ctx, is_var(p1) ? make_nil() : &tmp, q->st.cur_ctx);	// made "", not ''
 	}
 
 	if (is_var(p2) && !C_STRLEN(q, p1))
@@ -1597,6 +1597,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 	GET_NEXT_ARG(p5,atom_or_var);
 	cell empty;
 	make_atom(&empty, g_empty_s);
+	bool of_string = nil_is_empty && (is_string(p1) || is_nil(p1));	// an empty Sub is "", which is []
 
 	if (nil_is_empty && is_nil(p1))
 		p1 = &empty;
@@ -1724,6 +1725,9 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 				return true;
 			}
+
+			if (of_string && (ipos == jpos))
+				make_atom(&tmp, g_nil_s);
 
 			if (!unify(q, c5, c5_ctx, &tmp, q->st.cur_ctx)) {
 				unshare_cell(&tmp);
@@ -4315,7 +4319,7 @@ static bool bif_split_string_4(query *q)
 			if (i == end) {
 				cell tmp;
 
-				if (is_string(p1))
+				if (is_string(p1) || is_nil(p1))
 					make_atom(&tmp, g_nil_s);
 				else
 					make_atom(&tmp, g_empty_s);
@@ -4351,7 +4355,7 @@ static bool bif_split_string_4(query *q)
 
 		if (field_end > last) {
 			CHECKED(make_slice(q, &tmp, p1, last, field_end-last));
-		} else if (is_string(p1))
+		} else if (is_string(p1) || is_nil(p1))		// "" is []
 			make_atom(&tmp, g_nil_s);
 		else
 			make_atom(&tmp, g_empty_s);

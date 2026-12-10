@@ -1,6 +1,6 @@
 % library(pcre): matching, submatches and their types, folding, splitting and replacing over PCRE2, with
 % character offsets in non-ASCII text. Run by ../pcre_bindings.sh, which skips it where libpcre2-8 or the FFI
-% is missing. Strings are shown as atoms.
+% is missing. Strings are shown as atoms, all but the empty one, which is [].
 
 :- use_module(library(pcre)).
 :- initialization(main).

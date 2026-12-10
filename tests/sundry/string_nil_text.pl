@@ -1,5 +1,5 @@
-% sub_string/5, string_upper/2 and string_lower/2 take [] as the empty string, where they read the text "[]";
-% sub_atom/5 still takes [] as the atom '[]'. A case-mapped string is as long as the mapped text, not the source:
+% sub_string/5, string_upper/2 and string_lower/2 take [] as the empty string, where they read the text "[]", and an
+% empty Sub of a string is [] too, not ''; sub_atom/5 still takes [] as the atom '[]'. A case-mapped string is as long as the mapped text, not the source:
 % its length shows a stray byte. Not the codes, as Windows' C library maps neither of these and macOS's and glibc's do.
 
 :- initialization(main).

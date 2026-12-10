@@ -1,5 +1,5 @@
 % string_codes/2 takes [] as the empty string, whose codes are none, and an atom as its text, as SWI does. Going
-% the other way an empty list still gives '', and a number is still refused, as string_length/2 refuses one.
+% the other way an empty list gives "", which is [], not '', and a number is still refused, as string_length/2 is.
 
 :- initialization(main).
 

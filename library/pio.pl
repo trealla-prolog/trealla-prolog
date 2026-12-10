@@ -74,7 +74,7 @@ reposition_step(Stream, Pos, Ls) :-
     set_stream_position(Stream, Pos),
     chars_to_read(N),
     '$get_chars'(Stream, N, Cs),
-    (   Cs == '' ->
+    (   Cs == [] ->
         Ls = []
     ;   append(Cs, Ls0, Ls),
         stream_property(Stream, position(Pos0)),
@@ -92,7 +92,7 @@ buffer_step(Stream, Key, Ls) :-
         next_chunk_key(Key0),
         bb_put(Key, chunk(Cs, Key0))
     ),
-    (   Cs == '' ->
+    (   Cs == [] ->
         Ls = []
     ;   append(Cs, Ls0, Ls),
         freeze(Ls0, buffer_step(Stream, Key0, Ls0))

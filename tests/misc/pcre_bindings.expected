@@ -18,7 +18,7 @@ foldl_collect: ['333','22','1']
 split: [a,' , ',b,',',c]
 split_atoms: [x,',',y]
 split_no_match: [xyz]
-split_empty_pattern: ['','',a,'',b,'',c,'','']
+split_empty_pattern: [[],[],a,[],b,[],c,[],[]]
 replace_first: 'f0o boo'
 replace_all: 'f00 b00'
 replace_refs: 'b at a and d at c'

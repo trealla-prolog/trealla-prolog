@@ -1,0 +1,23 @@
+read_line_to_string-(foo(1)-[' rest','""','last.'])
+read_line_to_codes-[' rest','""','last.']
+getline_2-[' rest','""','last.']
+getline_3-' rest'
+getlines_2-[' rest','""','last.']
+get_line_to_chars-' rest\n'
+get_n_chars_count-' res'
+get_n_chars_all-(13-' rest\n\nlast.\n')
+peek_then_line-(' ' - ' rest')
+unget_then_line-zrest
+newline_held_back-('\n' - '""'-'last.')
+then_read_again-last
+empty_line_is_empty_string-true
+get_n_chars_at_end-'""'
+split_string_empty-['""']
+split_string_empty_fields-['""','""']
+sub_string_empty-'""'
+sub_string_empty_of_atom-''
+sub_string_finds_empty-[0,1,2]
+string_codes_none-'""'
+string_codes_empty_atom-true
+binary_read_string-(3-[195,169,33]-3)
+binary_get_n_chars-([195,169,33]-[195])
