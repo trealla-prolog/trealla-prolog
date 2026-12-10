@@ -75,7 +75,7 @@ bool do_yield(query *q, int msecs)
 	CHECKED(push_choice(q));
 	q->yield_at = 0;
 	q->yielded = true;
-	q->tmo_msecs = wall_time_in_usec() / 1000;
+	q->tmo_msecs = monotonic_time_in_usec() / 1000;
 	q->tmo_msecs += msecs > 0 ? msecs : 1;
 	return false;
 }
@@ -104,7 +104,7 @@ bool do_yield_then(query *q, bool status)
 
 	q->yield_at = 0;
 	q->yielded = true;
-	q->tmo_msecs = q->is_task ? 0 : wall_time_in_usec() / 1000 + 1;
+	q->tmo_msecs = q->is_task ? 0 : monotonic_time_in_usec() / 1000 + 1;
 	q->retry = QUERY_RETRY;
 	return false;
 }
@@ -192,7 +192,7 @@ bool do_yield_on_read(query *q, stream *str)
 	if (!q->is_task || (str->timeout_ms < 0))
 		return do_yield_on_stream(q, str, false);
 
-	uint64_t now = wall_time_in_usec() / 1000;
+	uint64_t now = monotonic_time_in_usec() / 1000;
 
 	if (!q->retry || q->io_ready)
 		q->io_deadline = now + str->timeout_ms;
@@ -220,6 +220,8 @@ bool do_yield_on_read(query *q, stream *str)
 // ready FIFO (runnable now), the timer heap (waiting on a deadline), or
 // the io list (parked on a descriptor). q->tasks stays the registry of
 // all of them, and remains what query_destroy() tears down.
+//
+// Its deadlines, and a receive's, are ms on the monotonic clock, so a change of the wall clock moves none.
 
 enum {
 	SCHED_READY = 0,					// a calloc'd query starts out here
@@ -689,7 +691,7 @@ static void sched_wait(query *q, scheduler *s, uint64_t now, bool block, uint64_
 
 #if USE_POLL
 	int ready = poll(s->pfds, n, tmo);
-	now = wall_time_in_usec() / 1000;
+	now = monotonic_time_in_usec() / 1000;
 	sched_lock(s);
 
 	// Drain the wake pipe if that is what ended the sleep. It carries no
@@ -768,7 +770,7 @@ static void reap_task(query *task)
 
 static bool sched_step(query *q, scheduler *s, uint64_t until)
 {
-	uint64_t now = wall_time_in_usec() / 1000;
+	uint64_t now = monotonic_time_in_usec() / 1000;
 
 	sched_lock(s);
 	sched_expire_timers(s, now);
@@ -1985,7 +1987,7 @@ static bool bif_task_recv_2(query *q)
 
 	if (!q->retry) {
 		pl_int tmo_ms = timeout >= 0 ? (pl_int)(timeout * 1000) : -1;
-		q->msg_deadline = (tmo_ms >= 0) ? (wall_time_in_usec() / 1000) + tmo_ms : 0;
+		q->msg_deadline = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
 	}
 
 	const uint64_t deadline = q->msg_deadline;
@@ -2020,7 +2022,7 @@ static bool bif_task_recv_2(query *q)
 
 		if (s) sched_unlock(s);
 
-		uint64_t now = wall_time_in_usec() / 1000;
+		uint64_t now = monotonic_time_in_usec() / 1000;
 
 		if (deadline && (now >= deadline))
 			return false;

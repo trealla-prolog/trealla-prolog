@@ -968,7 +968,7 @@ static void wake_msg_waiters(thread *t)
 
 static enum msg_wait do_wait_message(query *q, thread *t, uint64_t deadline)
 {
-	uint64_t now = wall_time_in_usec() / 1000;
+	uint64_t now = monotonic_time_in_usec() / 1000;
 
 	if (deadline && (now >= deadline))
 		return MSG_WAIT_EXPIRED;
@@ -1011,7 +1011,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 	if (!q->retry) {
 		pl_int tmo_ms = timeout * 1000;
-		q->msg_deadline = (tmo_ms >= 0) ? (wall_time_in_usec() / 1000) + tmo_ms : 0;
+		q->msg_deadline = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
 	}
 
 	const uint64_t deadline = q->msg_deadline;
