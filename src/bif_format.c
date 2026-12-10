@@ -173,6 +173,68 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 		return throw_error(q, c, q->st.cur_ctx, "instantiation_error", "number"); \
 	}
 
+// A format/3 sink's text: atom(A), string(S), chars(Cs) and codes(Cs) packed, and chars(Cs, Tail) and codes(Cs, Tail) as SWI's
+// difference lists, the text's list with Tail as its tail. A bound argument is compared, as in SWI.
+
+static bool unify_format_sink(query *q, cell *c, pl_ctx c_ctx, cell *tail, pl_ctx tail_ctx, const char *s, size_t len, bool to_atom, bool to_codes)
+{
+	cell tmp;
+
+	if (!tail) {
+		if (to_atom)
+			CHECKED(make_cstringn(&tmp, s, len));
+		else if (!len)
+			make_atom(&tmp, g_nil_s);
+		else {
+			CHECKED(make_stringn(&tmp, s, len));
+
+			if (to_codes)
+				tmp.flags |= FLAG_CSTR_CODES;
+		}
+
+		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);
+		return ok;
+	}
+
+	tail = deref(q, tail, tail_ctx);
+	tail_ctx = q->latest_ctx;
+
+	if (!len)
+		return unify(q, c, c_ctx, tail, tail_ctx);
+
+	CHECKED(init_tmp_heap(q));
+	const char *end = s + len;
+
+	while (s < end) {
+		const char *start = s;
+		int ch = get_char_utf8(&s);
+
+		if (s > end)			// a lead byte at the end may promise more
+			s = end;
+
+		if (to_codes)
+			make_int(&tmp, ch);
+		else
+			make_smalln(&tmp, start, s - start);
+
+		CHECKED(append_list(q, &tmp));
+	}
+
+	// The tail goes in by reference, as end_list() would put [], so its variables stay those of Tail.
+	cell *t = alloc_tmp(q, tail->num_cells);
+	CHECKED(t);
+	copy_cells_by_ref(t, tail, tail_ctx, tail->num_cells);
+	pl_idx num_cells = tmp_heap_used(q);
+	cell *l = alloc_heap(q, num_cells);
+	CHECKED(l);
+	dup_cells(l, get_tmp_heap(q, 0), num_cells);
+	l->num_cells = num_cells;
+	fix_list(l);
+	init_tmp_heap(q);
+	return unify(q, c, c_ctx, l, q->st.cur_ctx);
+}
+
 bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 {
 	list_reader_t fmt1 = {0}, fmt2 = {0};
@@ -925,30 +987,22 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf);
 			return false;
 		}
-	} else if (is_compound(str)
-		&& ((CMP_STRING_TO_CSTR(q, str, "atom")
-		&& CMP_STRING_TO_CSTR(q, str, "chars")
-		&& CMP_STRING_TO_CSTR(q, str, "string"))
-		|| (get_arity(str) > 1) || !is_var(str+1))) {
-		TPL_free(tmpbuf);
-		return throw_error(q, str, str_ctx, "type_error", "structure");
-	} else if (is_compound(str) && !CMP_STRING_TO_CSTR(q, str, "atom")) {
-		cell *c = deref(q, str+1, str_ctx);
-		cell tmp;
-		CHECKED(make_cstringn(&tmp, tmpbuf, len), TPL_free(tmpbuf));
-		unify(q, c, q->latest_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
 	} else if (is_compound(str)) {
+		bool to_atom = !CMP_STRING_TO_CSTR(q, str, "atom"), to_string = !CMP_STRING_TO_CSTR(q, str, "string");
+		bool to_chars = !CMP_STRING_TO_CSTR(q, str, "chars"), to_codes = !CMP_STRING_TO_CSTR(q, str, "codes");
+		unsigned arity = get_arity(str);
+
+		if (!(((arity == 1) && (to_atom || to_string || to_chars || to_codes)) || ((arity == 2) && (to_chars || to_codes)))) {
+			TPL_free(tmpbuf);
+			return throw_error(q, str, str_ctx, "type_error", "structure");
+		}
+
 		cell *c = deref(q, str+1, str_ctx);
-		cell tmp;
-
-		if (len)
-			CHECKED(make_stringn(&tmp, tmpbuf, len), TPL_free(tmpbuf));
-		else
-			make_atom(&tmp, g_nil_s);
-
-		unify(q, c, q->latest_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
+		pl_ctx c_ctx = q->latest_ctx;
+		cell *tail = arity == 2 ? str+1+str[1].num_cells : NULL;
+		bool ok = unify_format_sink(q, c, c_ctx, tail, str_ctx, tmpbuf, len, to_atom, to_codes);
+		TPL_free(tmpbuf);
+		return ok;
 	} else if (is_output_stream_or_alias(str)) {
 		int n = get_output_stream(q, str);
 		stream *str = &q->pl->streams[n];
@@ -1039,6 +1093,9 @@ static bool bif_format_3(query *q)
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,atom_or_list);
 	GET_NEXT_ARG(p2,list_or_nil);
+
+	if (is_var(pstr))
+		return throw_error(q, pstr, pstr_ctx, "instantiation_error", "stream_or_alias");
 
 	if (is_closed_stream(q->pl, pstr))
 		return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");

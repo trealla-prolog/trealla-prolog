@@ -907,6 +907,94 @@ atom_string(A, S) :-
 '$string_atom'(S, A) :- S == [], !, A = ''.
 '$string_atom'(S, A) :- '$text_atom'(S, A, atom_string/2).
 
+% SWI's string_chars/2, string_code/3, string_to_atom/2, number_string/2 and term_string/2,3. A string is a packed
+% list of characters here, so string_chars/2 mostly packs or unpacks.
+
+:- help(string_chars(?string,?list), [iso(false)]).
+:- help(string_code(?integer,+string,?integer), [iso(false)]).
+:- help(string_to_atom(?string,?atom), [iso(false)]).
+:- help(number_string(?number,?string), [iso(false)]).
+:- help(term_string(?term,?string), [iso(false)]).
+:- help(term_string(?term,?string,+list), [iso(false)]).
+
+string_chars(S, Cs) :-
+	(	var(S)
+	->	'$text_list'(Cs, string_chars/2),
+		format(string(S), "~s", [Cs])
+	;	'$text_chars'(S, Cs0, string_chars/2),
+		Cs = Cs0
+	).
+
+string_code(I, S, C) :-
+	(	var(S) -> throw(error(instantiation_error, string_code/3))
+	;	number(S) -> throw(error(type_error(string, S), string_code/3))
+	;	true
+	),
+	(	var(I) -> true
+	;	\+ integer(I) -> throw(error(type_error(integer, I), string_code/3))
+	;	I < 0 -> throw(error(domain_error(not_less_than_zero, I), string_code/3))
+	;	true
+	),
+	'$text_chars'(S, Cs, string_code/3),
+	nth1(I, Cs, Ch),
+	char_code(Ch, C).
+
+string_to_atom(S, A) :- atom_string(A, S).
+
+% Fails, as SWI's does, on text that isn't a number, leading layout included; the string must be text, not an atom.
+
+number_string(N, S) :-
+	(	var(S)
+	->	(	var(N) -> throw(error(instantiation_error, number_string/2))
+		;	number(N) -> format(string(S), "~w", [N])
+		;	throw(error(type_error(number, N), number_string/2))
+		)
+	;	(	(number(S) ; atom(S), S \== []) -> throw(error(type_error(string, S), number_string/2)) ; true ),
+		(	nonvar(N), \+ number(N) -> throw(error(type_error(number, N), number_string/2)) ; true ),
+		'$text_chars'(S, Cs0, number_string/2),
+		(	Cs0 = ['+', D|Cs1], D @>= '0', D @=< '9' -> Cs = [D|Cs1] ; Cs = Cs0 ),
+		Cs = [C0|Cs2],
+		char_code(C0, Code0), Code0 > 32,
+		(	Code0 =:= 0'-, Cs2 = [C1|_] -> char_code(C1, Code1), Code1 > 32 ; true ),
+		catch(number_chars(N0, Cs), error(syntax_error(_), _), fail),
+		N = N0
+	).
+
+term_string(T, S) :- term_string(T, S, []).
+
+% Reads a given string, or writes the term quoted unless the options say otherwise, as SWI's does.
+
+term_string(T, S, Opts) :-
+	(	S == []
+	->	read_term_from_atom('', T, Opts)
+	;	nonvar(S)
+	->	read_term_from_atom(S, T, Opts)
+	;	(	memberchk(quoted(_), Opts) -> Opts1 = Opts ; Opts1 = [quoted(true)|Opts] ),
+		format(string(S), "~W", [T, Opts1])
+	).
+
+% Text as a list of characters: [] is the empty string, a string is already one, and a number is written out.
+
+'$text_chars'(T, Cs, _) :- T == [], !, Cs = [].
+'$text_chars'(T, Cs, _) :- '$string'(T), !, Cs = T.
+'$text_chars'(T, Cs, _) :- atom(T), !, atom_chars(T, Cs).
+'$text_chars'(T, Cs, _) :- number(T), !, number_chars(T, Cs).
+'$text_chars'([C|Cs0], Cs, PI) :- !, '$text_list'([C|Cs0], PI), format(chars(Cs), "~s", [[C|Cs0]]).
+'$text_chars'(T, _, PI) :- throw(error(type_error(string, T), PI)).
+
+% A proper list of characters or codes, or the error SWI gives.
+
+'$text_list'(L, PI) :- var(L), !, throw(error(instantiation_error, PI)).
+'$text_list'(L, _) :- '$string'(L), !.
+'$text_list'([], _) :- !.
+'$text_list'([C|Cs], PI) :- !, '$text_element'(C, PI), '$text_list'(Cs, PI).
+'$text_list'(L, PI) :- throw(error(type_error(list, L), PI)).
+
+'$text_element'(C, PI) :- var(C), !, throw(error(instantiation_error, PI)).
+'$text_element'(C, _) :- atom(C), atom_length(C, 1), !.
+'$text_element'(C, _) :- integer(C), C >= 0, C =< 0x10FFFF, !.
+'$text_element'(C, PI) :- throw(error(type_error(character, C), PI)).
+
 upcase_atom(T, U) :- '$case_atom'(T, U, atom_upper, upcase_atom/2).
 downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 
@@ -1051,19 +1139,45 @@ read_term_from_chars_(T, Opts, Cs, Rest) :-
 
 read_from_atom(A, T) :- read_term_from_atom(A, T, []).
 
+% Sinks as format/3 takes them: a variable or anything else is an error, not a silent failure, and a bound one is compared.
+
+with_output_to(S, _) :-
+	\+ '$output_sink'(S), !,
+	(	var(S) -> throw(error(instantiation_error, with_output_to/2))
+	;	throw(error(type_error(structure, S), with_output_to/2))
+	).
+
+with_output_to(chars(Cs, T), Goal) :- !,
+	setup_call_cleanup(
+		'$capture_output',
+		once(Goal),
+		'$capture_output_to_chars'(Chs)
+	), !,
+	format(chars(Cs, T), "~s", [Chs]).
+
+with_output_to(codes(Cs, T), Goal) :- !,
+	setup_call_cleanup(
+		'$capture_output',
+		once(Goal),
+		'$capture_output_to_chars'(Chs)
+	), !,
+	format(codes(Cs, T), "~s", [Chs]).
+
 with_output_to(chars(Cs), Goal) :-
 	setup_call_cleanup(
 		'$capture_output',
 		once(Goal),
-		'$capture_output_to_chars'(Cs)
-	), !.
+		'$capture_output_to_chars'(Cs0)
+	), !,
+	Cs = Cs0.
 
 with_output_to(string(Cs), Goal) :-
 	setup_call_cleanup(
 		'$capture_output',
 		once(Goal),
-		'$capture_output_to_chars'(Cs)
-	), !.
+		'$capture_output_to_chars'(Cs0)
+	), !,
+	Cs = Cs0.
 
 with_output_to(codes(Cs), Goal) :-
 	setup_call_cleanup(
@@ -1078,8 +1192,17 @@ with_output_to(atom(Cs), Goal) :-
 	setup_call_cleanup(
 		'$capture_output',
 		once(Goal),
-		'$capture_output_to_atom'(Cs)
-	), !.
+		'$capture_output_to_atom'(Cs0)
+	), !,
+	Cs = Cs0.
+
+'$output_sink'(S) :- var(S), !, fail.
+'$output_sink'(atom(_)).
+'$output_sink'(string(_)).
+'$output_sink'(chars(_)).
+'$output_sink'(codes(_)).
+'$output_sink'(chars(_, _)).
+'$output_sink'(codes(_, _)).
 
 :- help(numbervars(+term,+integer,?integer), [iso(false)]).
 
