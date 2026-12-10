@@ -41,8 +41,9 @@
 % handled before any message still waiting. A state change retries the
 % postponed events, oldest first, after the enter event and any
 % next_event ones. An enter event cannot change the state, postpone or
-% add events. Stopping is as library(gen_server)'s, and so are the start,
-% the parent and gen_statem_stop/1,3.
+% add events. A start returns once init has given its result, before the
+% enter event or the events it sets off, as Erlang's does. Stopping is as
+% library(gen_server)'s, and so are the parent and gen_statem_stop/1,3.
 
 :- use_module(library(actors)).
 :- use_module(library(lists)).
@@ -65,7 +66,9 @@ gen_statem_start(H, Arg, Pid, Opts) :-
 	actor_spawn(gen_statem(H, Arg), Pid, SOpts),
 	catch(actors:'$actor_started'(Pid, T), E, '$sm_not_started'(E, Pid)).
 
-'$sm_not_started'(error(actor_error(Pid, false), _), Pid) :- !, fail.
+'$sm_not_started'(error(actor_error(Pid, false), _), Pid) :- !,
+	ignore(actor_recv(exit(Pid, _), [timeout(0)])),
+	fail.
 '$sm_not_started'(error(timeout_error(actor_call, Pid), _), Pid) :- !,
 	actor_unlink(Pid),
 	actor_monitor(Pid, Ref),
@@ -73,11 +76,13 @@ gen_statem_start(H, Arg, Pid, Opts) :-
 	actor_recv(down(Ref, Pid, _)),
 	ignore(actor_recv(exit(Pid, _), [timeout(0)])),
 	throw(error(timeout_error(gen_statem_start, Pid), gen_statem_start/4)).
-'$sm_not_started'(E, _) :- throw(E).
+'$sm_not_started'(E, Pid) :-
+	( actors:'$actor_cancel_ball'(E) -> true ; ignore(actor_recv(exit(Pid, _), [timeout(0)])) ),
+	throw(E).
 
 '$sm_check_time'(T, Ctx) :-
 	(	T == infinite -> true
-	;	number(T) -> true
+	;	number(T) -> ( T < 0 -> throw(error(domain_error(not_less_than_zero, T), Ctx)) ; true )
 	;	var(T) -> throw(error(instantiation_error, Ctx))
 	;	throw(error(type_error(number, T), Ctx))
 	).
@@ -101,14 +106,16 @@ gen_statem_stop(Server, Reason, Timeout) :-
 	(	actor_recv(down(Ref, Pid, Why), Opts)
 	->	(	Why == noproc -> throw(error(existence_error(actor, Server), gen_statem_stop/3))
 		;	Why == Reason -> true
+		;	Reason == kill, Why == killed -> true
 		;	throw(error(actor_error(Pid, Why), gen_statem_stop/3))
 		)
 	;	actor_demonitor(Ref, [flush]),
 		throw(error(timeout_error(gen_statem_stop, Pid), gen_statem_stop/3))
 	).
 
-% The machine as a goal, for a supervisor's child. C is c(H, Parent, Enter),
-% the parent unbound until a '$started' call names it. The loop carries
+% The machine as a goal, for a supervisor's child. C is c(H, Parent, Enter,
+% Begun), the parent unbound until a '$started' call names it, and Begun
+% until the machine first takes a message. The loop carries
 % the state S and data D, Q the events to handle before any message, P
 % those postponed in this state, Tm the timeouts as tm(State, Named) with
 % each At-Content, At a time, and ET the event timeout, t(T, Content) or
@@ -116,20 +123,38 @@ gen_statem_stop(Server, Reason, Timeout) :-
 
 gen_statem(H, Arg) :-
 	call(H, init(Arg, Init)),
-	( catch(call(H, state_enter), _, fail) -> Enter = true ; Enter = false ),
-	C = c(H, _, Enter),
-	(	Init = ok(S, D) -> As = []
+	(	var(Init) -> throw(error(instantiation_error, gen_statem/2))
+	;	Init = ok(S, D) -> As = []
 	;	Init = ok(S, D, As) -> true
 	;	throw(error(domain_error(gen_statem_init, Init), gen_statem/2))
 	),
+	( catch(call(H, state_enter), _, fail) -> Enter = true ; Enter = false ),
+	C = c(H, _, Enter, _),
+	'$sm_ack'(C),
 	'$sm_apply'(init, keep_state_and_data(As), none, C, S, D, [], [], tm(none, []), none).
+
+% Answers a start's '$started' call as soon as it has come, ahead of the
+% events and timeouts init sets off. Once the machine takes a message it
+% would meet the call in turn anyway, so the search stops.
+
+'$sm_ack'(C) :-
+	arg(2, C, Parent),
+	arg(4, C, Begun),
+	(	var(Parent),
+		var(Begun),
+		actor_recv('$call'(From, '$started'), [timeout(0)])
+	->	From = '$from'(Parent, _),
+		actor_reply(From, ok)
+	;	true
+	).
 
 '$sm_next'(C, S, D, [E|Q], P, Tm, _) :-
 	!,
+	'$sm_ack'(C),
 	'$sm_handle'(E, C, S, D, Q, P, Tm).
 '$sm_next'(C, S, D, [], P, Tm, ET) :-
 	(	ET = t(T, Content)
-	->	get_time(Now),
+	->	'$monotonic_time'(Now),
 		At is Now + T,
 		EA = At-Content
 	;	EA = none
@@ -140,16 +165,19 @@ gen_statem(H, Arg) :-
 % the next one is.
 
 '$sm_wait'(C, S, D, P, Tm, EA) :-
-	get_time(Now),
+	'$sm_ack'(C),
+	'$monotonic_time'(Now),
 	'$sm_due'(Tm, EA, Now, Due),
 	(	Due = due(E, Tm1)
 	->	'$sm_handle'(E, C, S, D, [], P, Tm1)
 	;	Due = wait(W)
 	->	(	actor_recv(Msg, [timeout(W)])
-		->	'$sm_msg'(Msg, C, S, D, P, Tm, EA)
+		->	arg(4, C, true),
+			'$sm_msg'(Msg, C, S, D, P, Tm, EA)
 		;	'$sm_wait'(C, S, D, P, Tm, EA)
 		)
 	;	actor_recv(Msg),
+		arg(4, C, true),
 		'$sm_msg'(Msg, C, S, D, P, Tm, EA)
 	).
 
@@ -207,7 +235,7 @@ gen_statem(H, Arg) :-
 	'$sm_apply'(event, Result, Type-Content, C, S, D, Q, P, Tm, none).
 
 % A handler that throws or fails gets its terminate first, but not when the
-% machine is being killed, which lands as unwind(_).
+% machine is being killed, which lands as a cancel.
 
 '$sm_call'(H, Goal, S, D) :-
 	(	catch(call(H, Goal), E, '$sm_crash'(H, E, S, D))
@@ -217,7 +245,10 @@ gen_statem(H, Arg) :-
 	).
 
 '$sm_crash'(H, E, S, D) :-
-	( E \= unwind(_) -> ignore(call(H, terminate(exception(E), S, D))) ; true ),
+	(	E \= unwind(_), \+ actors:'$actor_cancel_ball'(E)
+	->	ignore(call(H, terminate(exception(E), S, D)))
+	;	true
+	),
 	throw(E).
 
 '$sm_bad'(Formal, C, S, D) :-
@@ -236,7 +267,10 @@ gen_statem(H, Arg) :-
 		'$sm_stop'(C, Reason, S, D1)
 	;	N = trans(S1, D1, As0),
 		( Kind == enter, S1 \== S -> '$sm_bad'(domain_error(gen_statem_enter_result, Result), C, S, D) ; true ),
-		( is_list(As0) -> As = As0 ; As = [As0] ),
+		(	var(As0) -> '$sm_bad'(instantiation_error, C, S, D)
+		;	is_list(As0) -> As = As0
+		;	As = [As0]
+		),
 		'$sm_actions'(As, Kind, C, S, D, a(false, [], none, ET0, []), a(Pp, NeR, St, ET1, GtR)),
 		reverse(NeR, Ne),
 		reverse(GtR, Gt),
@@ -280,8 +314,12 @@ gen_statem(H, Arg) :-
 '$sm_norm'(stop_and_reply(Reason, Rs), _, D, stop(Reason, D, Rs)).
 '$sm_norm'(stop_and_reply(Reason, Rs, D), _, _, stop(Reason, D, Rs)).
 
-'$sm_replies'(Rs, Result, C, S, D) :-
-	(	is_list(Rs), forall(member(R, Rs), (nonvar(R), R = reply(_, _)))
+'$sm_replies'(Rs0, Result, C, S, D) :-
+	(	var(Rs0) -> '$sm_bad'(instantiation_error, C, S, D)
+	;	is_list(Rs0) -> Rs = Rs0
+	;	Rs = [Rs0]
+	),
+	(	forall(member(R, Rs), (nonvar(R), R = reply(_, _)))
 	->	forall(member(reply(From, Reply), Rs), actor_reply(From, Reply))
 	;	'$sm_bad'(domain_error(gen_statem_result, Result), C, S, D)
 	).
@@ -313,8 +351,9 @@ gen_statem(H, Arg) :-
 
 '$sm_time'(T) :- ( T == infinite -> true ; number(T), T >= 0 ).
 
-% Timeouts are kept as the time they are due, so a state change or a new
-% setting only drops them.
+% Timeouts are kept as the time they are due on the monotonic clock, so a
+% state change or a new setting only drops them, and a change of the wall
+% clock moves none.
 
 '$sm_set_state'(none, Tm, Tm).
 '$sm_set_state'(set(T, Content), tm(_, Gt), tm(St, Gt)) :-
@@ -329,19 +368,22 @@ gen_statem(H, Arg) :-
 
 '$sm_at'(infinite, _, none) :- !.
 '$sm_at'(T, Content, At-Content) :-
-	get_time(Now),
+	'$monotonic_time'(Now),
 	At is Now + T.
 
 % Any reason but true ends the machine as an exit signal to itself would,
-% so it stops trapping first.
+% so it stops trapping first, or throws it from a plain goal, which no
+% signal can end.
 
 '$sm_stop'(C, Reason, S, D) :-
 	arg(1, C, H),
 	ignore(call(H, terminate(Reason, S, D))),
+	actor_self(Me),
 	(	Reason == true
 	->	true
+	;	\+ actors:'$actor_kind'(Me, _)
+	->	throw(Reason)
 	;	actor_flag(trap_exit, false),
-		actor_self(Me),
 		actor_exit(Me, Reason),
 		actor_recv('$gen_never')
 	).

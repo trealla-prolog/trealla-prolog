@@ -30,6 +30,13 @@ call_idle_timeout: ok
 cast_idle_timeout: ok
 a_message_cancels_the_idle_timeout: ok
 bad_idle_timeout: ok
+kill_in_a_handler_skips_terminate: ok
+stop_with_kill: ok
+start_refuses_a_negative_timeout: ok
+stop_refuses_a_negative_timeout: ok
+failed_linked_start_leaves_no_exit: ok
+throwing_linked_start_leaves_no_exit: ok
+plain_goal_stop_throws_its_reason: ok
 another_exit_is_info: ok
 parent_exit_ends_a_trapping_server: ok
 supervised_named_at_once: ok
@@ -37,5 +44,8 @@ supervised_restarted: ok
 supervisor_shutdown_reaches_terminate: ok
 supervised_init_throw: ok
 supervised_init_failure: ok
+failed_restart_is_retried: ok
+failed_restarts_use_the_budget: ok
+killed_supervisor_leaves_no_child: ok
 nothing_left_over: ok
 no_facts_left: ok

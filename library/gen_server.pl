@@ -25,7 +25,8 @@
 % reply(Reply, S, T) and noreply(S, T) are reply/2 and noreply/1 with an
 % idle timeout: if no message comes in T seconds, info gets timeout.
 % A stop with Reason true ends the server normally, any other reason as
-% actor_exit/2 would. A handler that throws E or fails ends it as
+% actor_exit/2 would, or by throwing Reason for a server that is not an
+% actor, run as a plain goal. A handler that throws E or fails ends it as
 % exception(E) or false, after terminate. Its parent is whoever started
 % it, gen_server_start/3,4's caller or a supervisor; a server that traps
 % exits ends with its parent's exit, after terminate, as OTP's does.
@@ -46,7 +47,8 @@ actors:'$sync_start'(gen_server(_, _)).
 % Returns once init has given the first state, with actor_spawn/3's
 % options and timeout(T), seconds or infinite, the default; fails if init
 % failed, and raises what it threw. One still in init after T seconds is
-% killed and its start raises timeout_error(gen_server_start, Pid).
+% killed and its start raises timeout_error(gen_server_start, Pid). An exit
+% from a server linked to a caller that traps is taken back either way.
 
 gen_server_start(H, Arg, Pid) :- gen_server_start(H, Arg, Pid, []).
 
@@ -58,7 +60,9 @@ gen_server_start(H, Arg, Pid, Opts) :-
 	actor_spawn(gen_server(H, Arg), Pid, SOpts),
 	catch(actors:'$actor_started'(Pid, T), E, '$gs_not_started'(E, Pid)).
 
-'$gs_not_started'(error(actor_error(Pid, false), _), Pid) :- !, fail.
+'$gs_not_started'(error(actor_error(Pid, false), _), Pid) :- !,
+	ignore(actor_recv(exit(Pid, _), [timeout(0)])),
+	fail.
 '$gs_not_started'(error(timeout_error(actor_call, Pid), _), Pid) :- !,
 	actor_unlink(Pid),
 	actor_monitor(Pid, Ref),
@@ -66,11 +70,13 @@ gen_server_start(H, Arg, Pid, Opts) :-
 	actor_recv(down(Ref, Pid, _)),
 	ignore(actor_recv(exit(Pid, _), [timeout(0)])),
 	throw(error(timeout_error(gen_server_start, Pid), gen_server_start/4)).
-'$gs_not_started'(E, _) :- throw(E).
+'$gs_not_started'(E, Pid) :-
+	( actors:'$actor_cancel_ball'(E) -> true ; ignore(actor_recv(exit(Pid, _), [timeout(0)])) ),
+	throw(E).
 
 '$gs_check_timeout'(T, Ctx) :-
 	(	T == infinite -> true
-	;	number(T) -> true
+	;	number(T) -> ( T < 0 -> throw(error(domain_error(not_less_than_zero, T), Ctx)) ; true )
 	;	var(T) -> throw(error(instantiation_error, Ctx))
 	;	throw(error(type_error(number, T), Ctx))
 	).
@@ -98,6 +104,7 @@ gen_server_stop(Server, Reason, Timeout) :-
 	(	actor_recv(down(Ref, Pid, Why), Opts)
 	->	(	Why == noproc -> throw(error(existence_error(actor, Server), gen_server_stop/3))
 		;	Why == Reason -> true
+		;	Reason == kill, Why == killed -> true
 		;	throw(error(actor_error(Pid, Why), gen_server_stop/3))
 		)
 	;	actor_demonitor(Ref, [flush]),
@@ -147,7 +154,7 @@ gen_server(H, Arg) :-
 	'$gs_result'(Result, H, S0, Parent).
 
 % A handler that throws or fails gets its terminate first, but not when the
-% server is being killed, which lands as unwind(_).
+% server is being killed, which lands as a cancel.
 
 '$gs_handle'(H, Goal, S0) :-
 	(	catch(call(H, Goal), E, '$gs_crash'(H, E, S0))
@@ -157,7 +164,10 @@ gen_server(H, Arg) :-
 	).
 
 '$gs_crash'(H, E, S0) :-
-	( E \= unwind(_) -> ignore(call(H, terminate(exception(E), S0))) ; true ),
+	(	E \= unwind(_), \+ actors:'$actor_cancel_ball'(E)
+	->	ignore(call(H, terminate(exception(E), S0)))
+	;	true
+	),
 	throw(E).
 
 % A call's reply goes before the server goes on or stops.
@@ -186,14 +196,17 @@ gen_server(H, Arg) :-
 	throw(E).
 
 % Any reason but true ends the server as an exit signal to itself would, so
-% it stops trapping first.
+% it stops trapping first, or throws it from a plain goal, which no signal
+% can end.
 
 '$gs_stop'(H, Reason, S) :-
 	ignore(call(H, terminate(Reason, S))),
+	actor_self(Me),
 	(	Reason == true
 	->	true
+	;	\+ actors:'$actor_kind'(Me, _)
+	->	throw(Reason)
 	;	actor_flag(trap_exit, false),
-		actor_self(Me),
 		actor_exit(Me, Reason),
 		actor_recv('$gen_never')
 	).

@@ -8,6 +8,7 @@ delay_counts_from_the_call: ok
 delay_not_a_number: ok
 delay_negative: ok
 cancel_unbound: ok
+monotonic_clock_times_a_timer: ok
 transient_normal_end_not_restarted: ok
 transient_crash_restarted: ok
 temporary_never_restarted: ok

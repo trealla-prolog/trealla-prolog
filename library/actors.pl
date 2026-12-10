@@ -493,7 +493,8 @@ actor_property(P, Prop) :-
 % stale one cannot cancel another timer. A name is looked up when it fires.
 % The deadline is taken at the call, as the task first runs only when its
 % thread next runs its tasks; timers already due by then fire in the order
-% they were set.
+% they were set. Deadlines, here and in a supervisor's restart period, are
+% on the monotonic clock, so a change of the wall clock moves none.
 
 actor_send_after(Secs, P, Msg, TRef) :-
 	(	number(Secs) -> true
@@ -502,12 +503,12 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	),
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
 	( var(P) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
-	get_time(Now),
+	'$monotonic_time'(Now),
 	At is Now + Secs,
 	task_create('$actor_timer'(At, P, Msg), TRef).
 
 '$actor_timer'(At, P, Msg) :-
-	get_time(Now),
+	'$monotonic_time'(Now),
 	Secs is max(0, At - Now),
 	sleep(Secs),
 	'$task_actor_down',		% from here a cancel fails
@@ -618,8 +619,15 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 
 '$sup_start_all'([], Started, Running) :- reverse(Started, Running).
 '$sup_start_all'([Spec|Specs], Started, Running) :-
-	catch('$sup_spawn'(Spec, Pid), E, (maplist('$sup_stop_child', Started), throw(E))),	% Started is last first
+	catch('$sup_spawn'(Spec, Pid), E, '$sup_start_failed'(E, Started)),
 	'$sup_start_all'(Specs, [Pid-Spec|Started], Running).
+
+% A child that cannot start stops those started before it, last first as
+% Started is; a cancel of the supervisor leaves them to their links.
+
+'$sup_start_failed'(E, Started) :-
+	( '$actor_cancel_ball'(E) -> true ; maplist('$sup_stop_child', Started) ),
+	throw(E).
 
 '$sup_check'(Ctx, child(_, O)) :-
 	!,
@@ -645,14 +653,24 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 '$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]), '$sup_nested'(G, Pid).
 
 % A child that is a supervisor or a server has started once it is ready.
-% One that could not is unlinked and its exit taken back, as it never started.
+% One that could not is unlinked and its exit taken back, as it never
+% started, but a cancel of the supervisor itself keeps the link, so the
+% child ends with it.
 
 '$sup_nested'(G, Pid) :-
 	strip_module(G, _, G1),
 	(	'$sync_start'(G1)
-	->	catch('$actor_started'(Pid), E, (actor_unlink(Pid), ignore(actor_recv(exit(Pid, _), [timeout(0)])), throw(E)))
+	->	catch('$actor_started'(Pid), E, '$sup_not_started'(E, Pid))
 	;	true
 	).
+
+'$sup_not_started'(E, Pid) :-
+	(	'$actor_cancel_ball'(E)
+	->	true
+	;	actor_unlink(Pid),
+		ignore(actor_recv(exit(Pid, _), [timeout(0)]))
+	),
+	throw(E).
 
 '$sup_child_opt'(restart(_)).
 '$sup_child_opt'(shutdown(_)).
@@ -702,7 +720,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 	'$sup_loop'(Running, Conf, Hist).
 
 '$sup_req'('$sup_start_child'(Spec), Running, Running1, Reply) :-
-	catch(('$sup_spawn'(Spec, Pid), Reply = ok(Pid)), E, Reply = error(E)),
+	catch(('$sup_spawn'(Spec, Pid), Reply = ok(Pid)), E, ( '$actor_cancel_ball'(E) -> throw(E) ; Reply = error(E) )),
 	( Reply = ok(_) -> append(Running, [Pid-Spec], Running1) ; Running1 = Running ).
 '$sup_req'('$sup_terminate_child'(Pid), Running, Running1, Reply) :-
 	(	selectchk(Pid-Spec, Running, Running1)
@@ -722,7 +740,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 
 '$sup_died'(Before, Dead, After, _, Conf, Hist) :-
 	Conf = sup(S, M, P),
-	get_time(Now),
+	'$monotonic_time'(Now),
 	Cutoff is Now - P,
 	include('$sup_recent'(Cutoff), Hist, Recent),
 	length(Recent, N),
@@ -730,40 +748,60 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 	->	append(Before, After, Rest),
 		'$sup_stop_all'(Rest),
 		throw(max_restarts)
-	;	'$sup_restart'(S, Before, Dead, After, Running),
-		'$sup_loop'(Running, Conf, [Now|Recent])
+	;	'$sup_restart'(S, Before, Dead, After, Running, F),
+		(	F = failed(Pid, Why)
+		->	once(append(Before1, [Pid-Spec|After1], Running)),
+			'$sup_died'(Before1, Pid-Spec, After1, Why, Conf, [Now|Recent])
+		;	'$sup_loop'(Running, Conf, [Now|Recent])
+		)
 	).
 
 '$sup_recent'(Cutoff, T) :- T >= Cutoff.
 
 % The dead child starts again in its place. rest_for_one first stops those
 % started after it, and one_for_all every other child, and starts them
-% again with it, in their order, but temporary ones.
+% again with it, in their order, but temporary ones. A child that cannot
+% start again keeps its old Pid, which has ended, and F is failed(Pid, Why)
+% for it, as a death of its own against the budget, as Erlang's retry is;
+% those after it stay stopped until then. Otherwise F is ok.
 
-'$sup_restart'(one_for_one, Before, _-Spec, After, Running) :-
-	'$sup_spawn'(Spec, New),
-	append(Before, [New-Spec|After], Running).
-'$sup_restart'(rest_for_one, Before, _-Spec, After, Running) :-
+'$sup_restart'(one_for_one, Before, Dead, After, Running, F) :-
+	'$sup_respawn'(Dead, New, F),
+	append(Before, [New|After], Running).
+'$sup_restart'(rest_for_one, Before, Dead, After, Running, F) :-
 	'$sup_stop_all'(After),
-	'$sup_spawn'(Spec, New),
-	'$sup_again'(After, Again),
-	append(Before, [New-Spec|Again], Running).
-'$sup_restart'(one_for_all, Before, _-Spec, After, Running) :-
+	'$sup_respawn'(Dead, New, F0),
+	'$sup_then'(F0, After, Again, F),
+	append(Before, [New|Again], Running).
+'$sup_restart'(one_for_all, Before, Dead, After, Running, F) :-
 	'$sup_stop_all'(After),
 	'$sup_stop_all'(Before),
-	'$sup_again'(Before, Again1),
-	'$sup_spawn'(Spec, New),
-	'$sup_again'(After, Again2),
-	append(Again1, [New-Spec|Again2], Running).
-
-'$sup_again'([], []).
-'$sup_again'([_-Spec|Cs], Again) :-
-	(	'$sup_temporary'(Spec)
-	->	Again = Again1
-	;	'$sup_spawn'(Spec, New),
-		Again = [New-Spec|Again1]
+	'$sup_again'(Before, Again1, F1),
+	(	F1 == ok
+	->	'$sup_respawn'(Dead, New, F2),
+		'$sup_then'(F2, After, Again2, F)
+	;	New = Dead, Again2 = After, F = F1
 	),
-	'$sup_again'(Cs, Again1).
+	append(Again1, [New|Again2], Running).
+
+'$sup_then'(ok, Cs, Again, F) :- !, '$sup_again'(Cs, Again, F).
+'$sup_then'(F, Cs, Cs, F).
+
+'$sup_again'([], [], ok).
+'$sup_again'([C|Cs], Again, F) :-
+	C = _-Spec,
+	(	'$sup_temporary'(Spec)
+	->	'$sup_again'(Cs, Again, F)
+	;	'$sup_respawn'(C, New, F0),
+		Again = [New|Again1],
+		'$sup_then'(F0, Cs, Again1, F)
+	).
+
+'$sup_respawn'(Old-Spec, New, F) :-
+	catch(('$sup_spawn'(Spec, Pid), New = Pid-Spec, F = ok), E, '$sup_respawn_failed'(E, Old-Spec, New, F)).
+
+'$sup_respawn_failed'(E, Old-Spec, Old-Spec, failed(Old, exception(E))) :- \+ '$actor_cancel_ball'(E), !.
+'$sup_respawn_failed'(E, _, _, _) :- throw(E).
 
 % Children stop the last started first, each gone before the next. Without
 % shutdown(T) a child ends at once as shutdown, whether it traps or not;

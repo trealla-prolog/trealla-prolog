@@ -3330,7 +3330,8 @@ children a death restarts: *one_for_one*, the default, only the one
 that died, *one_for_all* all of them, and *rest_for_one* it and those
 started after it; the others are stopped and started again in their
 order, but temporary ones. *max_restarts(N)* in *period(Seconds)*, 5 in
-5 by default, counts a restart of several as one, and running out ends
+5 by default, counts a restart of several as one, and a child that cannot
+start again as another, as Erlang's retry does, and running out ends
 the supervisor as `exception(max_restarts)`. It traps exits, and its
 children die with it. It stops children the last started first, each
 gone before the next: at once as `shutdown`, or with *shutdown(T)* by
@@ -3466,7 +3467,8 @@ enter event cannot change the state, postpone, or add events.
 Starting, stopping, a handler that throws or fails, a parent's exit and
 a supervisor's children are as for `library(gen_server)`, and so is
 *timeout(T)* for a start, which raises `timeout_error(gen_statem_start,
-Pid)`.
+Pid)`. A start returns once `init` has given its result, before the
+enter event or the events and timeouts it sets off.
 
 ```prolog
 :- use_module(library(gen_statem)).

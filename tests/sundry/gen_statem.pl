@@ -1,7 +1,8 @@
 % library(gen_statem): calls, casts and info in states, postponing, the
 % state, event and named timeouts, next_event, enter events, the ways a
-% machine stops, a start that waits for init, a parent's exit, and a
-% machine as a supervisor's child, on task actors.
+% machine stops, a start that waits for init and no more, kills, a plain
+% goal, a parent's exit, and a machine as a supervisor's child, on task
+% actors.
 
 :- initialization(main).
 :- use_module(library(actors)).
@@ -28,6 +29,9 @@ m(_, init(throw, _)) :- !, throw(no_start).
 m(_, init(bad, nope)) :- !.
 m(_, init(wait(T), ok(idle, 0))) :- !, \+ actor_recv('$never', [timeout(T)]).
 m(_, init(timed, ok(idle, 0, [state_timeout(0.05, wake)]))) :- !.
+m(_, init(unbound, _)) :- !.
+m(_, init(deferred, ok(idle, 0, [next_event(internal, slow)]))) :- !.
+m(_, init(halting, ok(halt_now, 0))) :- !.
 m(_, init(trap(N), ok(idle, N))) :- !, actor_flag(trap_exit, true).
 m(_, init(N, ok(idle, N))).
 m(_, event(call(From), get, S, D, keep_state_and_data([reply(From, S-D)]))).
@@ -38,12 +42,16 @@ m(_, event(call(_), job, busy, _, keep_state_and_data(postpone))).
 m(_, event(cast, arm(T), _, _, keep_state_and_data([state_timeout(T, wake)]))).
 m(Me, event(state_timeout, wake, S, _, keep_state_and_data)) :- actor_send(Me, woke(S)).
 m(_, event(call(From), twice, _, _, keep_state_and_data([next_event(internal, a), next_event(internal, b), reply(From, ok)]))).
+m(Me, event(internal, slow, _, _, keep_state_and_data)) :- !, \+ actor_recv('$never', [timeout(0.1)]), actor_send(Me, slow_done).
 m(Me, event(internal, X, _, _, keep_state_and_data)) :- actor_send(Me, internal(X)).
 m(_, event(call(From), idle(T), _, _, keep_state_and_data([reply(From, ok), timeout(T, quiet)]))).
 m(Me, event(timeout, quiet, _, _, keep_state_and_data)) :- actor_send(Me, quiet).
 m(_, event(cast, tick(T), _, _, keep_state_and_data([timeout(tick, T, ding)]))).
 m(Me, event(timeout(tick), ding, _, _, keep_state_and_data)) :- actor_send(Me, ding).
 m(_, event(call(From), stop, _, _, stop_and_reply(true, [reply(From, bye)]))).
+m(_, event(call(From), stop1, _, _, stop_and_reply(true, reply(From, bye)))).
+m(_, event(call(_), block, _, _, _)) :- \+ actor_recv('$never', [timeout(2)]), fail.
+m(_, event(call(_), loose, _, _, keep_state_and_data(_))).
 m(_, event(cast, quit(R), _, _, stop(R))).
 m(_, event(call(_), crash, _, _, _)) :- throw(crashed).
 m(_, event(call(_), bad, _, _, foo)).
@@ -58,6 +66,7 @@ e(_, state_enter).
 e(_, event(enter, _, jump, D, next_state(other, D))) :- !.
 e(_, event(enter, _, pp, _, keep_state_and_data(postpone))) :- !.
 e(_, event(enter, _, alarm, _, keep_state_and_data([state_timeout(0.05, wake)]))) :- !.
+e(_, event(enter, _, halt_now, _, stop(true))) :- !.
 e(Me, event(enter, Old, S, _, keep_state_and_data)) :- !, actor_send(Me, enter(Old, S)).
 e(Me, E) :- m(Me, E).
 
@@ -146,6 +155,36 @@ starts :-
 	report(stop_waits_for_the_end, T6/N6, done/free),
 	gen_statem_stop(P5), recv(terminate(_, _, _), _).
 
+kills :-
+	actor_self(Me),
+	err(gen_statem_start(m(Me), unbound, _), E1), report(unbound_init_result, E1, instantiation_error),
+	gen_statem_start(m(Me), deferred, P2),
+	( actor_recv(slow_done, [timeout(0)]) -> W2 = after ; W2 = before ), recv(slow_done, _),
+	report(start_returns_before_init_events, W2, before),
+	err(gen_statem_start(e(Me), halting, P3, [monitor(R3)]), E3), recv(terminate(T3, S3, _), _), recv(down(R3, P3, D3), _),
+	report(start_returns_before_the_enter_event, E3/T3/S3/D3, none/true/halt_now/true),
+	gen_statem_call(P2, stop1, B4), recv(terminate(T4, _, _), _),
+	report(stop_and_reply_with_one_reply, B4/T4, bye/true),
+	gen_statem_start(m(Me), 1, P5),
+	err(gen_statem_call(P5, loose, _), E5), recv(terminate(_, _, _), _),
+	U5 = error(instantiation_error, gen_statem/2),
+	report(unbound_actions, E5, actor_error(P5, exception(U5))),
+	gen_statem_start(m(Me), 1, P6, [monitor(R6)]),
+	actor_spawn(catch(gen_statem_call(P6, block, _), _, true), _),
+	quiet(nothing, 0.05, _),			% the call is now in its handler
+	actor_exit(P6, kill), recv(down(R6, P6, D6), _), quiet(terminate(_, _, _), 0.05, T6),
+	report(kill_in_a_handler_skips_terminate, D6/T6, killed/none),
+	gen_statem_start(m(Me), 1, P7),
+	err(gen_statem_stop(P7, kill, 5), E7), recv(terminate(T7, _, _), _),
+	report(stop_with_kill, E7/T7, none/kill),
+	err(gen_statem_start(m(Me), 1, _, [timeout(-1)]), E8),
+	report(start_refuses_a_negative_timeout, E8, domain_error(not_less_than_zero, -1)),
+	( gen_statem_start(m(Me), fail, _, [link(true)]) -> F9 = started ; F9 = failed ), quiet(exit(_, _), 0.05, X9),
+	report(failed_linked_start_leaves_no_exit, F9/X9, failed/none),
+	actor_send(Me, '$gen_cast'(quit(bye))),
+	catch(gen_statem(m(Me), 1), B10, true), recv(terminate(T10, _, _), _),
+	report(plain_goal_stop_throws_its_reason, B10/T10, bye/bye).
+
 parents :-
 	actor_self(Me),
 	gen_statem_start(m(Me), trap(1), P, [monitor(R)]),
@@ -164,6 +203,7 @@ main :-
 	crashes,
 	enters,
 	starts,
+	kills,
 	parents,
 	quiet(_, 0.05, Left), report(nothing_left_over, Left, none),
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Facts),

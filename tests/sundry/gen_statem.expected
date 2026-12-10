@@ -32,6 +32,16 @@ start_times_out_and_kills: ok
 init_actions: ok
 named_at_once: ok
 stop_waits_for_the_end: ok
+unbound_init_result: ok
+start_returns_before_init_events: ok
+start_returns_before_the_enter_event: ok
+stop_and_reply_with_one_reply: ok
+unbound_actions: ok
+kill_in_a_handler_skips_terminate: ok
+stop_with_kill: ok
+start_refuses_a_negative_timeout: ok
+failed_linked_start_leaves_no_exit: ok
+plain_goal_stop_throws_its_reason: ok
 another_exit_is_info: ok
 parent_exit_ends_a_trapping_machine: ok
 supervised_named_at_once: ok

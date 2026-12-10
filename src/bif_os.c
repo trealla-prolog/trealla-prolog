@@ -350,6 +350,16 @@ static bool bif_get_time_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// Seconds on the monotonic clock, for deadlines a change of the wall clock must not move.
+
+static bool bif_sys_monotonic_time_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	cell tmp;
+	make_float(&tmp, (double)monotonic_time_in_usec() / 1000 / 1000);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
 static bool bif_wall_time_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
@@ -2381,6 +2391,7 @@ builtins g_os_bifs[] =
 	{"now", 1, bif_now_1, "-integer", false, false, BLAH},
 	{"time", 1, bif_time_1, ":callable", false, false, BLAH},
 	{"get_time", 1, bif_get_time_1, "-float", false, false, BLAH},
+	{"$monotonic_time", 1, bif_sys_monotonic_time_1, "-float", false, false, BLAH},
 	{"cpu_time", 1, bif_cpu_time_1, "-integer", false, false, BLAH},
 	{"wall_time", 1, bif_wall_time_1, "-integer", false, false, BLAH},
 	{"date_time", 6, bif_date_time_6, "-integer,-integer,-integer,-integer,-integer,-integer", false, false, BLAH},

@@ -15,7 +15,7 @@ none(M, R) :- ( actor_recv(M, [timeout(0.1)]) -> R = M ; R = none ).
 err(G, E) :- catch((G, E = none), E0, (E0 = error(E, _) -> true ; E = E0)).
 
 setter(To) :- actor_send_after(0.05, To, from_ended_setter, _).
-spin_until(Until) :- get_time(T), ( T >= Until -> true ; spin_until(Until) ).
+spin_until(Until) :- '$monotonic_time'(T), ( T >= Until -> true ; spin_until(Until) ).
 
 timers :-
 	actor_self(Me),
@@ -45,14 +45,17 @@ timers :-
 	findall(X, (between(1, 500, _), actor_recv(t(X), [timeout(10)])), Xs),
 	numlist(1, 500, Want),
 	( Xs == Want -> R6 = in_order ; R6 = Xs ), report(deadline_order, R6, in_order),
-	get_time(T9), U9 is T9 + 0.2,
+	'$monotonic_time'(T9), U9 is T9 + 0.2,
 	actor_send_after(0.2, Me, from_the_call, _),
 	spin_until(U9),					% runs no tasks, so the timer has not started
 	( actor_recv(from_the_call, [timeout(0.15)]) -> R9 = in_time ; R9 = late ),
 	report(delay_counts_from_the_call, R9, in_time),
 	err(actor_send_after(soon, Me, x, _), E7), report(delay_not_a_number, E7, type_error(number, soon)),
 	err(actor_send_after(-1, Me, x, _), E7b), report(delay_negative, E7b, domain_error(not_less_than_zero, -1)),
-	err(actor_cancel_timer(_), E8), report(cancel_unbound, E8, instantiation_error).
+	err(actor_cancel_timer(_), E8), report(cancel_unbound, E8, instantiation_error),
+	'$monotonic_time'(M1), actor_send_after(0.05, Me, mono, _), recv(mono, _), '$monotonic_time'(M2),
+	( float(M1), M2 - M1 >= 0.045 -> R10 = after_the_delay ; R10 = M1/M2 ),
+	report(monotonic_clock_times_a_timer, R10, after_the_delay).
 
 ends(Me, How) :-
 	actor_self(P), actor_send(Me, started(P)),
