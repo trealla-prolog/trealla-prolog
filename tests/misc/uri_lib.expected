@@ -76,3 +76,6 @@ am2 FAIL
 ab ERR error(domain_error(uri_port,-1),'$uri_authority_build'/5)
 ab ERR error(domain_error(uri_port,70000),'$uri_authority_build'/5)
 ab ERR error(domain_error(uri_port,99999999999999999999999),'$uri_authority_build'/5)
+cu ERR error(instantiation_error,'$uri_parse'/6)
+au ERR error(instantiation_error,'$uri_authority_parse'/5)
+ed2 FAIL

@@ -1,7 +1,8 @@
 % library(uri), after SWI-Prolog's. Every case below was run against
-% SWI as well; the output agrees with it everywhere except the one
-% marked default-port case, where we additionally apply RFC-3986
-% section 6.2.3 and SWI does not.
+% SWI as well; the output agrees with it everywhere except the marked
+% default-port case (RFC-3986 section 6.2.3), cm2/am2 (absent components
+% fail to unify with bound values via unify_absent), and the three
+% out-of-range port ab cases (matching parse_port's 0..65535 limit).
 
 :- initialization(main).
 :- use_module(library(uri)).
@@ -75,4 +76,7 @@ main :-
     t(am2,(uri_authority_components('h:80',uri_authority(bob,_,h,80)),w("am2 bad~n",[]))),
     ab(uri_authority(_,_,h,-1)),
     ab(uri_authority(_,_,h,70000)),
-    ab(uri_authority(_,_,h,99999999999999999999999)).
+    ab(uri_authority(_,_,h,99999999999999999999999)),
+    t(cu,(uri_components(_,_),w("cu bad~n",[]))),
+    t(au,(uri_authority_components(_,_),w("au bad~n",[]))),
+    t(ed2,(uri_edit(fragment(_),'http://h/p#f','http://h/p#f'),w("ed2 bad~n",[]))).

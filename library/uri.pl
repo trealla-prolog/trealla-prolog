@@ -36,7 +36,7 @@
 % authority and a path.
 
 uri_components(URI, Components) :-
-	nonvar(URI),
+	(nonvar(URI) ; var(Components)),
 	!,
 	(	var(Components)
 	->	'$uri_parse'(URI, Scheme, Auth, Path, Search, Fragment),
@@ -203,7 +203,7 @@ parse_query(String, Query) :-
 % uri_authority_components(?Authority, ?Components)
 
 uri_authority_components(Authority, Components) :-
-	nonvar(Authority),
+	(nonvar(Authority) ; var(Components)),
 	!,
 	Components = uri_authority(User, Password, Host, Port),
 	'$uri_authority_parse'(Authority, User, Password, Host, Port).
@@ -275,7 +275,8 @@ uri_edit(Actions, URI0, URI) :-
 	),
 	uri_components(URI0, Components0),
 	edit_all(List, URI0, Components0, Components),
-	uri_components(URI, Components).
+	uri_components(URI1, Components),
+	URI = URI1.
 
 edit_all([], _, Components, Components).
 edit_all([Action|T], URI0, Components0, Components) :-
