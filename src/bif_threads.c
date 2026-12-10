@@ -392,6 +392,7 @@ static void retire_thread(prolog *pl, thread *t)
 	// whatever the next occupant registers.
 
 	tasks_destroy(t);
+	sched_drop_timers(t);
 
 	// Appended, not pushed: taking the oldest retired struct first means
 	// a stale handle stays readable for as long as possible, which is

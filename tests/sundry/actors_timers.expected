@@ -9,6 +9,13 @@ delay_not_a_number: ok
 delay_negative: ok
 cancel_unbound: ok
 monotonic_clock_times_a_timer: ok
+integer_delay: ok
+huge_delay_cancelled: ok
+target_not_a_pid_or_name: ok
+message_unbound: ok
+cancel_timer_to_a_name: ok
+many_cancelled: ok
+due_timers_go_in_deadline_order: ok
 transient_normal_end_not_restarted: ok
 transient_crash_restarted: ok
 temporary_never_restarted: ok

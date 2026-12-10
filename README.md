@@ -3353,10 +3353,12 @@ before it, and its error is raised.
 
 `actor_send_after/4` sends a message after a delay in seconds and gives
 a ref that `actor_cancel_timer/1` takes; the cancel fails if the timer
-has already fired. A timer is a task on the thread that set it, so it
-outlives an actor that set it and ended, fires while that thread
-receives, and looks a name up when it fires. Its delay counts from the
-call, to the millisecond.
+has already fired. A timer is kept by the thread that set it, so it
+outlives an actor that set it and ended but not that thread, and fires
+while that thread receives. One to a Pid costs about what its message
+does, and those due together go in the order of their due times; one to
+a name is a task, as it looks the name up when it fires. Its delay
+counts from the call, to the millisecond, on the monotonic clock.
 
 A name, as Erlang's `register/2`, stands for a Pid wherever one is taken
 and is looked up at the call; one nobody holds raises

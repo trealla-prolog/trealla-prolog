@@ -622,6 +622,22 @@ truncates, so timers 2 ms apart can tie, and timers already due when
 their thread first runs them skip the heap and fire in the order they
 were set.
 
+The C heap was done on 2026-12-10, for timers to a Pid (to-do 44).
+`'$task_send_after'/4` puts a due time, in µs on the monotonic clock, and
+a copy of the message on the setting thread's scheduler, and
+`sched_step()` sends it through `task_send/2`'s delivery once it is due.
+`'$task_cancel_timer'/1` takes it off under the scheduler's lock from any
+thread, so a cancel that succeeds always stops the message. A timer to a
+name stays a task, as the name is looked up when it fires. Refs come from
+the thread's task ids, and a thread's timers are dropped when it ends.
+Against v4.0.35: 100,000 set and cancelled without yielding went from
+239 ms and 2.1 GB to about 80 ms and 11 MB, a million from 2.6 s and
+5.7 GB to about 0.75 s and 11 MB, and 100,000 pending and received from
+561 ms and 2.5 GB to about 360 ms and 29 MB. A zero delay to the top level
+takes 1 µs, not 2.5 ms. Due timers go in deadline order, and none fires
+early, where a truncated sleep could fire 0.3 ms early. The scheduler's
+deadlines and receive timeouts moved to the monotonic clock first.
+
 ### 8. Introspection
 
 **What is there.** `'$task_alive'/1`, private. `thread_property(T,

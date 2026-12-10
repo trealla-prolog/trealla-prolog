@@ -487,14 +487,15 @@ actor_property(P, Prop) :-
 '$actor_prop'(trap_exit(B), Pid) :- ( '$actor_traps'(Pid) -> B = true ; B = false ).
 '$actor_prop'(backend(B), Pid) :- '$actor_kind'(Pid, K), ( K = thread(_) -> B = thread ; B = task ).
 
-% A timer is a task that sleeps and then sends, so it outlives an actor that
-% set it and ends, as Erlang's do, though not the directive or thread whose
-% tasks it is among. Its ref is that task's id, which is never reused, so a
-% stale one cannot cancel another timer. A name is looked up when it fires.
-% The deadline is taken at the call, as the task first runs only when its
-% thread next runs its tasks; timers already due by then fire in the order
-% they were set. Deadlines, here and in a supervisor's restart period, are
-% on the monotonic clock, so a change of the wall clock moves none.
+% A timer to a Pid is its due time and a copy of the message, kept by the
+% thread that set it and sent when that thread runs its tasks once it is
+% due, those due by then in the order of their due times and then of being
+% set. So it costs what its message does, and outlives an actor that set it
+% and ends, as Erlang's do, though not that thread. One to a name is a task
+% that sleeps and then sends, as the name is looked up when it fires. A ref
+% is never reused, so a stale one cannot cancel another timer. Deadlines,
+% here and in a supervisor's restart period, are taken at the call on the
+% monotonic clock, so a change of the wall clock moves none.
 
 actor_send_after(Secs, P, Msg, TRef) :-
 	(	number(Secs) -> true
@@ -502,10 +503,20 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	;	throw(error(type_error(number, Secs), actor_send_after/4))
 	),
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
-	( var(P) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
-	'$monotonic_time'(Now),
-	At is Now + Secs,
-	task_create('$actor_timer'(At, P, Msg), TRef).
+	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
+	(	integer(P)
+	->	(	Secs >= 4611686018427 -> Us is 1 << 62		% past any deadline
+		;	integer(Secs) -> Us is Secs * 1000000
+		;	Us is ceiling(Secs * 1000000)
+		),
+		'$task_send_after'(Us, P, Msg, TRef)
+	;	atom(P)
+	->	'$monotonic_time'(Now),
+		At is Now + Secs,
+		task_create('$actor_timer'(At, P, Msg), TRef)
+	;	var(P) -> throw(error(instantiation_error, actor_send_after/4))
+	;	throw(error(type_error(integer, P), actor_send_after/4))
+	).
 
 '$actor_timer'(At, P, Msg) :-
 	'$monotonic_time'(Now),
@@ -514,17 +525,19 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	'$task_actor_down',		% from here a cancel fails
 	catch(actor_send(P, Msg), error(existence_error(actor, _), _), true).
 
-% Fails if the timer has already fired, or ended by an earlier cancel. On the
-% timer's own thread a cancel that succeeds stops the message; from another
-% thread it can cross one already being sent.
+% Fails if the timer has already fired, or ended by an earlier cancel. A
+% cancel that succeeds stops the message, except that one of a timer to a
+% name, from another thread, can cross one already being sent.
 
 actor_cancel_timer(TRef) :-
 	(	integer(TRef) -> true
 	;	var(TRef) -> throw(error(instantiation_error, actor_cancel_timer/1))
 	;	throw(error(type_error(integer, TRef), actor_cancel_timer/1))
 	),
-	'$task_alive'(TRef),
-	catch(task_cancel(TRef), _, fail).
+	(	'$task_cancel_timer'(TRef) -> true
+	;	'$task_alive'(TRef),
+		catch(task_cancel(TRef), _, fail)
+	).
 
 % A supervisor, with a restart budget of max_restarts(N) within
 % period(Seconds), default 5 in 5, and strategy(S) for which children a

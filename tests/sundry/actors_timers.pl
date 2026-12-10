@@ -39,8 +39,7 @@ timers :-
 	actor_send_after(0.01, nobody, lost, _),
 	none(lost, R5),
 	report(to_the_dead_dropped, R5, none),
-	% Set last first, 3 ms apart as the timer heap keys on whole ms, and from
-	% 0.25 s out, as timers already due when first run fire in the order set.
+	% Set last first, 3 ms apart as the timer heap keys on whole ms.
 	forall(between(1, 500, I0), (I is 501 - I0, D is 0.25 + I * 0.003, actor_send_after(D, Me, t(I), _))),
 	findall(X, (between(1, 500, _), actor_recv(t(X), [timeout(10)])), Xs),
 	numlist(1, 500, Want),
@@ -55,7 +54,25 @@ timers :-
 	err(actor_cancel_timer(_), E8), report(cancel_unbound, E8, instantiation_error),
 	'$monotonic_time'(M1), actor_send_after(0.05, Me, mono, _), recv(mono, _), '$monotonic_time'(M2),
 	( float(M1), M2 - M1 >= 0.045 -> R10 = after_the_delay ; R10 = M1/M2 ),
-	report(monotonic_clock_times_a_timer, R10, after_the_delay).
+	report(monotonic_clock_times_a_timer, R10, after_the_delay),
+	actor_send_after(0, Me, int_delay, _), recv(int_delay, R11),
+	report(integer_delay, R11, int_delay),
+	Big is 10^30, actor_send_after(Big, Me, never, T12),
+	( actor_cancel_timer(T12) -> R12 = cancelled ; R12 = not_cancelled ),
+	report(huge_delay_cancelled, R12, cancelled),
+	err(actor_send_after(1, f(x), Me, _), E13), report(target_not_a_pid_or_name, E13, type_error(integer, f(x))),
+	err(actor_send_after(1, Me, _, _), E13b), report(message_unbound, E13b, instantiation_error),
+	actor_send_after(0.02, no_such_name, named_tick, T14),
+	( actor_cancel_timer(T14) -> C14 = cancelled ; C14 = not_cancelled ),
+	report(cancel_timer_to_a_name, C14, cancelled),
+	findall(T, (between(1, 20000, _), actor_send_after(0.05, Me, many, T)), Ts),
+	( forall(member(T, Ts), actor_cancel_timer(T)) -> C15 = all_cancelled ; C15 = some_failed ),
+	none(many, R15), report(many_cancelled, C15/R15, all_cancelled/none),
+	'$monotonic_time'(T16), U16 is T16 + 0.05,
+	actor_send_after(0.03, Me, due(2), _), actor_send_after(0.01, Me, due(1), _),
+	spin_until(U16),
+	recv(due(X1), _), recv(due(X2), _),
+	report(due_timers_go_in_deadline_order, X1/X2, 1/2).
 
 ends(Me, How) :-
 	actor_self(P), actor_send(Me, started(P)),

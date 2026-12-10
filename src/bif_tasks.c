@@ -223,6 +223,27 @@ bool do_yield_on_read(query *q, stream *str)
 //
 // Its deadlines, and a receive's, are ms on the monotonic clock, so a change of the wall clock moves none.
 
+#define TASK_ID_SEQ_BITS 40
+#define TASK_ID_SEQ_MASK ((UINT64_C(1) << TASK_ID_SEQ_BITS) - 1)
+
+typedef struct task_msg_ {
+	lnode hdr;						// must be first
+	uint64_t from_qid;
+	cell c[];
+} task_msg;
+
+// A timer of actor_send_after/4 to a Pid: a due time and a message, kept on
+// the scheduler of the thread that set it, so it costs what the message does.
+
+typedef struct msg_timer_ msg_timer;
+
+struct msg_timer_ {
+	uint64_t due_us, ref, target;
+	msg_timer *next;					// on the list of due ones sched_step() delivers
+	task_msg *m;
+	unsigned heap_idx;
+};
+
 enum {
 	SCHED_READY = 0,					// a calloc'd query starts out here
 	SCHED_TIMER,
@@ -234,6 +255,9 @@ struct scheduler_ {
 	query *io_head;
 	query **timers;						// min-heap keyed on tmo_msecs
 	unsigned timers_used, timers_size;
+	msg_timer **mtimers;				// min-heap keyed on due_us, then the order set
+	unsigned mtimers_used, mtimers_size;
+	skiplist *mtimer_seqs;				// a ref's seq to its timer, for a cancel
 	uint64_t last_poll;					// when we last looked at the descriptors
 #if USE_POLL
 	struct pollfd *pfds;				// scratch for one poll() call
@@ -383,6 +407,7 @@ void sched_destroy(thread *t)
 	if (!t->sched)
 		return;
 
+	sched_drop_timers(t);
 	TPL_free(t->sched->timers);
 #if USE_POLL
 	TPL_free(t->sched->pfds);
@@ -464,6 +489,154 @@ static void heap_remove(scheduler *s, unsigned i)
 		s->timers[i]->heap_idx = i;
 		heap_down(s, i);
 		heap_up(s, i);
+	}
+}
+
+static bool mheap_before(const msg_timer *a, const msg_timer *b)
+{
+	return (a->due_us < b->due_us) || ((a->due_us == b->due_us) && (a->ref < b->ref));
+}
+
+static void mheap_swap(scheduler *s, unsigned a, unsigned b)
+{
+	msg_timer *tmp = s->mtimers[a];
+	s->mtimers[a] = s->mtimers[b];
+	s->mtimers[b] = tmp;
+	s->mtimers[a]->heap_idx = a;
+	s->mtimers[b]->heap_idx = b;
+}
+
+static void mheap_up(scheduler *s, unsigned i)
+{
+	while (i && mheap_before(s->mtimers[i], s->mtimers[(i-1)/2])) {
+		mheap_swap(s, i, (i-1)/2);
+		i = (i-1) / 2;
+	}
+}
+
+static void mheap_down(scheduler *s, unsigned i)
+{
+	while (true) {
+		unsigned l = (2*i) + 1, r = l + 1, min = i;
+
+		if ((l < s->mtimers_used) && mheap_before(s->mtimers[l], s->mtimers[min]))
+			min = l;
+
+		if ((r < s->mtimers_used) && mheap_before(s->mtimers[r], s->mtimers[min]))
+			min = r;
+
+		if (min == i)
+			break;
+
+		mheap_swap(s, i, min);
+		i = min;
+	}
+}
+
+static bool mheap_push(scheduler *s, msg_timer *mt)
+{
+	if (s->mtimers_used == s->mtimers_size) {
+		unsigned size = s->mtimers_size ? s->mtimers_size * 2 : 8;
+		msg_timer **mtimers = TPL_realloc(s->mtimers, size * sizeof(msg_timer*));
+
+		if (!mtimers)
+			return false;
+
+		s->mtimers = mtimers;
+		s->mtimers_size = size;
+	}
+
+	s->mtimers[s->mtimers_used] = mt;
+	mt->heap_idx = s->mtimers_used++;
+	mheap_up(s, mt->heap_idx);
+	return true;
+}
+
+static void mheap_remove(scheduler *s, unsigned i)
+{
+	s->mtimers_used--;
+
+	if (i != s->mtimers_used) {
+		s->mtimers[i] = s->mtimers[s->mtimers_used];
+		s->mtimers[i]->heap_idx = i;
+		mheap_down(s, i);
+		mheap_up(s, i);
+	}
+}
+
+static void free_msg(task_msg *m)
+{
+	unshare_cells(m->c, m->c->num_cells);
+	TPL_free(m);
+}
+
+static void free_msg_timer(msg_timer *mt)
+{
+	free_msg(mt->m);
+	TPL_free(mt);
+}
+
+// A thread's timers end with it, as the tasks they used to be did.
+
+void sched_drop_timers(thread *t)
+{
+	scheduler *s = t->sched;
+
+	if (!s)
+		return;
+
+	sched_lock(s);
+	msg_timer **mtimers = s->mtimers;
+	unsigned n = s->mtimers_used;
+	s->mtimers = NULL;
+	s->mtimers_used = s->mtimers_size = 0;
+
+	if (s->mtimer_seqs) {
+		sl_destroy(s->mtimer_seqs);
+		s->mtimer_seqs = NULL;
+	}
+
+	sched_unlock(s);
+
+	for (unsigned i = 0; i < n; i++)
+		free_msg_timer(mtimers[i]);
+
+	TPL_free(mtimers);
+}
+
+// Take the timers due by now off the heap, in the order they go.
+
+static msg_timer *take_due_timers(scheduler *s, uint64_t now_us)
+{
+	msg_timer *head = NULL, **tail = &head;
+
+	while (s->mtimers_used && (s->mtimers[0]->due_us <= now_us)) {
+		msg_timer *mt = s->mtimers[0];
+		mheap_remove(s, 0);
+		sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(mt->ref & TASK_ID_SEQ_MASK));
+		mt->next = NULL;
+		*tail = mt;
+		tail = &mt->next;
+	}
+
+	return head;
+}
+
+static bool post_msg(thread *owner, uint64_t task_id, task_msg *m);
+
+// Send what take_due_timers() took. A target that has ended drops its message, as a send to it does.
+
+static void post_due_timers(query *q, msg_timer *mt)
+{
+	while (mt) {
+		msg_timer *next = mt->next;
+		thread *owner = find_task_owner(q, mt->target);
+
+		if (!owner || !post_msg(owner, mt->target, mt->m))
+			free_msg(mt->m);
+
+		TPL_free(mt);
+		mt = next;
 	}
 }
 
@@ -599,6 +772,9 @@ static void sched_wait(query *q, scheduler *s, uint64_t now, bool block, uint64_
 	unsigned n = 0;
 	sched_lock(s);
 	uint64_t deadline = s->timers_used ? s->timers[0]->tmo_msecs + 1 : 0;
+
+	if (s->mtimers_used && (!deadline || ((s->mtimers[0]->due_us / 1000) + 1 < deadline)))
+		deadline = (s->mtimers[0]->due_us / 1000) + 1;		// in ms, as the rest: the ms after it is due
 
 	if (until && (!deadline || (until < deadline)))
 		deadline = until;
@@ -770,12 +946,21 @@ static void reap_task(query *task)
 
 static bool sched_step(query *q, scheduler *s, uint64_t until)
 {
-	uint64_t now = monotonic_time_in_usec() / 1000;
-
+	uint64_t now_us = monotonic_time_in_usec(), now = now_us / 1000;
+	bool posted = false;
 	sched_lock(s);
 	sched_expire_timers(s, now);
+
+	if (s->mtimers_used && (s->mtimers[0]->due_us <= now_us)) {
+		msg_timer *due = take_due_timers(s, now_us);
+		sched_unlock(s);
+		post_due_timers(q, due);			// unlocked: it takes the targets' locks
+		posted = true;
+		sched_lock(s);
+	}
+
 	query *task = sched_ready_pop(s);
-	bool idle = !task && !s->timers_used && !s->io_head;
+	bool idle = !task && !s->timers_used && !s->mtimers_used && !s->io_head;
 
 	// A yield goes straight back on the ready queue, so a task that
 	// yields in a loop would keep this queue occupied and we would
@@ -791,6 +976,9 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 	sched_unlock(s);
 
 	if (!task) {
+		if (posted)
+			return true;			// a root may have mail now: let it look before we sleep
+
 		if (idle)
 			return false;			// nothing left to wake us
 
@@ -956,8 +1144,6 @@ void sched_release(query *q)
 // because seq keys are only ever compared within one thread's own
 // registry.
 
-#define TASK_ID_SEQ_BITS 40
-#define TASK_ID_SEQ_MASK ((UINT64_C(1) << TASK_ID_SEQ_BITS) - 1)
 
 bool register_task(query *q)
 {
@@ -1668,12 +1854,6 @@ static bool bif_task_cancel_1(query *q)
 // scheduler->guard, not a thread's own guard) and qid does not fit
 // where from_chan does (uint64_t vs int).
 
-typedef struct task_msg_ {
-	lnode hdr;						// must be first
-	uint64_t from_qid;
-	cell c[];
-} task_msg;
-
 // A task destroyed with unread mail still owns those cells' references -
 // query_destroy() calls this before it starts unsharing the heap, same
 // as thread teardown draining its own queue.
@@ -1682,10 +1862,8 @@ void drain_mailbox(query *q)
 {
 	task_msg *m;
 
-	while ((m = list_pop_front(&q->mailbox))) {
-		unshare_cells(m->c, m->c->num_cells);
-		TPL_free(m);
-	}
+	while ((m = list_pop_front(&q->mailbox)))
+		free_msg(m);
 }
 
 static bool bif_task_self_1(query *q)
@@ -1712,6 +1890,88 @@ static bool bif_task_self_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// A copy of the term for a mailbox, owning its references; NULL when memory runs out.
+
+static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
+{
+	if (!init_tmp_heap(q))
+		return NULL;
+
+	cell *c = clone_term_to_tmp(q, p, p_ctx);
+
+	if (!c)
+		return NULL;
+
+	for (pl_idx i = 0; i < c->num_cells; i++)
+		share_cell(c + i);
+
+	task_msg *m = TPL_malloc(sizeof(task_msg) + (sizeof(cell)*c->num_cells));
+
+	if (!m) {
+		for (pl_idx i = 0; i < c->num_cells; i++)
+			unshare_cell(c + i);
+
+		return NULL;
+	}
+
+	m->from_qid = from_qid;
+	dup_cells(m->c, c, c->num_cells);
+
+	// The message outlives the mapping any slice in it points into.
+	// Unsliced here, not in the tmp heap: this copy owns the reference the
+	// new string carries, and a slice had none for dup_cells() to share.
+
+	if (!unslice_cells(m->c, m->c->num_cells)) {
+		unshare_cells(m->c, m->c->num_cells);
+		TPL_free(m);
+
+		for (pl_idx i = 0; i < c->num_cells; i++)
+			unshare_cell(c + i);
+
+		return NULL;
+	}
+
+	return m;
+}
+
+// Put m in the mailbox of owner's task task_id, resolved and delivered
+// under one hold of the owner's lock: dropping it in between is what let a
+// target be destroyed by its own thread between being found and being
+// written to. False if the task has gone, and m is still the caller's.
+
+static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
+{
+	acquire_lock(&owner->tasks_guard);
+	const void *v = NULL;
+	bool found = owner->tasks
+		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
+	query *target = found ? (query*)v : NULL;
+
+	if (!target) {
+		release_lock(&owner->tasks_guard);
+		return false;
+	}
+
+	scheduler *s = sched_get(target);
+
+	if (s) sched_lock(s);
+	list_push_back(&target->mailbox, m);
+	if (s) sched_unlock(s);
+
+	// Safe unconditionally, not just when target happens to be parked:
+	// sched_where reads SCHED_READY both while genuinely on the ready
+	// queue and while actively running (sched_ready_pop() does not
+	// change it, only sched_park() does, after start() returns), and
+	// promoting either case is a correct no-op. No separate waiter
+	// list needed - unlike a thread's mailbox, which several tasks
+	// could be parked on at once, a task's own mailbox has at most one
+	// possible waiter: itself.
+
+	sched_promote(target);
+	release_lock(&owner->tasks_guard);
+	return true;
+}
+
 static bool bif_task_send_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
@@ -1734,76 +1994,110 @@ static bool bif_task_send_2(query *q)
 	// owner's registry is exactly what a busy thread's own tasks are
 	// contending for.
 
-	CHECKED(init_tmp_heap(q));
-	cell *c = clone_term_to_tmp(q, p2, p2_ctx);
-	CHECKED(c);
+	task_msg *m = make_msg(q, p2, p2_ctx, q->task_id);
 
-	for (pl_idx i = 0; i < c->num_cells; i++)
-		share_cell(c + i);
-
-	task_msg *m = TPL_malloc(sizeof(task_msg) + (sizeof(cell)*c->num_cells));
-
-	if (!m) {
-		for (pl_idx i = 0; i < c->num_cells; i++)
-			unshare_cell(c + i);
-
+	if (!m)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-	}
 
-	m->from_qid = q->task_id;
-	dup_cells(m->c, c, c->num_cells);
-
-	// The message outlives the mapping any slice in it points into.
-	// Unsliced here, not in the tmp heap: this copy owns the reference the
-	// new string carries, and a slice had none for dup_cells() to share.
-
-	if (!unslice_cells(m->c, m->c->num_cells)) {
-		unshare_cells(m->c, m->c->num_cells);
-		TPL_free(m);
-
-		for (pl_idx i = 0; i < c->num_cells; i++)
-			unshare_cell(c + i);
-
-		return throw_error(q, c, q->st.cur_ctx, "resource_error", "memory");
-	}
-
-	// Resolve and deliver under one hold of the owner's lock. Dropping
-	// it in between is what let a target be destroyed by its own thread
-	// between being found and being written to.
-
-	acquire_lock(&owner->tasks_guard);
-	const void *v = NULL;
-	bool found = owner->tasks
-		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
-	query *target = found ? (query*)v : NULL;
-
-	if (!target) {
-		release_lock(&owner->tasks_guard);
-
-		for (pl_idx i = 0; i < c->num_cells; i++)
-			unshare_cell(c + i);
-
-		TPL_free(m);
+	if (!post_msg(owner, task_id, m)) {
+		free_msg(m);
 		return throw_error(q, p1, p1_ctx, "existence_error", "task");
 	}
 
-	scheduler *s = sched_get(target);
+	return true;
+}
 
-	if (s) sched_lock(s);
-	list_push_back(&target->mailbox, m);
-	if (s) sched_unlock(s);
+// actor_send_after/4 to a Pid: Us microseconds from now on the monotonic
+// clock, kept on this thread's scheduler. The ref comes from the thread's
+// task ids, so it is never reused and names no task, and is the message's
+// sender, as the timer task's own id was.
 
-	// Safe unconditionally, not just when target happens to be parked:
-	// sched_where reads SCHED_READY both while genuinely on the ready
-	// queue and while actively running (sched_ready_pop() does not
-	// change it, only sched_park() does, after start() returns), and
-	// promoting either case is a correct no-op. No separate waiter
-	// list needed - unlike a thread's mailbox, which several tasks
-	// could be parked on at once, a task's own mailbox has at most one
-	// possible waiter: itself.
+static bool bif_sys_task_send_after_4(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,nonvar);
+	GET_NEXT_ARG(p4,var);
+	uint64_t us = (uint64_t)get_smallint(p1), now = monotonic_time_in_usec();
+	scheduler *s = sched_get(q);
+	thread *t = get_self_query(q);
 
-	sched_promote(target);
-	release_lock(&owner->tasks_guard);
+	if (!s)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+	acquire_lock(&t->tasks_guard);
+	uint64_t seq = ++t->next_task_seq;
+	release_lock(&t->tasks_guard);
+	uint64_t ref = ((uint64_t)t->chan << TASK_ID_SEQ_BITS) | seq;
+	msg_timer *mt = TPL_malloc(sizeof(msg_timer));
+	task_msg *m = mt ? make_msg(q, p3, p3_ctx, ref) : NULL;
+
+	if (!m) {
+		TPL_free(mt);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+	}
+
+	mt->due_us = now + us;
+	mt->ref = ref;
+	mt->target = (uint64_t)get_smallint(p2);
+	mt->next = NULL;
+	mt->m = m;
+	sched_lock(s);
+
+	if (!s->mtimer_seqs)
+		s->mtimer_seqs = sl_create(NULL, NULL, NULL);
+
+	bool ok = s->mtimer_seqs && sl_set(s->mtimer_seqs, (const void*)(uintptr_t)seq, mt);
+
+	if (ok && !mheap_push(s, mt)) {
+		sl_del(s->mtimer_seqs, (const void*)(uintptr_t)seq);
+		ok = false;
+	}
+
+	sched_unlock(s);
+
+	if (!ok) {
+		free_msg_timer(mt);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+	}
+
+	cell tmp;
+	make_int(&tmp, (pl_int)ref);
+	return unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
+}
+
+// Stop a timer of '$task_send_after'/4 from any thread. Fails if it has
+// fired or been cancelled, or the ref is not one; one that succeeds stops
+// the message, as firing takes it off the heap under the same lock.
+
+static bool bif_sys_task_cancel_timer_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	uint64_t ref = (uint64_t)get_smallint(p1);
+	thread *owner = find_task_owner(q, ref);
+	scheduler *s = owner ? owner->sched : NULL;
+
+	if (!s)
+		return false;
+
+	sched_lock(s);
+	const void *v = NULL;
+	msg_timer *mt = s->mtimer_seqs
+		&& sl_get(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK), &v)
+		? (msg_timer*)v : NULL;
+
+	if (mt && (mt->ref == ref)) {
+		mheap_remove(s, mt->heap_idx);
+		sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK));
+	} else
+		mt = NULL;
+
+	sched_unlock(s);
+
+	if (!mt)
+		return false;
+
+	free_msg_timer(mt);
 	return true;
 }
 
@@ -2069,6 +2363,8 @@ builtins g_tasks_bifs[] =
 {
 	{"task_self", 1, bif_task_self_1, "-integer", false, false, BLAH},
 	{"task_send", 2, bif_task_send_2, "+integer,+term", false, false, BLAH},
+	{"$task_send_after", 4, bif_sys_task_send_after_4, "+integer,+integer,+term,-integer", false, false, BLAH},
+	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},

@@ -136,8 +136,9 @@ names :-
 	thread_signal(T, throw(stop)),
 	thread_join(T, _).
 
-% A thread actor's timers are tasks on its own thread, so they fire while it
-% receives, and it can cancel them exactly; a name is looked up on firing.
+% A thread actor's timers are kept by its own thread, so they fire while it
+% receives and end with it, and it can cancel them exactly, as another thread
+% can; a name is looked up on firing.
 
 own_timer(Me) :-
 	actor_self(S),
@@ -148,6 +149,10 @@ own_timer(Me) :-
 	( actor_recv(late, [timeout(0.1)]) -> R2 = late ; R2 = none ),
 	actor_send(Me, own(R1, C/R2)).
 
+set_and_end(Me) :- actor_send_after(0.1, Me, from_ended_thread, _).
+
+cancel_for(Me, T) :- ( actor_cancel_timer(T) -> R = cancelled ; R = failed ), actor_send(Me, cancelled_for(R)).
+
 timers :-
 	actor_self(Me),
 	actor_spawn(own_timer(Me), _, [thread(true)]),
@@ -157,7 +162,16 @@ timers :-
 	actor_send_after(0.05, late_name, go, _),
 	actor_spawn(wait_for(go), P, [thread(true), name(late_name), monitor(Ref)]),
 	recv(down(Ref, P, R3), _),
-	report(timer_name_looked_up_on_firing, R3, true).
+	report(timer_name_looked_up_on_firing, R3, true),
+	actor_spawn(set_and_end(Me), P4, [thread(true), monitor(Ref4)]),
+	recv(down(Ref4, P4, _), _),
+	( actor_recv(from_ended_thread, [timeout(0.3)]) -> R4 = arrived ; R4 = none ),
+	report(timer_ends_with_its_thread, R4, none),
+	actor_send_after(0.1, Me, crossed, T5),
+	actor_spawn(cancel_for(Me, T5), _, [thread(true)]),
+	recv(cancelled_for(C5), _),
+	( actor_recv(crossed, [timeout(0.2)]) -> R5 = crossed ; R5 = none ),
+	report(timer_cancelled_from_another_thread, C5/R5, cancelled/none).
 
 % A library(gen_server) counter on a thread of its own, alone and under a
 % supervisor that shuts it down with a grace period.
