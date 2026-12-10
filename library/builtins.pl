@@ -941,7 +941,7 @@ string_code(I, S, C) :-
 
 string_to_atom(S, A) :- atom_string(A, S).
 
-% Fails, as SWI's does, on text that isn't a number, leading layout included; the string must be text, not an atom.
+% Fails, as SWI's does, on text that isn't a number, leading layout and overflow included; the string must be text, not an atom.
 
 number_string(N, S) :-
 	(	var(S)
@@ -956,27 +956,31 @@ number_string(N, S) :-
 		Cs = [C0|Cs2],
 		char_code(C0, Code0), Code0 > 32,
 		(	Code0 =:= 0'-, Cs2 = [C1|_] -> char_code(C1, Code1), Code1 > 32 ; true ),
-		catch(number_chars(N0, Cs), error(syntax_error(_), _), fail),
+		catch(number_chars(N0, Cs), error(E, Ctx), ((E = syntax_error(_) ; E = representation_error(_)) -> fail ; throw(error(E, Ctx)))),
 		N = N0
 	).
 
 term_string(T, S) :- term_string(T, S, []).
 
-% Reads a given string, or writes the term quoted unless the options say otherwise, as SWI's does.
+% Reads given text, any kind, or writes the term quoted unless the options say otherwise, as SWI's does.
 
 term_string(T, S, Opts) :-
 	(	S == []
 	->	read_term_from_atom('', T, Opts)
-	;	nonvar(S)
+	;	(atom(S) ; '$string'(S))
 	->	read_term_from_atom(S, T, Opts)
+	;	nonvar(S)
+	->	'$text_chars'(S, Cs, term_string/3),
+		format(string(S1), "~s", [Cs]),
+		read_term_from_atom(S1, T, Opts)
 	;	(	memberchk(quoted(_), Opts) -> Opts1 = Opts ; Opts1 = [quoted(true)|Opts] ),
 		format(string(S), "~W", [T, Opts1])
 	).
 
-% Text as a list of characters: [] is the empty string, a string is already one, and a number is written out.
+% Text as a list of characters: [] is the empty string, a string is already one unless packed codes, and a number is written out.
 
 '$text_chars'(T, Cs, _) :- T == [], !, Cs = [].
-'$text_chars'(T, Cs, _) :- '$string'(T), !, Cs = T.
+'$text_chars'(T, Cs, _) :- '$string'(T), !, ( T = [C|_], integer(C) -> format(chars(Cs), "~s", [T]) ; Cs = T ).
 '$text_chars'(T, Cs, _) :- atom(T), !, atom_chars(T, Cs).
 '$text_chars'(T, Cs, _) :- number(T), !, number_chars(T, Cs).
 '$text_chars'([C|Cs0], Cs, PI) :- !, '$text_list'([C|Cs0], PI), format(chars(Cs), "~s", [[C|Cs0]]).

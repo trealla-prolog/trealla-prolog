@@ -1581,6 +1581,27 @@ static const char *find_bytes(const char *hay, size_t haylen, const char *needle
 	return NULL;
 }
 
+// Each unify() starts afresh, dropping a hook the one before flagged, so a builtin binding several variables notes the
+// first hook and puts it back once all are bound: the hook then sees every binding from that one on.
+
+typedef struct { pl_idx tp; bool hooked; } hook_mark;
+
+static inline void note_hook(query *q, hook_mark *h)
+{
+	if (q->run_hook && !h->hooked) {
+		h->hooked = true;
+		h->tp = q->before_hook_tp;
+	}
+}
+
+static inline void keep_hook(query *q, const hook_mark *h)
+{
+	if (h->hooked) {
+		q->run_hook = true;
+		q->before_hook_tp = h->tp;
+	}
+}
+
 static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx, cell *p5)
 {
 	if (!q->retry) {
@@ -1614,12 +1635,16 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	// The scan works in bytes, these three count characters.
 
 	cell tmp;
+	hook_mark h = {0};
 	make_int(&tmp, substrlen_utf8(src, off));
 	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	note_hook(q, &h);
 	make_int(&tmp, substrlen_utf8(s, len));
 	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
+	note_hook(q, &h);
 	make_int(&tmp, substrlen_utf8(src2 + len, after));
 	unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
+	keep_hook(q, &h);
 	return true;
 }
 
@@ -1713,6 +1738,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 			q->st.v1 = i;
 			q->st.v2 = j + 1;
 			CHECKED(push_choice(q));
+			hook_mark h = {0};
 			cell tmp;
 			size_t before = i;
 			make_int(&tmp, before);
@@ -1725,6 +1751,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
+			note_hook(q, &h);
 			size_t len = j;
 			make_int(&tmp, len);
 			cell *c3 = shared ? deref(q, p3, p3_ctx) : p3;
@@ -1735,6 +1762,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
+			note_hook(q, &h);
 			size_t after = (len_p1 - before) - len;
 			make_int(&tmp, after);
 			cell *c4 = shared ? deref(q, p4, p4_ctx) : p4;
@@ -1745,6 +1773,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
+			note_hook(q, &h);
 			size_t ipos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i);
 			size_t jpos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i + j);
 
@@ -1754,6 +1783,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 			if (is_atom(c5) && !CMP_STRING_TO_CSTRN(q, c5, C_STR(q, &tmp), C_STRLEN(q, &tmp))) {
 				unshare_cell(&tmp);
+				keep_hook(q, &h);
 
 				if (fixed) {
 					drop_choice(q);
@@ -1773,6 +1803,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 			}
 
 			unshare_cell(&tmp);
+			keep_hook(q, &h);
 
 			if (fixed) {
 				drop_choice(q);
@@ -1805,100 +1836,71 @@ static bool bif_iso_sub_atom_5(query *q)
 	return do_sub_string_5(q, false);
 }
 
-// NOTE: this just handles the mode(S,S,+) case...
+// A piece of a split: for string_concat/3 a string, [] if empty; for atom_concat/3 a slice of p3, '' if empty.
 
-static bool do_atom_concat_equal_3(query *q)
+static bool make_concat_piece(query *q, cell *d, cell *p3, const char *s3, size_t off, size_t n, bool strings)
 {
-	GET_FIRST_ARG(p1,var);
-	GET_NEXT_ARG(p2,var);
-	GET_NEXT_ARG(p3,atom);
+	if (!strings)
+		return make_slice(q, d, p3, off, n);
 
-	if (C_STRLEN_UTF8(p3) & 1)
-		return false;
+	if (n)
+		return make_stringn(d, s3+off, n);
 
-	size_t len3 = C_STRLEN(q, p3);
+	make_atom(d, g_nil_s);
+	return true;
+}
+
+// Both pieces unbound: each split on backtracking, v1 holding where the next one starts. The choice goes in before the
+// bindings, so a retry finds both pieces unbound again and binds them by unify(), attribute hooks and all.
+
+static bool do_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, cell *p3, const char *s3, size_t len3, bool strings)
+{
+	bool same = is_same_var(p1, p1_ctx, p2, p2_ctx);
+	size_t off = q->retry ? q->st.v1 : 0;
 	cell tmp;
-	CHECKED(make_slice(q, &tmp, p3, 0, len3/2));
+
+	if (same) {
+		if ((len3 & 1) || memcmp(s3, s3+len3/2, len3/2))
+			return false;
+
+		off = len3/2;
+	} else if (off < len3) {
+		size_t step = len_char_utf8(s3+off);		// clamped: a lead byte at the end of a byte string may promise more
+		q->st.v1 = off + (step < len3-off ? step : len3-off);
+		CHECKED(push_choice(q));
+	}
+
+	CHECKED(make_concat_piece(q, &tmp, p3, s3, 0, off, strings));
 	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 
-	if (!ok)
-		return false;
+	if (!ok || same)
+		return ok;
 
-	GET_FIRST_ARG(p1x,atom);
-	GET_NEXT_ARG(p2x,atom_or_var);
-	CHECKED(make_slice(q, &tmp, p3, len3/2, len3/2));
-	ok = unify(q, p2x, p2x_ctx, &tmp, q->st.cur_ctx);
+	hook_mark h = {0};
+	note_hook(q, &h);
+	CHECKED(make_concat_piece(q, &tmp, p3, s3, off, len3-off, strings));
+	ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
+
+	if (ok)
+		keep_hook(q, &h);
+
 	return ok;
-}
-
-// NOTE: this just handles the mode(-,-,+) case...
-
-static bool do_atom_concat_3(query *q)
-{
-	if (!q->retry) {
-		GET_FIRST_ARG(p1,var);
-		GET_NEXT_ARG(p2,var);
-		GET_NEXT_ARG(p3,atom);
-
-		if ((p1->val_ctx == p2->val_ctx) && (p1->var_num == p2->var_num))
-			return do_atom_concat_equal_3(q);
-
-		cell tmp;
-		make_atom(&tmp, g_empty_s);
-
-		if (!unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx))
-			return false;
-
-		GET_FIRST_ARG(p1x,atom);
-		GET_NEXT_ARG(p2x,atom_or_var);
-
-		if (!unify(q, p2x, p2x_ctx, p3, q->st.cur_ctx))
-			return false;
-
-		if (C_STRLEN(q, p3))
-			CHECKED(push_choice(q));
-
-		return true;
-	}
-
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom);
-	const char *s2 = C_STR(q, p2);
-	size_t len = len_char_utf8(s2);
-	size_t len1 = C_STRLEN(q, p1);
-	size_t len2 = C_STRLEN(q, p2);
-	bool done = len >= len2;			// by length, not *(s2+len): the next byte may be a NUL
-
-	GET_RAW_ARG(1,p1_raw);
-	GET_RAW_ARG(2,p2_raw);
-	cell tmp;
-	CHECKED(make_slice(q, &tmp, p3, 0, len1+len));
-	reset_var(q, p1_raw, p1_raw_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	CHECKED(make_slice(q, &tmp, p2, len, len2-len));
-	reset_var(q, p2_raw, p2_raw_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-
-	if (!done)
-		CHECKED(push_choice(q));
-
-	return true;
 }
 
 static bool bif_iso_atom_concat_3(query *q)
 {
-	if (q->retry)
-		return do_atom_concat_3(q);
-
 	GET_FIRST_ARG(p1,iso_atom_or_var);
 	GET_NEXT_ARG(p2,iso_atom_or_var);
 	GET_NEXT_ARG(p3,iso_atom_or_var);
 
-	if (is_var(p1) && is_var(p2))
-		return do_atom_concat_3(q);
+	if (is_var(p1) && is_var(p2)) {
+		if (is_var(p3))
+			return throw_error(q, p3, p3_ctx, "instantiation_error", "atom");
+
+		return do_concat_split(q, p1, p1_ctx, p2, p2_ctx, p3, C_STR(q, p3), C_STRLEN(q, p3), false);
+	}
 
 	if (is_var(p3)) {
 		if (!is_atom(p1))
@@ -7181,38 +7183,6 @@ static bool make_string_piece(cell *d, const char *s, size_t len)
 	return true;
 }
 
-// Both pieces unbound: each split on backtracking, v1 holding where the next one starts.
-
-static bool do_string_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, const char *s3, size_t len3)
-{
-	bool same = is_same_var(p1, p1_ctx, p2, p2_ctx);
-	size_t off = q->retry ? q->st.v1 : 0;
-	cell tmp;
-
-	if (same) {
-		if ((len3 & 1) || memcmp(s3, s3+len3/2, len3/2))
-			return false;
-
-		off = len3/2;
-	} else if (off < len3) {
-		size_t step = len_char_utf8(s3+off);		// clamped: a lead byte at the end of a byte string may promise more
-		q->st.v1 = off + (step < len3-off ? step : len3-off);
-		CHECKED(push_choice(q));
-	}
-
-	CHECKED(make_string_piece(&tmp, s3, off));
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-
-	if (!ok || same)
-		return ok;
-
-	CHECKED(make_string_piece(&tmp, s3+off, len3-off));
-	ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
-}
-
 static bool bif_string_concat_3(query *q)
 {
 	GET_FIRST_ARG(p1,atomic_or_var);
@@ -7248,7 +7218,7 @@ static bool bif_string_concat_3(query *q)
 		SB_strcatn(pr, s2, len2);
 		c = p3; c_ctx = p3_ctx; s = SB_cstr(pr); len = SB_strlen(pr);
 	} else if (is_var(p1) && is_var(p2))
-		ok = do_string_concat_split(q, p1, p1_ctx, p2, p2_ctx, s3, len3);
+		ok = do_concat_split(q, p1, p1_ctx, p2, p2_ctx, p3, s3, len3, true);
 	else if (is_var(p1)) {
 		ok = (len2 <= len3) && !memcmp(s3+len3-len2, s2, len2);
 		c = p1; c_ctx = p1_ctx; s = s3; len = len3-len2;

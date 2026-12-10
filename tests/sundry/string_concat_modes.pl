@@ -1,6 +1,9 @@
 % string_concat/3 with the third argument bound gives every split on backtracking, strips a known prefix or suffix,
-% and compares, as SWI does. Pieces are always strings (s/1), [] the empty one; numbers count as their text.
+% and compares, as SWI does. Pieces are always strings (s/1), [] the empty one; numbers count as their text. Constraints
+% on either piece hold on every split.
 
+:- use_module(library(freeze)).
+:- use_module(library(dif)).
 :- initialization(main).
 
 show(X, s('')) :- X == [], !.
@@ -37,6 +40,11 @@ main :-
 	t(same_var_differ, [X], string_concat(X, X, "abba")),
 	t(aliased, [X, Y, Z], (X = Y, string_concat(X, Z, "ab"))),
 	t(bound_after, [X, Y], (string_concat(X, Y, "abc"), X == "ab")),
+	t(freeze_first, [X, Y], (freeze(X, X \== []), string_concat(X, Y, "ab"))),
+	t(freeze_first_fails, [X], (freeze(X, fail), string_concat(X, _, "ab"))),
+	t(dif_first, [X], (dif(X, "a"), string_concat(X, _, "ab"))),
+	t(dif_second, [Y], (dif(Y, "b"), string_concat(_, Y, "ab"))),
+	t(freeze_both, [X, Y], (freeze(X, X \== []), freeze(Y, Y \== []), string_concat(X, Y, "abc"))),
 	t(once, [X, Y], once(string_concat(X, Y, "abc"))),
 	t(suffix, [X], string_concat(X, "c", "abc")),
 	t(suffix_atom, [X], string_concat(X, bc, "abc")),
