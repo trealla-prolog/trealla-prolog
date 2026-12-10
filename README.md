@@ -3215,8 +3215,14 @@ thrown at the task's next goal, so `setup_call_cleanup/3` cleanups and
 A task whose goal succeeds with choices left runs their cleanups first,
 as a thread does.
 
-`library(actors)` sits on top: Erlang-style actors under one kind of
-Pid, a task id, whether an actor is a task or a thread, so links,
+`library(actors)` builds Erlang-style actors on this; see [Actors](#actors).
+
+Actors
+======
+
+`library(actors)` gives Erlang-style actors on top of
+[GUSTTO](#gustto-unifying-threads-and-tasks), under one kind of Pid, a
+task id, whether an actor is a task or a thread, so links,
 monitors, calls and one supervisor work across both. An actor is a task
 unless spawned with *thread(true)*. A thread gives real parallelism, at
 whatever ceiling the platform puts on live threads; a task trades that
@@ -3320,6 +3326,12 @@ adder :- actor_recv('$call'(From, add(X, Y))), Z is X + Y, actor_reply(From, Z),
 
 :- actor_spawn(adder, Pid), actor_call(Pid, add(1, 2), Z), writeln(Z).
 ```
+
+See [samples/actor_server.pl](samples/actor_server.pl) for a
+gen_server-style behaviour with a key-value store,
+[samples/fireflies.pl](samples/fireflies.pl) for task actors on a thread
+actor per core flashing into step across threads, and
+[samples/skynet.pl](samples/skynet.pl) for a tree of a million actors.
 
 Concurrent Futures
 ==================

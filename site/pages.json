@@ -31,6 +31,7 @@
       {"slug": "threads", "title": "Threads", "sections": ["ISO Prolog Multithreading"]},
       {"slug": "tasks", "title": "Tasks", "sections": ["Concurrent Tasks"]},
       {"slug": "gustto", "title": "GUSTTO", "sections": ["GUSTTO: unifying threads and tasks"]},
+      {"slug": "actors", "title": "Actors", "sections": ["Actors"]},
       {"slug": "futures", "title": "Futures", "sections": ["Concurrent Futures"]},
       {"slug": "engines", "sections": ["Engines"]}
     ]},
