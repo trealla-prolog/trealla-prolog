@@ -1799,7 +1799,10 @@ bool find_exception_handler_(query *q, cell *ball)
 	TPL_free(q->engine_ball);
 	q->engine_ball = q->is_engine || q->is_callback ? print_ball_to_strbuf(q, e, e_ctx) : NULL;
 
-	if (!q->thread_ptr && !q->engine_ball) {
+	// A created thread's goal leaves its ball to its status; main's queries print it even once thread_self/1 set
+	// thread_ptr.
+
+	if ((!q->thread_ptr || (q->thread_ptr == q->pl->main_thread)) && !q->engine_ball) {
 		prolog_lock(q->pl);
 
 		if (!q->is_redo)

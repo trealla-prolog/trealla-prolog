@@ -1,0 +1,5 @@
+   error(type_error(atom,1),atom_length/2).
+after_directive
+caught(caught)
+joined(exception(in_thread))
+   Warning: Initialization goal exception: error(type_error(compound,foo),arg/3).
