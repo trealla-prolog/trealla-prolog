@@ -542,8 +542,8 @@ actor_cancel_timer(TRef) :-
 % from a linked actor that is not its child, such as a supervisor above it
 % stopping it, with that exit's reason; each stops its children first.
 % supervisor_start/2,3 returns once the children have started, a nested
-% supervisor's own included, as Erlang's start_link does. A child that cannot
-% start stops those before it and is raised there.
+% supervisor's or a server's own start included, as Erlang's start_link
+% does. A child that cannot start stops those before it and is raised there.
 
 supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
 
@@ -551,12 +551,20 @@ supervisor_start(Children, Sup, Opts) :-
 	'$sup_conf'(Children, Opts, Conf, supervisor_start/3),
 	exclude('$sup_own_opt', Opts, SOpts),		% not findall/3, which would copy a monitor(Ref)'s Ref
 	actor_spawn('$sup_init'(Children, Conf), Sup, [trap_exit(true)|SOpts]),
-	'$sup_started'(Sup).
+	'$actor_started'(Sup).
 
-% Answered once the supervisor's children have started; one that ended before then raises why.
+% Waits for an actor that answers '$started' once ready, a supervisor or a
+% library(gen_server) server, raising what one that ended first threw. The
+% call tells the actor its parent.
 
-'$sup_started'(Sup) :-
-	catch(actor_call(Sup, '$sup_children', _, infinite), error(actor_error(_, exception(E)), _), throw(E)).
+'$actor_started'(Pid) :-
+	catch(actor_call(Pid, '$started', _, infinite), error(actor_error(_, exception(E)), _), throw(E)).
+
+% The goals of such actors, for a supervisor to wait on as children.
+
+:- multifile('$sync_start'/1).
+
+'$sync_start'(supervisor(_, _)).
 
 % The supervisor as a goal, for a supervisor's child: a nested supervisor,
 % which wants shutdown(infinite) to stop its own children in turn.
@@ -634,12 +642,13 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 '$sup_spawn'(child(G, O), Pid) :- !, exclude('$sup_child_opt', O, SO), actor_spawn(G, Pid, [link(true)|SO]), '$sup_nested'(G, Pid).
 '$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]), '$sup_nested'(G, Pid).
 
-% A child that is a supervisor has started once its own children have. One
-% that could not is unlinked and its exit taken back, as it never started.
+% A child that is a supervisor or a server has started once it is ready.
+% One that could not is unlinked and its exit taken back, as it never started.
 
 '$sup_nested'(G, Pid) :-
-	(	( G = supervisor(_, _) ; G = _:supervisor(_, _) )
-	->	catch('$sup_started'(Pid), E, (actor_unlink(Pid), ignore(actor_recv(exit(Pid, _), [timeout(0)])), throw(E)))
+	strip_module(G, _, G1),
+	(	'$sync_start'(G1)
+	->	catch('$actor_started'(Pid), E, (actor_unlink(Pid), ignore(actor_recv(exit(Pid, _), [timeout(0)])), throw(E)))
 	;	true
 	).
 
@@ -701,6 +710,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 		Reply = not_found
 	).
 '$sup_req'('$sup_children', Running, Running, Running).
+'$sup_req'('$started', Running, Running, ok).
 
 '$sup_died'(Before, _-Spec, After, Why, Conf, Hist) :-
 	\+ '$sup_restarts'(Spec, Why),

@@ -460,6 +460,7 @@ LIBOBJECTS +=  \
 	library/tmp/format.o \
 	library/tmp/freeze.o \
 	library/tmp/gensym.o \
+	library/tmp/gen_server.o \
 	library/tmp/glpk.o \
 	library/tmp/gsl.o \
 	library/tmp/graphviz.o \

@@ -18,4 +18,9 @@ supervisor_of_both_stops: ok
 one_for_all_of_both: ok
 one_for_all_of_both_stops: ok
 link_and_monitor_race: ok
+thread_server_backend: ok
+thread_server_calls: ok
+thread_server_stops: ok
+supervised_thread_server: ok
+supervised_thread_server_shutdown: ok
 no_facts_left: ok

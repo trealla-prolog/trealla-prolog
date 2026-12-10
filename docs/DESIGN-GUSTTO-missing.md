@@ -775,6 +775,20 @@ server as a goal, for a supervisor's child. Probed on task and thread
 servers, and with 800,000 casts and calls the loop's peak RSS stays at
 12 MB.
 
+Made a library the same day, on request: `library(gen_server)`, with
+`gen_server_start/3,4`, `gen_server_call/3,4`, `gen_server_cast/2`,
+`gen_server_reply/2`, `gen_server_stop/1,3` and `gen_server/2`.
+Three things came with it. A start returns once `init` has given the
+first state, failing or raising as `init` did, as `start_link` does, and
+`supervisor_start/2,3` and a supervisor's children wait the same way
+through `'$actor_started'/1` and a multifile `'$sync_start'/1`. The
+`'$started'` call that waits names the server's parent, and a server that
+traps exits ends with its parent's exit after `terminate`, so a
+supervisor's *shutdown(T)* reaches `terminate`. `gen_server_stop/1,3`
+waits for the server to end. Tests in `tests/sundry/gen_server.pl` (34
+cases) and a thread server in `tests/misc/actors_threads.pl`; the sample
+is now a tour of the library.
+
 ## Decisions on record this touches
 
 None of the ten brings back anything declined, but several come near:

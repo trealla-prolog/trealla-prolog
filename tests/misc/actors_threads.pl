@@ -3,6 +3,7 @@
 
 :- initialization(main).
 :- use_module(library(actors)).
+:- use_module(library(gen_server)).
 
 report(Name, Got, Expect) :-
 	(	Got == Expect
@@ -157,6 +158,26 @@ timers :-
 	recv(down(Ref, P, R3), _),
 	report(timer_name_looked_up_on_firing, R3, true).
 
+% A library(gen_server) counter on a thread of its own, alone and under a
+% supervisor that shuts it down with a grace period.
+
+ctr(_, init(N, N)).
+ctr(_, call(inc, _, N, reply(N1, N1))) :- N1 is N + 1.
+ctr(_, cast(add(K), N, noreply(N1))) :- N1 is N + K.
+ctr(Me, terminate(R, N)) :- actor_send(Me, terminate(R, N)).
+
+gen_servers :-
+	actor_self(Me),
+	gen_server_start(ctr(Me), 1, S, [thread(true), name(tctr)]),
+	actor_property(S, backend(B)), report(thread_server_backend, B, thread),
+	gen_server_cast(tctr, add(2)), gen_server_call(tctr, inc, N), report(thread_server_calls, N, 4),
+	gen_server_stop(tctr), recv(terminate(T, N2), _), report(thread_server_stops, T/N2, true/4),
+	supervisor_start([child(gen_server(ctr(Me), 10), [thread(true), name(tsv), trap_exit(true), shutdown(1)])], Sup,
+		[monitor(Ref)]),
+	gen_server_call(tsv, inc, M), report(supervised_thread_server, M, 11),
+	supervisor_stop(Sup), recv(down(Ref, Sup, _), _), recv(terminate(T2, _), _),
+	report(supervised_thread_server_shutdown, T2, shutdown).
+
 main :-
 	thread_actors,
 	names,
@@ -165,6 +186,7 @@ main :-
 	supervisor_of_both,
 	one_for_all_of_both,
 	link_and_monitor_race,
+	gen_servers,
 	sleep(0.2),
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).
