@@ -43,7 +43,7 @@ main :-
 	t(unget_then_line, (open(F, read, S10), read(S10, _), get_char(S10, _), unget_char(S10, z), read_line_to_string(S10, X10), close(S10), s(X10, A10)), A10),
 	t(newline_held_back, (open(F, read, S11), read(S11, _), read_line_to_string(S11, _), peek_char(S11, P11), read_line_to_string(S11, X11), read_line_to_string(S11, Y11), close(S11), s(X11, A11), s(Y11, B11)), P11-A11-B11),
 	t(then_read_again, (open(F, read, S12), read(S12, _), read_line_to_string(S12, _), read_line_to_string(S12, _), read(S12, T12), close(S12)), T12),
-	t(empty_line_is_empty_string, (open(F, read, S13), read_line_to_string(S13, _), read_line_to_string(S13, "")), true),
+	t(empty_line_is_empty_string, (open(F, read, S13), read_line_to_string(S13, _), read_line_to_string(S13, ""), close(S13)), true),
 	t(get_n_chars_at_end, (open(F, read, S14), get_n_chars(S14, _, _), get_n_chars(S14, 3, X14), close(S14), s(X14, A14)), A14),
 	t(split_string_empty, (split_string("", "", "", L15), maplist(s, L15, A15)), A15),
 	t(split_string_empty_fields, (split_string(",", ",", "", L16), maplist(s, L16, A16)), A16),

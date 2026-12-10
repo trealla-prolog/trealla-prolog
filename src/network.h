@@ -27,10 +27,9 @@ extern int tpl_getc(stream *str);
 #define TPL_FLOCK(fp) _lock_file(fp)
 #define TPL_FUNLOCK(fp) _unlock_file(fp)
 #define TPL_GETC_UNLOCKED(fp) _getc_nolock(fp)
-#elif defined(__wasi__)
+#elif defined(__wasi__) || TPL_FREESTANDING
 
-// wasi-libc declares flockfile()/funlockfile() but does not define them, so using them
-// links against nothing. There are no threads here to lock against either.
+// wasi-libc declares flockfile()/funlockfile() without defining them and bare-metal libcs lack them; neither has threads.
 
 #define TPL_FLOCK(fp) ((void)0)
 #define TPL_FUNLOCK(fp) ((void)0)

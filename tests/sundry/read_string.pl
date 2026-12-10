@@ -27,7 +27,7 @@ main :-
 	t(count_then_rest, (open(F, read, S1), read_string(S1, 5, X1), read_string(S1, N1, Y1), close(S1), a(X1, A1), a(Y1, B1)), A1-N1-B1),
 	t(zero_reads_nothing, (open(F, read, S2), read_string(S2, 0, X2), read_string(S2, 1, Y2), close(S2), a(Y2, B2)), X2-B2),
 	t(past_the_end, (open(F, read, S3), read_string(S3, _, _), read_string(S3, 3, X3), read_string(S3, N3, Y3), close(S3)), X3-N3-Y3),
-	t(empty_is_empty_string, (open(F, read, S4), read_string(S4, 0, X4), X4 == ""), true),
+	t(empty_is_empty_string, (open(F, read, S4), read_string(S4, 0, X4), close(S4), X4 == ""), true),
 	t(unified_after_reading, (open(F, read, S5), ( read_string(S5, 3, "hé") -> R5 = no ; read_string(S5, 2, X5), a(X5, R5) ), close(S5)), R5),
 	t(count_past_the_end, (open(F, read, S6), read_string(S6, 100, X6), close(S6), string_length(X6, L6)), L6),
 	t(big_count, (open(F, read, S7), read_string(S7, 100000000000000000000, X7), close(S7), string_length(X7, L7)), L7),
