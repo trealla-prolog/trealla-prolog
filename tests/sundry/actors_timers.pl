@@ -46,11 +46,19 @@ timers :-
 	actor_send_after(0.01, nobody, lost, _),
 	none(lost, R5),
 	report(to_the_dead_dropped, R5, none),
-	% Set last first, 3 ms apart as the timer heap keys on whole ms.
-	forall(between(1, 500, I0), (I is 501 - I0, D is 0.25 + I * 0.003, actor_send_after(D, Me, t(I), _))),
+	% Set last first, planned 3 ms apart from one start. Each is due between its delay plus the clock before
+	% its call (Lo) and after it (Hi), so a slow call can let it pass a neighbour, but never past one's Hi.
+	'$monotonic_time'(T6),
+	findall(I-Lo-Hi, (between(1, 500, I0), I is 501 - I0, '$monotonic_time'(Tp),
+		D is max(0, T6 + 0.25 + I * 0.003 - Tp), actor_send_after(D, Me, t(I), _),
+		'$monotonic_time'(Tq), Lo is Tp + D, Hi is Tq + D + 0.000002), Ws),
 	findall(X, (between(1, 500, _), actor_recv(t(X), [timeout(10)])), Xs),
-	numlist(1, 500, Want),
-	( Xs == Want -> R6 = in_order ; R6 = Xs ), report(deadline_order, R6, in_order),
+	(	append(_, [X6,Y6|_], Xs), memberchk(X6-Lo6-_, Ws), memberchk(Y6-_-Hi6, Ws), Lo6 > Hi6
+	->	R6 = X6/Y6
+	;	msort(Xs, Got), numlist(1, 500, Got) -> R6 = in_order
+	;	R6 = Xs
+	),
+	report(deadline_order, R6, in_order),
 	'$monotonic_time'(T9), U9 is T9 + 0.2,
 	actor_send_after(0.2, Me, from_the_call, _),
 	spin_until(U9),					% runs no tasks, so the timer has not started
