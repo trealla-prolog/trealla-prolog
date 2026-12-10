@@ -106,9 +106,9 @@ static int get_named_thread(prolog *pl, const char *name, size_t len)
 //
 // next_thread_after() takes an id rather than a position because the
 // property predicates resume across backtracking from a saved id
-// (q->st.v1). Ids are handed out in increasing order, so "the next one
-// after N" stays meaningful even when threads come and go in between -
-// which a raw index into a table that had been reshuffled would not.
+// (q->st.v1). The live list is kept in id order, so "the next one after
+// N" stays meaningful even when threads come and go in between - which
+// a raw index into a table that had been reshuffled would not.
 
 thread *find_thread_by_id(prolog *pl, int chan)
 {
@@ -243,8 +243,8 @@ thread *get_self_query(const query *q)
 	return q->thread_ptr ? q->thread_ptr : main_thread(q->pl);
 }
 
-// The live list is kept in increasing chan order and ids are handed out
-// increasing, so "the next one after N" is a walk from the head. That is
+// The live list is kept in increasing chan order (see link_live()),
+// so "the next one after N" is a walk from the head. That is
 // what the property predicates want when they resume from a saved id,
 // and it stays meaningful across entries coming and going in a way that
 // an index into the table never would.
@@ -320,20 +320,30 @@ static int get_thread(query *q, cell *p1)
 	return n;
 }
 
-// Put an entry on the live list. Ids only ever increase, so the new one
-// always belongs at the tail and the list stays sorted for free.
+// Put an entry on the live list, in chan order for next_thread_after(): at the tail until ids wrap, then before
+// the first higher one. Both of t's links are set before anything points at it, for the lock-free walk in the
+// SIGALRM handler.
 
 static void link_live(prolog *pl, thread *t)
 {
-	t->live_next = NULL;
-	t->live_prev = pl->live_tail;
+	thread *after = pl->live_tail;
 
-	if (pl->live_tail)
-		pl->live_tail->live_next = t;
+	while (after && (after->chan > t->chan))
+		after = after->live_prev;
+
+	thread *before = after ? after->live_next : pl->live_head;
+	t->live_prev = after;
+	t->live_next = before;
+
+	if (after)
+		after->live_next = t;
 	else
 		pl->live_head = t;
 
-	pl->live_tail = t;
+	if (before)
+		before->live_prev = t;
+	else
+		pl->live_tail = t;
 }
 
 static void unlink_live(prolog *pl, thread *t)
@@ -355,8 +365,8 @@ static void unlink_live(prolog *pl, thread *t)
 // free list for the next new_thread() - so a stale `thread *` sees a
 // recycled struct rather than freed memory, which is exactly what the
 // fixed table did when it reissued a slot. What does *not* come back is
-// the id: those keep counting up, so a message naming an id that has
-// since been retired fails to find it instead of reaching a stranger.
+// the id, until ids wrap (take_thread_id()), so a message naming an id
+// that has since been retired fails to find it instead of reaching a stranger.
 
 static void retire_thread(prolog *pl, thread *t)
 {
@@ -483,6 +493,34 @@ void threads_destroy(prolog *pl)
 	}
 }
 
+// Thread, queue and mutex ids are one count, the chan a task id keeps in its top 24 bits (TASK_ID_SEQ_BITS in
+// bif_tasks.c). It wraps to 1 past 2^23 - 1, which also keeps task ids positive, and then skips any id still in the
+// table: a live or unjoined one's, or a retired struct's until the struct is reused.
+
+#ifndef THREAD_ID_LIMIT
+#define THREAD_ID_LIMIT ((1U << 23) - 1)
+#endif
+
+// Under prolog_lock(); -1 if every id is taken.
+
+static int take_thread_id(prolog *pl)
+{
+	for (unsigned tries = 0; tries < THREAD_ID_LIMIT; tries++) {
+		if (pl->next_thread_id > THREAD_ID_LIMIT) {
+			pl->next_thread_id = 1;					// 0 is the main thread's
+			pl->thread_ids_wrapped = true;
+		}
+
+		unsigned n = pl->next_thread_id++;
+		const void *v = NULL;
+
+		if (!pl->thread_ids_wrapped || !sl_get(pl->threads, (const void*)(uintptr_t)n, &v))
+			return (int)n;
+	}
+
+	return -1;
+}
+
 static int new_thread(prolog *pl)
 {
 	prolog_lock(pl);
@@ -509,7 +547,30 @@ static int new_thread(prolog *pl)
 		}
 	}
 
-	int n = (int)pl->next_thread_id++;
+	// Taken once a reused struct's old key is gone, so that id can come round again. A struct that gets none goes
+	// back with chan -1, no key, as a later reuse deletes its chan's key and the id may be someone else's by then.
+
+	int n = take_thread_id(pl);
+
+	if (n < 0) {
+		if (!t->is_init) {
+			TPL_free(t);
+		} else {
+			t->chan = -1;
+			t->is_active = false;
+			t->free_next = NULL;
+
+			if (pl->free_tail)
+				pl->free_tail->free_next = t;
+			else
+				pl->free_head = t;
+
+			pl->free_tail = t;
+		}
+
+		prolog_unlock(pl);
+		return -1;
+	}
 
 	if (!t->is_init) {
 #if USE_THREADS
@@ -556,6 +617,7 @@ static int new_thread(prolog *pl)
 	t->is_active = true;
 
 	if (!sl_set(pl->threads, (const void*)(uintptr_t)n, t)) {
+		t->chan = -1;							// as above: no key in the table
 		t->is_active = false;
 		t->free_next = NULL;
 
@@ -1536,7 +1598,7 @@ static bool bif_thread_create_3(query *q)
 	int n = new_thread(q->pl);
 
 	if (n < 0)
-		return throw_error(q, p2, p2_ctx, "resource_error", "too_many_threads");
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
 
 	thread *t = find_thread_by_id(q->pl, n);
 
@@ -2495,7 +2557,7 @@ static bool bif_message_queue_create_2(query *q)
 	int n = new_thread(q->pl);
 
 	if (n < 0)
-		return throw_error(q, p1, p1_ctx, "resource_error", "too_many_threads");
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
 
 	thread *t = find_thread_by_id(q->pl, n);
 	t->is_queue_only = true;
@@ -2747,7 +2809,7 @@ static bool bif_mutex_create_2(query *q)
 	int n = new_thread(q->pl);
 
 	if (n < 0)
-		return throw_error(q, p1, p1_ctx, "resource_error", "too_many_threads");
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
 
 	thread *t = find_thread_by_id(q->pl, n);
 	t->is_mutex_only = true;

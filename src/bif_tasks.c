@@ -1136,7 +1136,7 @@ void sched_release(query *q)
 //
 //     id = (owning thread's chan << TASK_ID_SEQ_BITS) | seq
 //
-// with seq counting up per thread. chan is monotonic and never reused,
+// with seq counting up per thread. chan is not reused until it wraps,
 // so an id whose thread has since been retired resolves to a struct
 // that no longer holds that seq - a lookup miss, existence_error, the
 // same answer the global registry gave. The seq keys are small, which
@@ -1149,7 +1149,7 @@ void sched_release(query *q)
 // 2^32 in an hour. Past the limit seqs start again at 1, skipping any a
 // live task or timer still holds, so a live id never names two things;
 // an id dead that long may come to name a new one, as an Erlang pid can.
-// chan has no such check: past 2^24 threads in a process its top bits are lost.
+// chan wraps the same way, under 2^23 (take_thread_id() in bif_threads.c).
 
 // The next seq, under t->tasks_guard on t's own thread (the only one that takes seqs or adds timers); 0 if all are held.
 

@@ -1516,6 +1516,7 @@ struct prolog_ {
 	skiplist *threads;
 	thread *live_head, *live_tail, *free_head, *free_tail, *main_thread;
 	unsigned next_thread_id;
+	bool thread_ids_wrapped;				// past THREAD_ID_LIMIT once: a new id is checked against the table
 	modmap *modmap;					// see module_by_id()
 	list modules;
 	module *system_m, *user_m, *m, *dcgs;
