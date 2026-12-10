@@ -7550,18 +7550,6 @@ static bool bif_sys_bread_3(query *q)
 	return ok;
 }
 
-static bool bif_sys_bflush_1(query *q)
-{
-	GET_FIRST_ARG(pstr,output_stream_or_alias);
-	int n = get_output_stream(q, pstr);
-	stream *str = &q->pl->streams[n];
-	bool ok = flush_or_throw(q, str);
-	TPL_free(str->data);
-	str->data = NULL;
-	str->data_len = 0;
-	return ok;
-}
-
 // Resuming a parked task re-runs this call from scratch with the
 // original arguments, so str->wbuf is the only record of progress.
 static void free_wbuf(stream *str)
@@ -8709,7 +8697,6 @@ builtins g_streams_bifs[] =
 	{"read_string", 3, bif_read_string_3, "+stream,?integer,-string", false, false, BLAH},
 	{"read_string", 5, bif_read_string_5, "+stream,+string,+string,-integer,-string", false, false, BLAH},
 	{"$bread", 3, bif_sys_bread_3, "+stream,+integer,-string", false, false, BLAH},
-	{"$bflush", 1, bif_sys_bflush_1, "+stream", false, false, BLAH},
 	{"$bwrite", 2, bif_sys_bwrite_2, "+stream,-string", false, false, BLAH},
 
 	{"$gsl_vector_write", 2, bif_sys_gsl_vector_write_2, "+integer,+stream", false, false, BLAH},
