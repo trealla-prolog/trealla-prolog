@@ -197,8 +197,12 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 
 bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running);
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running);
-bool find_exception_handler(query *q, char *ball);
-bool find_exception_handler_(query *q, char *ball);
+bool find_exception_handler(query *q, cell *ball);
+bool find_exception_handler_(query *q, cell *ball);
+bool find_exception_handler_text(query *q, const char *text);
+cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx);
+cell *copy_ball_image(const cell *img);
+void free_ball_image(cell *img);
 char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running);
 char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t *len);
 char *print_ball_to_strbuf(query *q, cell *c, pl_ctx c_ctx);

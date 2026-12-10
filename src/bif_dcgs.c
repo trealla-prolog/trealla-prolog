@@ -1056,16 +1056,16 @@ static bool dcg_raise(query *q, dcg_ctx *c)
 		if (!ball)
 			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
-		// Same idiom as throw/1: the ball travels as printed text.
+		// Same idiom as throw/1: the ball travels as a detached image.
 
-		char *s = print_ball_to_strbuf(q, ball, q->st.cur_ctx);
+		cell *img = make_ball_image(q, ball, q->st.cur_ctx);
 
-		if (!s)
+		if (!img)
 			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
 		q->did_throw = true;
-		bool ok = find_exception_handler(q, s);
-		TPL_free(s);
+		bool ok = find_exception_handler(q, img);
+		free_ball_image(img);
 		return ok;
 	}
 

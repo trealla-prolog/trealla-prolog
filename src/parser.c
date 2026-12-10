@@ -448,9 +448,9 @@ void parser_destroy(parser *p)
 	TPL_free(p);
 }
 
-// Returns NULL when out of memory rather than aborting. Exception
-// delivery reparses the ball through parse_to_heap(), which needs a
-// parser, so aborting here turned a catchable resource_error(memory)
+// Returns NULL when out of memory rather than aborting. A ball that
+// starts as text (engines, callbacks, limits) is read through
+// parse_to_heap(), which needs a parser, so aborting here turned a catchable resource_error(memory)
 // into a crash -- the tail of issue #801. Every caller checks.
 
 // search_op() for the tokenizer, which asks about the same few names over and over: a short name's answer is

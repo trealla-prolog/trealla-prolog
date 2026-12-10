@@ -1,0 +1,10 @@
+sharing: ok
+fresh_vars: ok
+dollar_var: ok
+deep_culprit: ok
+long_culprit: ok
+deep_ball: ok
+cyclic_ball: ok
+two_catchers: ok
+string_outlives_stream: ok
+write_options_cleared: ok

@@ -11,5 +11,5 @@
 '~*c' - [2^31,97]-resource_error(memory)
 '~99999999999c' - [97]-resource_error(memory)
 '~*r' - [2^100,10]-domain_error(radix_invalid,[~,*,r])
-'~99999999999R' - [10]-domain_error(radix_invalid,[~,'9','9','9','9','9','9','9'|...])
+'~99999999999R' - [10]-domain_error(radix_invalid,[~,'9','9','9','9','9','9','9','9','9','9','9','R'])
 '~*e' - [2^40,1.0]-resource_error(memory)

@@ -709,6 +709,48 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 	return true;
 }
 
+// rebase_term() for a copy no frame holds, as a ball's image: its vars numbered from 0 in order of first occurrence and
+// made plain, with no slots made for them. UINT_MAX if out of memory.
+
+unsigned rebase_detached(cell *c)
+{
+	skiplist *vars = NULL;
+	unsigned n = 0;
+	cell *p = c;
+
+	for (pl_idx i = 0; i < c->num_cells; i++, p++) {
+		if (!is_var(p))
+			continue;
+
+		uint64_t buf;
+		const void *k = var_key(&buf, is_ref(p) ? p->val_ctx : 0, p->var_num), *v;
+		unsigned var_num;
+
+		if (vars && sl_get(vars, k, &v)) {
+			var_num = (unsigned)(size_t)v;
+		} else {
+			var_num = n++;
+
+			if (!vars && !(vars = var_map_create()))
+				return UINT_MAX;
+
+			if (!var_map_app(vars, k, (void*)(size_t)var_num)) {
+				sl_destroy(vars);
+				return UINT_MAX;
+			}
+		}
+
+		p->var_num = var_num;
+		p->val_ctx = 0;
+		p->flags &= ~FLAG_VAR_REF;
+	}
+
+	if (vars)
+		sl_destroy(vars);
+
+	return n;
+}
+
 unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 {
 	q->vars = NULL;

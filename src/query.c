@@ -3869,7 +3869,7 @@ void raise_cleanup_ball(query *q)
 	if (q->cleanup_ball && !q->did_unhandled_exception)
 		find_exception_handler(q, q->cleanup_ball);
 
-	TPL_free(q->cleanup_ball);
+	free_ball_image(q->cleanup_ball);
 	q->cleanup_ball = NULL;
 }
 
@@ -3965,7 +3965,7 @@ static void release_deferred(query *q)
 	g_deferred_cnt = g_deferred_max = 0;
 }
 
-bool find_exception_handler(query *q, char *ball)
+bool find_exception_handler(query *q, cell *ball)
 {
 	g_unwinding++;
 	bool ok = find_exception_handler_(q, ball);
@@ -4080,7 +4080,7 @@ static bool start_(query *q)
 
 			if (ball) {
 				q->did_throw = true;
-				find_exception_handler(q, (char*)ball);
+				find_exception_handler_text(q, ball);
 
 				if (q->abort)
 					break;
@@ -4308,7 +4308,7 @@ bool execute(query *q, cell *cells, unsigned num_vars)
 	q->pl->did_dump_vars = false;
 	q->st.instr = cells;
 	q->is_redo = q->noretry = false;
-	TPL_free(q->cleanup_ball);
+	free_ball_image(q->cleanup_ball);
 	q->cleanup_ball = NULL;
 	q->residue_depth = 0;
 	q->residue_sticky = false;
@@ -4521,7 +4521,7 @@ void query_destroy(query *q)
 	TPL_free(q->terms);
 	TPL_free(q->engine_ball);
 	TPL_free(q->ffi_ball);
-	TPL_free(q->cleanup_ball);
+	free_ball_image(q->cleanup_ball);
 
 	leave_live(q);
 	q->pl->q_cnt--;

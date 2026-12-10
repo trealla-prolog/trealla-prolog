@@ -1267,7 +1267,7 @@ struct query_ {
 	pl_idx undo_lo_tp, undo_hi_tp;
 	pl_idx hook_tp, hook_prev_tp;		// entries below are an open post-unify hook's, read back by position; and the outer one's
 	pl_idx noretry_cp;					// with noretry, choices below it are dropped unless they hold a cleanup
-	char *cleanup_ball;					// the first exception out of a cleanup noretry ran, see arm_leftover_cleanups()
+	cell *cleanup_ball;					// the first exception out of a cleanup noretry ran, an image as make_ball_image() makes, see arm_leftover_cleanups()
 	prolog_flags flags;
 	enum q_retry retry;
 	uint32_t vgen;

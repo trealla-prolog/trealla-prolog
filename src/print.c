@@ -2887,7 +2887,7 @@ char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t
 	return sb_take(q, ok, len);
 }
 
-// A ball as the text it travels as to its catcher, which parse_to_heap() reads back: quoted, and its strings in
+// A ball as text, for an engine or callback to hand on, which parse_to_heap() reads back: quoted, and its strings in
 // double quotes whatever the module's double_quotes flag, or a string came back a list. Without fullstop and nl,
 // which a portray_clause can leave set, or the ball isn't one term (#948).
 

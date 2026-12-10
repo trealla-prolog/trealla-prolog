@@ -200,13 +200,13 @@ static bool bif_engine_next_2(query *q)
 
 	str->engine->engine_busy = false;
 
-	// An error the goal didn't catch belongs to the caller: rethrow it from the ball as throw/1 printed it.
+	// An error the goal didn't catch belongs to the caller: rethrow it from the ball as the engine printed it.
 
 	if (str->engine->engine_ball) {
 		char *ball = str->engine->engine_ball;
 		str->engine->engine_ball = NULL;
 		str->engine->engine_done = true;
-		bool ok = find_exception_handler(q, ball);
+		bool ok = find_exception_handler_text(q, ball);
 		TPL_free(ball);
 		return ok;
 	}
@@ -344,7 +344,7 @@ void engine_discard(query *q, int n)
 	e->engine_busy = false;
 	TPL_free(e->engine_ball);
 	e->engine_ball = NULL;
-	TPL_free(e->cleanup_ball);
+	free_ball_image(e->cleanup_ball);
 	e->cleanup_ball = NULL;
 }
 

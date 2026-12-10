@@ -1570,6 +1570,90 @@ static cell *parse_to_heap(query *q, const char *src)
 	return c;
 }
 
+// A ball as a detached image of cells, outliving the unwind for each catcher to copy: vars numbered from 0, refcounted
+// cells shared, slices owned. Built at the tmp heap's end, which is left as it was. A cyclic ball goes through text,
+// which cuts each cycle with '...' as writeq does. Write options are cleared, as printing the ball used to: a write a
+// throw cut short leaves its max_depth and the rest set, and the next write would take them.
+
+cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx)
+{
+	clear_write_options(q);
+
+	if (!q->tmp_heap && !init_tmp_heap(q))
+		return NULL;
+
+	pl_idx save = q->tmphp;
+	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+	bool cyclic = q->cycle_error;
+	q->cycle_error = false;
+	cell *img = NULL;
+
+	if (tmp && !cyclic && (rebase_detached(tmp) != UINT_MAX)) {
+		img = TPL_malloc(sizeof(cell) * tmp->num_cells);
+
+		if (img) {
+			dup_cells(img, tmp, tmp->num_cells);
+
+			if (!unslice_cells(img, img->num_cells)) {
+				free_ball_image(img);
+				img = NULL;
+			}
+		}
+	}
+
+	q->tmphp = save;
+
+	if (cyclic) {
+		char *text = print_ball_to_strbuf(q, c, c_ctx);
+		cell *acyclic = text ? parse_to_heap(q, text) : NULL;
+		TPL_free(text);
+		img = acyclic ? make_ball_image(q, acyclic, q->st.cur_ctx) : NULL;
+	}
+
+	return img;
+}
+
+cell *copy_ball_image(const cell *img)
+{
+	cell *dst = TPL_malloc(sizeof(cell) * img->num_cells);
+	if (dst) dup_cells(dst, img, img->num_cells);
+	return dst;
+}
+
+void free_ball_image(cell *img)
+{
+	if (!img) return;
+	unshare_cells(img, img->num_cells);
+	TPL_free(img);
+}
+
+// A catcher's copy of the ball, its vars fresh slots in the current frame, which rebase_term() makes one by one.
+
+static cell *ball_to_heap_(query *q, const cell *img)
+{
+	cell *tmp = alloc_heap(q, img->num_cells);
+	if (!tmp) return NULL;
+	dup_cells_by_ref(tmp, img, q->st.cur_ctx, img->num_cells);
+	unsigned end = rebase_term(q, tmp, GET_CURR_FRAME()->actual_slots, false);
+	return GET_CURR_FRAME()->actual_slots >= end ? tmp : NULL;
+}
+
+// As parse_to_heap(): the throw may be a memory error, so a copy that fails spends a block of the reserve and tries again.
+
+static cell *ball_to_heap(query *q, const cell *img)
+{
+	bool oom = q->oom, error = q->error;
+	cell *c = ball_to_heap_(q, img);
+
+	if (!c && release_oom_reserve(q)) {
+		q->oom = oom;
+		q->error = error;
+		c = ball_to_heap_(q, img);
+	}
+
+	return c;
+}
+
 // Non-static so a bif can raise a ball it built itself, rather than one
 // throw_error3() composes from a type/expected pair. bif_dcgs.c needs
 // this to reproduce library/dcgs.pl's [culprit-Term] error context,
@@ -1592,11 +1676,11 @@ static bool is_sentinel_control(query *q, cell *ball, const char *name)
 
 // Called through find_exception_handler() in query.c, which holds back the frees an unwind would make
 
-bool find_exception_handler_(query *q, char *ball)
+bool find_exception_handler_(query *q, cell *ball)
 {
 	errno = 0;
 
-	// No text for the ball means no memory to write it, reported as below
+	// No image of the ball means no memory to make it, reported as below
 	if (!ball) {
 		q->oom = q->error = true;
 		return false;
@@ -1611,7 +1695,7 @@ bool find_exception_handler_(query *q, char *ball)
 
 		if (q->cleanup_due) {
 			if (!q->cleanup_ball)
-				q->cleanup_ball = TPL_strdup(ball);
+				q->cleanup_ball = copy_ball_image(ball);
 
 			q->cleanup_due = q->error = false;
 			q->retry = QUERY_RETRY;
@@ -1626,9 +1710,9 @@ bool find_exception_handler_(query *q, char *ball)
 		if (!ch->catchme_retry)
 			continue;
 
-		q->ball = parse_to_heap(q, ball);
+		q->ball = ball_to_heap(q, ball);
 
-		// Reparsing the ball needs memory, and the throw that got us
+		// Copying the ball needs memory, and the throw that got us
 		// here may itself be the memory error. Failing silently would
 		// turn the exception into a quiet failure, so flag it and let
 		// the toplevel report a memory error, re issue #801.
@@ -1684,7 +1768,7 @@ bool find_exception_handler_(query *q, char *ball)
 	if (q->cleanup_ball)
 		ball = q->cleanup_ball;
 
-	cell *e = parse_to_heap(q, ball);
+	cell *e = ball_to_heap(q, ball);
 	pl_ctx e_ctx = q->st.cur_ctx;
 	q->did_unhandled_exception = true;
 
@@ -1713,7 +1797,7 @@ bool find_exception_handler_(query *q, char *ball)
 	// foreign callback for its foreign call to.
 
 	TPL_free(q->engine_ball);
-	q->engine_ball = q->is_engine || q->is_callback ? TPL_strdup(ball) : NULL;
+	q->engine_ball = q->is_engine || q->is_callback ? print_ball_to_strbuf(q, e, e_ctx) : NULL;
 
 	if (!q->thread_ptr && !q->engine_ball) {
 		prolog_lock(q->pl);
@@ -1746,6 +1830,17 @@ bool find_exception_handler_(query *q, char *ball)
 	return false;
 }
 
+// For a ball that starts as text: read once onto the heap, then raised as any other.
+
+bool find_exception_handler_text(query *q, const char *text)
+{
+	cell *c = text ? parse_to_heap(q, text) : NULL;
+	cell *ball = c ? make_ball_image(q, c, q->st.cur_ctx) : NULL;
+	bool ok = find_exception_handler(q, ball);
+	free_ball_image(ball);
+	return ok;
+}
+
 static bool is_memory_error_ball(query *q, cell *c, pl_ctx c_ctx)
 {
 	if (!is_compound(c) || (get_arity(c) != 2) || CMP_STRING_TO_CSTR(q, c, "error"))
@@ -1767,30 +1862,25 @@ static bool bif_iso_throw_1(query *q)
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "var");
 
-	// A memory error, as call_cleanup/2 rethrows one, spends a block of the reserve before its ball is printed and
-	// read back; any other ball spends one only if printing it fails.
+	// A memory error, as call_cleanup/2 rethrows one, spends a block of the reserve before its ball is copied;
+	// any other ball spends one only if copying it fails.
 
 	if (is_memory_error_ball(q, p1, p1_ctx))
 		release_oom_reserve(q);
 
 	bool oom = q->oom, error = q->error;
-	char *ball = print_ball_to_strbuf(q, p1, p1_ctx);
+	cell *ball = make_ball_image(q, p1, p1_ctx);
 
 	if (!ball && release_oom_reserve(q)) {
 		q->oom = oom;
 		q->error = error;
-		ball = print_ball_to_strbuf(q, p1, p1_ctx);
+		ball = make_ball_image(q, p1, p1_ctx);
 	}
 
 	CHECKED(ball);
-
-	if (!find_exception_handler(q, ball)) {
-		TPL_free(ball);
-		return false;
-	}
-
-	TPL_free(ball);
-	return true;
+	bool ok = find_exception_handler(q, ball);
+	free_ball_image(ball);
+	return ok;
 }
 
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
@@ -2107,17 +2197,11 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		}
 	}
 
-	char *ball = print_ball_to_strbuf(q, tmp, c_ctx);
-
-	if (find_exception_handler(q, ball)) {
-		TPL_free(ball);
-		q->in_throw = false;
-		return true;
-	}
-
-	TPL_free(ball);
+	cell *ball = make_ball_image(q, tmp, c_ctx);
+	bool ok = find_exception_handler(q, ball);
+	free_ball_image(ball);
 	q->in_throw = false;
-	return false;
+	return ok;
 }
 
 // A big number fresh from arithmetic has refcnt 0, owned by the evaluator's cell: hold it while the error term
@@ -2148,8 +2232,8 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 	bool is_memory_error = !strcmp(err_type, "resource_error")
 		&& expected && !strcmp(expected, "memory");
 
-	// Exception handling prints and reparses the ball after unwinding to
-	// the catcher. Spend a block of the reserve before doing any of that
+	// Exception handling copies the ball, and again for each catcher it
+	// unwinds to. Spend a block of the reserve before doing any of that
 	// work; push_catcher() rearms it after recovery is ready.
 
 	if (is_memory_error)
@@ -2172,7 +2256,6 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 	if (is_memory_error)
 		q->oom = false;
 
-	q->max_depth = 10;
 	return throw_error3(q, c, c_ctx, err_type, expected, q->st.instr);
 }
 

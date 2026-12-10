@@ -1326,7 +1326,7 @@ static bool ffi_raise_pending(query *q)
 		char *ball = q->ffi_ball;
 		q->ffi_ball = NULL;
 		q->did_throw = true;
-		bool ok = find_exception_handler(q, ball);
+		bool ok = find_exception_handler_text(q, ball);
 		TPL_free(ball);
 		return ok;
 	}

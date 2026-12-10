@@ -30,6 +30,7 @@ cell *alloc_queuen(query *q, unsigned qnum, const cell *c);
 
 void fix_list(cell *c);
 unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs);
+unsigned rebase_detached(cell *c);
 
 // These allocate on the heap...
 

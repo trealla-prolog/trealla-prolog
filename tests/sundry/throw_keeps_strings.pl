@@ -1,6 +1,6 @@
-% A ball travels to its catcher as printed text, read back. Its strings were written as char lists, so a caught
-% string came back a list: string/1 failed on it, though == still held. Now they are written in double quotes and
-% read back as chars whatever the double_quotes flag.
+% A ball travelled to its catcher as printed text, read back. Its strings were written as char lists, so a caught
+% string came back a list: string/1 failed on it, though == still held. Then they were written in double quotes and
+% read back as chars whatever the double_quotes flag; now the ball is copied as cells (see ball_image.pl).
 
 :- initialization(main).
 

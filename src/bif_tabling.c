@@ -2684,20 +2684,16 @@ static void tbl_raise_update(query *q, table *t)
 		TPL_free(img);
 	}
 
-	char *s = NULL;
+	cell *bimg = ball ? make_ball_image(q, ball, q->st.cur_ctx) : NULL;
 
-	if (ball) {
-		s = print_ball_to_strbuf(q, ball, q->st.cur_ctx);
-	}
-
-	if (!s) {
+	if (!bimg) {
 		throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 		return;
 	}
 
 	q->did_throw = true;
-	find_exception_handler(q, s);
-	TPL_free(s);
+	find_exception_handler(q, bimg);
+	free_ball_image(bimg);
 }
 
 // Called by assert, retract and erase before they change an incremental pr: true, having raised, if a table being computed
