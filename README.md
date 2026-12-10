@@ -3372,6 +3372,8 @@ and `terminate(Reason, S)` last, which may fail. A call's Result is
 `stop(Reason, S)`, and a cast's or an info's `noreply(S)` or
 `stop(Reason, S)`. `noreply(S)` leaves the caller waiting for
 `gen_server_reply(From, Reply)`, which the handler can give later.
+`reply(Reply, S, T)` and `noreply(S, T)` add an idle timeout, as
+Erlang's do: if no message comes in T seconds, `info` gets `timeout`.
 
 	gen_server_start/3,4	# gen_server_start(:callable,+term,-integer[,+opts])
 	gen_server_call/3,4		# gen_server_call(+integer,+request,?reply[,+timeout])
@@ -3380,9 +3382,11 @@ and `terminate(Reason, S)` last, which may fail. A call's Result is
 	gen_server_stop/1,3		# gen_server_stop(+integer[,+reason,+timeout])
 	gen_server/2			# gen_server(:callable,+term)
 
-`gen_server_start/3,4` takes `actor_spawn/3`'s options and returns once
-`init` has given the first state; it fails if `init` failed and raises
-what it threw. A stop with `true` ends the server normally, and any other
+`gen_server_start/3,4` takes `actor_spawn/3`'s options and *timeout(T)*,
+and returns once `init` has given the first state; it fails if `init`
+failed and raises what it threw. A server still in `init` after T
+seconds is killed and its start raises `timeout_error(gen_server_start,
+Pid)`. A stop with `true` ends the server normally, and any other
 reason ends it as `actor_exit/2` would. A handler that throws E or fails
 ends it as `exception(E)` or `false`, and a caller waiting on it gets
 `actor_error(Pid, Reason)`. `terminate` runs in all of these, but not

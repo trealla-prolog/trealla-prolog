@@ -1,6 +1,7 @@
 % library(gen_server): calls, casts and info, a call answered later, the
-% ways a server stops, a start that waits for init, gen_server_stop/1,3, a
-% parent's exit, and servers as a supervisor's children, on task actors.
+% ways a server stops, a start that waits for init, gen_server_stop/1,3,
+% start and idle timeouts, a parent's exit, and servers as a supervisor's
+% children, on task actors.
 
 :- initialization(main).
 :- use_module(library(actors)).
@@ -24,6 +25,7 @@ alive(P, R) :- ( actor_alive(P) -> R = alive ; R = gone ).
 h(_, init(fail, _)) :- !, fail.
 h(_, init(throw, _)) :- !, throw(no_start).
 h(_, init(trap(N), N)) :- !, actor_flag(trap_exit, true).
+h(_, init(wait(Secs), 0)) :- !, \+ actor_recv('$never', [timeout(Secs)]).
 h(_, init(N, N)).
 h(_, call(get, _, N, reply(N, N))).
 h(_, call(inc, _, N, reply(N1, N1))) :- N1 is N + 1.
@@ -34,9 +36,12 @@ h(_, call(crash, _, _, _)) :- throw(crashed).
 h(_, call(fail, _, _, _)) :- fail.
 h(_, call(bad, _, N, oops(N))).
 h(_, call(unbound, _, _, _)).
+h(_, call(idle(T), _, N, reply(ok, N, T))).
+h(_, call(bad_idle, _, N, noreply(N, soon))).
 h(_, cast(add(K), N, noreply(N1))) :- N1 is N + K.
 h(_, cast(release, held(N, From), noreply(N))) :- gen_server_reply(From, released).
 h(_, cast(stop(R), N, stop(R, N))).
+h(_, cast(idle(T), N, noreply(N, T))).
 h(Me, info(M, N, noreply(N))) :- actor_send(Me, info(M)).
 h(Me, terminate(R, _)) :- actor_send(Me, terminate(R)).
 
@@ -112,6 +117,22 @@ stopping :-
 	gen_server_start(h(Me), 1, S6),
 	err(gen_server_stop(S6, x, infinite), E6), recv(terminate(T6), _), report(stop_with_x, E6/T6, none/x).
 
+timeouts :-
+	actor_self(Me),
+	err(gen_server_start(h(Me), wait(0.5), _, [timeout(0.05), name(late)]), E1),
+	( E1 = timeout_error(gen_server_start, P1) -> alive(P1, A1) ; A1 = E1 ), named(late, N1),
+	report(start_times_out_and_kills, A1/N1, gone/free),
+	gen_server_start(h(Me), wait(0.01), S, [timeout(5)]),
+	gen_server_call(S, get, G), report(start_within_its_timeout, G, 0),
+	err(gen_server_start(h(Me), 1, _, [timeout(soon)]), E2), report(start_checks_the_timeout, E2, type_error(number, soon)),
+	gen_server_call(S, idle(0.05), _), recv(info(I1), _), report(call_idle_timeout, I1, timeout),
+	gen_server_cast(S, idle(0.05)), recv(info(I2), _), report(cast_idle_timeout, I2, timeout),
+	gen_server_cast(S, idle(0.2)), gen_server_call(S, get, _),
+	( actor_recv(info(X), [timeout(0.3)]) -> I3 = X ; I3 = none ), report(a_message_cancels_the_idle_timeout, I3, none),
+	err(gen_server_call(S, bad_idle, _), E4), recv(terminate(_), _),
+	B = error(domain_error(gen_server_result, noreply(0, soon)), gen_server/2),
+	report(bad_idle_timeout, E4, actor_error(S, exception(B))).
+
 parents :-
 	actor_self(Me),
 	gen_server_start(h(Me), trap(1), S, [monitor(R)]),
@@ -139,6 +160,7 @@ main :-
 	crashes,
 	starts,
 	stopping,
+	timeouts,
 	parents,
 	supervised,
 	none(_, Left), report(nothing_left_over, Left, none),

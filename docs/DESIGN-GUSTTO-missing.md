@@ -788,6 +788,10 @@ supervisor's *shutdown(T)* reaches `terminate`. `gen_server_stop/1,3`
 waits for the server to end. Tests in `tests/sundry/gen_server.pl` (34
 cases) and a thread server in `tests/misc/actors_threads.pl`; the sample
 is now a tour of the library.
+Then Erlang's timeouts: *timeout(T)* for a start, which kills a server
+still in `init` and raises `timeout_error(gen_server_start, Pid)`, and
+idle timeouts, `reply(Reply, S, T)` and `noreply(S, T)`, after which
+`info` gets `timeout` unless a message comes first.
 
 ## Decisions on record this touches
 

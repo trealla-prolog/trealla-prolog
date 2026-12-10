@@ -557,8 +557,10 @@ supervisor_start(Children, Sup, Opts) :-
 % library(gen_server) server, raising what one that ended first threw. The
 % call tells the actor its parent.
 
-'$actor_started'(Pid) :-
-	catch(actor_call(Pid, '$started', _, infinite), error(actor_error(_, exception(E)), _), throw(E)).
+'$actor_started'(Pid) :- '$actor_started'(Pid, infinite).
+
+'$actor_started'(Pid, Timeout) :-
+	catch(actor_call(Pid, '$started', _, Timeout), error(actor_error(_, exception(E)), _), throw(E)).
 
 % The goals of such actors, for a supervisor to wait on as children.
 
