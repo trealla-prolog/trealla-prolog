@@ -226,6 +226,11 @@ bool do_yield_on_read(query *q, stream *str)
 #define TASK_ID_SEQ_BITS 40
 #define TASK_ID_SEQ_MASK ((UINT64_C(1) << TASK_ID_SEQ_BITS) - 1)
 
+// Seqs run from 1 to this, then wrap; capped at UINTPTR_MAX so a seq is a whole skiplist key on 32 bits.
+#ifndef TASK_SEQ_LIMIT
+#define TASK_SEQ_LIMIT ((uint64_t)UINTPTR_MAX < TASK_ID_SEQ_MASK ? (uint64_t)UINTPTR_MAX : TASK_ID_SEQ_MASK)
+#endif
+
 typedef struct task_msg_ {
 	lnode hdr;						// must be first
 	uint64_t from_qid;
@@ -1138,12 +1143,49 @@ void sched_release(query *q)
 // also retires the note this code used to carry about a process-wide
 // uint64_t qid truncating when a skiplist key is a 32-bit uintptr_t.
 //
-// The bits: 24 for chan, 40 for seq. A process would have to create
-// 16.7M threads, or one thread 1.1T tasks, to wrap either; both wrap to
-// an id that fails to resolve rather than one that resolves wrongly,
-// because seq keys are only ever compared within one thread's own
-// registry.
+// The bits: 24 for chan, 40 for seq, with seqs capped at TASK_SEQ_LIMIT
+// (2^32 - 1 where uintptr_t is 32 bits). Timer refs draw on the same
+// seqs, and a thread setting timers flat out uses up 2^40 in days and
+// 2^32 in an hour. Past the limit seqs start again at 1, skipping any a
+// live task or timer still holds, so a live id never names two things;
+// an id dead that long may come to name a new one, as an Erlang pid can.
+// chan has no such check: past 2^24 threads in a process its top bits are lost.
 
+// The next seq, under t->tasks_guard on t's own thread (the only one that takes seqs or adds timers); 0 if all are held.
+
+static uint64_t take_task_seq(thread *t)
+{
+	for (uint64_t tries = 0; tries < TASK_SEQ_LIMIT; tries++) {
+		if (t->next_task_seq >= TASK_SEQ_LIMIT) {
+			t->next_task_seq = 0;
+			t->task_seq_wrapped = true;
+		}
+
+		uint64_t seq = ++t->next_task_seq;
+
+		if (!t->task_seq_wrapped)
+			return seq;
+
+		const void *key = (const void*)(uintptr_t)seq, *v = NULL;
+
+		if (t->tasks && sl_get(t->tasks, key, &v))
+			continue;
+
+		scheduler *s = t->sched;			// tasks_guard then the scheduler's lock, the order lock_task() callers take
+		bool held = false;
+
+		if (s) {
+			sched_lock(s);
+			held = s->mtimer_seqs && sl_get(s->mtimer_seqs, key, &v);
+			sched_unlock(s);
+		}
+
+		if (!held)
+			return seq;
+	}
+
+	return 0;
+}
 
 bool register_task(query *q)
 {
@@ -1156,8 +1198,8 @@ bool register_task(query *q)
 	bool ok = false;
 
 	if (t->tasks) {
-		uint64_t seq = ++t->next_task_seq;
-		ok = sl_set(t->tasks, (const void*)(uintptr_t)seq, q);
+		uint64_t seq = take_task_seq(t);
+		ok = seq && sl_set(t->tasks, (const void*)(uintptr_t)seq, q);
 
 		if (ok) {
 			q->task_id = ((uint64_t)t->chan << TASK_ID_SEQ_BITS) | seq;
@@ -2026,8 +2068,12 @@ static bool bif_sys_task_send_after_4(query *q)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 
 	acquire_lock(&t->tasks_guard);
-	uint64_t seq = ++t->next_task_seq;
+	uint64_t seq = take_task_seq(t);
 	release_lock(&t->tasks_guard);
+
+	if (!seq)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
 	uint64_t ref = ((uint64_t)t->chan << TASK_ID_SEQ_BITS) | seq;
 	msg_timer *mt = TPL_malloc(sizeof(msg_timer));
 	task_msg *m = mt ? make_msg(q, p3, p3_ctx, ref) : NULL;

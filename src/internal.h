@@ -1005,6 +1005,7 @@ struct thread_ {
 	skiplist *tasks;
 	lock tasks_guard;
 	uint64_t next_task_seq;
+	bool task_seq_wrapped;				// past TASK_SEQ_LIMIT once: a new seq is checked against live ones
 
 	// Tasks parked on this queue waiting for a message. A send walks
 	// these and promotes them, which is what makes a receive wake on
