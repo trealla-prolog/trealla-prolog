@@ -24,7 +24,11 @@
 	actor_cancel_timer/1,
 	supervisor_start/2,
 	supervisor_start/3,
-	supervisor_stop/1
+	supervisor_stop/1,
+	supervisor/2,
+	supervisor_start_child/3,
+	supervisor_terminate_child/2,
+	supervisor_children/2
 	]).
 
 % Actors with one kind of Pid, a task id, whether the actor is a task (the
@@ -521,54 +525,103 @@ actor_cancel_timer(TRef) :-
 	'$task_alive'(TRef),
 	catch(task_cancel(TRef), _, fail).
 
-% one_for_one, as library(actors/tasks)' supervisor, with a restart budget
-% of max_restarts(N) within period(Seconds), default 5 in 5. It traps exits
-% and links to each child, so a child of either kind that dies is restarted
-% as its restart type says, and the children die with it if it dies. A child
-% is a goal, or child(Goal, Opts) with actor_spawn/3 options such as
-% thread(true) or name(N), and restart(Type): permanent, the default, is
-% restarted however it ended, transient only if it ended abnormally (not
-% true, shutdown or shutdown(_)), and temporary never. A named child's
-% restart takes the name again, which its death has already dropped.
-% Stopping it, or running out of budget, ends the children as shutdown
-% whether they trap or not; the second ends it as exception(max_restarts).
+% A supervisor, with a restart budget of max_restarts(N) within
+% period(Seconds), default 5 in 5, and strategy(S) for which children a
+% death restarts: one_for_one, the default, only the one that died;
+% one_for_all, all of them; rest_for_one, it and those started after it.
+% It traps exits and links to each child, so a child of either kind that
+% dies is restarted as its restart type says, and the children die with it
+% if it dies. A child is a goal, or child(Goal, Opts) with actor_spawn/3
+% options such as thread(true) or name(N), restart(Type) and shutdown(T).
+% permanent, the default, is restarted however it ended, transient only if
+% it ended abnormally (not true, shutdown or shutdown(_)), and temporary
+% never; a death that is not restarted touches no other child. A named
+% child's restart takes the name again, which its death has already
+% dropped. Running out of budget ends the supervisor as
+% exception(max_restarts), supervisor_stop/1 as true, and an abnormal exit
+% from a linked actor that is not its child, such as a supervisor above it
+% stopping it, with that exit's reason; each stops its children first.
 
 supervisor_start(Children, Sup) :- supervisor_start(Children, Sup, []).
 
 supervisor_start(Children, Sup, Opts) :-
+	'$sup_conf'(Children, Opts, Conf, supervisor_start/3),
+	exclude('$sup_own_opt', Opts, SOpts),		% not findall/3, which would copy a monitor(Ref)'s Ref
+	actor_spawn('$sup_init'(Children, Conf), Sup, [trap_exit(true)|SOpts]).
+
+% The supervisor as a goal, for a supervisor's child: a nested supervisor,
+% which wants shutdown(infinite) to stop its own children in turn.
+
+supervisor(Children, Opts) :-
+	'$sup_conf'(Children, Opts, Conf, supervisor/2),
+	actor_flag(trap_exit, true),
+	'$sup_init'(Children, Conf).
+
+'$sup_conf'(Children, Opts, sup(S, M, P), Ctx) :-
 	must_be(list, Children),
-	maplist('$sup_check', Children),
+	maplist('$sup_check'(Ctx), Children),
 	must_be(list, Opts),
 	( memberchk(max_restarts(M), Opts) -> true ; M = 5 ),
 	( memberchk(period(P), Opts) -> true ; P = 5 ),
-	exclude('$sup_own_opt', Opts, SOpts),		% not findall/3, which would copy a monitor(Ref)'s Ref
-	actor_spawn('$sup_init'(Children, M, P), Sup, [trap_exit(true)|SOpts]).
+	(	memberchk(strategy(S), Opts)
+	->	(	var(S) -> throw(error(instantiation_error, Ctx))
+		;	memberchk(S, [one_for_one, one_for_all, rest_for_one]) -> true
+		;	throw(error(domain_error(strategy, S), Ctx))
+		)
+	;	S = one_for_one
+	).
 
 '$sup_own_opt'(max_restarts(_)).
 '$sup_own_opt'(period(_)).
+'$sup_own_opt'(strategy(_)).
 
 supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 
-'$sup_init'(Children, M, P) :-
-	findall(Pid-Spec, (member(Spec, Children), '$sup_spawn'(Spec, Pid)), Running),
-	'$sup_loop'(Running, M, P, []).
+% Calls to the supervisor, so they take their turn with its restarts. A
+% child started is the last, and one terminated is not restarted.
+% supervisor_children/2 gives Pid-Spec pairs, in the order started.
 
-'$sup_check'(child(_, O)) :-
+supervisor_start_child(Sup, Spec, Pid) :-
+	'$sup_check'(supervisor_start_child/3, Spec),
+	actor_call(Sup, '$sup_start_child'(Spec), R, infinite),
+	( R = ok(Pid0) -> Pid = Pid0 ; R = error(E), throw(E) ).
+
+supervisor_terminate_child(Sup, Child) :-
+	'$actor_resolve'(Child, Pid, supervisor_terminate_child/2),
+	actor_call(Sup, '$sup_terminate_child'(Pid), R, infinite),
+	( R == ok -> true ; throw(error(existence_error(supervisor_child, Child), supervisor_terminate_child/2)) ).
+
+supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children, infinite).
+
+'$sup_init'(Children, Conf) :-
+	findall(Pid-Spec, (member(Spec, Children), '$sup_spawn'(Spec, Pid)), Running),
+	'$sup_loop'(Running, Conf, []).
+
+'$sup_check'(Ctx, child(_, O)) :-
 	!,
 	must_be(list, O),
 	(	memberchk(restart(T), O)
-	->	(	var(T) -> throw(error(instantiation_error, supervisor_start/3))
+	->	(	var(T) -> throw(error(instantiation_error, Ctx))
 		;	memberchk(T, [permanent, transient, temporary]) -> true
-		;	throw(error(domain_error(restart_type, T), supervisor_start/3))
+		;	throw(error(domain_error(restart_type, T), Ctx))
+		)
+	;	true
+	),
+	(	memberchk(shutdown(G), O)
+	->	(	var(G) -> throw(error(instantiation_error, Ctx))
+		;	G == infinite -> true
+		;	number(G), G >= 0 -> true
+		;	throw(error(domain_error(shutdown, G), Ctx))
 		)
 	;	true
 	).
-'$sup_check'(_).
+'$sup_check'(_, _).
 
 '$sup_spawn'(child(G, O), Pid) :- !, exclude('$sup_child_opt', O, SO), actor_spawn(G, Pid, [link(true)|SO]).
 '$sup_spawn'(G, Pid) :- actor_spawn(G, Pid, [link(true)]).
 
 '$sup_child_opt'(restart(_)).
+'$sup_child_opt'(shutdown(_)).
 
 '$sup_restarts'(child(_, O), Why) :-
 	!,
@@ -582,42 +635,135 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 '$sup_normal_end'(shutdown).
 '$sup_normal_end'(shutdown(_)).
 
-'$sup_loop'(Running, M, P, Hist) :-
+'$sup_temporary'(child(_, O)) :- memberchk(restart(temporary), O).
+
+% Running is Pid-Spec pairs in the order started.
+
+'$sup_loop'(Running, Conf, Hist) :-
 	actor_recv(Msg),
-	'$sup_msg'(Msg, Running, M, P, Hist).
+	'$sup_msg'(Msg, Running, Conf, Hist).
 
-'$sup_msg'('$sup_stop', Running, _, _, _) :-
+'$sup_msg'('$sup_stop', Running, _, _) :-
 	!,
-	'$sup_shutdown'(Running).
+	'$sup_stop_all'(Running).
 
-'$sup_msg'(exit(Pid, Why), Running, M, P, Hist) :-
-	selectchk(Pid-Spec, Running, Rest),
+'$sup_msg'('$call'(From, Req), Running, Conf, Hist) :-
+	'$sup_req'(Req, Running, Running1, Reply),
+	!,
+	actor_reply(From, Reply),
+	'$sup_loop'(Running1, Conf, Hist).
+
+'$sup_msg'(exit(Pid, Why), Running, Conf, Hist) :-
+	append(Before, [Pid-Spec|After], Running),
+	!,
+	'$sup_died'(Before, Pid-Spec, After, Why, Conf, Hist).
+
+'$sup_msg'(exit(_, Why), Running, _, _) :-
+	Why \== true,
+	!,
+	'$sup_stop_all'(Running),
+	'$sup_end'(Why).
+
+'$sup_msg'(_, Running, Conf, Hist) :-
+	'$sup_loop'(Running, Conf, Hist).
+
+'$sup_req'('$sup_start_child'(Spec), Running, Running1, Reply) :-
+	catch(('$sup_spawn'(Spec, Pid), Reply = ok(Pid)), E, Reply = error(E)),
+	( Reply = ok(_) -> append(Running, [Pid-Spec], Running1) ; Running1 = Running ).
+'$sup_req'('$sup_terminate_child'(Pid), Running, Running1, Reply) :-
+	(	selectchk(Pid-Spec, Running, Running1)
+	->	'$sup_stop_child'(Pid-Spec),
+		Reply = ok
+	;	Running1 = Running,
+		Reply = not_found
+	).
+'$sup_req'('$sup_children', Running, Running, Running).
+
+'$sup_died'(Before, _-Spec, After, Why, Conf, Hist) :-
 	\+ '$sup_restarts'(Spec, Why),
 	!,
-	'$sup_loop'(Rest, M, P, Hist).
+	append(Before, After, Running),
+	'$sup_loop'(Running, Conf, Hist).
 
-'$sup_msg'(exit(Pid, _), Running, M, P, Hist) :-
-	selectchk(Pid-Spec, Running, Rest),
-	!,
+'$sup_died'(Before, Dead, After, _, Conf, Hist) :-
+	Conf = sup(S, M, P),
 	get_time(Now),
 	Cutoff is Now - P,
 	include('$sup_recent'(Cutoff), Hist, Recent),
 	length(Recent, N),
 	(	N >= M
-	->	'$sup_shutdown'(Rest),
+	->	append(Before, After, Rest),
+		'$sup_stop_all'(Rest),
 		throw(max_restarts)
-	;	'$sup_spawn'(Spec, New),
-		'$sup_loop'([New-Spec|Rest], M, P, [Now|Recent])
+	;	'$sup_restart'(S, Before, Dead, After, Running),
+		'$sup_loop'(Running, Conf, [Now|Recent])
 	).
-
-'$sup_msg'(_, Running, M, P, Hist) :-
-	'$sup_loop'(Running, M, P, Hist).
 
 '$sup_recent'(Cutoff, T) :- T >= Cutoff.
 
-'$sup_shutdown'(Running) :-
+% The dead child starts again in its place. rest_for_one first stops those
+% started after it, and one_for_all every other child, and starts them
+% again with it, in their order, but temporary ones.
+
+'$sup_restart'(one_for_one, Before, _-Spec, After, Running) :-
+	'$sup_spawn'(Spec, New),
+	append(Before, [New-Spec|After], Running).
+'$sup_restart'(rest_for_one, Before, _-Spec, After, Running) :-
+	'$sup_stop_all'(After),
+	'$sup_spawn'(Spec, New),
+	'$sup_again'(After, Again),
+	append(Before, [New-Spec|Again], Running).
+'$sup_restart'(one_for_all, Before, _-Spec, After, Running) :-
+	'$sup_stop_all'(After),
+	'$sup_stop_all'(Before),
+	'$sup_again'(Before, Again1),
+	'$sup_spawn'(Spec, New),
+	'$sup_again'(After, Again2),
+	append(Again1, [New-Spec|Again2], Running).
+
+'$sup_again'([], []).
+'$sup_again'([_-Spec|Cs], Again) :-
+	(	'$sup_temporary'(Spec)
+	->	Again = Again1
+	;	'$sup_spawn'(Spec, New),
+		Again = [New-Spec|Again1]
+	),
+	'$sup_again'(Cs, Again1).
+
+% Children stop the last started first, each gone before the next. Without
+% shutdown(T) a child ends at once as shutdown, whether it traps or not;
+% with it, it gets an exit signal shutdown, so one that traps has T
+% seconds, or as long as it takes for infinite, to end before it is
+% killed. The link goes first, so its death is no exit to act on, and an
+% exit it had already sent is taken back once its down says it has gone.
+
+'$sup_stop_all'(Running) :-
+	reverse(Running, Last),
+	maplist('$sup_stop_child', Last).
+
+'$sup_stop_child'(Pid-Spec) :-
+	actor_monitor(Pid, Ref),
+	actor_unlink(Pid),
+	(	Spec = child(_, O), memberchk(shutdown(T), O)
+	->	actor_exit(Pid, shutdown),
+		(	T == infinite -> actor_recv(down(Ref, Pid, _))
+		;	actor_recv(down(Ref, Pid, _), [timeout(T)]) -> true
+		;	actor_exit(Pid, kill),
+			actor_recv(down(Ref, Pid, _))
+		)
+	;	task_self(Me),
+		'$actor_kill'(Pid, Me, shutdown),
+		actor_recv(down(Ref, Pid, _))
+	),
+	ignore(actor_recv(exit(Pid, _), [timeout(0)])).
+
+% Ends the supervisor with Why, as an exit signal ends an actor that does
+% not trap.
+
+'$sup_end'(Why) :-
 	task_self(Me),
-	forall(member(Pid-_, Running), (actor_unlink(Pid), '$actor_kill'(Pid, Me, shutdown))).
+	'$actor_kill'(Me, Me, Why),
+	actor_recv('$sup_never').
 
 :- help(actor_spawn(+callable,-integer), [iso(false)]).
 :- help(actor_spawn(+callable,-integer,+list), [iso(false)]).
@@ -645,3 +791,7 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 :- help(supervisor_start(+list,-integer), [iso(false)]).
 :- help(supervisor_start(+list,-integer,+list), [iso(false)]).
 :- help(supervisor_stop(+integer), [iso(false)]).
+:- help(supervisor(+list,+list), [iso(false)]).
+:- help(supervisor_start_child(+integer,+callable,-integer), [iso(false)]).
+:- help(supervisor_terminate_child(+integer,+integer), [iso(false)]).
+:- help(supervisor_children(+integer,-list), [iso(false)]).

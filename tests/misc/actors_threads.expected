@@ -15,5 +15,7 @@ call_a_thread_actor: ok
 call_from_a_thread_root: ok
 supervisor_restarts_both_kinds: ok
 supervisor_of_both_stops: ok
+one_for_all_of_both: ok
+one_for_all_of_both_stops: ok
 link_and_monitor_race: ok
 no_facts_left: ok

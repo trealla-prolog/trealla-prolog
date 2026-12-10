@@ -73,6 +73,22 @@ supervisor_of_both :-
 	recv(down(Ref, Sup, R2), _),
 	report(supervisor_of_both_stops, R2, true).
 
+% one_for_all across kinds: the death of either stops and restarts the other.
+
+one_for_all_of_both :-
+	actor_self(Me),
+	supervisor_start([child(started(Me), [thread(true)]), started(Me)], Sup, [strategy(one_for_all), monitor(Ref)]),
+	recv(started(A), _), recv(started(B), _),
+	actor_monitor(A, RA),
+	actor_exit(B, kill),
+	recv(down(RA, A, WA), _),
+	recv(started(A2), _), recv(started(B2), _),
+	( \+ memberchk(A, [A2, B2]), \+ memberchk(B, [A2, B2]), A2 \== B2 -> R1 = restarted ; R1 = same ),
+	report(one_for_all_of_both, WA/R1, shutdown/restarted),
+	supervisor_stop(Sup),
+	recv(down(Ref, Sup, R2), _),
+	report(one_for_all_of_both_stops, R2, true).
+
 spin(N) :- ( between(1, N, _), fail ; true ).
 
 % Linking to and monitoring a thread actor as it ends: one notice, and no facts left, however the two land.
@@ -147,6 +163,7 @@ main :-
 	timers,
 	calls,
 	supervisor_of_both,
+	one_for_all_of_both,
 	link_and_monitor_race,
 	sleep(0.2),
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),

@@ -715,6 +715,29 @@ and `shutdown(_)` as normal ends, as OTP does. Stopping a supervisor
 still kills its children without waiting for them, so a named child's
 name can outlast the supervisor's own `down` by a moment.
 
+The rest done 2026-12-10, at Andrew's request. `strategy(S)` takes
+`one_for_one`, `one_for_all` or `rest_for_one`; the children a strategy
+stops start again in their order, but temporary ones, and a restart of
+several counts once against the budget. A death that is not restarted
+touches no other child, as in OTP. The supervisor now stops children
+one at a time, the last started first, and waits for each to be gone:
+without `shutdown(T)` at once as `shutdown`, as before, and with it by
+an exit signal `shutdown` that a trapping child has T seconds, or
+`infinite`, to end on before it is killed. It unlinks a child before
+stopping it and takes back any exit the child had already sent once its
+`down` arrives, so a stop never reads as a death to restart.
+`supervisor_start_child/3`, `supervisor_terminate_child/2` and
+`supervisor_children/2` (Pid-Spec pairs, in the order started) are
+calls to the supervisor. `child(Id, Goal, Opts)` was not needed: a
+child is addressed by its Pid or its name. Nesting needed a goal that is
+a supervisor, so `supervisor/2` is one, and a supervisor now ends, its
+children stopped first, on an abnormal exit from a linked actor that is
+not its child, as OTP's does when its parent goes: with
+`shutdown(infinite)` a supervisor above stops it in turn, and one that
+gives up is restarted, or makes the one above give up in turn. Tests in
+`tests/sundry/actors_supervisors.pl` (36 cases) and one across kinds in
+`tests/misc/actors_threads.pl`.
+
 ### 10. A server behaviour
 
 **What is there.** Nothing.
@@ -784,7 +807,8 @@ None of the ten brings back anything declined, but several come near:
 | 5 | Item 7 over tasks; item 9's restart types and named children (done) | Prolog | ~150 lines with tests |
 | 6 | Per-actor database writes, below (done) | C + Prolog | ~120 lines |
 | 7 | Item 10 as a sample (done) | Prolog | ~140 lines |
-| later | Item 7's C heap, the rest of item 9, item 10 as a library, a live-actor list, reply aliases | | on demand |
+| 8 | The rest of item 9 (done) | Prolog | ~200 lines with tests |
+| later | Item 7's C heap, item 10 as a library, a live-actor list, reply aliases | | on demand |
 
 Steps 0 to 2 are each worth having alone. They change behaviour only
 where it is broken now, as the done part of step 1 did (a task's own tasks
