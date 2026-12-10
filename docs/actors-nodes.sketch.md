@@ -20,7 +20,7 @@ A rough idea, not a design. Aim: actors in different tpl processes or machines s
 
 - One TCP connection per pair of nodes, opened on first use, with TLS optional (the `src/tls.h` shim already exists).
 - Frames are canonical text terms ending in `.\n`, read back with `read_term/3`, as the old Trealla's network processes did. Variables arrive fresh, as a local send already copies.
-- Handshake: `hello(Version, Node)`, then challenge and response with a shared cookie, signed with `crypto_data_hash/3`'s HMAC.
+- Handshake: `hello(Version, Node)`, then challenge and response with a shared cookie, signed with HMAC. `crypto_data_hash/3` has HMAC only in builds with TLS; exposing the built-in SHA-1's HMAC (`src/sha1.c`) as SWI's `hmac_sha/4` would let nodes without TLS do it too.
 - Control terms: `send(To, From, Msg)`, `reg_send(Name, From, Msg)`, `spawn(Ref, From, Goal, Opts)` with its reply, `link`, `unlink`, `exit(From, To, Reason)`, `monitor(Ref, From, To)`, `demonitor(Ref)`, `down(Ref, Pid, Reason)`, `tick`.
 
 ## Inside tpl
@@ -41,7 +41,7 @@ A rough idea, not a design. Aim: actors in different tpl processes or machines s
 - Code shipping: Web Prolog's `src_text` option.
 - Sandboxing remote goals. The cluster is trusted, as in Erlang; library(sandbox) could come later.
 - Erlang's wire format (ETF).
-- A WebSocket transport. With one, `Node` could be a `ws://` URI, which is where Web Prolog nodes could connect.
+- A WebSocket transport. With one, `Node` could be a `ws://` URI, which is where Web Prolog nodes could connect. Trealla has no library(http/websocket) yet: SHA-1 for its handshake is built in and `http_switch_protocol/2` hands over the socket, but the framing is still to write.
 
 ## To settle
 
