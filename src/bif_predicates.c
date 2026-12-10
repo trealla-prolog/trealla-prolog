@@ -1045,11 +1045,28 @@ static bool bif_iso_atom_codes_2(query *q)
 	return ok;
 }
 
-static bool bif_string_codes_2(query *q)
-{
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,list_or_nil_or_var);
+// A list of characters or codes as the string of its text, which string builtins take as SWI-Prolog does.
 
+static bool text_list_string(query *q, cell *p, pl_ctx p_ctx, const char *type, cell *tmp)
+{
+	bool has_var = false, is_partial = false;
+	size_t n = is_cyclic_term(q, p, p_ctx) ? 0 : scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial, NULL);
+
+	if (has_var)
+		return throw_error(q, p, p_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+	if (!n || is_partial)
+		return throw_error(q, p, p_ctx, "type_error", type);
+
+	char *src = chars_list_to_string(q, p, p_ctx);
+	CHECKED(src);
+	bool ok = make_stringn(tmp, src, strlen(src));
+	TPL_free(src);
+	return ok;
+}
+
+static bool do_string_codes(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+{
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
@@ -1168,6 +1185,25 @@ static bool bif_string_codes_2(query *q)
 
 	tmp.flags |= FLAG_CSTR_STRING | FLAG_CSTR_CODES;
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+static bool bif_string_codes_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,list_or_nil_or_var);
+
+	if (!is_iso_list(p1))
+		return do_string_codes(q, p1, p1_ctx, p2, p2_ctx);
+
+	cell tmp;
+	bool ok = text_list_string(q, p1, p1_ctx, "atom", &tmp);
+
+	if (!ok || q->did_throw)
+		return ok;
+
+	ok = do_string_codes(q, &tmp, q->st.cur_ctx, p2, p2_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }
@@ -4272,12 +4308,8 @@ static bool bif_statistics_2(query *q)
 // atom's name and "" (which reads as [] under any double_quotes setting)
 // splits on '[' and ']'.
 
-static bool bif_split_string_4(query *q)
+static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl_ctx p4_ctx)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom);
-	GET_NEXT_ARG(p4,any);
 	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
 	const size_t srclen = is_nil(p1) ? 0 : C_STRLEN(q, p1);
 	const char *seps = is_nil(p2) ? "" : C_STR(q, p2);
@@ -4377,6 +4409,43 @@ static bool bif_split_string_4(query *q)
 	cell *l = end_list_made(q);
 	CHECKED(l);
 	return unify(q, p4, p4_ctx, l, q->st.cur_ctx);
+}
+
+static bool bif_split_string_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,any);
+	cell *args[3] = {p1, p2, p3}, tmp[3];
+	pl_ctx ctxs[3] = {p1_ctx, p2_ctx, p3_ctx};
+	unsigned made = 0;
+	bool ok = true;
+
+	for (unsigned i = 0; i < 3; i++) {
+		if (!is_atom(args[i]) && !is_iso_list(args[i])) {
+			ok = throw_error(q, args[i], ctxs[i], "type_error", "atom");
+			break;
+		}
+
+		if (!is_iso_list(args[i]))
+			continue;
+
+		ok = text_list_string(q, args[i], ctxs[i], "atom", &tmp[made]);
+
+		if (!ok || q->did_throw)
+			break;
+
+		args[i] = &tmp[made++];
+	}
+
+	if (ok && !q->did_throw)
+		ok = do_split_string(q, args[0], args[1], args[2], p4, p4_ctx);
+
+	for (unsigned i = 0; i < made; i++)
+		unshare_cell(&tmp[i]);		// a macro: no side effects in its argument
+
+	return ok;
 }
 
 static bool bif_split_4(query *q)
@@ -6891,15 +6960,30 @@ static bool bif_string_length_2(query *q)
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	size_t tmp_len;
+	bool has_var = false, is_partial = false;
 
 	if (q->st.m->flags.double_quote_chars
 		&& !is_cyclic_term(q, p1, p1_ctx)
-		&& (tmp_len = scan_is_chars_list(q, p1, p1_ctx, false)) > 0) {
+		&& scan_is_chars_list2(q, p1, p1_ctx, true, &has_var, &is_partial, NULL)
+		&& !is_partial) {
+		size_t n = 0;		// the scan gives the length of the text in UTF-8 bytes
+		PROLOG_LIST_HANDLER(p1);
+
+		while (is_list(p1)) {
+			PROLOG_LIST_HEAD(p1);
+			p1 = PROLOG_LIST_TAIL(p1);
+			p1 = deref(q, p1, p1_ctx);
+			p1_ctx = q->latest_ctx;
+			n++;
+		}
+
 		cell tmp;
-		make_int(&tmp, tmp_len);
+		make_int(&tmp, n);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
+
+	if (has_var)
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
 
 	return throw_error(q, p1, p1_ctx, "type_error", "chars");
 }

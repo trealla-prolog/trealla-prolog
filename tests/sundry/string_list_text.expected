@@ -1,0 +1,23 @@
+length_chars: 2
+length_codes: 2
+length_packed_tail: 3
+length_partial: raised instantiation_error
+length_improper: raised type_error(chars,[a|foo])
+length_not_text: raised type_error(chars,[f(x)])
+length_string: 2
+codes_chars: [233,98]
+codes_codes: [233,98]
+codes_packed_tail: [97,98,233]
+codes_check: yes
+codes_partial_codes: [98]
+codes_partial: raised instantiation_error
+codes_not_text: raised type_error(atom,[f(x)])
+split_chars: [[a],[b]]
+split_codes: [[a],[b]]
+split_sep_list: [[a],[b]]
+split_pad_list: [[a]]
+split_utf8: [[é],[b]]
+split_empty_fields: [[],[a],[],[b]]
+split_partial: raised instantiation_error
+split_not_text: raised type_error(atom,[f(x)])
+split_improper: raised type_error(atom,[a|foo])
