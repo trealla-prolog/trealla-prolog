@@ -15,6 +15,13 @@ none(M, R) :- ( actor_recv(M, [timeout(0.1)]) -> R = M ; R = none ).
 err(G, E) :- catch((G, E = none), E0, (E0 = error(E, _) -> true ; E = E0)).
 
 setter(To) :- actor_send_after(0.05, To, from_ended_setter, _).
+
+% A zero delay is due at the call, so the step that resumes a yielding task has sent it.
+
+zero_delay(To) :-
+	actor_self(Me), actor_send_after(0, Me, z, _), task_yield,
+	( actor_recv(z, [timeout(0)]) -> R = sent ; R = not_yet ),
+	actor_send(To, zero(R)).
 spin_until(Until) :- '$monotonic_time'(T), ( T >= Until -> true ; spin_until(Until) ).
 
 timers :-
@@ -62,6 +69,10 @@ timers :-
 	report(huge_delay_cancelled, R12, cancelled),
 	err(actor_send_after(1, f(x), Me, _), E13), report(target_not_a_pid_or_name, E13, type_error(integer, f(x))),
 	err(actor_send_after(1, Me, _, _), E13b), report(message_unbound, E13b, instantiation_error),
+	err(actor_send_after(1, Me, x, 5), E13c), report(ref_bound, E13c, uninstantiation_error(5)),
+	Big13 is 10^30, err(actor_send_after(0, Big13, lost, _), E13d), report(bigint_pid_dropped, E13d, none),
+	actor_spawn(zero_delay(Me), _), recv(zero(R13e), _),
+	report(zero_delay_sent_by_the_next_step, R13e, sent),
 	actor_send_after(0.02, no_such_name, named_tick, T14),
 	( actor_cancel_timer(T14) -> C14 = cancelled ; C14 = not_cancelled ),
 	report(cancel_timer_to_a_name, C14, cancelled),

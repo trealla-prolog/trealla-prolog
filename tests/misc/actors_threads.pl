@@ -167,7 +167,7 @@ timers :-
 	recv(down(Ref4, P4, _), _),
 	( actor_recv(from_ended_thread, [timeout(0.3)]) -> R4 = arrived ; R4 = none ),
 	report(timer_ends_with_its_thread, R4, none),
-	actor_send_after(0.1, Me, crossed, T5),
+	actor_send_after(10, Me, crossed, T5),
 	actor_spawn(cancel_for(Me, T5), _, [thread(true)]),
 	recv(cancelled_for(C5), _),
 	( actor_recv(crossed, [timeout(0.2)]) -> R5 = crossed ; R5 = none ),

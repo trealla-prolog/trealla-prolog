@@ -504,6 +504,7 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	),
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
+	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
 	(	integer(P)
 	->	(	Secs >= 4611686018427 -> Us is 1 << 62		% past any deadline
 		;	integer(Secs) -> Us is Secs * 1000000

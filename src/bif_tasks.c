@@ -2039,7 +2039,7 @@ static bool bif_sys_task_send_after_4(query *q)
 
 	mt->due_us = now + us;
 	mt->ref = ref;
-	mt->target = (uint64_t)get_smallint(p2);
+	mt->target = is_smallint(p2) ? (uint64_t)get_smallint(p2) : 0;	// a bigint names no task: dropped when due, as a send is
 	mt->next = NULL;
 	mt->m = m;
 	sched_lock(s);
