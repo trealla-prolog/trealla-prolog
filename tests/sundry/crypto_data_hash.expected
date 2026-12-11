@@ -18,6 +18,16 @@ hmac_sha1_empty ok
 hmac_sha1_64 ok
 hmac_sha1_65 ok
 sha1_then_sha256 ok
+empty_string ok
+codes ok
+chars ok
+utf8_code ok
+utf8_explicit ok
+octet ok
+octet_codes ok
+octet_hmac ok
+octet_sha1 ok
+octet_then_utf8 ok
 default ok
 hmac_long ok
 bad_algorithm ok
@@ -26,3 +36,10 @@ bad_key ok
 big_code ok
 partial_key ok
 var_key ok
+bad_encoding ok
+var_encoding ok
+var_data ok
+number_data ok
+compound_data ok
+partial_data ok
+big_octet ok

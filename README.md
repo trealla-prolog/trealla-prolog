@@ -2226,12 +2226,14 @@ variables, *bb_b_put/2* ensures live references:
 Crypto functions
 ================
 
-Hash a plain-text data string to a hexadecimal byte string
-representing the cryptographic strength hashed value. The options
-are *algorithm(Name)* where *Name* can be *sha1*, *sha256*, *sha384*
-or *sha512*, and optionally *hmac(Key)* where *Key* is an atom or
-string (taken as UTF-8), a list of byte values, or a list of chars.
-This predicate is only available when compiled with TLS...
+Hash data to a hexadecimal string representing the cryptographic
+strength hashed value. Data is an atom, a string, or a list of codes
+or chars. The options are *algorithm(Name)* where *Name* can be
+*sha1*, *sha256* (the default), *sha384* or *sha512*, *encoding(utf8)*
+(the default) or *encoding(octet)* to hash each code as one byte, and
+optionally *hmac(Key)* where *Key* is an atom or string (taken as
+UTF-8), a list of byte values, or a list of chars. This predicate is
+only available when compiled with TLS...
 
 	crypto_data_hash/3          # crypto_data_hash(+data,-hash,+options)
 
