@@ -5469,19 +5469,21 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 	}												\
 }
 
-// sha_hash(+Data, -Hash, +Options), as SWI's library(sha): Hash is the digest as a list of bytes. Data is an atom,
-// a string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code. SHA-1 is
-// built in, the default; sha256, sha384 and sha512 need TLS. Options it doesn't know are skipped, as in SWI.
+// An error the hash predicates' helpers found: its type, what it's about and the culprit, for the caller to raise.
 
-static bool bif_sha_hash_3(query *q)
+typedef struct { const char *type, *what; cell *c; pl_ctx c_ctx; } sha_err;
+
+static bool sha_fail(sha_err *e, const char *type, const char *what, cell *c, pl_ctx c_ctx)
 {
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,any);
-	GET_NEXT_ARG(p3,list_or_nil);
-	bool octet = false, use_sha1 = true;
-#if TPL_FEATURE_TLS
-	enum tls_hash algo = TLS_SHA256;
-#endif
+	e->type = type, e->what = what, e->c = c, e->c_ctx = c_ctx;
+	return false;
+}
+
+// sha_hash/3 and hmac_sha/4's options: algorithm(A) into *sha as 1, 256, 384 or 512, all but sha1 needing TLS and
+// hmac_sha/4 taking only sha1 and sha256 as SWI does, and encoding(utf8|octet). Others are skipped, as in SWI.
+
+static bool sha_options(query *q, cell *p3, pl_ctx p3_ctx, bool hmac, unsigned *sha, bool *octet, sha_err *e)
+{
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_iso_list(p3)) {
@@ -5490,7 +5492,7 @@ static bool bif_sha_hash_3(query *q)
 		pl_ctx h_ctx = q->latest_ctx;
 
 		if (is_var(h))
-			return throw_error(q, h, h_ctx, "instantiation_error", "not_sufficiently_instantiated");
+			return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", h, h_ctx);
 
 		if (is_compound(h) && (get_arity(h) == 1)) {
 			cell *arg = h+1;
@@ -5499,28 +5501,28 @@ static bool bif_sha_hash_3(query *q)
 			bool is_algo = !CMP_STRING_TO_CSTR(q, h, "algorithm"), is_enc = !CMP_STRING_TO_CSTR(q, h, "encoding");
 
 			if ((is_algo || is_enc) && is_var(arg))
-				return throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated");
+				return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", arg, arg_ctx);
 
 			if (is_algo) {
 				if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha1"))
-					use_sha1 = true;
+					*sha = 1;
 #if TPL_FEATURE_TLS
 				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha256"))
-					use_sha1 = false, algo = TLS_SHA256;
-				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha384"))
-					use_sha1 = false, algo = TLS_SHA384;
-				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha512"))
-					use_sha1 = false, algo = TLS_SHA512;
+					*sha = 256;
+				else if (!hmac && is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha384"))
+					*sha = 384;
+				else if (!hmac && is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "sha512"))
+					*sha = 512;
 #endif
 				else
-					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
+					return sha_fail(e, "domain_error", "algorithm", arg, arg_ctx);
 			} else if (is_enc) {
 				if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "utf8"))
-					octet = false;
+					*octet = false;
 				else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "octet"))
-					octet = true;
+					*octet = true;
 				else
-					return throw_error(q, arg, arg_ctx, "domain_error", "encoding");
+					return sha_fail(e, "domain_error", "encoding", arg, arg_ctx);
 			}
 		}
 
@@ -5530,12 +5532,20 @@ static bool bif_sha_hash_3(query *q)
 	}
 
 	if (is_var(p3))
-		return throw_error(q, p3, p3_ctx, "instantiation_error", "not_sufficiently_instantiated");
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", p3, p3_ctx);
 	else if (!is_nil(p3))
-		return throw_error(q, p3, p3_ctx, "type_error", "list");
+		return sha_fail(e, "type_error", "list", p3, p3_ctx);
 
+	return true;
+}
+
+// The bytes the hash predicates take for Data, an atom, a string, or a list of codes or chars: its UTF-8, or with
+// octet one byte per code. Into *out, which the caller frees.
+
+static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, size_t *outlen, sha_err *e)
+{
 	if (is_var(p1))
-		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", p1, p1_ctx);
 
 	SB(pr);
 	const char *err = NULL;
@@ -5592,39 +5602,125 @@ static bool bif_sha_hash_3(query *q)
 		SB_free(pr);
 
 		if (!strcmp(err, "instantiation_error"))
-			return throw_error(q, culprit, culprit_ctx, err, "not_sufficiently_instantiated");
+			return sha_fail(e, err, "not_sufficiently_instantiated", culprit, culprit_ctx);
 		else if (!strcmp(err, "representation_error"))
-			return throw_error(q, p1, p1_ctx, err, "encoding");
+			return sha_fail(e, err, "encoding", p1, p1_ctx);
 		else
-			return throw_error(q, culprit, culprit_ctx, err, "string");
+			return sha_fail(e, err, "string", culprit, culprit_ctx);
 	}
 
-	unsigned char digest[64];			// SHA-512's
-	size_t len = SHA1_DIGEST_LEN;
+	*outlen = SB_strlen(pr);
+	*out = TPL_malloc(*outlen + 1);
 
-	if (use_sha1)
-		sha1(SB_cstr(pr), SB_strlen(pr), digest);
-#if TPL_FEATURE_TLS
-	else
-		len = tls_hash(algo, NULL, 0, SB_cstr(pr), SB_strlen(pr), digest);
-#endif
+	if (*out)
+		memcpy(*out, SB_cstr(pr), *outlen);
 
 	SB_free(pr);
+	return *out ? true : sha_fail(e, "resource_error", "memory", p1, p1_ctx);
+}
 
-	if (!len)
-		return throw_error(q, p1, p1_ctx, "system_error", "sha_hash");
+// The digest of data with algorithm sha (1, 256, 384 or 512), an HMAC when key isn't NULL: its length, 0 on failure.
 
+static size_t sha_digest(unsigned sha, const char *key, size_t keylen, const char *data, size_t len, unsigned char *out)
+{
+	if (sha == 1) {
+		if (key)
+			hmac_sha1(key, keylen, data, len, out);
+		else
+			sha1(data, len, out);
+
+		return SHA1_DIGEST_LEN;
+	}
+
+#if TPL_FEATURE_TLS
+	return tls_hash(sha == 256 ? TLS_SHA256 : sha == 384 ? TLS_SHA384 : TLS_SHA512, key, keylen, data, len, out);
+#else
+	return 0;
+#endif
+}
+
+// Unify p with the bytes as a list of integers.
+
+static bool unify_bytes(query *q, cell *p, pl_ctx p_ctx, const unsigned char *b, size_t len)
+{
 	CHECKED(init_tmp_heap(q));
 
 	for (size_t i = 0; i < len; i++) {
 		cell tmp;
-		make_int(&tmp, digest[i]);
+		make_int(&tmp, b[i]);
 		append_list(q, &tmp);
 	}
 
 	cell *l = end_list(q);
 	CHECKED(l);
-	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
+	return unify(q, p, p_ctx, l, q->st.cur_ctx);
+}
+
+// sha_hash(+Data, -Hash, +Options), as SWI's library(sha): Hash is the digest as a list of bytes. Data is an atom,
+// a string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code. SHA-1 is
+// built in, the default; sha256, sha384 and sha512 need TLS. Options it doesn't know are skipped, as in SWI.
+
+static bool bif_sha_hash_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,list_or_nil);
+	unsigned sha = 1;
+	bool octet = false;
+	char *data;
+	size_t len;
+	sha_err e;
+
+	if (!sha_options(q, p3, p3_ctx, false, &sha, &octet, &e) || !sha_text(q, p1, p1_ctx, octet, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	unsigned char digest[64];			// SHA-512's
+	size_t n = sha_digest(sha, NULL, 0, data, len, digest);
+	TPL_free(data);
+
+	if (!n)
+		return throw_error(q, p1, p1_ctx, "system_error", "sha_hash");
+
+	return unify_bytes(q, p2, p2_ctx, digest, n);
+}
+
+// hmac_sha(+Key, +Data, -Hash, +Options), as SWI's library(sha): Hash is the HMAC as a list of bytes. Key and Data
+// are an atom, a string, or a list of codes or chars, one byte per code as in SWI, so a code over 255 is an error.
+// algorithm(sha1), the default, is built in, and sha256 needs TLS; SWI has no others. encoding(E) is checked but, as
+// in SWI, has no effect.
+
+static bool bif_hmac_sha_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	unsigned sha = 1;
+	bool octet = true;
+	char *key = NULL, *data;
+	size_t keylen, len;
+	sha_err e;
+
+	if (!sha_text(q, p1, p1_ctx, true, &key, &keylen, &e) || !sha_text(q, p2, p2_ctx, true, &data, &len, &e)) {
+		TPL_free(key);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	if (!sha_options(q, p4, p4_ctx, true, &sha, &octet, &e)) {
+		TPL_free(key);
+		TPL_free(data);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	unsigned char digest[64];
+	size_t n = sha_digest(sha, key, keylen, data, len, digest);
+	TPL_free(key);
+	TPL_free(data);
+
+	if (!n)
+		return throw_error(q, p1, p1_ctx, "system_error", "hmac_sha");
+
+	return unify_bytes(q, p3, p3_ctx, digest, n);
 }
 
 // hash_atom(+Bytes, -Hex), as SWI's library(sha): the bytes as an atom of lowercase hex.
@@ -8666,6 +8762,7 @@ builtins g_other_bifs[] =
 	{"string_length", 2, bif_string_length_2, "+string,?integer", false, false, BLAH},
 	{"crypto_n_random_bytes", 2, bif_crypto_n_random_bytes_2, "+integer,-codes", false, false, BLAH},
 	{"sha_hash", 3, bif_sha_hash_3, "+string,-list,+list", false, false, BLAH},
+	{"hmac_sha", 4, bif_hmac_sha_4, "+string,+string,-list,+list", false, false, BLAH},
 	{"hash_atom", 2, bif_hash_atom_2, "+list,-atom", false, false, BLAH},
 	{"$flag_get", 2, bif_sys_flag_get_2, "+term,-number", false, false, BLAH},
 	{"$inferences", 1, bif_sys_inferences_1, "-integer", false, false, BLAH},
