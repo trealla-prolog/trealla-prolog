@@ -25,8 +25,10 @@ static size_t encode_base64(char *ostr, uint8_t *inbuf, int *inbuf_size, int *li
 	len = 4;
 
 	if ((*line_len >= 76) && breaks) {
-		if (cr)
+		if (cr) {
 			*ostr++ = '\r';
+			len++;
+		}
 
 		*ostr++ = '\n';
 		*line_len = 0;
