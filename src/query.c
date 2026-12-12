@@ -1784,6 +1784,39 @@ static void wind_heap(query *q, const frame *f)
 	trim_heap(q);
 }
 
+// Its own trail entries, dropped as drop_frames() drops them: left in, backtracking would release them again into
+// whatever slots lie where its did by then. Not past positions an open hook or residue scan holds: there it stays.
+
+static bool drop_frame_entries(query *q, const frame *f)
+{
+	const pl_ctx ctx = q->st.cur_ctx;
+	pl_idx w = f->tp;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.tp > w))
+		w = GET_CURR_CHOICE()->st.tp;
+
+	while ((w < q->st.tp) && (get_trail(q, w)->val_ctx != ctx))
+		w++;
+
+	if (w == q->st.tp)
+		return true;
+
+	if ((w < q->hook_tp) || q->residue_depth || q->residue_sticky)
+		return false;
+
+	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if (tr->val_ctx != ctx)
+			*get_trail(q, w++) = *tr;
+	}
+
+	while (q->st.tp > w)
+		pop_trail(q);
+
+	return true;
+}
+
 static void trim_frame(query *q, const frame *f)
 {
 	for (unsigned i = 0; i < f->actual_slots; i++) {
@@ -2685,6 +2718,7 @@ static bool resume_frame(query *q)
 		&& !resume_any_choices(q, f)
 		&& !drop_frames(q, f)
 		&& (q->st.fp == (q->st.cur_ctx + 1))
+		&& drop_frame_entries(q, f)
 		) {
 		q->total_recovs++;
 		wind_heap(q, f);
