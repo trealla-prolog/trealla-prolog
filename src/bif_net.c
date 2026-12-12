@@ -340,8 +340,8 @@ static bool bif_sys_server_3(query *q)
 	return true;
 }
 
-// handshake_ms, unless 0, bounds each wait in a TLS handshake, so a client that connects and says nothing can't
-// hold the accepting thread for ever: the handshake fails, as one the client gave up on does.
+// handshake_ms, unless 0, bounds a TLS handshake as a whole, so a client that connects and says nothing, or too
+// little, can't hold the accepting thread for ever: the handshake fails, as one the client gave up on does.
 
 static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1_ctx, unsigned handshake_ms)
 {
@@ -440,18 +440,8 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 #endif
 
 	if (str->ssl) {
-		const char *reason;
-
-		if (handshake_ms)
-			tpl_sock_timeouts(fd, handshake_ms);
-
-		str2->sslptr = tpl_enable_ssl(fd, str->filename, true, false, NULL, &reason);
-
-		if (handshake_ms)
-			tpl_sock_timeouts(fd, 0);
-
 		// Closed as a plain socket, which frees what the stream holds: dropping the slot leaked it.
-		if (!str2->sslptr) {
+		if (!tpl_accept_ssl(q, str2, handshake_ms)) {
 			str2->ssl = false;
 			stream_close(q, n);
 			return false;
@@ -485,7 +475,7 @@ static bool bif_sys_accept_2(query *q)
 	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, 0);
 }
 
-// '$accept'(+S, -C, +Ms): Ms milliseconds, 0 for none, to wait at a time in a TLS handshake.
+// '$accept'(+S, -C, +Ms): Ms milliseconds, 0 for none, for a TLS handshake as a whole.
 
 static bool bif_sys_accept_3(query *q)
 {

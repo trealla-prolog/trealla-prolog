@@ -2,6 +2,7 @@ timeout(0): domain_error(timeout,0)
 http: served behind a quiet connection
 https: served behind a quiet connection
 https: served behind a quiet TLS client
+https: served behind a slow TLS client
 https: served after plain HTTP sent to it
 ws: open after 2 s quiet
 wss: open after 2 s quiet

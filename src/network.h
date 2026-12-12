@@ -13,11 +13,11 @@ extern int tpl_accept(stream *str, char **addr, int *port);
 extern void tpl_set_nonblocking(stream *str);
 extern void tpl_set_blocking(stream *str);
 extern void tpl_shutdown_output(stream *str);
-extern void tpl_sock_timeouts(int fd, unsigned ms);
 #if defined(_WIN32)
 extern int tpl_sock_send(stream *str, const void *src, size_t len);
 #endif
 extern void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason);
+extern bool tpl_accept_ssl(query *q, stream *str, unsigned ms);
 extern const char *tpl_servername(stream *str);
 extern size_t tpl_read(void *ptr, size_t len, stream *str);
 extern int tpl_getline(char **lineptr, size_t *n, query *q, stream *str);

@@ -139,7 +139,7 @@ bool tls_server_setup(const char *keyfile, const char *certfile, const char **re
 	return true;
 }
 
-tls_conn *tls_accept(intptr_t sock)
+tls_conn *tls_accept_start(intptr_t sock)
 {
 	SSL_CTX *ctx = server_hold();
 	SSL *ssl = ctx ? SSL_new(ctx) : NULL;
@@ -152,16 +152,42 @@ tls_conn *tls_accept(intptr_t sock)
 	}
 
 	SSL_set_fd(ssl, (int)sock);
+	SSL_set_accept_state(ssl);
+	return (tls_conn*)ssl;
+}
 
-	// A client that refuses the certificate is no error of ours to print: the accept just fails.
-	if (SSL_accept(ssl) <= 0) {
-		ERR_clear_error();
-		SSL_free(ssl);
-		tls_server_release();
+// A client that refuses the certificate is no error of ours to print: the handshake just fails.
+
+int tls_handshake(tls_conn *c)
+{
+	SSL *ssl = (SSL*)c;
+	int n = SSL_do_handshake(ssl);
+
+	if (n > 0)
+		return 1;
+
+	int err = SSL_get_error(ssl, n);
+
+	if (err == SSL_ERROR_WANT_READ)
+		return TLS_WANT_READ;
+
+	if (err == SSL_ERROR_WANT_WRITE)
+		return TLS_WANT_WRITE;
+
+	ERR_clear_error();
+	return 0;
+}
+
+tls_conn *tls_accept(intptr_t sock)
+{
+	tls_conn *c = tls_accept_start(sock);
+
+	if (c && (tls_handshake(c) != 1)) {
+		tls_close(c);
 		return NULL;
 	}
 
-	return (tls_conn*)ssl;
+	return c;
 }
 
 #if defined(_WIN32) && !TLS_WINSTORE
@@ -315,7 +341,10 @@ void tls_close(tls_conn *c)
 {
 	SSL *ssl = (SSL*)c;
 	bool is_server = SSL_is_server(ssl);
-	SSL_shutdown(ssl);
+
+	if (SSL_is_init_finished(ssl))	// a handshake that failed or was given up on has no close_notify to send
+		SSL_shutdown(ssl);
+
 	SSL_free(ssl);
 	ERR_clear_error();
 

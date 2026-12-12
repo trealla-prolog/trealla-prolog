@@ -105,6 +105,7 @@ void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, 
 	return NULL;
 }
 
+bool tpl_accept_ssl(query *q, stream *str, unsigned ms) { (void)q; (void)str; (void)ms; return false; }
 const char *tpl_servername(stream *str) { (void)str; return NULL; }
 
 size_t tpl_write(const void *ptr, size_t nbytes, stream *str)

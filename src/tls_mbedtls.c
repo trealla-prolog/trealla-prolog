@@ -158,7 +158,7 @@ static int bio_recv(void *arg, unsigned char *buf, size_t len)
 	return MBEDTLS_ERR_NET_RECV_FAILED;
 }
 
-// The handshake, on a blocking socket, where a want means a signal came: go again.
+// The handshake, or as far as a non-blocking socket lets it get: a want a signal caused goes again.
 
 static int handshake(tls_conn *c)
 {
@@ -319,7 +319,7 @@ bool tls_server_setup(const char *keyfile, const char *certfile, const char **re
 	return true;
 }
 
-tls_conn *tls_accept(intptr_t sock)
+tls_conn *tls_accept_start(intptr_t sock)
 {
 	if (!server_hold())
 		return NULL;
@@ -333,10 +333,38 @@ tls_conn *tls_accept(intptr_t sock)
 
 	mbedtls_ssl_set_bio(&c->ssl, c, bio_send, bio_recv, NULL);
 
-	// A client that refuses the certificate is no error of ours to print: the accept just fails.
-	if (mbedtls_ssl_setup(&c->ssl, &g_server_conf) || handshake(c)) {
-		free_conn(c);
-		tls_server_release();
+	if (mbedtls_ssl_setup(&c->ssl, &g_server_conf)) {
+		tls_close(c);
+		return NULL;
+	}
+
+	return c;
+}
+
+// A client that refuses the certificate is no error of ours to print: the handshake just fails.
+
+int tls_handshake(tls_conn *c)
+{
+	int ret = handshake(c);
+
+	if (!ret)
+		return 1;
+
+	if (ret == MBEDTLS_ERR_SSL_WANT_READ)
+		return TLS_WANT_READ;
+
+	if (ret == MBEDTLS_ERR_SSL_WANT_WRITE)
+		return TLS_WANT_WRITE;
+
+	return 0;
+}
+
+tls_conn *tls_accept(intptr_t sock)
+{
+	tls_conn *c = tls_accept_start(sock);
+
+	if (c && (tls_handshake(c) != 1)) {
+		tls_close(c);
 		return NULL;
 	}
 

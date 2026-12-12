@@ -24,6 +24,13 @@ extern bool tls_server_setup(const char *keyfile, const char *certfile, const ch
 extern void tls_server_release(void);
 extern tls_conn *tls_accept(intptr_t sock);
 
+// tls_accept() in steps, for a non-blocking socket: tls_accept_start() sets up without a word sent, then each
+// tls_handshake() gives 1 when done, 0 on failure, or TLS_WANT_READ or TLS_WANT_WRITE to wait for the socket and call
+// again. One not done is dropped with tls_close().
+
+extern tls_conn *tls_accept_start(intptr_t sock);
+extern int tls_handshake(tls_conn *c);
+
 // reason is set when it fails: unavailable, cacert_load_failed, certificate_verify_failed, hostname_mismatch,
 // ip_address_mismatch or handshake_failed.
 

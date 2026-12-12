@@ -515,23 +515,6 @@ int tpl_sock_send(stream *str, const void *src, size_t len)
 }
 #endif
 
-// Bounds each blocking recv() and send() on fd to ms milliseconds, 0 for none: a TLS handshake's wait for a client.
-void tpl_sock_timeouts(int fd, unsigned ms)
-{
-#if defined(_WIN32)
-	DWORD t = ms;
-	setsockopt(SOCK_OF(fd), SOL_SOCKET, SO_RCVTIMEO, (const char*)&t, sizeof(t));
-	setsockopt(SOCK_OF(fd), SOL_SOCKET, SO_SNDTIMEO, (const char*)&t, sizeof(t));
-#elif !defined(__wasi__)
-	struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#else
-	(void)fd;
-	(void)ms;
-#endif
-}
-
 // The socket's sending half closed, so the peer reads end of file once it has the rest.
 void tpl_shutdown_output(stream *str)
 {
@@ -977,6 +960,67 @@ bool tpl_wait_fd_writable(query *q, int fd)
 	return true;
 }
 #endif
+
+// A server's TLS handshake on str's socket. Given ms, not 0, the socket is made non-blocking and the handshake as a
+// whole may take that long, waiting as reads do, so an interrupt or cancel still reaches it: a client that says
+// nothing, or too little, can't hold the accepting thread. SO_RCVTIMEO can't do it: Windows ignores it on the
+// non-overlapped sockets used here. False if the handshake failed or ran out of time.
+
+bool tpl_accept_ssl(query *q, stream *str, unsigned ms)
+{
+#if TPL_FEATURE_TLS
+	int fd = fileno(str->fp_in);
+	intptr_t sock = (intptr_t)SOCK_OF(fd);
+
+#if !defined(__wasi__)
+	if (ms) {
+		tls_conn *c = tls_accept_start(sock);
+
+		if (!c)
+			return false;
+
+		tpl_set_nonblocking(str);
+		uint64_t deadline = monotonic_time_in_usec() + (uint64_t)ms * 1000;
+		int timeout_ms = str->timeout_ms;
+		int r;
+
+		while ((r = tls_handshake(c)) < 0) {
+			uint64_t now = monotonic_time_in_usec();
+
+			if (now >= deadline)
+				break;
+
+			str->timeout_ms = (int)((deadline - now + 999) / 1000);
+
+			if (!tpl_wait_fd(q, fd, r == TLS_WANT_WRITE, str))
+				break;
+		}
+
+		str->timeout_ms = timeout_ms;
+		str->timed_out = false;
+
+		if (r != 1) {
+			tls_close(c);
+			return false;
+		}
+
+		str->sslptr = c;
+		return true;
+	}
+#else
+	(void)q;
+	(void)ms;
+#endif
+
+	str->sslptr = tls_accept(sock);
+	return str->sslptr != NULL;
+#else
+	(void)q;
+	(void)str;
+	(void)ms;
+	return false;
+#endif
+}
 
 // A task's line from its socket. Its scheduler, not this, waits for more
 // (see do_yield_on_read()), so a line cut short by EAGAIN is kept on the

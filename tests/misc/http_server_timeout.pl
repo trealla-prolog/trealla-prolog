@@ -1,6 +1,6 @@
-% http_server/2's timeout(Secs): a connection that says nothing, over HTTP, before a TLS handshake or after one, holds
-% up the requests behind it no longer than that, and plain HTTP sent to HTTPS no longer ends the server. A WebSocket
-% handed over keeps no timeout. A build without TLS or threads prints the same.
+% http_server/2's timeout(Secs): a connection that says nothing, over HTTP, before a TLS handshake or after one, or
+% that dribbles its TLS handshake, holds up the requests behind it no longer than that, and plain HTTP sent to HTTPS
+% no longer ends the server. A WebSocket handed over keeps no timeout. A build without TLS or threads prints the same.
 
 :- use_module(library(http/thread_httpd)).
 :- use_module(library(http/http_dispatch)).
@@ -37,6 +37,7 @@ expected([
 	'http: served behind a quiet connection',
 	'https: served behind a quiet connection',
 	'https: served behind a quiet TLS client',
+	'https: served behind a slow TLS client',
 	'https: served after plain HTTP sent to it',
 	'ws: open after 2 s quiet',
 	'wss: open after 2 s quiet'
@@ -66,6 +67,7 @@ run :-
 	quiet(http, 3444, tcp, 'served behind a quiet connection'),
 	quiet(https, 3445, tcp, 'served behind a quiet connection'),
 	quiet(https, 3445, tls, 'served behind a quiet TLS client'),
+	quiet(https, 3445, slow, 'served behind a slow TLS client'),
 	quiet(https, 3445, plain_http, 'served after plain HTTP sent to it'),
 	idle_ws(ws, 3444),
 	idle_ws(wss, 3445),
@@ -82,13 +84,29 @@ quiet(Scheme, Port, How, Label) :-
 		( Body == "hi" -> format("~w: ~w~n", [Scheme, Label]) ; format("~w: ~w got ~q~n", [Scheme, How, Body]) )
 	;	format("~w: ~w not served~n", [Scheme, How])
 	),
-	catch(close(Q), _, true).
+	(	How == slow -> thread_join(Q) ; catch(close(Q), _, true) ).
+
+% A TLS record header promising 257 bytes, then a byte every 0.3 s: a handshake that never finishes but is never
+% quiet for long. The server closing the connection ends it.
+
+drip(Q, N) :-
+	(	N > 0, catch((sleep(0.3), put_char(Q, a), flush_output(Q)), _, fail) ->
+		N1 is N - 1,
+		drip(Q, N1)
+	;	catch(close(Q), _, true)
+	).
 
 first(tcp, Port, Q) :-
 	socket_client_open('127.0.0.1':Port, Q, []).
 first(tls, Port, Q) :-
 	cert(C),
 	socket_client_open(localhost:Port, Q, [ssl(true), cacert(C)]).
+first(slow, Port, Q) :-
+	socket_client_open('127.0.0.1':Port, Q0, []),
+	maplist(put_char(Q0), ['\x16\', '\x3\', '\x1\', '\x1\', '\x1\']),
+	flush_output(Q0),
+	thread_create(drip(Q0, 60), Id, []),
+	Q = Id.
 first(plain_http, Port, Q) :-
 	socket_client_open('127.0.0.1':Port, Q, []),
 	format(Q, "GET /hi HTTP/1.0\r\n\r\n", []),

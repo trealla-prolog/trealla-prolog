@@ -11,9 +11,9 @@ Options:
 
   * port(?Port): an integer, Host:Port, or unbound for any free port.
   * ssl([certificate_file(File), key_file(File)]): serve HTTPS.
-  * timeout(Secs): how long a TLS handshake, or reading a request, waits
-    for more input, 60 by default, or infinite. A connection quiet for
-    longer is closed, so it can't hold up the requests behind it.
+  * timeout(Secs): how long a TLS handshake may take, and reading a
+    request wait for more input, 60 by default, or infinite. A connection
+    slower than that is closed, so it can't hold up the requests behind it.
 
 A client whose TLS handshake fails, such as one sending plain HTTP to
 HTTPS, is dropped, and the server goes on.
