@@ -168,6 +168,11 @@ size_t tpl_b64_decode(const char *s, size_t nbytes, char **pdst)
 		}
 	}
 
+	if (inbuf_size == 1) {				// six bits hold no whole byte
+		*dst = '\0';
+		return (size_t)-1;
+	}
+
 	if (inbuf_size) {
 		for (int i = inbuf_size; i < 4; i++)
 			inbuf[i] = 0;

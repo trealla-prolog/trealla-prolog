@@ -7,4 +7,4 @@
 // caller...
 
 size_t tpl_b64_encode(const char *src, size_t nbytes, char **pdst, int breaks, int cr);
-size_t tpl_b64_decode(const char *src, size_t nbytes, char **pdst);
+size_t tpl_b64_decode(const char *src, size_t nbytes, char **pdst);	// (size_t)-1 if a lone character is left over

@@ -5539,8 +5539,8 @@ static bool sha_options(query *q, cell *p3, pl_ctx p3_ctx, bool hmac, unsigned *
 	return true;
 }
 
-// The bytes the hash predicates take for Data, an atom, a string, or a list of codes or chars: its UTF-8, or with
-// octet one byte per code. Into *out, which the caller frees.
+// The bytes the hash predicates take for Data, and base64/3 for a Base64 list: an atom, a string, or a list of codes
+// or chars, as its UTF-8, or with octet one byte per code. Into *out, which the caller frees.
 
 static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, size_t *outlen, sha_err *e)
 {
@@ -5951,13 +5951,17 @@ static int do_b64encode_2(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 	return ok;
 }
 
-static int do_b64decode_2(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+static int do_b64decode_2(query *q, cell *p1, pl_ctx p1_ctx, const char *str, size_t len)
 {
-	const char *str = C_STR(q, p2);
-	size_t len = C_STRLEN(q, p2);
 	char *dstbuf = TPL_malloc(len+1);
 	CHECKED(dstbuf);
 	size_t n = tpl_b64_decode(str, len, &dstbuf);
+
+	if (n == (size_t)-1) {
+		TPL_free(dstbuf);
+		return false;
+	}
+
 	cell tmp;
 	make_stringn(&tmp, dstbuf, n);
 	TPL_free(dstbuf);
@@ -5973,27 +5977,19 @@ static bool bif_base64_3(query *q)
 
 	if (is_atom(p1))
 		return do_b64encode_2(q, p1, p1_ctx, p2, p2_ctx);
-	else if (is_list(p2)) {
-		PROLOG_LIST_HANDLER(p2);
-		SB(pr);
+	else if (is_iso_list(p2)) {
+		char *data;
+		size_t len;
+		sha_err e;
 
-		while (is_list(p2)) {
-			cell *h = PROLOG_LIST_HEAD(p2);
-			h = deref(q, h, p2_ctx);
-			SB_sprintf(pr, "%s", C_STR(q, h));
-			p2 = PROLOG_LIST_TAIL(p2);
-			p2 = deref(q, p2, p2_ctx);
-			p2_ctx = q->latest_ctx;
-		}
+		if (!sha_text(q, p2, p2_ctx, false, &data, &len, &e))
+			return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
-		cell tmp;
-		make_string(&tmp, SB_cstr(pr));
-		SB_free(pr);
-		bool ok = do_b64decode_2(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
+		bool ok = do_b64decode_2(q, p1, p1_ctx, data, len);
+		TPL_free(data);
 		return ok;
 	} else if (is_atom(p2))
-		return do_b64decode_2(q, p1, p1_ctx, p2, p2_ctx);
+		return do_b64decode_2(q, p1, p1_ctx, C_STR(q, p2), C_STRLEN(q, p2));
 
 	return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
 }
