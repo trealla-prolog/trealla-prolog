@@ -165,6 +165,7 @@ re_t re_compile(const char* pattern, unsigned char** buf)
   regex_t re_compiled[MAX_REGEXP_OBJECTS];
   static unsigned char tmp_ccl_buf[MAX_CHAR_CLASS_LEN];
   unsigned char *ccl_buf = TPL_malloc(sizeof(tmp_ccl_buf));
+  ccl_buf[0] = 0;
   int ccl_bufidx = 1;
 
   char c;     /* current char in pattern   */
@@ -212,14 +213,13 @@ re_t re_compile(const char* pattern, unsigned char** buf)
             } break;
           }
         }
-        /* '\\' as last char in pattern -> invalid regular expression. */
-/*
         else
         {
-          re_compiled[j].type = CHAR;
-          re_compiled[j].ch = pattern[i];
+          /* '\\' as last char in pattern -> invalid regular expression. */
+          TPL_free(ccl_buf);
+          *buf = NULL;
+          return 0;
         }
-*/
       } break;
 
       /* Character class: */
