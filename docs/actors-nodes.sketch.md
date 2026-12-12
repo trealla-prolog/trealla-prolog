@@ -92,7 +92,7 @@ Web Prolog's wire format hasn't been read for this sketch, so how hard an adapte
 ## To settle
 
 - `@` is only a prefix operator in Trealla (`fy 100`, for mode declarations), and SWI 11, Scryer and GNU have no infix `@`. The library would declare `op(200, xfx, @)`; the prefix and infix forms can coexist, as `-`'s do.
-- Atoms in remote messages grow the atom table, as in Erlang.
+- Only functor names are interned, so a peer's plain atoms cost the atom table nothing, but each new functor name in its messages stays for good. Unlike Erlang, where every atom does; a trusted cluster either way.
 - Whether `tpl` should also take a node name on its command line, so a program needn't start its node itself.
 - `from(Pid)` and remote senders. The C filter sees the sender of the last hop, so a message passed on by a reader shows the reader as its sender, and `from(Id@Node)` can't name a remote one. Either the reader delivers each message with its remote sender, a change in C, or `from/1` is documented as local only.
 - `max_message_size` between nodes: 16 MB by default, and a bigger message closes the connection with 1009, which is a node down. Erlang has no limit. Probably a `node_start` option, unlimited between nodes that passed the handshake.
