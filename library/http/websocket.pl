@@ -417,9 +417,22 @@ await_close(WS, Deadline) :-
 	(	Left =< 0 -> true
 	;	set_stream(WS, timeout(Left)),
 		'$ws_read'(WS, Op, _, _),
-		(	memberchk(Op, [close, eof, error]) -> true
+		(	Op == close -> true
+		;	memberchk(Op, [eof, error]) -> linger(WS, Deadline)
 		;	await_close(WS, Deadline)
 		)
+	).
+
+% After a read error, what the peer sent and was never read would turn the close into a reset, which on Windows
+% loses the close frame sent ahead of it: so read it all, till the peer closes.
+
+linger(WS, Deadline) :-
+	get_time(Now),
+	Left is Deadline - Now,
+	(	Left =< 0 -> true
+	;	set_stream(WS, timeout(Left)),
+		'$ws_linger'(WS, Done),
+		(Done == true -> true ; linger(WS, Deadline))
 	).
 
 % Any stream...

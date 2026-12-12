@@ -81,7 +81,7 @@ Control frames are limited to 125 bytes of payload. So the data of `ping/1` and 
 - ping replies;
 - the close handshake and the guard around a server goal.
 
-**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Four builtins, in a new `src/bif_websocket.c`:
+**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Five builtins, in a new `src/bif_websocket.c`:
 
 - **`'$ws_open'(+S, +Mode, +MaxSize, +Subprotocol)`** attaches WebSocket state to the stream: role, size limit, subprotocol, a partial-message buffer, and close sent/received flags.
 - **`'$ws_read'(+S, -Opcode, -Code, -Data)`** returns the next control frame or complete data message.
@@ -95,7 +95,9 @@ Control frames are limited to 125 bytes of payload. So the data of `ping/1` and 
 - **`'$ws_write'(+S, +Opcode, +Code, +Data)`** sends one frame (FIN set), masked when the role is client. Code is a close's code, or 0 for a close with no payload. Any code but those a peer accepts (1000-1003, 1007-1014, 3000-4999) is `domain_error(websocket_close_code, Code)`, and `ws_send/2` refuses 0.
   - The key is 4 fresh bytes from the source `crypto_n_random_bytes/2` uses.
   - Header and payload are built in one buffer and written, then flushed.
+  - On Windows a socket's frames go out by `send()` (`tpl_sock_send()`), not stdio, whose writes on a socket block whatever FIONBIO says. A task sending to a full socket would otherwise hold its thread, and a task receiving the echoes on that thread could never run: 20 MB echoed between two tasks hung there.
 - **`'$ws_state'(+S, -Mode, -Subprotocol, -CloseSent, -CloseReceived)`**, for `ws_property/2` and `ws_close/3`. It fails for a stream that is not a WebSocket, or is closed.
+- **`'$ws_linger'(+S, -Done)`**, for `ws_close/3` after a read error or end of file. The first call shuts a plain socket's sending side, so the peer reads end of file after our close (a TLS socket is left open, as a raw shutdown would cut off its close_notify). Each call reads and drops what comes, `Done` true at end of file. It takes the read turn, and a task parks in it as in `'$ws_read'/4`.
 
 The state hangs off the stream (`str->ws`) and is reference-counted: `close/1` detaches it, under the I/O lock, and a call still in progress in another thread finds it closed at its next read or write rather than freed.
 
@@ -135,7 +137,8 @@ On receiving a close, `ws_receive` echoes it with the same code if no close has 
 - sends `close(Code, Data)` unless one has gone already;
 - then, unless a close has come already, reads until one does;
 - data messages in between are dropped, since the RFC lets the peer keep sending until it sees our close. SWI raises `websocket_error(unexpected_message, Reply)` instead;
-- the wait is bounded by the `timeout/1` given, or 10 seconds, so a peer that never answers can't hold a thread;
+- if the read ends in an error, or meets end of file, it lingers, with `'$ws_linger'/2`, until the peer closes. A read error leaves the peer's bytes unread (the rest of a frame over the size limit, say), and closing a socket with unread input sends a reset, not a FIN. A Windows peer drops what it had not read yet when a reset comes, our close frame included: it read plain end of file, not 1009, until this was added. Neither SWI nor the RFC does this, but web servers do (nginx's lingering close);
+- the wait, lingering included, is bounded by the `timeout/1` given, or 10 seconds, so a peer that never answers can't hold a thread;
 - the stream is closed in every case.
 
 A send to a peer that has gone raises an I/O error, and Trealla closes the stream. Probed on macOS: the next write gets `existence_error(stream, S)`, with no SIGPIPE. So `ws_close/3` and the server guard treat an already-closed stream as closed, not as an error. Linux needs the same probe, since a stray SIGPIPE there kills the process.

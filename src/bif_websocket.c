@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#endif
+
 #include "network.h"
 #include "prolog.h"
 #include "query.h"
@@ -32,7 +37,7 @@ struct ws_state_ {
 	const query *writer;				// whose frame is going out, perhaps parked; under io_lock
 	uint64_t max_size;
 	char *subprotocol;
-	bool is_server, can_read, can_write, closed, close_sent, close_received, broken;
+	bool is_server, can_read, can_write, closed, close_sent, close_received, broken, lingering;
 	uint8_t pend[8];					// a character held back on the stream before it became a WebSocket
 	unsigned pend_len, pend_pos;
 
@@ -660,6 +665,60 @@ static bool bif_sys_ws_read_4(query *q)
 	return ok;
 }
 
+// '$ws_linger'(+S, -Done): once a read error leaves the peer's bytes unread, closing answers them with a reset,
+// and on Windows a reset throws away what the peer had not read yet: the close frame sent before it. The first call
+// shuts a plain socket's sending side, so that the peer reads end of file after the close; each reads and drops
+// what comes, Done true at end of file.
+
+static bool bif_sys_ws_linger_2(query *q)
+{
+	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_NEXT_ARG(p1,var);
+	stream *str;
+	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, false);
+
+	if (!ws)
+		return false;
+
+	ws_unpark(q, ws, false);
+	acquire_lock(&ws->io_lock);
+	bool busy = ws->reader && (ws->reader != q), shut = !busy && !ws->lingering;
+
+	if (!busy) {
+		ws->reader = q;
+		ws->lingering = true;
+	}
+
+	release_lock(&ws->io_lock);
+
+	if (busy) {
+		ws_unref(q->pl, ws);
+		return throw_error(q, pstr, pstr_ctx, "permission_error", "input,busy_stream");
+	}
+
+	if (shut && str->is_socket && !str->ssl)
+		tpl_shutdown_output(str);
+
+	uint8_t buf[4096];
+	size_t got;
+	int st = ws_recv(q, str, ws, buf, sizeof(buf), &got);
+
+	if ((st == WS_STOP) && !q->did_throw && q->is_task) {
+		ws_park(q, ws);
+		return false;
+	}
+
+	ws_end_read(ws);
+	ws_unref(q->pl, ws);
+
+	if (st == WS_STOP)
+		return false;
+
+	cell tmp;
+	make_atom(&tmp, st == WS_EOF ? g_true_s : g_false_s);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
 // Sends ws->out from out_pos on, then flushes. Waits for room with no lock held; a task parks instead.
 
 static int ws_push_out(query *q, stream *str, ws_state *ws)
@@ -678,6 +737,12 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 
 		FILE *fp = str->fp_out ? str->fp_out : str->fp;
 		int fd = (fp && !str->is_string) ? fileno(fp) : -1;
+#if defined(_WIN32)
+		bool by_send = str->sock_nb && str->fp_in && !str->ssl;
+
+		if (str->sock_nb && str->fp_in)
+			fd = fileno(str->fp_in);		// the handle Winsock knows, to wait on
+#endif
 		const char *src = ws->out + ws->out_pos;
 		size_t len = ws->out_len - ws->out_pos;
 		errno = 0;
@@ -695,6 +760,26 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 					wait = true;
 				else if (n == TLS_WANT_READ)
 					wait = wait_read = true;
+				else
+					failed = true;
+			}
+		} else
+#endif
+#if defined(_WIN32)
+		if (by_send) {
+			// Past stdio, whose writes on a socket block whatever FIONBIO says: a full socket parks a task.
+			if (!len)
+				flushed = true;
+			else if (fp && (fflush(fp) == EOF)) {	// anything written before this became a WebSocket goes first
+				clearerr(fp);
+				failed = true;
+			} else {
+				int n = tpl_sock_send(str, src, len);
+
+				if (n > 0)
+					ws->out_pos += n;
+				else if ((n < 0) && (errno == EAGAIN))
+					wait = true;
 				else
 					failed = true;
 			}
@@ -1153,6 +1238,7 @@ builtins g_websocket_bifs[] =
 	{"$ws_read", 4, bif_sys_ws_read_4, "+stream,-atom,-integer,-string", false, false, BLAH},
 	{"$ws_write", 4, bif_sys_ws_write_4, "+stream,+atom,+integer,+string", false, false, BLAH},
 	{"$ws_state", 5, bif_sys_ws_state_5, "+stream,-atom,-atom,-boolean,-boolean", false, false, BLAH},
+	{"$ws_linger", 2, bif_sys_ws_linger_2, "+stream,-boolean", false, false, BLAH},
 
 	{0}
 };

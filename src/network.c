@@ -484,7 +484,8 @@ int tpl_accept(stream *str, char **addr, int *port)
 
 // A non-blocking socket reads with recv() into the stream's own buffer (srcbuf, which tls_read() fills for TLS)
 // rather than through stdio, where EAGAIN was a sticky error that looked like end of file, and where Windows'
-// CRT blocks whatever FIONBIO says. Writes stay with stdio, which on Windows blocks regardless.
+// CRT blocks whatever FIONBIO says. Writes stay with stdio, which on Windows blocks regardless; a WebSocket's go by
+// tpl_sock_send() there, so that a task can park.
 
 void tpl_set_nonblocking(stream *str)
 {
@@ -496,6 +497,31 @@ void tpl_set_nonblocking(stream *str)
 	int flag = 1;	// an int, as FIONBIO reads: an unsigned long's first bytes are 0 on 64-bit big-endian
 	ioctl(fileno(str->fp_in), FIONBIO, &flag);
 	str->sock_nb = true;
+#endif
+}
+
+#if defined(_WIN32)
+// One send() past stdio, whose writes on a socket block whatever FIONBIO says: the bytes sent, or -1 with errno set
+// (EAGAIN when the socket has no room yet). fp_in's descriptor holds the handle Winsock knows.
+int tpl_sock_send(stream *str, const void *src, size_t len)
+{
+	int max = len > INT_MAX ? INT_MAX : (int)len;
+	int n = send(SOCK_OF(fileno(str->fp_in)), (const char*)src, max, 0);
+
+	if (n < 0)
+		TPL_SOCK_ERRNO();
+
+	return n;
+}
+#endif
+
+// The socket's sending half closed, so the peer reads end of file once it has the rest.
+void tpl_shutdown_output(stream *str)
+{
+#if defined(_WIN32)
+	shutdown(SOCK_OF(fileno(str->fp_in)), SD_SEND);
+#elif !defined(__wasi__)
+	shutdown(fileno(str->fp_out ? str->fp_out : str->fp), SHUT_WR);
 #endif
 }
 
