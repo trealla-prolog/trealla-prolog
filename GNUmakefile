@@ -342,7 +342,7 @@ SRCOBJECTS = tpl.o \
 	src/bif_tasks.o \
 	src/bif_threads.o \
 	src/bif_uri.o \
-	src/bif_websocket.o \
+	$(BIF_WEBSOCKET_OBJECT) \
 	src/compile.o \
 	src/files.o \
 	src/gc.o \
@@ -367,9 +367,11 @@ SRCOBJECTS = tpl.o \
 
 ifdef NONETWORK
 BIF_NET_OBJECT = src/bif_net_none.o
+BIF_WEBSOCKET_OBJECT = src/bif_websocket_none.o
 NETWORK_OBJECT = src/network_none.o
 else
 BIF_NET_OBJECT = src/bif_net.o
+BIF_WEBSOCKET_OBJECT = src/bif_websocket.o
 NETWORK_OBJECT = src/network.o
 endif
 
