@@ -1,0 +1,17 @@
+subprotocol chat
+text hello
+text 'café ☕'
+binary '\x0\ÿa'
+json pairs([string([n])-list([number(1),boolean(true)])])
+prolog f(x,'A b',[1.5])
+pong hi
+big text 70000 intact
+big binary 1000000 intact
+too big 1009 ws_receive/3: Not enough resources: max_message_size
+goal error 1011 atom_length/2: Arguments are not sufficiently instantiated
+client close ok
+server close 1000 bye
+close waits no longer than the timeout
+cancelled reader released
+tasks 20
+cancelled writer frames intact

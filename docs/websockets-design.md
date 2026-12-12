@@ -196,6 +196,8 @@ Reads: one reader per WebSocket. A second gets `permission_error(input, busy_str
   - then the close handshake from each side.
 - **Concurrency** (threads only): one thread receiving while others send, over `ws://` and `wss://`, to exercise the I/O lock and the write turn.
 - **Tasks**: one task sending 20 MB while another receives the echoes, and a reader and a writer cancelled while parked, after which the next reader and writer carry on and the echoes stay whole.
+- **Over TLS** (tests/misc/websocket_wss.pl, the same output from builds without TLS or threads): the messages, closes, size limit and task checks again over `wss://`, plus a 70,000-character text of two-byte characters and a 1 MB binary, which cross many TLS records. The size limit's close comes after a lingering read with no shutdown on TLS.
+- **Windows**: CI runs `make test`, not `make misc`, so these round trips ran on Windows only in a VM: a cross-built x64 binary without TLS, and CI's x64 and ARM64 release builds with it. The VM's `Sleep(1)` takes about 167 ms, so the 20 MB task check over `wss://` there sometimes runs past its 20 s limit; everything else passed.
 - **Interop**, by hand, not in CI: against SWI's server and client, and `websocat` if Homebrew has it. The Autobahn test suite is the full conformance check, but it needs Docker or Python 2, which this Mac doesn't have, so CI or another machine.
   - Done against SWI 11.1 both ways: subprotocol, text, binary, ping, JSON and Prolog messages, a 70,000-byte text, and the close. `websocat` is not installed here (Homebrew has 1.14.2); Autobahn not run.
 
