@@ -60,7 +60,7 @@ names(Ns) :-
 	findall(N, hash(N, _, _, _), Ns0),
 	errs(Es), findall(N, member(N-_-_, Es), Ns1),
 	data_errs(Ds), findall(N, member(N-_-_-_, Ds), Ns2),
-	append([Ns0, [default, hmac_long], Ns1, Ns2], Ns).
+	append([Ns0, [default, hmac_long], Ns1, Ns2, [cyclic_data, cyclic_key]], Ns).
 
 main :-
 	(	predicate_property(crypto_data_hash(_, _, _), built_in)
@@ -77,7 +77,10 @@ run :-
 	errs(Es),
 	forall(member(N-O-E, Es), check(N, catch((crypto_data_hash(abc, _, O), fail), error(E0, _), subsumes_term(E, E0)))),
 	data_errs(Ds),
-	forall(member(N-D-O-E, Ds), check(N, catch((crypto_data_hash(D, _, O), fail), error(E0, _), subsumes_term(E, E0)))).
+	forall(member(N-D-O-E, Ds), check(N, catch((crypto_data_hash(D, _, O), fail), error(E0, _), subsumes_term(E, E0)))),
+	L = [0'a|L],
+	check(cyclic_data, catch((crypto_data_hash(L, _, []), fail), error(type_error(string, _), _), true)),
+	check(cyclic_key, catch((crypto_data_hash(abc, _, [hmac(L)]), fail), error(domain_error(hash_option, _), _), true)).
 
 check(Name, Goal) :-
 	(   \+ \+ catch(Goal, E, (format("~w threw ~q~n", [Name, E]), fail))
