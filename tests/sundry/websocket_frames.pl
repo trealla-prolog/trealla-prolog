@@ -5,6 +5,8 @@
 :- use_module(library(lists)).
 :- initialization(main).
 
+% Always opened in binary: Windows' text mode turns a masked 0x0A into CR LF and ends a read at 0x1A.
+
 file('websocket_frames.tmp').
 
 put_file(Bytes) :-
@@ -23,7 +25,7 @@ get_all(S, Bytes) :-
 
 sent(Mode, Msgs, Bytes) :-
 	file(F),
-	setup_call_cleanup(open(F, write, S), (ws_open(S, WS, [mode(Mode)]), maplist(ws_send(WS), Msgs)), close(S)),
+	setup_call_cleanup(open(F, write, S, [type(binary)]), (ws_open(S, WS, [mode(Mode)]), maplist(ws_send(WS), Msgs)), close(S)),
 	get_file(Bytes).
 
 % The messages Mode receives from Bytes, up to end of file or an error...
@@ -34,7 +36,7 @@ received(Mode, Bytes, Msgs) :-
 received(Mode, Bytes, Options, Msgs) :-
 	put_file(Bytes),
 	file(F),
-	setup_call_cleanup(open(F, read, S), (ws_open(S, WS, [mode(Mode)|Options]), receive_all(WS, Msgs)), close(S)).
+	setup_call_cleanup(open(F, read, S, [type(binary)]), (ws_open(S, WS, [mode(Mode)|Options]), receive_all(WS, Msgs)), close(S)).
 
 receive_all(WS, Msgs) :-
 	catch(ws_receive(WS, M), error(E, _), M = error(E)),
@@ -86,9 +88,9 @@ main :-
 	test(close_reason, (received(client, [0x88,0x05,0x03,0xe8,0x62,0x79,0x65], M), show(M))),
 	test(close_code_registered, (received(client, [0x88,0x02,0x03,0xf4], M), show(M))),
 	test(end_of_file, (received(client, [0x81,0x01,0x61], M), show(M))),
-	test(json_format, (text_frame('{"n": [1]}', B), put_file(B), file(F), open(F, read, S), ws_open(S, WS, []),
+	test(json_format, (text_frame('{"n": [1]}', B), put_file(B), file(F), open(F, read, S, [type(binary)]), ws_open(S, WS, []),
 		ws_receive(WS, M, [format(json)]), close(S), show([M]))),
-	test(prolog_format, (text_frame('f(X, \'a b\').', B), put_file(B), file(F), open(F, read, S), ws_open(S, WS, []),
+	test(prolog_format, (text_frame('f(X, \'a b\').', B), put_file(B), file(F), open(F, read, S, [type(binary)]), ws_open(S, WS, []),
 		ws_receive(WS, M, [format(prolog), variable_names(Vs)]), close(S), maplist(name_var, Vs), show([M]))),
 	error_row(mask_server, server, [0x81,0x01,0x61]),
 	error_row(mask_client, client, [0x81,0x81,0,0,0,0,0x61]),
@@ -111,23 +113,23 @@ main :-
 	error_row(unexpected_eof, client, [0x81,0x05,0x48]),
 	error_row(after_error, client, [0xc1,0x00,0x81,0x01,0x61]),
 	test(max_message_size, (received(client, [0x01,0x03,0x61,0x62,0x63,0x80,0x02,0x64,0x65], [max_message_size(4)], M), show(M))),
-	test(send_errors, (file(F), open(F, write, S), ws_open(S, WS, [mode(server)]),
+	test(send_errors, (file(F), open(F, write, S, [type(binary)]), ws_open(S, WS, [mode(server)]),
 		length(L125, 125), maplist(=(a), L125), length(L123, 123), maplist(=(a), L123),
 		forall(member(Msg, [foo(1), binary("☕"), ping([b|L125]), close(1000, [b|L123]), close(999, ""), _]),
 			(catch(ws_send(WS, Msg), error(E, _), true), (E =.. [F1, A1|_], atomic(A1) -> format(" ~q(~q)", [F1, A1]) ; functor(E, F1, _), format(" ~q", [F1])))),
 		ws_send(WS, ping(L125)), ws_send(WS, close(1000, L123)), close(S), get_file(B), length(B, N), format(" ~d~n", [N]))),
-	test(close_codes_sent, (file(F), open(F, write, S), ws_open(S, WS, [mode(server)]),
+	test(close_codes_sent, (file(F), open(F, write, S, [type(binary)]), ws_open(S, WS, [mode(server)]),
 		forall(member(C, [0, 999, 1000, 1003, 1004, 1005, 1006, 1007, 1014, 1015, 2999, 3000, 4999, 5000]),
 			(catch((ws_send(WS, close(C, "")), R = sent), error(E, _), (E = domain_error(websocket_close_code, _) -> R = refused ; R = E)),
 			format(" ~w ~w", [C, R]))),
 		ws_send(WS, [opcode(close), data("")]), catch(ws_send(WS, [opcode(close), code(0), data("x")]), error(E0, _), true),
 		close(S), get_file(B), length(B, N), format(" ~q ~d~n", [E0, N]))),
-	test(property, (file(F), open(F, write, S), ws_open(S, WS, [mode(server), subprotocol(chat)]),
+	test(property, (file(F), open(F, write, S, [type(binary)]), ws_open(S, WS, [mode(server), subprotocol(chat)]),
 		findall(P, ws_property(WS, P), Ps), close(S), show([Ps]))),
-	test(not_websocket, (file(F), open(F, write, S), catch(ws_send(S, text(a)), error(E, _), true), close(S), show([E]))),
-	test(wrong_direction, (put_file([]), file(F), open(F, read, S), ws_open(S, WS, []), catch(ws_send(WS, text(a)), error(E1, _), true), close(S),
-		open(F, write, S2), ws_open(S2, WS2, []), catch(ws_receive(WS2, _), error(E2, _), true), close(S2), show([E1, E2]))),
-	test(close_twice, (file(F), open(F, write, S), ws_open(S, WS, [mode(server)]), ws_close(WS, 1000, ""), ws_close(WS, 1000, ""),
+	test(not_websocket, (file(F), open(F, write, S, [type(binary)]), catch(ws_send(S, text(a)), error(E, _), true), close(S), show([E]))),
+	test(wrong_direction, (put_file([]), file(F), open(F, read, S, [type(binary)]), ws_open(S, WS, []), catch(ws_send(WS, text(a)), error(E1, _), true), close(S),
+		open(F, write, S2, [type(binary)]), ws_open(S2, WS2, []), catch(ws_receive(WS2, _), error(E2, _), true), close(S2), show([E1, E2]))),
+	test(close_twice, (file(F), open(F, write, S, [type(binary)]), ws_open(S, WS, [mode(server)]), ws_close(WS, 1000, ""), ws_close(WS, 1000, ""),
 		get_file(B), hex(B))),
 	file(F),
 	delete_file(F).
