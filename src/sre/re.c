@@ -109,11 +109,6 @@ static const char* utf8_prev(const char* start, const char* t)
 /* Public functions: */
 int re_match(const char* pattern, const char* text, int* matchlength)
 {
-  /* re_compile() returns 0 on an invalid pattern and does NOT write
-     *buf on those paths, so buf must start NULL. Without this, an
-     invalid pattern - e.g. an unterminated char class from
-     sre_match/4 - reached TPL_free() with an indeterminate stack value:
-     "attempting free on address which was not TPL_malloc()-ed". */
   regex_t *tmp;
   unsigned char *buf = NULL;
   int ok = re_matchp(tmp = re_compile(pattern, &buf), text, matchlength);

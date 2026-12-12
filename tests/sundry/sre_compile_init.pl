@@ -1,4 +1,5 @@
 % Leading hyphen in the first character class read uninitialized ccl_buf[0], and a trailing backslash left an uninitialized regex_t slot.
+% Without the fix the backslash checks always fail, the hyphen ones only when that heap byte happens to be nonzero.
 
 :- initialization(main).
 
