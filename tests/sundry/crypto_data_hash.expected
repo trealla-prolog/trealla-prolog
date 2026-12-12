@@ -43,3 +43,5 @@ number_data ok
 compound_data ok
 partial_data ok
 big_octet ok
+cyclic_data ok
+cyclic_key ok

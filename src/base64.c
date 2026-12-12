@@ -144,15 +144,33 @@ size_t tpl_b64_decode(const char *s, size_t nbytes, char **pdst)
 
 	char *dst = *pdst;
 	uint8_t inbuf[4];
-	int inbuf_size = 0;
+	int inbuf_size = 0, pads = 0;
 
 	for (size_t i = 0; i < nbytes; i++) {
-		int n = conv_to_number(*s++);
+		int group_end = 0;
 
-		if (n >= 0)
-			inbuf[inbuf_size++] = (uint8_t)n;
+		if (*s == '=') {
+			s++;
 
-		if (inbuf_size == 4) {
+			if (inbuf_size >= 2) {					// padding ends a group of two or three; more groups may follow
+				pads = 3 - inbuf_size;
+				group_end = 1;
+			} else if (!inbuf_size && pads)
+				pads--;
+			else {
+				*dst = '\0';
+				return (size_t)-1;
+			}
+		} else {
+			int n = conv_to_number(*s++);
+
+			if (n >= 0) {
+				inbuf[inbuf_size++] = (uint8_t)n;
+				pads = 0;
+			}
+		}
+
+		if ((inbuf_size == 4) || group_end) {
 			size_t len = decode_base64(dst, inbuf, &inbuf_size);
 			dst += len;
 			bytes_left -= len;

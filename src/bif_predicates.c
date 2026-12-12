@@ -5565,6 +5565,11 @@ static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, 
 	} else if (is_list(p1)) {
 		cell *l = p1;
 		pl_ctx l_ctx = p1_ctx;
+		bool is_partial;
+
+		if (is_iso_list(p1) && !check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
+			err = "type_error";				// cyclic or improper, so the walk below never starts
+
 		PROLOG_LIST_HANDLER(l);
 
 		while (!err && is_list(l)) {
@@ -5788,6 +5793,13 @@ static const char *hmac_key(query *q, cell *k, pl_ctx k_ctx, char **key, size_t 
 	} else if ((is_atom(k) && !is_nil(k)) || is_string(k)) {
 		SB_strcatn(pr, C_STR(q, k), C_STRLEN(q, k));
 	} else {
+		bool is_partial;
+
+		if (is_iso_list(k) && !check_list(q, k, k_ctx, &is_partial, NULL) && !is_partial) {
+			SB_free(pr);
+			return "domain_error";			// cyclic or improper, so the walk below never starts
+		}
+
 		PROLOG_LIST_HANDLER(k);
 
 		while (is_iso_list(k)) {
@@ -5936,14 +5948,31 @@ static bool bif_crypto_data_hash_3(query *q)
 }
 #endif
 
-static int do_b64encode_2(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+static int do_b64encode_2(query *q, const char *str, size_t len, cell *p2, pl_ctx p2_ctx)
 {
-	const char *str = C_STR(q, p1);
-	size_t len = C_STRLEN(q, p1);
 	char *dstbuf = TPL_malloc((((len + 2) / 3) * 4) + 1);
 	CHECKED(dstbuf);
 	size_t n = tpl_b64_encode(str, len, &dstbuf, 0, 0);
-	cell tmp;
+
+	if (!is_var(p2)) {
+		char *data;
+		size_t dlen;
+		sha_err e;
+
+		if (sha_text(q, p2, p2_ctx, false, &data, &dlen, &e)) {
+			bool ok = (dlen == n) && !memcmp(data, dstbuf, n);
+			TPL_free(data);
+			TPL_free(dstbuf);
+			return ok;
+		}
+
+		if (strcmp(e.type, "instantiation_error")) {
+			TPL_free(dstbuf);
+			return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+		}
+	}
+
+	cell tmp;						// unbound, or a partial list to unify with
 	make_stringn(&tmp, dstbuf, n);
 	TPL_free(dstbuf);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
@@ -5970,28 +5999,29 @@ static int do_b64decode_2(query *q, cell *p1, pl_ctx p1_ctx, const char *str, si
 	return ok;
 }
 
+// base64(?Plain, ?Base64, +Options): a bound Plain is encoded and compared as text, else Base64 is decoded into a
+// string. Either may be an atom, a string, or a list of codes or chars.
+
 static bool bif_base64_3(query *q)
 {
 	GET_FIRST_ARG(p1,list_or_atom_or_var);
 	GET_NEXT_ARG(p2,list_or_atom_or_var);
 
-	if (is_atom(p1))
-		return do_b64encode_2(q, p1, p1_ctx, p2, p2_ctx);
-	else if (is_iso_list(p2)) {
-		char *data;
-		size_t len;
-		sha_err e;
+	if (is_var(p1) && is_var(p2))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
 
-		if (!sha_text(q, p2, p2_ctx, false, &data, &len, &e))
-			return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	cell *p = is_var(p1) ? p2 : p1;
+	pl_ctx p_ctx = is_var(p1) ? p2_ctx : p1_ctx;
+	char *data;
+	size_t len;
+	sha_err e;
 
-		bool ok = do_b64decode_2(q, p1, p1_ctx, data, len);
-		TPL_free(data);
-		return ok;
-	} else if (is_atom(p2))
-		return do_b64decode_2(q, p1, p1_ctx, C_STR(q, p2), C_STRLEN(q, p2));
+	if (!sha_text(q, p, p_ctx, false, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
-	return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
+	bool ok = is_var(p1) ? do_b64decode_2(q, p1, p1_ctx, data, len) : do_b64encode_2(q, data, len, p2, p2_ctx);
+	TPL_free(data);
+	return ok;
 }
 
 char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen)
