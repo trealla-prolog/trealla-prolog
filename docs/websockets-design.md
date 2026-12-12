@@ -90,6 +90,7 @@ Control frames are limited to 125 bytes of payload. So the data of `ping/1` and 
   - At end of file Opcode is `eof`. A protocol error is Opcode `error` and Data why, such as `mask` or `utf8`, which `ws_receive/3` throws with its own context. A message over the limit throws `resource_error(max_message_size)` from C. After either error the stream is out of step with the frames, so later reads give `eof`.
   - The read is resumable like `$bread/3`'s: the header and payload read so far are kept in the WebSocket state across a task's yields, EAGAIN waits and read timeouts, and a restart carries on from there.
   - A second reader gets `permission_error(input, busy_stream)`.
+  - Both refuse a direction the stream's mode lacks, with `permission_error(input, stream)` or `permission_error(output, stream)`, rather than call stdio on it: on Windows' msvcrt a write to a read-only `FILE` lands in its unread input.
   - Bytes already buffered when the handshake ends are used first, since a server may send a frame in the same packet as its 101.
 - **`'$ws_write'(+S, +Opcode, +Code, +Data)`** sends one frame (FIN set), masked when the role is client. Code is a close's code, or 0 for a close with no payload.
   - The key is 4 fresh bytes from the source `crypto_n_random_bytes/2` uses.

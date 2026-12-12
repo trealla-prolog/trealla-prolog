@@ -86,7 +86,9 @@ void ws_detach(prolog *pl, stream *str)
 	ws_unref(pl, ws);
 }
 
-static ws_state *ws_get(query *q, cell *pstr, pl_ctx pstr_ctx, stream **pstr_out)
+// The stream's WebSocket, refused for a direction its mode lacks: a write to a read-only FILE spoils its read buffer on Windows.
+
+static ws_state *ws_get(query *q, cell *pstr, pl_ctx pstr_ctx, stream **pstr_out, bool output)
 {
 	int n = get_stream(q, pstr);
 
@@ -106,6 +108,14 @@ static ws_state *ws_get(query *q, cell *pstr, pl_ctx pstr_ctx, stream **pstr_out
 
 	if (!ws) {
 		throw_error(q, pstr, pstr_ctx, "domain_error", "websocket");
+		return NULL;
+	}
+
+	const char *mode = str->mode ? str->mode : "";
+
+	if (output ? !strcmp(mode, "read") : (!strcmp(mode, "write") || !strcmp(mode, "append"))) {
+		ws_unref(q->pl, ws);
+		throw_error(q, pstr, pstr_ctx, "permission_error", output ? "output,stream" : "input,stream");
 		return NULL;
 	}
 
@@ -522,7 +532,7 @@ static bool bif_sys_ws_read_4(query *q)
 	GET_NEXT_ARG(p2,var);
 	GET_NEXT_ARG(p3,var);
 	stream *str;
-	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str);
+	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, false);
 
 	if (!ws)
 		return false;
@@ -797,7 +807,7 @@ static bool bif_sys_ws_write_4(query *q)
 	}
 
 	stream *str;
-	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str);
+	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, true);
 
 	if (!ws) {
 		TPL_free(buf);

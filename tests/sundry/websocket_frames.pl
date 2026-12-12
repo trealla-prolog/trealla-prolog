@@ -119,6 +119,8 @@ main :-
 	test(property, (file(F), open(F, write, S), ws_open(S, WS, [mode(server), subprotocol(chat)]),
 		findall(P, ws_property(WS, P), Ps), close(S), show([Ps]))),
 	test(not_websocket, (file(F), open(F, write, S), catch(ws_send(S, text(a)), error(E, _), true), close(S), show([E]))),
+	test(wrong_direction, (put_file([]), file(F), open(F, read, S), ws_open(S, WS, []), catch(ws_send(WS, text(a)), error(E1, _), true), close(S),
+		open(F, write, S2), ws_open(S2, WS2, []), catch(ws_receive(WS2, _), error(E2, _), true), close(S2), show([E1, E2]))),
 	test(close_twice, (file(F), open(F, write, S), ws_open(S, WS, [mode(server)]), ws_close(WS, 1000, ""), ws_close(WS, 1000, ""),
 		get_file(B), hex(B))),
 	file(F),
