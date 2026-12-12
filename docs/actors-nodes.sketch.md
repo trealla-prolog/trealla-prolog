@@ -15,12 +15,12 @@ Revised for v4.1.0. The first sketch (10 December) had to build its own framing 
 
 - The main decision stands: once a node has started, `actor_self/1` and `actor_spawn/2,3` hand out `Id@Node`, and every local call takes `Id@Self` as `Id`. Integers still work locally.
 - The catch: an integer Pid inside a message sent off-node names some other actor there, or none, and nothing can tell. So a program starts its node before spawning actors whose Pids will travel, ideally in its first directive.
-- A registered name is `Name@Node`, Erlang's `{Name, Node}`, for sends, calls and monitors; the far node resolves it. `actor_whereis(Name@Node, Pid)` asks it.
+- In the `tpl-node` dialect, a registered name is `Name@Node`, Erlang's `{Name, Node}`, for sends, calls and monitors; the far node resolves it. `actor_whereis(Name@Node, Pid)` asks it.
 - Refs become `'$ref'(Me@Self, N)`, so they stay unique across nodes.
 
 ## Wire
 
-- One WebSocket per pair of nodes, opened by the first send, link, monitor or spawn that needs it (Erlang also connects on first use). Subprotocol `tpl-node.1`: a peer that doesn't offer it is refused, as `http_open_websocket/3` already rejects a 101 naming no subprotocol it offered.
+- One WebSocket per pair of nodes, opened by the first send, link, monitor or spawn that needs it (Erlang also connects on first use). Subprotocol `tpl-node.1`, which names both the dialect and its version (see Co-existing with Web Prolog): a peer offering nothing this node speaks is refused, as `http_open_websocket/3` already rejects a 101 naming no subprotocol it offered.
 - The upgrade handler answers 403 to any request with an `Origin` header. Browsers always send one and nodes never do, so no web page a node's user visits can open a node connection. This is the check the library's docs ask of any server browsers can reach.
 - Handshake after the 101, as Erlang's: each side sends `hello(Version, Name, Nonce)` and answers the other's nonce with its HMAC under the shared cookie, by `hmac_sha/4` with SHA-1, which builds without TLS have too. The cookie never goes on the wire, so `ws://` is fine on a trusted LAN; `wss://` for anything else. A wrong answer closes with 1008.
 - Each message is one text frame: `ws_send(WS, prolog(T))` writes it canonically, and the reader takes it back with `ws_receive(WS, M, [format(prolog)])`. Variables arrive fresh, and shared ones stay shared. Attributes and cyclic terms aren't carried.
@@ -35,12 +35,13 @@ Revised for v4.1.0. The first sketch (10 December) had to build its own framing 
 - No writer actor. An actor sending to a remote Pid calls `ws_send/2` on the connection itself. The write turn keeps frames whole however many threads and tasks send, and one sender's frames go out in order on the one connection, so Erlang's ordering between any two actors holds. It also gives backpressure, the first sketch's open question: a task sending to a full socket parks until there is room, as Erlang suspends a process on a busy distribution port.
 - Remote spawns go to a `'$node'` thread actor that lives as long as the node, so the task actors it spawns don't end with a connection's thread. (Checked on v4.1.0: task actors a thread actor spawns run while it waits in `actor_recv`.) `thread(true)` still gives a spawned actor a thread of its own.
 - Links and monitors that cross to a node are recorded against its connection, for the node-down rules below.
+- Each connection has a dialect, chosen by its subprotocol: a module that writes and reads its terms and says what `X@Node` means there. A first version has one, `tpl-node`.
 
 ## Hooks in actors.pl
 
 Each is a branch for a remote Pid:
 
-- `'$actor_resolve'/3`: `Id@Self` resolves to `Id`; any other `X@Node` resolves to a remote target.
+- `'$actor_resolve'/3`: `Id@Self` resolves to `Id`; any other `X@Node` resolves to a remote target, whose `X` the connection's dialect reads.
 - `actor_send/2`: a remote target goes to the connection. A send never fails, so a missing connection or a write error drops the message.
 - `actor_link/1`, `actor_monitor/2`: recorded against the connection, with `link` or `monitor` sent. The far side records the watcher as a remote Pid, so its death path, which already does `actor_send(W, down(Ref, Me, R))`, answers over the wire unchanged.
 - `'$actor_signal'/3`, `'$actor_kill'/3`, `actor_exit/2`: a remote target gets an `exit` term, and its node applies the trap rules. Today `'$actor_traps'/1` takes any Pid that isn't ours as trapping, which would turn a remote link's death into a message rather than a kill.
@@ -63,9 +64,21 @@ Messages in flight are lost. A later send connects again.
 ## Left out of a first version
 
 - A global name registry, code shipping (Web Prolog's `src_text`), sandboxing remote goals (the cluster is trusted, as in Erlang), Erlang's wire format (ETF).
-- Web Prolog's own protocol. The Pid shape matches, but its nodes speak their own messages; talking to them would be an adapter on top.
+- A Web Prolog dialect. The Pid shape matches, but its nodes speak their own messages; see Co-existing with Web Prolog.
 - Browsers as nodes. A page can open the WebSocket, but it would need a Prolog term reader and the cookie, and the `Origin` check refuses it.
 - Builds without threads, such as Cosmopolitan: `http_upgrade_to_websocket/3` runs each connection inline there, one at a time, so a node could serve one peer. That waits on an HTTP server that runs each connection as a task. WASI has no sockets, so no nodes.
+
+## Co-existing with Web Prolog
+
+Web Prolog compatibility is neither a goal of a first version nor ruled out. trealla-port already runs Web Prolog's nodes on Trealla and talks to SWI nodes over WebSocket. These choices keep the two able to live in one tpl and, later, to talk:
+
+- One process, two layers. Web Prolog's predicates (`spawn`, `!`, `receive`, `self`) don't clash with `actor_*` and `node_*`, and both can serve from one `http_server/2` at different paths. Web Prolog would be a library of its own, ideally over `library(actors)` and `library(http/websocket)`.
+- A dialect per connection. A connecting node offers the subprotocols it speaks, and the far node takes the first it also speaks; the connection records which. The dialect writes and reads the terms, and says what `X@Node` means on that node, so this sketch's rule that an atom `X` is a registered name holds only for `tpl-node`. Nothing in `actors.pl` knows any dialect.
+- An adapter for Web Prolog's dialect, if one is written, translates what is mechanical: `down/3`'s argument order, `noproc` for `no_process`, `noconnection` for `connection_closed`. Links only approximate. An Erlang link to a Web Prolog actor becomes a monitor each way, and Web Prolog's parent-to-child cleanup a monitor and `kill`. Trapping exits across the boundary is not the same, and the differences would be documented.
+- What would close the door, and is avoided: a Pid shape other than `Id@URL`, a wire with no version, one meaning of `X@Node` for every node, and encoding built into `actors.pl`.
+- If both sides later agree a shared protocol, it becomes `tpl-node.2` or another dialect, and older nodes keep working.
+
+Web Prolog's wire format hasn't been read for this sketch, so how hard an adapter would be is unknown.
 
 ## To settle
 
