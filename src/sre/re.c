@@ -165,6 +165,11 @@ re_t re_compile(const char* pattern, unsigned char** buf)
   regex_t re_compiled[MAX_REGEXP_OBJECTS];
   static unsigned char tmp_ccl_buf[MAX_CHAR_CLASS_LEN];
   unsigned char *ccl_buf = TPL_malloc(sizeof(tmp_ccl_buf));
+  if (!ccl_buf)
+  {
+    *buf = NULL;
+    return 0;
+  }
   ccl_buf[0] = 0;
   int ccl_bufidx = 1;
 
@@ -306,10 +311,23 @@ re_t re_compile(const char* pattern, unsigned char** buf)
     i += 1;
     j += 1;
   }
+  /* More symbols than re_compiled holds: refused, not matched on the ones that fit */
+  if (pattern[i] != '\0')
+  {
+    TPL_free(ccl_buf);
+    *buf = NULL;
+    return 0;
+  }
   /* 'UNUSED' is a sentinel used to indicate end-of-pattern */
   re_compiled[j].type = UNUSED;
 
   regex_t *tmp = TPL_malloc(sizeof(re_compiled));
+  if (!tmp)
+  {
+    TPL_free(ccl_buf);
+    *buf = NULL;
+    return 0;
+  }
   memcpy(tmp, re_compiled, sizeof(re_compiled));
   *buf = ccl_buf;
   return (re_t) tmp;
