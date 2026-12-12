@@ -13,6 +13,7 @@ extern int tpl_accept(stream *str, char **addr, int *port);
 extern void tpl_set_nonblocking(stream *str);
 extern void tpl_set_blocking(stream *str);
 extern void tpl_shutdown_output(stream *str);
+extern void tpl_sock_timeouts(int fd, unsigned ms);
 #if defined(_WIN32)
 extern int tpl_sock_send(stream *str, const void *src, size_t len);
 #endif

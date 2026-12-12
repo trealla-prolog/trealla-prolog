@@ -340,10 +340,11 @@ static bool bif_sys_server_3(query *q)
 	return true;
 }
 
-static bool bif_sys_accept_2(query *q)
+// handshake_ms, unless 0, bounds each wait in a TLS handshake, so a client that connects and says nothing can't
+// hold the accepting thread for ever: the handshake fails, as one the client gave up on does.
+
+static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1_ctx, unsigned handshake_ms)
 {
-	GET_FIRST_ARG(pstr,stream);
-	GET_NEXT_ARG(p1,var);
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	char *peer_addr = NULL;
@@ -440,7 +441,14 @@ static bool bif_sys_accept_2(query *q)
 
 	if (str->ssl) {
 		const char *reason;
+
+		if (handshake_ms)
+			tpl_sock_timeouts(fd, handshake_ms);
+
 		str2->sslptr = tpl_enable_ssl(fd, str->filename, true, false, NULL, &reason);
+
+		if (handshake_ms)
+			tpl_sock_timeouts(fd, 0);
 
 		// Closed as a plain socket, which frees what the stream holds: dropping the slot leaked it.
 		if (!str2->sslptr) {
@@ -469,6 +477,26 @@ static bool bif_sys_accept_2(query *q)
 	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	return true;
 }
+
+static bool bif_sys_accept_2(query *q)
+{
+	GET_FIRST_ARG(pstr,stream);
+	GET_NEXT_ARG(p1,var);
+	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, 0);
+}
+
+// '$accept'(+S, -C, +Ms): Ms milliseconds, 0 for none, to wait at a time in a TLS handshake.
+
+static bool bif_sys_accept_3(query *q)
+{
+	GET_FIRST_ARG(pstr,stream);
+	GET_NEXT_ARG(p1,var);
+	GET_NEXT_ARG(p3,integer);
+	pl_int v = is_smallint(p3) ? get_smallint(p3) : 0;
+	unsigned ms = (v <= 0) ? 0 : (v > 0x7fffffff) ? 0x7fffffff : (unsigned)v;
+	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, ms);
+}
+
 static bool bif_sys_client_5(query *q)
 {
 	GET_FIRST_ARG(p1,source_sink);
@@ -1083,6 +1111,7 @@ builtins g_net_bifs[] =
 {
 	{"$server", 3, bif_sys_server_3, "+source_sink,--stream,+list", false, false, BLAH},
 	{"$accept", 2, bif_sys_accept_2, "+stream,--stream", false, false, BLAH},
+	{"$accept", 3, bif_sys_accept_3, "+stream,--stream,+integer", false, false, BLAH},
 	{"$client", 5, bif_sys_client_5, "+source_sink,-atom,-atom,--stream,+list", false, false, BLAH},
 	{"$server_tls", 2, bif_sys_server_tls_2, "+stream,-atom", false, false, BLAH},
 	{"$client_tls", 4, bif_sys_client_tls_4, "+stream,+atom,+atom,+source_sink", false, false, BLAH},

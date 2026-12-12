@@ -11,6 +11,12 @@ Options:
 
   * port(?Port): an integer, Host:Port, or unbound for any free port.
   * ssl([certificate_file(File), key_file(File)]): serve HTTPS.
+  * timeout(Secs): how long a TLS handshake, or reading a request, waits
+    for more input, 60 by default, or infinite. A connection quiet for
+    longer is closed, so it can't hold up the requests behind it.
+
+A client whose TLS handshake fails, such as one sending plain HTTP to
+HTTPS, is dropped, and the server goes on.
 
 Other options, such as workers(N), are accepted and ignored.
 
@@ -31,11 +37,12 @@ http_switch_protocol(:Goal, +Options), as in SWI-Prolog, hands the
 connection over: the server replies 101 Switching Protocols, with any
 headers([Name(Value), ...]) given, and calls call(Goal, In, Out) on the
 raw connection, to go on in another protocol such as WebSocket. In and
-Out are the one socket stream here, so close it once. If Goal succeeds
-the connection is its own, to close when done or to pass to a thread;
-if it fails or throws, the server closes it. Goal runs in the server's
-own loop, which serves one request at a time, so a long-lived protocol
-should run in a thread Goal creates.
+Out are the one socket stream here, so close it once. It comes with no
+timeout, whatever the server's. If Goal succeeds the connection is its
+own, to close when done or to pass to a thread; if it fails or throws,
+the server closes it. Goal runs in the server's own loop, which serves
+one request at a time, so a long-lived protocol should run in a thread
+Goal creates.
 */
 
 :- use_module(library(lists)).
@@ -59,11 +66,19 @@ http_server(Goal, Options) :-
 		Scheme = https
 	;	SockOpts = [], Scheme = http
 	),
+	(memberchk(timeout(T), Options) -> timeout_option(T) ; T = 60),
 	socket_server_open(Port, S, SockOpts),
 	(Port = _:PortNum -> true ; PortNum = Port),
 	print_message(informational, format("Started server at ~a://localhost:~w/", [Scheme, PortNum])),
 	retractall('$http_stop'(PortNum)),
-	setup_call_cleanup(true, accept_loop(S, Goal, Scheme, PortNum), socket_server_close(S)).
+	setup_call_cleanup(true, accept_loop(S, Goal, Scheme, PortNum, T), socket_server_close(S)).
+
+timeout_option(T) :-
+	(	T == infinite -> true
+	;	number(T), T > 0 -> true
+	;	var(T) -> throw(error(instantiation_error, http_server/2))
+	;	throw(error(domain_error(timeout, T), http_server/2))
+	).
 
 %% http_stop_server(+Port, +Options)
 %
@@ -72,20 +87,31 @@ http_server(Goal, Options) :-
 http_stop_server(Port, _) :-
 	assertz('$http_stop'(Port)).
 
-accept_loop(S, Goal, Scheme, Port) :-
+% The timeout bounds the TLS handshake, then each read of the request.
+% An accept that fails is a client whose handshake failed or timed out,
+% such as plain HTTP sent to HTTPS: the next is waited for.
+
+accept_loop(S, Goal, Scheme, Port, T) :-
 	(	retract('$http_stop'(Port)) ->
 		true
-	;	socket_server_accept(S, Peer, C, []),
-		serve(C, Peer, Goal, Scheme, Port),
-		accept_loop(S, Goal, Scheme, Port)
+	;	( T == infinite -> Opts = [] ; Opts = [timeout(T)] ),
+		(	socket_server_accept(S, Peer, C, Opts) ->
+			serve(C, Peer, Goal, Scheme, Port)
+		;	true
+		),
+		accept_loop(S, Goal, Scheme, Port, T)
 	).
 
 % A connection handed over by http_switch_protocol/2 is the goal's to
-% close; every other one is closed here.
+% close; every other one is closed here. One that times out is closed
+% without a word, as a client going quiet is no error of ours.
 
 serve(C, Peer, Goal, Scheme, Port) :-
-	catch(serve_(C, Peer, Goal, Scheme, Port, Kept), E, (report(E), Kept = false)),
+	catch(serve_(C, Peer, Goal, Scheme, Port, Kept), E, (quiet_or_report(E), Kept = false)),
 	(	Kept == true -> true ; catch(close(C), _, true) ).
+
+quiet_or_report(error(timeout_error(read, _), _)) :- !.
+quiet_or_report(E) :- report(E).
 
 report(E) :-
 	format(user_error, "% http_server: ~q~n", [E]).
@@ -113,6 +139,7 @@ switch_protocol(C, Goal, Options, Kept) :-
 	forall((member(H, Headers), H =.. [Name, Value]), send_field(C, Name, Value)),
 	format(C, "\r\n", []),
 	flush_output(C),
+	set_stream(C, timeout(infinite)),
 	(	catch(call(Goal, C, C), E, (report(E), fail)) -> Kept = true ; Kept = false ).
 
 % The request...

@@ -1,0 +1,119 @@
+% http_server/2's timeout(Secs): a connection that says nothing, over HTTP, before a TLS handshake or after one, holds
+% up the requests behind it no longer than that, and plain HTTP sent to HTTPS no longer ends the server. A WebSocket
+% handed over keeps no timeout. A build without TLS or threads prints the same.
+
+:- use_module(library(http/thread_httpd)).
+:- use_module(library(http/http_dispatch)).
+:- use_module(library(http/http_open)).
+:- use_module(library(http/websocket)).
+:- use_module(library(sockets)).
+:- use_module(library(lists)).
+:- initialization(main).
+
+:- http_handler(root(hi), hi, []).
+:- http_handler(root(echo), http_upgrade_to_websocket(echo, []), []).
+:- http_handler(root(stop), stop, []).
+
+hi(_) :-
+	format("Content-type: text/plain~n~nhi").
+
+echo(WS) :-
+	ws_receive(WS, Msg),
+	(	memberchk(opcode(close), Msg) -> true
+	;	ws_send(WS, Msg),
+		echo(WS)
+	).
+
+stop(R) :-
+	memberchk(port(P), R),
+	http_stop_server(P, []),
+	format("Content-type: text/plain~n~nbye").
+
+cert('tests/misc/tls_socket_cert.pem').
+key('tests/misc/tls_socket_key.pem').
+
+expected([
+	'timeout(0): domain_error(timeout,0)',
+	'http: served behind a quiet connection',
+	'https: served behind a quiet connection',
+	'https: served behind a quiet TLS client',
+	'https: served after plain HTTP sent to it',
+	'ws: open after 2 s quiet',
+	'wss: open after 2 s quiet'
+]).
+
+main :-
+	(	current_prolog_flag(threads, true), tls ->
+		run
+	;	expected(Ls),
+		forall(member(L, Ls), format("~w~n", [L]))
+	).
+
+tls :-
+	cert(C),
+	key(K),
+	catch(socket_server_open('127.0.0.1':0, SS, [ssl(true), certfile(C), keyfile(K)]), _, fail),
+	socket_server_close(SS).
+
+run :-
+	catch(http_server(hi, [port(3444), timeout(0)]), error(E, _), true),
+	format("timeout(0): ~q~n", [E]),
+	cert(C),
+	key(K),
+	thread_create(http_server(http_dispatch, [port(3444), timeout(1)]), T1, []),
+	thread_create(http_server(http_dispatch, [port(3445), timeout(1), ssl([certificate_file(C), key_file(K)])]), T2, []),
+	sleep(0.3),
+	quiet(http, 3444, tcp, 'served behind a quiet connection'),
+	quiet(https, 3445, tcp, 'served behind a quiet connection'),
+	quiet(https, 3445, tls, 'served behind a quiet TLS client'),
+	quiet(https, 3445, plain_http, 'served after plain HTTP sent to it'),
+	idle_ws(ws, 3444),
+	idle_ws(wss, 3445),
+	get(http, 3444, '/stop', _),
+	get(https, 3445, '/stop', _),
+	thread_join(T1),
+	thread_join(T2).
+
+% A first client that says nothing, or sends plain HTTP to HTTPS, then a request that must be answered.
+
+quiet(Scheme, Port, How, Label) :-
+	first(How, Port, Q),
+	(	get(Scheme, Port, '/hi', Body) ->
+		( Body == "hi" -> format("~w: ~w~n", [Scheme, Label]) ; format("~w: ~w got ~q~n", [Scheme, How, Body]) )
+	;	format("~w: ~w not served~n", [Scheme, How])
+	),
+	catch(close(Q), _, true).
+
+first(tcp, Port, Q) :-
+	socket_client_open('127.0.0.1':Port, Q, []).
+first(tls, Port, Q) :-
+	cert(C),
+	socket_client_open(localhost:Port, Q, [ssl(true), cacert(C)]).
+first(plain_http, Port, Q) :-
+	socket_client_open('127.0.0.1':Port, Q, []),
+	format(Q, "GET /hi HTTP/1.0\r\n\r\n", []),
+	flush_output(Q).
+
+get(Scheme, Port, Path, Body) :-
+	cert(C),
+	format(atom(U), "~w://localhost:~d~w", [Scheme, Port, Path]),
+	catch(
+		setup_call_cleanup(http_open(U, S, [cacert_file(C), timeout(8)]), read_string(S, _, Body), close(S)),
+		E,
+		(print_message(error, E), fail)
+	).
+
+idle_ws(Scheme, Port) :-
+	cert(C),
+	format(atom(U), "~w://localhost:~d/echo", [Scheme, Port]),
+	http_open_websocket(U, WS, [cacert_file(C)]),
+	ws_send(WS, text("a")),
+	ws_receive(WS, M1),
+	sleep(2),
+	ws_send(WS, text("b")),
+	ws_receive(WS, M2),
+	ws_close(WS, 1000, "done"),
+	(	memberchk(data("a"), M1), memberchk(data("b"), M2) ->
+		format("~w: open after 2 s quiet~n", [Scheme])
+	;	format("~w: got ~q ~q~n", [Scheme, M1, M2])
+	).

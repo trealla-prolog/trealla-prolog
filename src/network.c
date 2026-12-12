@@ -515,6 +515,23 @@ int tpl_sock_send(stream *str, const void *src, size_t len)
 }
 #endif
 
+// Bounds each blocking recv() and send() on fd to ms milliseconds, 0 for none: a TLS handshake's wait for a client.
+void tpl_sock_timeouts(int fd, unsigned ms)
+{
+#if defined(_WIN32)
+	DWORD t = ms;
+	setsockopt(SOCK_OF(fd), SOL_SOCKET, SO_RCVTIMEO, (const char*)&t, sizeof(t));
+	setsockopt(SOCK_OF(fd), SOL_SOCKET, SO_SNDTIMEO, (const char*)&t, sizeof(t));
+#elif !defined(__wasi__)
+	struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#else
+	(void)fd;
+	(void)ms;
+#endif
+}
+
 // The socket's sending half closed, so the peer reads end of file once it has the rest.
 void tpl_shutdown_output(stream *str)
 {

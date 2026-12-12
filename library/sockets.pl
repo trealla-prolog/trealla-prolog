@@ -192,10 +192,18 @@ socket_server_open(Addr0, ServerSocket, Options) :-
 %  * `eof_action(+Action)`: Defined what happens if the end of the stream is reached. Values: `error`, `eof_code` and `reset`.
 %  * `type(+Type)`: Type can be `text` or `binary`. Defines the type of the stream, if it's optimized for plain text
 %    or just binary
+%  * `timeout(+Secs)`: The stream's read timeout, as set_stream/2's. On a server opened with ssl(true) it also bounds
+%    each wait in the TLS handshake, so a client that connects and says nothing can't hold this call for ever
+%
+% On such a server, a client whose TLS handshake fails or times out makes the call fail: accept again for the next.
 %
 socket_server_accept(ServerSocket, Client, Stream, Options) :-
 	must_be(var, Stream),
-	'$accept'(ServerSocket, Stream),
+	(	memberchk(timeout(T), Options), number(T), T > 0
+	->	Ms is min(ceiling(T * 1000.0), 2147483647),
+		'$accept'(ServerSocket, Stream, Ms)
+	;	'$accept'(ServerSocket, Stream)
+	),
 	'$peer_addr'(Stream, Addr, Port),
 	'$sock_opts'(Stream, Options),
 	% Client is an output to unify, so a pattern such as Host:_ works; on a mismatch don't leak the stream

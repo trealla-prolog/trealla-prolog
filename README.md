@@ -2352,7 +2352,11 @@ HTTP 1.1
 
 After SWI-Prolog's libraries of the same names. Text comes back as
 strings, not atoms, unless asked for with *to(atom)*. The server serves
-one request at a time and returns only when stopped.
+one request at a time and returns only when stopped. A connection that
+sends nothing for *timeout(Secs)*, 60 seconds unless given (or
+*infinite*), is closed, during its TLS handshake or its request, so it
+can't hold up the requests behind it. A failed TLS handshake, such as
+plain HTTP sent to HTTPS, drops that client and the server goes on.
 
 	:- use_module(library(http/http_open)).
 	:- use_module(library(http/http_client)).
@@ -2399,11 +2403,11 @@ A handler can instead take the connection over, to go on in another
 protocol such as WebSocket on the same port. *http_switch_protocol/2*
 replies 101 Switching Protocols, with any *headers([Name(Value), ...])*
 given and no *Content-Length* or *Connection: close*, then calls
-*call(Goal, In, Out)* on the raw connection. In and Out are the one
-socket stream, to close once. If Goal succeeds the connection is its
-own, to keep or pass to a thread; if it fails or throws, the server
-closes it. As the server takes one request at a time, a long-lived
-protocol belongs in a thread Goal creates.
+*call(Goal, In, Out)* on the raw connection, with no timeout. In and
+Out are the one socket stream, to close once. If Goal succeeds the
+connection is its own, to keep or pass to a thread; if it fails or
+throws, the server closes it. As the server takes one request at a
+time, a long-lived protocol belongs in a thread Goal creates.
 
 
 WebSockets
