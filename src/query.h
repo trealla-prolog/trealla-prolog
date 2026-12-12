@@ -173,6 +173,7 @@ bool do_post_unify_hook(query *q, bool is_builtin);
 bool any_attributed(query *q);
 bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx);
 bool stream_close(query *q, int n);
+void ws_detach(prolog *pl, stream *str);
 void engine_discard(query *q, int n);
 
 // Release a stream slot handed out by new_stream() but never finished

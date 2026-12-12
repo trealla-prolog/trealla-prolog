@@ -17,6 +17,7 @@
     {"label": "Libraries", "dir": "libraries", "pages": [
       {"slug": "modules", "sections": ["Library modules"]},
       {"slug": "http", "title": "HTTP", "sections": ["HTTP 1.1"]},
+      {"slug": "websockets", "title": "WebSockets", "sections": ["WebSockets"]},
       {"slug": "uris", "sections": ["URIs"]},
       {"slug": "csv", "title": "CSV", "sections": ["Parsing CSV with builtins"]},
       {"slug": "regex", "title": "Regular expressions", "sections": ["Simple regular expressions"]},

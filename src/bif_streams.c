@@ -1691,6 +1691,7 @@ bool stream_close(query *q, int n)
 	}
 
 	del_stream_properties(q, n);
+	ws_detach(q->pl, str);
 	bool ok = true;
 
 	if (str->is_alias) {

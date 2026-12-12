@@ -1,0 +1,16 @@
+subprotocol chat
+text hello
+text 'café ☕'
+binary '\x0\ÿa'
+json pairs([string([n])-list([number(1),boolean(true)])])
+prolog f(x,'A b',[1.5])
+pong hi
+fragmented 'Hello'
+too big 1009
+client close ok
+server close 1000 bye
+close waits no longer than the timeout
+not an upgrade 400
+version 8 426 '13'
+concurrent ws 400
+concurrent wss 400

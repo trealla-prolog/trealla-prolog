@@ -800,6 +800,10 @@ builtins *get_fn_ptr(void *fn)
 		if (ptr->fn == fn)
 			return ptr;
 	}
+	for (builtins *ptr = g_websocket_bifs; ptr->name; ptr++) {
+		if (ptr->fn == fn)
+			return ptr;
+	}
 
 	for (builtins *ptr = g_ffi_bifs; ptr->name; ptr++) {
 		if (ptr->fn == fn)
@@ -897,6 +901,11 @@ void load_builtins(prolog *pl)
 	}
 
 	for (const builtins *ptr = g_uri_bifs; ptr->name; ptr++) {
+		sl_app(pl->biftab, (void*)(size_t)new_atom(pl, ptr->name), ptr);
+		if (ptr->name[0] == '$') continue;
+		sl_app(pl->help, ptr->name, ptr);
+	}
+	for (const builtins *ptr = g_websocket_bifs; ptr->name; ptr++) {
 		sl_app(pl->biftab, (void*)(size_t)new_atom(pl, ptr->name), ptr);
 		if (ptr->name[0] == '$') continue;
 		sl_app(pl->help, ptr->name, ptr);

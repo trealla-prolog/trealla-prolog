@@ -342,6 +342,7 @@ SRCOBJECTS = tpl.o \
 	src/bif_tasks.o \
 	src/bif_threads.o \
 	src/bif_uri.o \
+	src/bif_websocket.o \
 	src/compile.o \
 	src/files.o \
 	src/gc.o \
@@ -473,6 +474,7 @@ LIBOBJECTS +=  \
 	library/tmp/http/thread_httpd.o \
 	library/tmp/http/http_dispatch.o \
 	library/tmp/http/http_server.o \
+	library/tmp/http/websocket.o \
 	library/tmp/iso_ext.o \
 	library/tmp/json.o \
 	library/tmp/lambda.o \

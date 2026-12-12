@@ -1,0 +1,46 @@
+unmasked_hello: 81 05 48 65 6c 6c 6f
+read_unmasked: [opcode(text),format(string),data(['H',e,l,l,o])] [opcode(close),data(end_of_file)]
+read_masked: [opcode(text),format(string),data(['H',e,l,l,o])] [opcode(close),data(end_of_file)]
+fragments: [opcode(text),format(string),data(['H',e,l,l,o])] [opcode(close),data(end_of_file)]
+ping_between_fragments: [opcode(text),format(string),data(['H',e,l,l,o])] [opcode(close),data(end_of_file)]
+pong: [opcode(pong),format(string),data(['H',e,l,l,o])] [opcode(close),data(end_of_file)]
+ping_sent: 89 05 48 65 6c 6c 6f 8a 00 88 05 03 e8 62 79 65
+masked_sent: 81 85 9
+masked_round_trip: [opcode(text),format(string),data(['H',e,l,l,o])] [opcode(binary),format(string),data([a,ÿ])] [opcode(close),data(end_of_file)]
+len_16: 82 7e 01 00
+ 256
+len_64: 82 7f 00 00 00 00 00 01 00 00
+ 65536
+empty_text: [opcode(text),format(string),data([])] [opcode(close),data(end_of_file)]
+nul_in_text: [97,0,98]
+utf8_across_fragments: [opcode(text),format(string),data([é])] [opcode(close),data(end_of_file)]
+close_no_payload: [opcode(close),code(1000),format(string),data([])]
+close_reason: [opcode(close),code(1000),format(string),data([b,y,e])]
+close_code_registered: [opcode(close),code(1012),format(string),data([])]
+end_of_file: [opcode(text),format(string),data([a])] [opcode(close),data(end_of_file)]
+json_format: [opcode(text),format(json),data(pairs([string([n])-list([number(1)])]))]
+prolog_format: [opcode(text),format(prolog),data(f('X','a b'))]
+mask_server: error(syntax_error(websocket(mask)))
+mask_client: error(syntax_error(websocket(mask)))
+reserved_bits: error(syntax_error(websocket(reserved_bits)))
+opcode: error(syntax_error(websocket(opcode)))
+fragmented_control: error(syntax_error(websocket(fragmented_control)))
+control_too_long: error(syntax_error(websocket(control_too_long)))
+continuation: error(syntax_error(websocket(continuation)))
+unfinished_message: error(syntax_error(websocket(unfinished_message)))
+length: error(syntax_error(websocket(length)))
+close_payload: error(syntax_error(websocket(close_payload)))
+close_code_1005: error(syntax_error(websocket(close_code)))
+close_code_999: error(syntax_error(websocket(close_code)))
+invalid_utf8: error(syntax_error(encoding(utf8)))
+overlong: error(syntax_error(encoding(utf8)))
+surrogate: error(syntax_error(encoding(utf8)))
+past_10ffff: error(syntax_error(encoding(utf8)))
+close_reason_utf8: error(syntax_error(encoding(utf8)))
+unexpected_eof: error(syntax_error(websocket(unexpected_eof)))
+after_error: error(syntax_error(websocket(reserved_bits)))
+max_message_size: error(resource_error(max_message_size))
+send_errors: type_error(websocket_message) type_error(byte) domain_error(websocket_control_payload) domain_error(websocket_control_payload) domain_error(websocket_close_code) instantiation_error 254
+property: [subprotocol(chat),mode(server)]
+not_websocket: domain_error(websocket,'$stream'(3))
+close_twice: 88 02 03 e8

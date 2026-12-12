@@ -1,6 +1,6 @@
 # Design: library(http/websocket)
 
-WebSockets (RFC 6455) for Trealla, as a client over `http_open/3` and as a server over `http_switch_protocol/2`, `ws://` and `wss://`. Not started; this is the plan.
+WebSockets (RFC 6455) for Trealla, as a client over `http_open/3` and as a server over `http_switch_protocol/2`, `ws://` and `wss://`. Built as planned, in `library/http/websocket.pl` and `src/bif_websocket.c`; where the build differs, this says what was built.
 
 ## Aims
 
@@ -81,17 +81,22 @@ Control frames are limited to 125 bytes of payload. So the data of `ping/1` and 
 - ping replies;
 - the close handshake and the guard around a server goal.
 
-**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Three builtins, in a new `src/bif_websocket.c`:
+**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Four builtins, in a new `src/bif_websocket.c`:
 
 - **`'$ws_open'(+S, +Mode, +MaxSize, +Subprotocol)`** attaches WebSocket state to the stream: role, size limit, subprotocol, a partial-message buffer, and close sent/received flags.
-- **`'$ws_read'(+S, -Opcode, -Data)`** returns the next control frame or complete data message.
+- **`'$ws_read'(+S, -Opcode, -Code, -Data)`** returns the next control frame or complete data message.
   - Fragments are joined in the stream's message buffer; control frames may come between them and are returned at once.
-  - Text is checked as UTF-8 once the message is whole, since a character may straddle fragments, and returned as a string. Binary is returned as a string of chars 0..255. Close is returned as `close(Code, Reason)`.
-  - The read is resumable like `$bread/3`'s: frame bytes collect in the stream's buffer across a task's yields and EAGAIN waits, and each restart re-parses the header from what is there.
+  - Text is checked as UTF-8 once the message is whole, since a character may straddle fragments, and returned as a string. Binary, ping and pong data are returned as a string of chars 0..255, as SWI reads them. A close is Opcode `close`, Code its code (1005 when it had no payload) and Data its reason.
+  - At end of file Opcode is `eof`. A protocol error is Opcode `error` and Data why, such as `mask` or `utf8`, which `ws_receive/3` throws with its own context. A message over the limit throws `resource_error(max_message_size)` from C. After either error the stream is out of step with the frames, so later reads give `eof`.
+  - The read is resumable like `$bread/3`'s: the header and payload read so far are kept in the WebSocket state across a task's yields, EAGAIN waits and read timeouts, and a restart carries on from there.
+  - A second reader gets `permission_error(input, busy_stream)`.
   - Bytes already buffered when the handshake ends are used first, since a server may send a frame in the same packet as its 101.
-- **`'$ws_write'(+S, +Opcode, +Data)`** sends one frame (FIN set), masked when the role is client.
+- **`'$ws_write'(+S, +Opcode, +Code, +Data)`** sends one frame (FIN set), masked when the role is client. Code is a close's code, or 0 for a close with no payload.
   - The key is 4 fresh bytes from the source `crypto_n_random_bytes/2` uses.
   - Header and payload are built in one buffer and written, then flushed.
+- **`'$ws_state'(+S, -Mode, -Subprotocol, -CloseSent, -CloseReceived)`**, for `ws_property/2` and `ws_close/3`. It fails for a stream that is not a WebSocket, or is closed.
+
+The state hangs off the stream (`str->ws`) and is reference-counted: `close/1` detaches it, under the I/O lock, and a call still in progress in another thread finds it closed at its next read or write rather than freed.
 
 Trealla streams have no lock, and the WebSocket state adds two mutexes (none in NOTHREADS builds):
 - **A frame lock**, held by a writer for the whole frame, so threads sharing a WebSocket don't interleave frames.
@@ -185,10 +190,11 @@ Reads: one reader per WebSocket. A second gets `permission_error(input, busy_str
   - then the close handshake from each side.
 - **Concurrency** (threads only): one thread receiving while others send, over `ws://` and `wss://`, to exercise the two locks.
 - **Interop**, by hand, not in CI: against SWI's server and client, and `websocat` if Homebrew has it. The Autobahn test suite is the full conformance check, but it needs Docker or Python 2, which this Mac doesn't have, so CI or another machine.
+  - Done against SWI 11.1 both ways: subprotocol, text, binary, ping, JSON and Prolog messages, a 70,000-byte text, and the close. `websocat` is not installed here (Homebrew has 1.14.2); Autobahn not run.
 
 ## Size
 
-About 450 lines of C (framing, strict UTF-8, the two locks), 350 of Prolog, and the two `http_open/3` changes.
+About 450 lines of C (framing, strict UTF-8, the two locks), 350 of Prolog, and the two `http_open/3` changes. As built: about 730 lines of C without comments and blank lines, 490 of Prolog with its documentation.
 
 ## Open questions
 

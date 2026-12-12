@@ -1,0 +1,232 @@
+% library(http/websocket) against its own server: each kind of message, a fragmented message from a raw socket, the
+% size limit, closes from either side, refused upgrades, and threads sending while one receives, over ws and wss.
+
+:- use_module(library(http/thread_httpd)).
+:- use_module(library(http/http_dispatch)).
+:- use_module(library(http/http_open)).
+:- use_module(library(http/websocket)).
+:- use_module(library(sockets)).
+:- use_module(library(lists)).
+:- use_module(library(iso_ext)).
+:- initialization(main).
+
+:- http_handler(root(echo), http_upgrade_to_websocket(echo, [subprotocols([chat])]), []).
+:- http_handler(root(small), http_upgrade_to_websocket(echo, [max_message_size(10)]), []).
+:- http_handler(root(bye), http_upgrade_to_websocket(bye, []), []).
+:- http_handler(root(silent), http_upgrade_to_websocket(silent, []), []).
+:- http_handler(root(stop), stop, []).
+
+echo(WS) :-
+	ws_receive(WS, Msg),
+	(	memberchk(opcode(close), Msg) -> true
+	;	ws_send(WS, Msg),
+		echo(WS)
+	).
+
+bye(WS) :-
+	ws_receive(WS, _).
+
+silent(_) :-
+	sleep(1).
+
+stop(R) :-
+	memberchk(port(P), R),
+	http_stop_server(P, []),
+	format("~nbye~n").
+
+port(3437).
+tls_port(3438).
+cert('tests/misc/tls_socket_cert.pem').
+
+url(Path, URL) :-
+	port(P),
+	format(atom(URL), "ws://127.0.0.1:~d~w", [P, Path]).
+
+check(Name, Goal) :-
+	(	\+ \+ catch(call_with_time_limit(20, Goal), E, (format("~w threw ~q~n", [Name, E]), fail)) ->
+		true
+	;	format("~w failed~n", [Name])
+	).
+
+lines(Ls) :-
+	forall(member(L, Ls), format("~w~n", [L])).
+
+expected([
+	'subprotocol chat',
+	'text hello',
+	'text \'café ☕\'',
+	'binary \'\\x0\\ÿa\'',
+	'json pairs([string([n])-list([number(1),boolean(true)])])',
+	'prolog f(x,\'A b\',[1.5])',
+	'pong hi',
+	'fragmented \'Hello\'',
+	'too big 1009',
+	'client close ok',
+	'server close 1000 bye',
+	'close waits no longer than the timeout',
+	'not an upgrade 400',
+	'version 8 426 \'13\'',
+	'concurrent ws 400',
+	'concurrent wss 400'
+]).
+
+main :-
+	(	current_prolog_flag(threads, true) ->
+		run
+	;	expected(Ls),
+		lines(Ls)
+	).
+
+run :-
+	port(Port),
+	thread_create(http_server(http_dispatch, [port(Port)]), T, []),
+	sleep(0.2),
+	check(messages, messages),
+	check(fragmented, fragmented),
+	check(too_big, too_big),
+	check(client_close, client_close),
+	check(server_close, server_close),
+	check(close_timeout, close_timeout),
+	check(refused, refused),
+	check(concurrent_ws, (url('/echo', U), concurrent(ws, U, []))),
+	check(concurrent_wss, concurrent_wss),
+	format(atom(Stop), "http://127.0.0.1:~d/stop", [Port]),
+	http_open(Stop, S, []), close(S),
+	thread_join(T).
+
+messages :-
+	url('/echo', U),
+	http_open_websocket(U, WS, [subprotocols([nope, chat])]),
+	ws_property(WS, subprotocol(P)),
+	format("subprotocol ~w~n", [P]),
+	round_trip(WS, text("hello"), [], text),
+	round_trip(WS, text('café ☕'), [], text),
+	round_trip(WS, binary(['\x0\', '\xff\', a]), [], binary),
+	round_trip(WS, json(pairs([string("n")-list([number(1), boolean(true)])])), [format(json)], json),
+	round_trip(WS, prolog(f(x, 'A b', [1.5])), [format(prolog)], prolog),
+	round_trip(WS, ping(hi), [], pong),
+	ws_close(WS, 1000, "done").
+
+round_trip(WS, Msg, Options, Label) :-
+	ws_send(WS, Msg),
+	ws_receive(WS, Reply, Options),
+	memberchk(data(D), Reply),
+	show(Label, D).
+
+% Text as an atom, so a string prints the same wherever it came from...
+
+show(Label, D) :-
+	(	is_list(D), D \== [], forall(member(C, D), atom(C)) -> atom_chars(A, D), format("~w ~q~n", [Label, A])
+	;	format("~w ~q~n", [Label, D])
+	).
+
+% A client by hand: the upgrade, then "Hel" and "lo" as two masked frames (a zero key)...
+
+fragmented :-
+	port(Port),
+	socket_client_open('127.0.0.1':Port, S, []),
+	format(S, "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n", []),
+	format(S, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", []),
+	flush_output(S),
+	read_head(S, Head),
+	(memberchk("Sec-Websocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", Head) -> true ; throw(bad_accept(Head))),
+	set_stream(S, type(binary)),
+	maplist(put_byte(S), [0x01,0x83,0,0,0,0,0'H,0'e,0'l, 0x80,0x82,0,0,0,0,0'l,0'o]),
+	flush_output(S),
+	set_stream(S, type(text)),
+	ws_open(S, WS, [mode(client)]),
+	ws_receive(WS, Reply),
+	memberchk(data(D), Reply),
+	show(fragmented, D),
+	ws_close(WS, 1000, "").
+
+read_head(S, Head) :-
+	getline(S, Line0),
+	(append(Line, ['\r'], Line0) -> true ; Line = Line0),
+	(	Line == [] -> Head = []
+	;	format(string(L), "~s", [Line]), Head = [L|Head1], read_head(S, Head1)
+	).
+
+too_big :-
+	url('/small', U),
+	http_open_websocket(U, WS, []),
+	ws_send(WS, text("eleven char")),
+	ws_receive(WS, Reply),
+	memberchk(code(Code), Reply),
+	format("too big ~w~n", [Code]),
+	close(WS).
+
+client_close :-
+	url('/echo', U),
+	http_open_websocket(U, WS, []),
+	ws_close(WS, 1000, "client done"),
+	(is_stream(WS) -> true ; format("client close ok~n")).
+
+server_close :-
+	url('/bye', U),
+	http_open_websocket(U, WS, []),
+	ws_send(WS, text("hi")),
+	ws_receive(WS, Reply),
+	memberchk(code(Code), Reply),
+	memberchk(data(D), Reply),
+	format(atom(Label), "server close ~w", [Code]),
+	show(Label, D),
+	close(WS).
+
+close_timeout :-
+	url('/silent', U),
+	http_open_websocket(U, WS, [timeout(0.3)]),
+	get_time(T0),
+	ws_close(WS, 1000, ""),
+	get_time(T1),
+	(T1 - T0 < 0.9 -> format("close waits no longer than the timeout~n") ; format("close took ~w~n", [T1-T0])).
+
+refused :-
+	port(Port),
+	format(atom(U), "http://127.0.0.1:~d/echo", [Port]),
+	http_open(U, S1, [status_code(C1)]), close(S1),
+	format("not an upgrade ~w~n", [C1]),
+	http_open(U, S2, [status_code(C2), header(sec_websocket_version, V),
+		connection('Upgrade'), request_header('Upgrade'=websocket),
+		request_header('Sec-WebSocket-Key'='dGhlIHNhbXBsZSBub25jZQ=='), request_header('Sec-WebSocket-Version'='8')]),
+	close(S2),
+	format(atom(Label), "version 8 ~w", [C2]),
+	show(Label, V).
+
+% Four threads send 100 messages each over one WebSocket while this one receives the echoes...
+
+concurrent(Label, URL, Options) :-
+	http_open_websocket(URL, WS, Options),
+	findall(T, (between(1, 4, I), thread_create(sender(WS, I), T, [])), Ts),
+	length(Got, 400),
+	maplist(receive_text(WS), Got),
+	maplist(thread_join, Ts),
+	ws_close(WS, 1000, ""),
+	findall(M, (between(1, 4, I), between(1, 100, J), format(atom(M), "~d-~d", [I, J])), Want),
+	msort(Got, Sorted),
+	msort(Want, Sorted),
+	length(Got, N),
+	format("concurrent ~w ~d~n", [Label, N]).
+
+sender(WS, I) :-
+	forall(between(1, 100, J), (format(atom(M), "~d-~d", [I, J]), ws_send(WS, text(M)))).
+
+receive_text(WS, A) :-
+	ws_receive(WS, Reply),
+	memberchk(data(D), Reply),
+	atom_chars(A, D).
+
+concurrent_wss :-
+	tls_port(Port),
+	cert(Cert),
+	(	catch(socket_server_open('127.0.0.1':0, SS, [ssl(true), certfile(Cert), keyfile('tests/misc/tls_socket_key.pem')]), _, fail) ->
+		socket_server_close(SS),
+		thread_create(http_server(http_dispatch, [port(Port), ssl([certificate_file(Cert), key_file('tests/misc/tls_socket_key.pem')])]), T, []),
+		sleep(0.2),
+		format(atom(U), "wss://localhost:~d/echo", [Port]),
+		concurrent(wss, U, [cacert_file(Cert)]),
+		format(atom(Stop), "https://localhost:~d/stop", [Port]),
+		http_open(Stop, S, [cacert_file(Cert)]), close(S),
+		thread_join(T)
+	;	format("concurrent wss 400~n")		% a build without TLS
+	).

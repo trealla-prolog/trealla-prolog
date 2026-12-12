@@ -378,6 +378,7 @@ typedef struct frame_ frame;
 typedef struct parser_ parser;
 typedef struct page_ page;
 typedef struct stream_ stream;
+typedef struct ws_state_ ws_state;
 typedef struct capture_ capture;
 typedef struct slot_ slot;
 typedef struct choice_ choice;
@@ -817,6 +818,7 @@ struct stream_ {
 	char *mode, *filename, *data, *src, *addr;
 	skiplist *alias;
 	void *sslptr;
+	ws_state *ws;						// a WebSocket's state, see bif_websocket.c
 	parser *p;
 
 	// srcbuf is read only by sockets in network.c - TLS and non-blocking
