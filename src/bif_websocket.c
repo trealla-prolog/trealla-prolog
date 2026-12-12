@@ -1,4 +1,4 @@
-// WebSocket framing (RFC 6455) over a stream's own bytes, for library(http/websocket). See docs/websockets-design.md.
+// WebSocket framing (RFC 6455) over a stream's own bytes, for library(http/websocket).
 
 #include <errno.h>
 #include <limits.h>
