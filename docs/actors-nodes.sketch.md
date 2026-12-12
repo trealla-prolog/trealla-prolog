@@ -2,54 +2,79 @@
 
 A rough idea, not a design. Aim: actors in different tpl processes or machines send, monitor, link and spawn as if local, with Erlang's distribution model and Web Prolog's Pid shape.
 
-## Nodes
+Revised for v4.1.0. The first sketch (10 December) had to build its own framing over TCP. library(http/websocket) now does the framing in C, TLS, pings, close codes and flow control, and `hmac_sha/4` is in every build. So the transport is one WebSocket per pair of nodes, and the whole layer can be Prolog.
 
-- `node_start(Name, Opts)` makes this tpl a node called e.g. `'alpha@hal'`, Erlang's form (quoted, as `@` is in the name). Options: `port(P)`, `cookie(C)`, `tls(...)`.
-- `node_self/1`, `nodes/1` (connected nodes), `node_connect/1,2`, `node_disconnect/1`.
-- `node_monitor(Node)` sends `nodedown(Node)` when the connection is lost.
-- Finding a node: in the first version, by an explicit `address(Host:Port)` in `node_connect/2`. Later, a small port mapper (as Erlang's EPMD) run by the first node on a host, or the old "uncle" multicast discovery for a LAN.
+## Nodes are URLs
+
+- `node_start(Opts)` serves `ws://Host:Port/node`, or `wss://` with `ssl([...])`. Options: `port(P)`, `path(P)`, `cookie(C)`, `ssl(SSL)`, `tick(Secs)`, and `name(URL)` for the name others should use, by default made from the host name and port.
+- A node's name is that URL, as in Web Prolog: `42@'ws://hal:3060/node'`. Erlang's `alpha@hal` names need a port mapper (EPMD) to find the port. A URL says where to connect, so there is no mapper and `node_connect/1` needs no address.
+- A node may be reached by several URLs (localhost, a host name, an address). The handshake carries the node's own name, and a connection opened by another URL records that URL as an alias, so Pids always carry the one name.
+- `node_self/1`, `nodes/1`, `node_connect/1`, `node_disconnect/1`, `node_monitor/1` (sends `nodedown(Node)` when the connection goes), `node_stop/0`.
 
 ## Pids
 
-- A remote Pid is `Id@Node`, e.g. `42@'alpha@hal'`. `Id` is the remote integer, whose top bits already say which thread's scheduler gets it.
-- A registered name works the same way: `Name@Node`, Erlang's `{Name, Node} ! Msg`.
-- **The main decision.** The transport can't tell a Pid from an integer inside a message. So, once a node has started, `actor_self/1` and `actor_spawn/2,3` should hand out `Id@Node`, and every local call should accept `Id@Self` as `Id`. The alternative, integers locally that a program converts before sending one off-node, puts the burden on every program.
-- In `actors.pl` most of this is one new branch in `'$actor_resolve'/3`: `Id@Self` resolves to `Id`, and any other `X@Node` is routed to that node.
+- The main decision stands: once a node has started, `actor_self/1` and `actor_spawn/2,3` hand out `Id@Node`, and every local call takes `Id@Self` as `Id`. Integers still work locally.
+- The catch: an integer Pid inside a message sent off-node names some other actor there, or none, and nothing can tell. So a program starts its node before spawning actors whose Pids will travel, ideally in its first directive.
+- A registered name is `Name@Node`, Erlang's `{Name, Node}`, for sends, calls and monitors; the far node resolves it. `actor_whereis(Name@Node, Pid)` asks it.
+- Refs become `'$ref'(Me@Self, N)`, so they stay unique across nodes.
 
 ## Wire
 
-- One TCP connection per pair of nodes, opened on first use, with TLS optional (the `src/tls.h` shim already exists).
-- Frames are canonical text terms ending in `.\n`, read back with `read_term/3`, as the old Trealla's network processes did. Variables arrive fresh, as a local send already copies.
-- Handshake: `hello(Version, Node)`, then challenge and response with a shared cookie, signed with HMAC. `crypto_data_hash/3` has HMAC only in builds with TLS; exposing the built-in SHA-1's HMAC (`src/sha1.c`) as SWI's `hmac_sha/4` would let nodes without TLS do it too.
-- Control terms: `send(To, From, Msg)`, `reg_send(Name, From, Msg)`, `spawn(Ref, From, Goal, Opts)` with its reply, `link`, `unlink`, `exit(From, To, Reason)`, `monitor(Ref, From, To)`, `demonitor(Ref)`, `down(Ref, Pid, Reason)`, `tick`.
+- One WebSocket per pair of nodes, opened by the first send, link, monitor or spawn that needs it (Erlang also connects on first use). Subprotocol `tpl-node.1`: a peer that doesn't offer it is refused, as `http_open_websocket/3` already rejects a 101 naming no subprotocol it offered.
+- The upgrade handler answers 403 to any request with an `Origin` header. Browsers always send one and nodes never do, so no web page a node's user visits can open a node connection. This is the check the library's docs ask of any server browsers can reach.
+- Handshake after the 101, as Erlang's: each side sends `hello(Version, Name, Nonce)` and answers the other's nonce with its HMAC under the shared cookie, by `hmac_sha/4` with SHA-1, which builds without TLS have too. The cookie never goes on the wire, so `ws://` is fine on a trusted LAN; `wss://` for anything else. A wrong answer closes with 1008.
+- Each message is one text frame: `ws_send(WS, prolog(T))` writes it canonically, and the reader takes it back with `ws_receive(WS, M, [format(prolog)])`. Variables arrive fresh, and shared ones stay shared. Attributes and cyclic terms aren't carried.
+- Control terms: `send(To, Msg)`, `exit(From, To, Reason)`, `link(From, To)`, `unlink(From, To)`, `monitor(Ref, From, To)`, `demonitor(Ref)`, `down(Ref, Pid, Reason)`, `spawn(Ref, From, M:Goal, Opts)` and its reply, `whereis(Ref, From, Name)` and its reply.
+- Liveness: each side pings every `Tick/4` from a timer, and the reader's stream has `timeout(Tick)`, so a silent peer is down after about `Tick`, by default 60 s, Erlang's `net_ticktime`. `ws_receive` answers pings itself; the reader skips pongs.
+- `node_disconnect/1` closes with 1000. A peer that goes away shows as a close, end of file or a read error; any of them is a node down.
 
 ## Inside tpl
 
-- All in Prolog for a start, as `library(actors/nodes)`: a listener task, plus a reader task and a writer actor per connection, on one node thread. Tasks already park on a socket's descriptor with `poll()`, so no thread is needed per connection.
-- Monitors and links on a remote Pid are recorded against its connection. When the connection drops, each watcher gets `down(Ref, Pid, noconnection)`, or the exit signal `noconnection`: Erlang's rule.
+- `library(actors/nodes)`, in Prolog. No C is expected.
+- Listening: `node_start` runs `http_server/2` in a detached thread (it blocks, serving one request at a time), with the upgrade handler at the path. Each accepted connection runs in a thread of its own, as `http_upgrade_to_websocket/3` already arranges. An outgoing one, from `http_open_websocket/3`, gets a thread too. Either way that thread is the connection's only reader: it does the handshake, then reads a term, acts on it locally and loops. A node has a handful of connections, so a thread each is cheap.
+- No writer actor. An actor sending to a remote Pid calls `ws_send/2` on the connection itself. The write turn keeps frames whole however many threads and tasks send, and one sender's frames go out in order on the one connection, so Erlang's ordering between any two actors holds. It also gives backpressure, the first sketch's open question: a task sending to a full socket parks until there is room, as Erlang suspends a process on a busy distribution port.
+- Remote spawns go to a `'$node'` thread actor that lives as long as the node, so the task actors it spawns don't end with a connection's thread. (Checked on v4.1.0: task actors a thread actor spawns run while it waits in `actor_recv`.) `thread(true)` still gives a spawned actor a thread of its own.
+- Links and monitors that cross to a node are recorded against its connection, for the node-down rules below.
 
-## Semantics, as Erlang
+## Hooks in actors.pl
 
-- A send to a remote Pid is asynchronous and never fails. Messages between any two actors keep their order.
-- `actor_spawn(Goal, Pid, [node(N)])` waits for the remote Pid. The goal runs in code already loaded on that node; nothing ships code.
-- `actor_call/3,4` works unchanged, since it is a monitor, a send and a receive.
-- `actor_send_after/4` to a remote Pid keeps its timer locally and sends when it fires.
+Each is a branch for a remote Pid:
+
+- `'$actor_resolve'/3`: `Id@Self` resolves to `Id`; any other `X@Node` resolves to a remote target.
+- `actor_send/2`: a remote target goes to the connection. A send never fails, so a missing connection or a write error drops the message.
+- `actor_link/1`, `actor_monitor/2`: recorded against the connection, with `link` or `monitor` sent. The far side records the watcher as a remote Pid, so its death path, which already does `actor_send(W, down(Ref, Me, R))`, answers over the wire unchanged.
+- `'$actor_signal'/3`, `'$actor_kill'/3`, `actor_exit/2`: a remote target gets an `exit` term, and its node applies the trap rules. Today `'$actor_traps'/1` takes any Pid that isn't ours as trapping, which would turn a remote link's death into a message rather than a kill.
+- The death path names the dead actor `Me@Self` while a node is up, so `down` and `exit` carry Pids the far side can route.
+- `actor_send_after/4`: the C timer takes local integers only; a remote Pid goes the Prolog timer's way, firing locally.
+- `actor_spawn/3` option `node(N)`: sends `spawn` to N's `'$node'` and waits for the Pid or the error. The far side makes `link(true)` and `monitor(Ref)` before the goal runs, as Erlang's `spawn_link` is atomic. The goal runs in code already loaded there.
+- `actor_call/3,4`: unchanged, as it is a monitor, a send and a receive.
+
+## Node down, as Erlang
+
+When a connection ends:
+
+- each local actor linked to an actor on that node gets the exit signal `noconnection`, and dies unless it traps;
+- each monitor a local actor holds on a Pid there answers `down(Ref, Pid, noconnection)`;
+- links and monitors held from there on local actors are dropped;
+- each `node_monitor/1` holder gets `nodedown(Node)`.
+
+Messages in flight are lost. A later send connects again.
 
 ## Left out of a first version
 
-- A global name registry.
-- Code shipping: Web Prolog's `src_text` option.
-- Sandboxing remote goals. The cluster is trusted, as in Erlang; library(sandbox) could come later.
-- Erlang's wire format (ETF).
-- A WebSocket transport. With one, `Node` could be a `ws://` URI, which is where Web Prolog nodes could connect. Trealla has no library(http/websocket) yet: SHA-1 for its handshake is built in and `http_switch_protocol/2` hands over the socket, but the framing is still to write.
+- A global name registry, code shipping (Web Prolog's `src_text`), sandboxing remote goals (the cluster is trusted, as in Erlang), Erlang's wire format (ETF).
+- Web Prolog's own protocol. The Pid shape matches, but its nodes speak their own messages; talking to them would be an adapter on top.
+- Browsers as nodes. A page can open the WebSocket, but it would need a Prolog term reader and the cookie, and the `Origin` check refuses it.
+- Builds without threads, such as Cosmopolitan: `http_upgrade_to_websocket/3` runs each connection inline there, one at a time, so a node could serve one peer. That waits on the task-per-connection server in docs/websockets-design.md. WASI has no sockets, so no nodes.
 
 ## To settle
 
-- `@` is only a prefix operator in Trealla (`fy 100`, for mode declarations), and SWI 11, Scryer and GNU have no infix `@`. The library would declare `op(200, xfx, @)`; the prefix and infix forms can coexist, as `-` does.
+- `@` is only a prefix operator in Trealla (`fy 100`, for mode declarations), and SWI 11, Scryer and GNU have no infix `@`. The library would declare `op(200, xfx, @)`; the prefix and infix forms can coexist, as `-`'s do.
 - Atoms in remote messages grow the atom table, as in Erlang.
-- WASI has no sockets, so there are no nodes there.
-- Backpressure towards a slow node.
+- Integer Pids leaking off-node (above): documented only, or nodes started from the command line before any program runs.
+- `max_message_size` between nodes: 16 MB by default, and a bigger message closes the connection with 1009, which is a node down. Erlang has no limit. Probably a `node_start` option, unlimited between nodes that passed the handshake.
+- Two nodes connecting to each other at once: keep one connection by comparing names, as Erlang does, and close the other before it is used.
 
 ## Testing
 
-A shell test that starts two tpl nodes on localhost, keeping its files in the current directory (the WASM runner sees only that), and skipping where there are no sockets.
+A shell test that starts two tpl nodes on localhost, over `ws://` and over `wss://` with tests/misc's certificate, keeping its files in the current directory (the WASM runner sees only that), and skipping where there are no sockets or threads. It covers sends and calls both ways, a remote spawn with a link, a monitor answering `noproc`, a wrong cookie, and `nodedown` and `noconnection` when one node is killed. Windows again in the VM.
