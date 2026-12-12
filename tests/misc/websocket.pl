@@ -15,6 +15,7 @@
 :- http_handler(root(small), http_upgrade_to_websocket(echo, [max_message_size(10)]), []).
 :- http_handler(root(bye), http_upgrade_to_websocket(bye, []), []).
 :- http_handler(root(silent), http_upgrade_to_websocket(silent, []), []).
+:- http_handler(root(oops), http_upgrade_to_websocket(oops, []), []).
 :- http_handler(root(stop), stop, []).
 
 echo(WS) :-
@@ -29,6 +30,10 @@ bye(WS) :-
 
 silent(_) :-
 	sleep(1).
+
+oops(WS) :-
+	ws_receive(WS, _),
+	atom_length(_, _).
 
 stop(R) :-
 	memberchk(port(P), R),
@@ -61,7 +66,8 @@ expected([
 	'prolog f(x,\'A b\',[1.5])',
 	'pong hi',
 	'fragmented \'Hello\'',
-	'too big 1009',
+	'too big 1009 ws_receive/3: Not enough resources: max_message_size',
+	'goal error 1011 atom_length/2: Arguments are not sufficiently instantiated',
 	'client close ok',
 	'server close 1000 bye',
 	'close waits no longer than the timeout',
@@ -88,6 +94,7 @@ run :-
 	check(messages, messages),
 	check(fragmented, fragmented),
 	check(too_big, too_big),
+	check(goal_error, goal_error),
 	check(client_close, client_close),
 	check(server_close, server_close),
 	check(close_timeout, close_timeout),
@@ -160,7 +167,18 @@ too_big :-
 	ws_send(WS, text("eleven char")),
 	ws_receive(WS, Reply),
 	memberchk(code(Code), Reply),
-	format("too big ~w~n", [Code]),
+	memberchk(data(Why), Reply),
+	format("too big ~w ~s~n", [Code, Why]),
+	close(WS).
+
+goal_error :-
+	url('/oops', U),
+	http_open_websocket(U, WS, []),
+	ws_send(WS, text("hi")),
+	ws_receive(WS, Reply),
+	memberchk(code(Code), Reply),
+	memberchk(data(Why), Reply),
+	format("goal error ~w ~s~n", [Code, Why]),
 	close(WS).
 
 client_close :-

@@ -6,7 +6,8 @@ json pairs([string([n])-list([number(1),boolean(true)])])
 prolog f(x,'A b',[1.5])
 pong hi
 fragmented 'Hello'
-too big 1009
+too big 1009 ws_receive/3: Not enough resources: max_message_size
+goal error 1011 atom_length/2: Arguments are not sufficiently instantiated
 client close ok
 server close 1000 bye
 close waits no longer than the timeout

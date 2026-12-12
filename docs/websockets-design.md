@@ -60,7 +60,7 @@ A ping is answered with a pong carrying the same data, and `ws_receive` then wai
 
 As in SWI: `text(T)` and `string(T)` (written with `~w`), `binary(B)` (text whose codes are all 0..255, else `type_error(byte, Code)`), `prolog(T)` (written with `~k` and ` .`), `json(J)`, `close(Code, Text)`, `ping`, `pong`, `ping(Data)` and `pong(Data)`. Each message is one frame with FIN set. Anything else is `type_error(websocket_message, M)`.
 
-Control frames are limited to 125 bytes of payload. So the data of `ping/1` and `pong/1` may be at most 125 bytes, and the text of `close/2` at most 123. Longer is `domain_error(websocket_control_payload, Data)`. The server guard's close reason is an error message of any length, so it is cut to 123 bytes, at a character boundary.
+Control frames are limited to 125 bytes of payload. So the data of `ping/1` and `pong/1` may be at most 125 bytes, and the text of `close/2` at most 123. Longer is `domain_error(websocket_control_payload, Data)`. The server guard's close reason is the error's message, as `print_message/2` words it (SWI uses `message_to_string/2`), of any length, so it is cut to 123 bytes, at a character boundary. Errors from the C reader and writer are raised again with `ws_receive/3` or `ws_send/2` as their context, so neither the reason nor a caller sees `'$ws_read'/4`.
 
 ### Options
 

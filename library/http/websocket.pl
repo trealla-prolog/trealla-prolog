@@ -23,7 +23,8 @@ handler, accepts the upgrade and calls call(Goal, WS), in a thread of its
 own where there are threads (else in the server's loop, one connection
 at a time). Options: guarded(Bool) (default true) closes WS when Goal
 ends, with 1000 if it succeeded, 1011 if it failed or raised an error
-(1002, 1007 or 1009 for the peer's protocol errors);
+(1002, 1007 or 1009 for the peer's protocol errors), the error's message
+being the reason;
 subprotocols(List), the first one the client offers being taken;
 max_message_size(Bytes); timeout(T) on reads. A request that is not a
 WebSocket upgrade gets 400, a version other than 13 gets 426.
@@ -228,13 +229,20 @@ guard(Goal, WS, Options) :-
 		(	var(E) ->
 			(memberchk(guarded(false), Options) -> Close = false ; Code = 1000, Text = "bye")
 		;	close_code(E, Code),
-			format(string(Text0), "~q", [E]),
+			error_text(E, Text0),
 			utf8_prefix(Text0, 123, Text)
 		)
 	;	Code = 1011, Text = "goal failed"
 	),
 	(	Close == false -> true
 	;	catch(ws_close(WS, Code, Text), _, catch(close(WS), _, true))
+	).
+
+% The message print_message/2 would print, as SWI's message_to_string/2.
+
+error_text(E, Text) :-
+	(	catch('$message_text'(E, T), _, fail) -> format(string(Text), "~w", [T])
+	;	format(string(Text), "Unknown message: ~q", [E])
 	).
 
 close_code(error(syntax_error(encoding(_)), _), 1007) :- !.
@@ -263,7 +271,7 @@ utf8_prefix_([C|Cs], Max, Prefix) :-
 
 ws_send(WS, Message) :-
 	message_frame(Message, Op, Code, Data),
-	'$ws_write'(WS, Op, Code, Data).
+	catch('$ws_write'(WS, Op, Code, Data), error(E, '$ws_write'/4), throw(error(E, ws_send/2))).
 
 message_frame(M, _, _, _) :-
 	var(M),
@@ -351,7 +359,7 @@ ws_receive(WS, Message, Options) :-
 	receive(WS, F, ReadOpts, Message).
 
 receive(WS, F, ReadOpts, Message) :-
-	'$ws_read'(WS, Op, Code, Data),
+	catch('$ws_read'(WS, Op, Code, Data), error(E, '$ws_read'/4), throw(error(E, ws_receive/3))),
 	(	Op == ping ->
 		catch('$ws_write'(WS, pong, 0, Data), _, true),
 		receive(WS, F, ReadOpts, Message)
