@@ -2,7 +2,7 @@
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: design only, not to be built for now** (2026-12-13). It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here.
+**Status: design only, not to be built for now** (2026-12-13). It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
 
 **In one line:** a Prolog library, `library(actors/nodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
@@ -19,7 +19,7 @@ Probing and reading the code found these, each covered below:
 - **Two values in C.** "Is a node up, and what's its name?" is asked on every spawn. A dynamic fact takes the module lock when threads run, which is what abf350a4 took off the spawn path. `bb_get/2` costs 125-180 ns here.
 - **`library(http/thread_httpd)` needs a started hook**, so `node_start/1` can report a port already in use. `node_stop/0` has to wake the accept, since `http_stop_server/2` takes effect only at the next connection.
 - **Cyclic terms are not accepted** (Andrew, 2026-12-13). `~k` writes `X = f(X)` as `f(...)`, which reads back as `f('...')` with no error.
-- **The sketch's "To settle" items are decided** below, except those left for Andrew.
+- **The sketch's "To settle" items are decided** below, and so are six questions the design raised (Decisions).
 
 ## Scope
 
@@ -32,13 +32,13 @@ Left out, as in the sketch: a global name registry, shipping code (Web Prolog's 
 `library(actors/nodes)` exports `op(200, xfx, @)` and:
 
 - `node_start(+Opts)` serves `ws://Host:Port/Path`, or `wss://` with `ssl(SSL)`, and returns once it is listening. Options:
-  - `port(P)`;
+  - `port(P)`, the port it listens on, required unless `name(URL)` gives one (Decisions, 2);
   - `path(P)`, default `/node`;
   - `name(URL)`, the name other nodes use; by default made from `gethostname/1` (library(socket)), the port and the path. Here that gives `'MacMini.local'`, which other machines may not resolve, as with Erlang's `-name`, so a cluster gives `name(URL)`;
-  - `cookie(C)`;
+  - `cookie(C)`, required (Decisions, 1);
   - `ssl(SSL)`, as `http_server/2` takes it;
   - `tick(Secs)`, default 60;
-  - `max_message_size(Bytes)`, default 16 MB. `infinite` is refused, as the limit also covers the handshake (Left for Andrew, 4);
+  - `max_message_size(Bytes)`, default 16 MB. `infinite` is refused, as the limit also covers the handshake (Decisions, 4);
   - `alias(URLs)`, further URLs that reach this node.
 - `node_stop/0` stops listening and closes every connection, with node-down rules for each. Actors keep running and keep their Pids. A later `node_start/1` must give the same name, and the refusal after a spawn doesn't apply to it.
 - `node_self(-Name)`, `nodes(-Names)` (connected nodes), `node_connect(+URL)`, `node_disconnect(+Node)`.
@@ -52,16 +52,17 @@ What changes in `library(actors)` itself:
 
 Errors:
 
+- `node_start/1` with no `cookie(C)`: `existence_error(option, cookie)`. With no `port(P)`, when `name(URL)` gives no port either: `existence_error(option, port)`.
 - The first `node_start/1`, if any actor has been spawned: `permission_error(create, node, Name)`. Once a name is set, a later `node_start/1` with it is allowed.
 - `max_message_size(infinite)`: `domain_error(max_message_size, infinite)`.
 - `node_start/1` with a name other than an earlier one: `permission_error(modify, node, Name)`.
 - `node_start/1` in a build without threads: `resource_error(threads)`.
 - `X@Node` used when no node has started: `existence_error(node, Node)`.
 - `actor_alive/1`, `actor_property/2` or `actor_register/2` on a remote Pid: `domain_error(local_actor, P)`, as Erlang's equivalents raise `badarg`.
-- `actor_recv/2` with `from(Pid)` naming a remote actor: `domain_error(local_actor, Pid)` (see Settled).
+- `actor_recv/2` with `from(Pid)` naming a remote actor: `domain_error(local_actor, Pid)` (Decisions, 5).
 - A cyclic term bound for another node: `type_error(acyclic_term, T)`, raised by `actor_send/2` (and so `actor_call/3,4` and `actor_reply/2`), `actor_exit/2`, and `actor_spawn/3` with `node(N)` for its goal and options.
 - A term bigger than the far node's limit: `resource_error(max_message_size)`, raised by the same predicates, and nothing is sent.
-- `actor_spawn/3` with `node(N)` when `N` can't be reached or goes down before replying: `existence_error(node, N)`. An error raised creating the actor there is raised here.
+- `actor_spawn/3` with `node(N)` when `N` can't be reached or goes down before replying: `existence_error(node, N)` (Decisions, 3). An error raised creating the actor there is raised here.
 
 ## Pids
 
@@ -128,7 +129,7 @@ Each node makes an incarnation, 16 random bytes in hex, at `node_start/1`. Once 
 3. A normalises U and checks that it is one of its own URLs: its name, an `alias(_)`, or `ws(s)://localhost` or `127.0.0.1` at its port and path, each normalised the same way. It checks `MacC`, then applies the connection rule (below), then sends `ack(MacA)`.
 4. C checks `MacA` and applies the connection rule. If U isn't `AName`, C records U as an alias of `AName`.
 
-`AMax` and `CMax` are the two nodes' `max_message_size` in bytes, which the writer checks (see Messages). Normalising a URL means writing the scheme and host in lower case, the port always, and the path with no trailing slash, so `ws://HAL/node/` dialled for `ws://hal:80/node` passes. Names and aliases are kept normalised.
+`AMax` and `CMax` are the two nodes' `max_message_size` in bytes, which the writer checks (see Messages). A reader takes `infinite` there too, though no node sends it yet (Decisions, 4). Normalising a URL means writing the scheme and host in lower case, the port always, and the path with no trailing slash, so `ws://HAL/node/` dialled for `ws://hal:80/node` passes. Names and aliases are kept normalised.
 
 How the pieces are made:
 
@@ -172,7 +173,7 @@ Probed, a round trip through `~k` and `read_term/3`:
 
 The encoding belongs to the dialect, so a later `tpl-node.2` could use list and string notation. That needs a write option tpl lacks: `dotlists(false)` is a domain error today.
 
-- **Cyclic terms are not accepted.** The dialect's writer checks `acyclic_term/1` before writing anything and raises the error above. A death path can't raise, so a cyclic exit reason goes out as the atom `cyclic_term`. A received frame can't hold a cycle, as text has no way to write one. Local sends still take cyclic terms, as `task_send/2` copies them; whether they should refuse too is open (Left for Andrew).
+- **Cyclic terms are not accepted.** The dialect's writer checks `acyclic_term/1` before writing anything and raises the error above. A death path can't raise, so a cyclic exit reason goes out as the atom `cyclic_term`. A received frame can't hold a cycle, as text has no way to write one. Local sends still take cyclic terms, as `task_send/2` copies them (Decisions, 6).
 - **Attributes** are dropped: a frozen variable goes as a plain one.
 - **Size is checked by the sender.** The writer compares the frame's length with the peer's limit from the handshake. A bigger one raises `resource_error(max_message_size)` and nothing goes, so one actor's big message can't close the connection with 1009 and take the node down for every linked actor. A death path can't raise, so an exit reason that is too big goes as the atom `too_big`.
 
@@ -299,18 +300,38 @@ These are found by scanning `'$actor_link'(L, _@Node)`, `'$actor_monitor'(_@Node
 - **`@`**: probed and decided as in Pids.
 - **The atom table**: only functor names are interned, so a peer's plain atoms cost nothing, but each new functor name in its messages stays for good, unlike Erlang, where every atom does. It's a trusted cluster either way.
 - **A node name on the command line**: not in a first version, as a first directive does it.
-- **`from(Pid)` and remote senders**: the C filter sees the reader as the sender, and a task id can't hold a remote Pid. A first version raises `domain_error(local_actor, Pid)` rather than wait for ever. Carrying the remote sender would need a new field in the C message.
+- **`from(Pid)` and remote senders**: the C filter sees the reader as the sender, and a task id can't hold a remote Pid. A first version raises `domain_error(local_actor, Pid)` rather than wait for ever (Decisions, 5). Carrying the remote sender would need a new field in the C message.
 - **`max_message_size` between nodes**: a `node_start/1` option, 16 MB by default as the library has it, applying during the handshake too. Remember the 7× for strings. Each node tells the other its limit in the handshake, and the sender raises for a message too big, so 1009 and the node down it means come only from a peer that ignores this.
 - **Two nodes connecting at once**: decided by the connection rule.
 
-## Left for Andrew
+## Decisions
 
-1. **The default cookie.** Erlang reads `~/.erlang.cookie` and creates it, random and readable only by the user, if it's missing. Recommended: `cookie(C)` is required, so a library writes no files.
-2. **The default port.** Recommended: `port(P)` is required unless `name(URL)` gives one. The sketch's 3060 was only an example.
-3. **A remote spawn to an unreachable node.** Recommended: raise `existence_error(node, N)`, as `actor_spawn/3` raises for anything else that stops a spawn. Erlang instead returns a Pid that is told `noconnection`.
-4. **A size limit after the handshake.** A small `'$ws_set_max'/2` in C would let a node keep a small limit until the handshake and then lift it, so nodes that passed it could be unlimited, as in Erlang. Without it, the one limit covers both, and `infinite` is refused.
-5. **`from(Pid)`**: the local-only error, or the C change.
-6. **Cyclic terms in local sends.** They are refused on the wire. Refusing them locally too would make a send behave the same wherever its target is, at the cost of an `acyclic_term/1` walk of every message.
+Six questions the design left open, settled by Andrew on 2026-12-13, who took the recommendation each time. Each keeps the options it had, for a later review.
+
+1. **The default cookie.**
+   - Options: read a cookie file and create it, random and readable only by the user, if it's missing, as Erlang does with `~/.erlang.cookie`; or require `cookie(C)`.
+   - Decided: `cookie(C)` is required. Without it `node_start/1` raises `existence_error(option, cookie)`.
+   - Why: a library writes no files.
+2. **The default port.**
+   - Options: a fixed default (the sketch's 3060 was only an example); or require one.
+   - Decided: `port(P)` is required unless `name(URL)` gives one; without either, `existence_error(option, port)`. With both, `port(P)` is where the node listens and the name's port is what others dial, so a node behind a proxy can give two.
+   - Why: no port is set aside for tpl nodes, so any default would be arbitrary.
+3. **A remote spawn to an unreachable node.**
+   - Options: raise `existence_error(node, N)`; or return a Pid that is told `noconnection` (an exit if linked, a `down` if monitored), as Erlang does.
+   - Decided: raise.
+   - Why: `actor_spawn/3` raises for anything else that stops a spawn, and the Pid would name an actor that never existed.
+4. **A size limit after the handshake.**
+   - Options: a small `'$ws_set_max'/2` in C, so a node keeps a small limit until the handshake and then lifts it, and nodes that passed it can be unlimited, as in Erlang; or one limit for both, with `infinite` refused.
+   - Decided: one limit, and no C change.
+   - Why: the C stays at the two values, and the 16 MB default can be raised with `max_message_size(Bytes)`. So that the setter could come later without a new dialect, the handshake's reader takes `infinite` as a peer's limit from the start.
+5. **`from(Pid)` naming a remote actor.**
+   - Options: raise `domain_error(local_actor, Pid)`; or add a field to the C message for a remote sender, so `actor_recv/2` can match it.
+   - Decided: the error.
+   - Why: no C change in a first version, and an error rather than a wait that never ends. A program that needs a remote sender puts it in the message, as Erlang programs do.
+6. **Cyclic terms in local sends.**
+   - Options: refuse them locally too, so a send behaves the same wherever its target is; or keep taking them, as `task_send/2` copies them.
+   - Decided: keep taking them. A cyclic message works locally and raises `type_error(acyclic_term, T)` across nodes, and the docs say so.
+   - Why, measured: `acyclic_term/1` costs nothing on a term whose cells are all ground (a flag on the term), but walks any other in full. On a message holding a list built at run time, it took 1.2 µs for 100 elements, against 3.3 µs for `copy_term/2`, and 116 µs for 10,000, against 300 µs. So a check on every local send would add about 40% to the copy a send already makes.
 
 ## Co-existing with Web Prolog
 
@@ -344,9 +365,9 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - **Messages:** sends and `actor_call/3` both ways; `Name@Node` sends and `actor_whereis/2`; a cyclic message refused; a message over the peer's limit raised at the sender, with the connection kept; heavy traffic both ways for longer than `tick(2)`.
 - **Spawns:** a remote spawn with `link(true)` and with `monitor(Ref)`; a spawned actor that sends at once, whose reply arrives first; a spawned actor killed before its first act, whose reply still arrives first; a caller that dies during the spawn, whose child gets `abandoned`.
 - **Links and monitors:** a monitor answering `noproc`, and a remote link to a dead actor delivering `noproc`; `actor_unlink/1` and `actor_demonitor/1` while a signal is in flight; supervisor shutdown of a remote child (`kill`).
-- **Handshake:** a wrong cookie; a nonce sent back on a second connection; a `reply` naming another node's URL (1008); a subprotocol mismatch; an `Origin` header (403).
+- **Handshake:** a wrong cookie; a peer whose limit is `infinite`; a nonce sent back on a second connection; a `reply` naming another node's URL (1008); a subprotocol mismatch; an `Origin` header (403).
 - **Connections:** the peer killed (`nodedown`, `noconnection`); the peer stopped with SIGSTOP (down after about `Tick`); the peer restarted under its name (old links told, new connection kept); both nodes dialling each other at once (one connection, no node down); a dial by `localhost` (Pids carry the canonical name); a dial by `ws://HAL:Port/node/` (normalised); a remote actor looping without yielding for longer than `tick(2)` (no node down); a silent TCP connection to the server (another node still connects within 5 s); 17 handshakes at once (503).
-- **Pids and lifecycle:** the first `node_start/1` refused after an actor was spawned; `node_stop/0` and then `node_start/1` with the same name while actors run; `gen_server_stop/3`, `supervisor_terminate_child/2` and `actor_call/3` with `Id@Self` locally.
+- **Pids and lifecycle:** `node_start/1` with no cookie, and with no port; the first `node_start/1` refused after an actor was spawned; a cyclic message sent locally once a node is up; `node_stop/0` and then `node_start/1` with the same name while actors run; `gen_server_stop/3`, `supervisor_terminate_child/2` and `actor_call/3` with `Id@Self` locally.
 
 Elsewhere:
 
