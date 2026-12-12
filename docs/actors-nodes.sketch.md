@@ -65,7 +65,7 @@ Messages in flight are lost. A later send connects again.
 - A global name registry, code shipping (Web Prolog's `src_text`), sandboxing remote goals (the cluster is trusted, as in Erlang), Erlang's wire format (ETF).
 - Web Prolog's own protocol. The Pid shape matches, but its nodes speak their own messages; talking to them would be an adapter on top.
 - Browsers as nodes. A page can open the WebSocket, but it would need a Prolog term reader and the cookie, and the `Origin` check refuses it.
-- Builds without threads, such as Cosmopolitan: `http_upgrade_to_websocket/3` runs each connection inline there, one at a time, so a node could serve one peer. That waits on the task-per-connection server in docs/websockets-design.md. WASI has no sockets, so no nodes.
+- Builds without threads, such as Cosmopolitan: `http_upgrade_to_websocket/3` runs each connection inline there, one at a time, so a node could serve one peer. That waits on an HTTP server that runs each connection as a task. WASI has no sockets, so no nodes.
 
 ## To settle
 
