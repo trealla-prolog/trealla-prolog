@@ -29,6 +29,8 @@ extern unsigned char library_http_http_dispatch_pl[];
 extern unsigned int library_http_http_dispatch_pl_len;
 extern unsigned char library_http_http_server_pl[];
 extern unsigned int library_http_http_server_pl_len;
+extern unsigned char library_http_websocket_pl[];
+extern unsigned int library_http_websocket_pl_len;
 extern unsigned char library_atts_pl[];
 extern unsigned int library_atts_pl_len;
 extern unsigned char library_pio_pl[];
@@ -199,6 +201,7 @@ library g_libs[] = {
 	 {"thread_httpd", library_http_thread_httpd_pl, &library_http_thread_httpd_pl_len},
 	 {"http_dispatch", library_http_http_dispatch_pl, &library_http_http_dispatch_pl_len},
 	 {"http_server", library_http_http_server_pl, &library_http_http_server_pl_len},
+	 {"websocket", library_http_websocket_pl, &library_http_websocket_pl_len},
 	 {"iso_ext", library_iso_ext_pl, &library_iso_ext_pl_len},
 #ifdef USE_JANUS
 	 {"janus", library_janus_pl, &library_janus_pl_len},

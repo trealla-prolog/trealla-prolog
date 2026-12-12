@@ -378,6 +378,7 @@ typedef struct frame_ frame;
 typedef struct parser_ parser;
 typedef struct page_ page;
 typedef struct stream_ stream;
+typedef struct ws_state_ ws_state;
 typedef struct capture_ capture;
 typedef struct slot_ slot;
 typedef struct choice_ choice;
@@ -817,6 +818,7 @@ struct stream_ {
 	char *mode, *filename, *data, *src, *addr;
 	skiplist *alias;
 	void *sslptr;
+	ws_state *ws;						// a WebSocket's state, see bif_websocket.c
 	parser *p;
 
 	// srcbuf is read only by sockets in network.c - TLS and non-blocking
@@ -1150,6 +1152,7 @@ struct query_ {
 	query *sched_next, *sched_prev;		// links in the ready FIFO or the io list, both NULL when on neither
 	unsigned heap_idx;					// our slot in the timer heap
 	int wait_fd;						// descriptor we parked on, if waiting_io
+	ws_state *ws_parked;				// a WebSocket read or write we parked in, see bif_websocket.c
 	uint64_t msg_deadline;				// absolute ms for a receive we parked in
 	uint64_t io_deadline;				// ... and for a read on a stream with a timeout(_)
 	bool io_ready;						// woken from the io list by input, not by a deadline

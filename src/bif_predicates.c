@@ -5369,7 +5369,7 @@ static bool bif_sys_set_inference_limit_1(query *q)
 
 // Bytes from the OS random source; never a seeded PRNG, so fail rather than fall back.
 
-static bool os_random_bytes(unsigned char *buf, size_t len)
+bool os_random_bytes(unsigned char *buf, size_t len)
 {
 #if defined(_WIN32)
 	while (len) {
@@ -8447,6 +8447,16 @@ static void load_properties(module *m)
  	}
 
 	for (const builtins *ptr = g_uri_bifs; ptr->name; ptr++) {
+		sl_app(m->pl->biftab, (void*)(size_t)new_atom(m->pl, ptr->name), ptr);
+		if (ptr->name[0] == '$') continue;
+		format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "built_in", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf);
+		format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "static", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf);
+		if (ptr->iso) { format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "iso", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf); }
+		format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, false); SB_strcat(pr, tmpbuf);
+		format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, true); SB_strcat(pr, tmpbuf);
+ 	}
+
+	for (const builtins *ptr = g_websocket_bifs; ptr->name; ptr++) {
 		sl_app(m->pl->biftab, (void*)(size_t)new_atom(m->pl, ptr->name), ptr);
 		if (ptr->name[0] == '$') continue;
 		format_property(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, "built_in", ptr->evaluable?true:false); SB_strcat(pr, tmpbuf);

@@ -1,6 +1,6 @@
 # Design: library(http/websocket)
 
-WebSockets (RFC 6455) for Trealla, as a client over `http_open/3` and as a server over `http_switch_protocol/2`, `ws://` and `wss://`. Not started; this is the plan.
+WebSockets (RFC 6455) for Trealla, as a client over `http_open/3` and as a server over `http_switch_protocol/2`, `ws://` and `wss://`. Built as planned, in `library/http/websocket.pl` and `src/bif_websocket.c`; where the build differs, this says what was built.
 
 ## Aims
 
@@ -60,7 +60,7 @@ A ping is answered with a pong carrying the same data, and `ws_receive` then wai
 
 As in SWI: `text(T)` and `string(T)` (written with `~w`), `binary(B)` (text whose codes are all 0..255, else `type_error(byte, Code)`), `prolog(T)` (written with `~k` and ` .`), `json(J)`, `close(Code, Text)`, `ping`, `pong`, `ping(Data)` and `pong(Data)`. Each message is one frame with FIN set. Anything else is `type_error(websocket_message, M)`.
 
-Control frames are limited to 125 bytes of payload. So the data of `ping/1` and `pong/1` may be at most 125 bytes, and the text of `close/2` at most 123. Longer is `domain_error(websocket_control_payload, Data)`. The server guard's close reason is an error message of any length, so it is cut to 123 bytes, at a character boundary.
+Control frames are limited to 125 bytes of payload. So the data of `ping/1` and `pong/1` may be at most 125 bytes, and the text of `close/2` at most 123. Longer is `domain_error(websocket_control_payload, Data)`. The server guard's close reason is the error's message, as `print_message/2` words it (SWI uses `message_to_string/2`), of any length, so it is cut to 123 bytes, at a character boundary. Errors from the C reader and writer are raised again with `ws_receive/3` or `ws_send/2` as their context, so neither the reason nor a caller sees `'$ws_read'/4`.
 
 ### Options
 
@@ -81,23 +81,33 @@ Control frames are limited to 125 bytes of payload. So the data of `ping/1` and 
 - ping replies;
 - the close handshake and the guard around a server goal.
 
-**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Three builtins, in a new `src/bif_websocket.c`:
+**C:** framing, masking, reassembly and validation, over the stream's own buffer. Framing in Prolog would cost a call per byte. `$bread/3` is no help here. It does read raw blocks, keeping the bytes intact (`$bwrite/2` writes them back exactly). But it returns a string, which Prolog reads as UTF-8 characters, not bytes, so a header byte such as `0x81` can't be looked at. Five builtins, in a new `src/bif_websocket.c`:
 
 - **`'$ws_open'(+S, +Mode, +MaxSize, +Subprotocol)`** attaches WebSocket state to the stream: role, size limit, subprotocol, a partial-message buffer, and close sent/received flags.
-- **`'$ws_read'(+S, -Opcode, -Data)`** returns the next control frame or complete data message.
+- **`'$ws_read'(+S, -Opcode, -Code, -Data)`** returns the next control frame or complete data message.
   - Fragments are joined in the stream's message buffer; control frames may come between them and are returned at once.
-  - Text is checked as UTF-8 once the message is whole, since a character may straddle fragments, and returned as a string. Binary is returned as a string of chars 0..255. Close is returned as `close(Code, Reason)`.
-  - The read is resumable like `$bread/3`'s: frame bytes collect in the stream's buffer across a task's yields and EAGAIN waits, and each restart re-parses the header from what is there.
+  - Text is checked as UTF-8 once the message is whole, since a character may straddle fragments, and returned as a string. Binary, ping and pong data are returned as a string of chars 0..255, as SWI reads them. A close is Opcode `close`, Code its code (1005 when it had no payload) and Data its reason.
+  - At end of file Opcode is `eof`. A protocol error is Opcode `error` and Data why, such as `mask` or `utf8`, which `ws_receive/3` throws with its own context. A message over the limit throws `resource_error(max_message_size)` from C. After either error the stream is out of step with the frames, so later reads give `eof`.
+  - The read is resumable like `$bread/3`'s: the header and payload read so far are kept in the WebSocket state across a task's yields, EAGAIN waits and read timeouts, and a restart carries on from there.
+  - A second reader gets `permission_error(input, busy_stream)`.
+  - Both refuse a direction the stream's mode lacked when it became a WebSocket, with `permission_error(input, stream)` or `permission_error(output, stream)`, rather than call stdio on it: on Windows' msvcrt a write to a read-only `FILE` lands in its unread input.
   - Bytes already buffered when the handshake ends are used first, since a server may send a frame in the same packet as its 101.
-- **`'$ws_write'(+S, +Opcode, +Data)`** sends one frame (FIN set), masked when the role is client.
+- **`'$ws_write'(+S, +Opcode, +Code, +Data)`** sends one frame (FIN set), masked when the role is client. Code is a close's code, or 0 for a close with no payload. Any code but those a peer accepts (1000-1003, 1007-1014, 3000-4999) is `domain_error(websocket_close_code, Code)`, and `ws_send/2` refuses 0.
   - The key is 4 fresh bytes from the source `crypto_n_random_bytes/2` uses.
   - Header and payload are built in one buffer and written, then flushed.
+  - On Windows a socket's frames go out by `send()` (`tpl_sock_send()`), not stdio, whose writes on a socket block whatever FIONBIO says. A task sending to a full socket would otherwise hold its thread, and a task receiving the echoes on that thread could never run: 20 MB echoed between two tasks hung there.
+- **`'$ws_state'(+S, -Mode, -Subprotocol, -CloseSent, -CloseReceived)`**, for `ws_property/2` and `ws_close/3`. It fails for a stream that is not a WebSocket, or is closed.
+- **`'$ws_linger'(+S, -Done)`**, for `ws_close/3` after a read error or end of file. The first call shuts a plain socket's sending side, so the peer reads end of file after our close (a TLS socket is left open, as a raw shutdown would cut off its close_notify). Each call reads and drops what comes, `Done` true at end of file. It takes the read turn, and a task parks in it as in `'$ws_read'/4`.
 
-Trealla streams have no lock, and the WebSocket state adds two mutexes (none in NOTHREADS builds):
-- **A frame lock**, held by a writer for the whole frame, so threads sharing a WebSocket don't interleave frames.
+The state hangs off the stream (`str->ws`) and is reference-counted: `close/1` detaches it, under the I/O lock, and a call still in progress in another thread finds it closed at its next read or write rather than freed.
+
+Trealla streams have no lock, and the WebSocket state adds a mutex (none in NOTHREADS builds) and a write turn:
+- **The write turn**, a writer's for the whole frame, so threads and tasks sharing a WebSocket don't interleave frames. It is a field under the I/O lock, not a mutex, since a task may park holding it. Other writers wait: a thread in 1 ms naps, a task by yielding.
 - **An I/O lock**, held only around each read or write call. A TLS session can't be used by two threads at once, even one reading and one writing, and the stream's error and EOF flags are shared too.
 
-Neither lock is held while waiting for the socket. Sockets are non-blocking, so a reader waits for readability and a writer for room with no lock held, and then locks for the call. Otherwise a reader waiting for data would block every writer, and one side's full send buffer could deadlock both.
+The I/O lock is not held while waiting for the socket. Sockets are non-blocking, so a reader waits for readability and a writer for room with no lock held, and then locks for the call. Otherwise a reader waiting for data would block every writer, and one side's full send buffer could deadlock both.
+
+A task parks rather than wait, a reader for input and a writer for room, so its thread's other tasks run meanwhile; a writer's unsent bytes stay in the WebSocket state. A task cancelled while parked gives up its read or its write turn when it ends: the next reader goes on with the frame under way, and the next writer sends the rest of the unsent frame before its own, so the stream stays in step.
 
 A data message larger than `max_message_size` is refused from the frame header, before anything is allocated.
 
@@ -127,7 +137,8 @@ On receiving a close, `ws_receive` echoes it with the same code if no close has 
 - sends `close(Code, Data)` unless one has gone already;
 - then, unless a close has come already, reads until one does;
 - data messages in between are dropped, since the RFC lets the peer keep sending until it sees our close. SWI raises `websocket_error(unexpected_message, Reply)` instead;
-- the wait is bounded by the `timeout/1` given, or 10 seconds, so a peer that never answers can't hold a thread;
+- if the read ends in an error, or meets end of file, it lingers, with `'$ws_linger'/2`, until the peer closes. A read error leaves the peer's bytes unread (the rest of a frame over the size limit, say), and closing a socket with unread input sends a reset, not a FIN. A Windows peer drops what it had not read yet when a reset comes, our close frame included: it read plain end of file, not 1009, until this was added. Neither SWI nor the RFC does this, but web servers do (nginx's lingering close);
+- the wait, lingering included, is bounded by the `timeout/1` given, or 10 seconds, so a peer that never answers can't hold a thread;
 - the stream is closed in every case.
 
 A send to a peer that has gone raises an I/O error, and Trealla closes the stream. Probed on macOS: the next write gets `existence_error(stream, S)`, with no SIGPIPE. So `ws_close/3` and the server guard treat an already-closed stream as closed, not as an error. Linux needs the same probe, since a stray SIGPIPE there kills the process.
@@ -160,7 +171,7 @@ Trealla's `http_server/2` serves one request at a time, and runs the goal `http_
 
 A task per connection would serve NOTHREADS builds better, if the accept loop can run as a task too. That is left for later.
 
-Reads: one reader per WebSocket. A second gets `permission_error(input, busy_stream)`, as with `$bread/3`. Writes: any number of threads, one frame at a time under the frame lock.
+Reads: one reader per WebSocket. A second gets `permission_error(input, busy_stream)`, as with `$bread/3`. Writes: any number of threads and tasks, one frame at a time.
 
 ## Differences from SWI, in one place
 
@@ -170,7 +181,7 @@ Reads: one reader per WebSocket. A second gets `permission_error(input, busy_str
   - `ws_start_message/3`, `ws_send/1` and writing to the WebSocket with stream predicates aren't provided.
 - Every message is one frame, so `buffer_size/1` does nothing.
 - JSON terms are library(json)'s, not SWI's dicts or classic `json/1` terms.
-- Stricter than SWI: random client keys, reserved bits refused, control payloads limited, and data skipped while `ws_close/3` waits, with a time limit.
+- Stricter than SWI: random client keys, reserved bits refused, control payloads limited, close codes checked on send, and data skipped while `ws_close/3` waits, with a time limit.
 
 ## Tests
 
@@ -183,12 +194,16 @@ Reads: one reader per WebSocket. A second gets `permission_error(input, busy_str
 - **Round trip** (tests/misc, threads only, with the same output from NOTHREADS builds): `http_server/2` with an upgrade handler, and a client in the same process sending:
   - text, binary, JSON and Prolog messages, a ping, a fragmented message from a raw socket, a message over the limit;
   - then the close handshake from each side.
-- **Concurrency** (threads only): one thread receiving while others send, over `ws://` and `wss://`, to exercise the two locks.
+- **Concurrency** (threads only): one thread receiving while others send, over `ws://` and `wss://`, to exercise the I/O lock and the write turn.
+- **Tasks**: one task sending 20 MB while another receives the echoes, and a reader and a writer cancelled while parked, after which the next reader and writer carry on and the echoes stay whole.
+- **Over TLS** (tests/misc/websocket_wss.pl, the same output from builds without TLS or threads): the messages, closes, size limit and task checks again over `wss://`, plus a 70,000-character text of two-byte characters and a 1 MB binary, which cross many TLS records. The size limit's close comes after a lingering read with no shutdown on TLS.
+- **Windows**: CI runs `make test`, not `make misc`, so these round trips ran on Windows only in a VM: a cross-built x64 binary without TLS, and CI's x64 and ARM64 release builds with it. The VM's `Sleep(1)` takes about 167 ms, so the 20 MB task check over `wss://` there sometimes runs past its 20 s limit; everything else passed.
 - **Interop**, by hand, not in CI: against SWI's server and client, and `websocat` if Homebrew has it. The Autobahn test suite is the full conformance check, but it needs Docker or Python 2, which this Mac doesn't have, so CI or another machine.
+  - Done against SWI 11.1 both ways: subprotocol, text, binary, ping, JSON and Prolog messages, a 70,000-byte text, and the close. `websocat` is not installed here (Homebrew has 1.14.2); Autobahn not run.
 
 ## Size
 
-About 450 lines of C (framing, strict UTF-8, the two locks), 350 of Prolog, and the two `http_open/3` changes.
+About 450 lines of C (framing, strict UTF-8, the two locks), 350 of Prolog, and the two `http_open/3` changes. As built: about 730 lines of C without comments and blank lines, 490 of Prolog with its documentation.
 
 ## Open questions
 

@@ -1128,6 +1128,9 @@ Files, networking and the system:
 	             and http_switch_protocol/2 for websockets and the like
 	             (library(http/http_server), library(http/thread_httpd),
 	             library(http/http_dispatch))
+	websocket    WebSockets over ws:// and wss://: http_open_websocket/3,
+	             http_upgrade_to_websocket/3, ws_send/2, ws_receive/2,3,
+	             ws_close/3 (library(http/websocket))
 	uri          RFC 3986 URIs: uri_components/2, uri_resolve/3,
 	             uri_normalized/2, uri_encoded/3, uri_query_components/2 ...
 	url          www_form_encode/2
@@ -2401,6 +2404,50 @@ socket stream, to close once. If Goal succeeds the connection is its
 own, to keep or pass to a thread; if it fails or throws, the server
 closes it. As the server takes one request at a time, a long-lived
 protocol belongs in a thread Goal creates.
+
+
+WebSockets
+==========
+
+After SWI-Prolog's *library(http/websocket)*: RFC 6455 over ws:// and
+wss://, as a client or as a handler in the HTTP server.
+
+	:- use_module(library(http/websocket)).
+
+	http_open_websocket/3		# http_open_websocket(+Url, -WS, +Opts)
+	http_upgrade_to_websocket/3	# http_upgrade_to_websocket(:Goal, +Opts, +Request)
+	ws_send/2					# ws_send(+WS, +Message)
+	ws_receive/2				# ws_receive(+WS, -Message)
+	ws_receive/3				# ws_receive(+WS, -Message, +Opts)
+	ws_close/3					# ws_close(+WS, +Code, +Text)
+	ws_open/3					# ws_open(+Stream, -WS, +Opts)
+	ws_property/2				# ws_property(+WS, ?Property)
+
+A message received is an option list where SWI-Prolog has a dict, such
+as *[opcode(text), format(string), data("hello")]*, and *ws_send/2*
+takes the same list, so SWI's echo server ports with one line changed:
+
+```prolog
+	:- use_module(library(http/http_server)).
+	:- use_module(library(http/websocket)).
+	:- http_handler(root(ws), http_upgrade_to_websocket(echo, []), []).
+
+	echo(WS) :-
+		ws_receive(WS, Msg),
+		(	memberchk(opcode(close), Msg)
+		->	true
+		;	ws_send(WS, Msg),
+			echo(WS)
+		).
+
+	main :- http_server(http_dispatch, [port(8080)]).
+```
+
+Each connection runs in a thread of its own, or in builds without
+threads inside the server's loop, one at a time. JSON messages are
+*library(json)*'s terms. The server does not check *Origin*: one that
+browsers can reach should check the request's *origin(O)* before
+upgrading, since any page a user visits can open a WebSocket to it.
 
 
 URIs

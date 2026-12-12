@@ -76,6 +76,7 @@ extern builtins g_streams_bifs[];
 extern builtins g_tasks_bifs[];
 extern builtins g_threads_bifs[];
 extern builtins g_uri_bifs[];
+extern builtins g_websocket_bifs[];
 
 extern pl_atomic int g_tpl_count;
 extern pl_atomic unsigned g_atom_pins;

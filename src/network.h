@@ -12,6 +12,10 @@ extern int tpl_domain_connect(const char *name, bool is_udp);
 extern int tpl_accept(stream *str, char **addr, int *port);
 extern void tpl_set_nonblocking(stream *str);
 extern void tpl_set_blocking(stream *str);
+extern void tpl_shutdown_output(stream *str);
+#if defined(_WIN32)
+extern int tpl_sock_send(stream *str, const void *src, size_t len);
+#endif
 extern void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason);
 extern const char *tpl_servername(stream *str);
 extern size_t tpl_read(void *ptr, size_t len, stream *str);

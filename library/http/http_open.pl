@@ -15,6 +15,7 @@ Options are those of SWI-Prolog, less proxies and keep-alive:
     string(Type, S) - or form(Name=Value list), sent urlencoded.
   * request_header(Name=Value), user_agent(Agent),
     authorization(basic(User, Password)): extra request headers.
+  * connection(+Value): the Connection header, close by default.
   * status_code(-Code): also stops a reply that is not 2xx being an error.
   * headers(-Fields): the reply's header fields as Name(Value), Name the
     lower-case field name with '-' as '_', Value a string, except that
@@ -37,7 +38,8 @@ permission_error(url, URL) for 401, 403, 405 and 407, with context
 status(Code, Reason), unless status_code/1 is given.
 
 The stream is the connection itself unless the reply was chunked, when
-it is the decoded body in memory. Close it when done.
+it is the decoded body in memory. After a 101 Switching Protocols it is
+the connection, for the protocol switched to. Close it when done.
 */
 
 :- use_module(library(lists)).
@@ -268,7 +270,8 @@ send_request(S, Method, Parts, Options) :-
 	host_chars(Host, HostCs),
 	(default_port(Scheme, Port) -> HostHdr = HostCs ; format(string(HostHdr), "~s:~d", [HostCs, Port])),
 	(memberchk(user_agent(UA0), Options) -> text_chars(UA0, UA) ; UA = "Trealla Prolog"),
-	format(S, "~s ~s HTTP/1.1\r\nHost: ~s\r\nUser-Agent: ~s\r\nConnection: close\r\n", [UMethod, Path, HostHdr, UA]),
+	(memberchk(connection(Conn0), Options) -> text_chars(Conn0, Conn) ; Conn = "close"),
+	format(S, "~s ~s HTTP/1.1\r\nHost: ~s\r\nUser-Agent: ~s\r\nConnection: ~s\r\n", [UMethod, Path, HostHdr, UA, Conn]),
 	(	memberchk(authorization(basic(User, Password)), Options) ->
 		send_basic_auth(S, User, Password)
 	;	true
@@ -406,7 +409,9 @@ drop_ws(Cs, Cs).
 % connection as it arrives...
 
 body_stream(S, Method, Code, Fields, Stream) :-
-	(	(Method == head ; Code < 200 ; Code == 204 ; Code == 304) ->
+	(	Code == 101 ->
+		Stream = S
+	;	(Method == head ; Code < 200 ; Code == 204 ; Code == 304) ->
 		close(S),
 		open_string("", Stream)
 	;	memberchk(transfer_encoding(TE), Fields),
