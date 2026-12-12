@@ -1011,6 +1011,7 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 	if ((!task->yielded || !task->st.instr || task->error)
 		&& (task->error || !arm_leftover_cleanups(task))) {
 		raise_cleanup_ball(task);
+		ws_query_end(task);					// a WebSocket read or write it was parked in, abandoned
 
 		if (task->tasks)
 			keep_for_tasks(task);

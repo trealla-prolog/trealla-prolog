@@ -38,7 +38,8 @@ ws_send(+WS, +Message) sends one message, Message being text(T),
 string(T), binary(Bytes) (text of characters 0..255), prolog(Term),
 json(JSON), close(Code, Text), ping, pong, ping(Bytes), pong(Bytes), or
 a message list as ws_receive/2 returns. Control messages carry at most
-125 bytes, so the text of a close at most 123.
+125 bytes, so the text of a close at most 123. A close code is
+1000-1003, 1007-1014 or 3000-4999, those a peer may send.
 
 ws_receive(+WS, -Message), ws_receive(+WS, -Message, +Options) waits for
 the next message, an option list where SWI-Prolog has a dict:
@@ -275,6 +276,7 @@ message_frame(M, Op, Code, Data) :-
 	(	Op0 == close ->
 		Op = close,
 		(	memberchk(code(Code), M), memberchk(data(D), M), D \== end_of_file ->
+			sendable_close_code(Code),
 			text_string(D, Data)
 		;	Code = 0, Data = ""
 		)
@@ -291,13 +293,22 @@ message_frame(string(T), text, 0, S) :- !, text_string(T, S).
 message_frame(prolog(T), text, 0, S) :- !, format_text(prolog, T, S).
 message_frame(json(J), text, 0, S) :- !, format_text(json, J, S).
 message_frame(binary(T), binary, 0, S) :- !, text_string(T, S).
-message_frame(close(Code, T), close, Code, S) :- !, must_be(integer, Code), text_string(T, S).
+message_frame(close(Code, T), close, Code, S) :- !, sendable_close_code(Code), text_string(T, S).
 message_frame(ping, ping, 0, "") :- !.
 message_frame(pong, pong, 0, "") :- !.
 message_frame(ping(T), ping, 0, S) :- !, text_string(T, S).
 message_frame(pong(T), pong, 0, S) :- !, text_string(T, S).
 message_frame(M, _, _, _) :-
 	throw(error(type_error(websocket_message, M), ws_send/2)).
+
+% A close code a peer accepts: 1000-1003, 1007-1014 or 3000-4999, which
+% '$ws_write' checks, so 0 (its close with no code) is refused here...
+
+sendable_close_code(Code) :-
+	must_be(integer, Code),
+	(	Code =:= 0 -> throw(error(domain_error(websocket_close_code, Code), ws_send/2))
+	;	true
+	).
 
 format_text(string, T, S) :- !, text_string(T, S).
 format_text(prolog, T, S) :- !, format(string(S), "~k .", [T]).
@@ -316,6 +327,10 @@ text_string(T, _) :-
 	!,
 	throw(error(instantiation_error, ws_send/2)).
 text_string([], "") :- !.
+text_string(T, S) :-
+	'$string'(T),						% packed: no need to look at each character
+	!,
+	S = T.
 text_string(T, S) :-
 	is_list(T),
 	forall(member(C, T), (atom(C), atom_length(C, 1))),

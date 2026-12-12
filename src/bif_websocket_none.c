@@ -11,3 +11,7 @@ builtins g_websocket_bifs[] =
 void ws_detach(prolog *pl, stream *str)
 {
 }
+
+void ws_query_end(query *q)
+{
+}

@@ -4393,6 +4393,7 @@ void query_destroy(query *q)
 
 	unregister_task(q);
 	drain_mailbox(q);
+	ws_query_end(q);
 	free_captures(q);
 	tabling_forget_query(q);
 	TPL_free(q->copy_names);

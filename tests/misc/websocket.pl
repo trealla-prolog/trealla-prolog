@@ -1,5 +1,6 @@
 % library(http/websocket) against its own server: each kind of message, a fragmented message from a raw socket, the
-% size limit, closes from either side, refused upgrades, and threads sending while one receives, over ws and wss.
+% size limit, closes from either side, refused upgrades, threads sending while one receives, over ws and wss, and
+% tasks: big sends while another task receives, and a reader and a writer cancelled while they wait.
 
 :- use_module(library(http/thread_httpd)).
 :- use_module(library(http/http_dispatch)).
@@ -67,7 +68,10 @@ expected([
 	'not an upgrade 400',
 	'version 8 426 \'13\'',
 	'concurrent ws 400',
-	'concurrent wss 400'
+	'concurrent wss 400',
+	'cancelled reader released',
+	'tasks 20',
+	'cancelled writer frames intact'
 ]).
 
 main :-
@@ -90,6 +94,9 @@ run :-
 	check(refused, refused),
 	check(concurrent_ws, (url('/echo', U), concurrent(ws, U, []))),
 	check(concurrent_wss, concurrent_wss),
+	check(cancelled_reader, cancelled_reader),
+	check(tasks, tasks),
+	check(cancelled_writer, cancelled_writer),
 	format(atom(Stop), "http://127.0.0.1:~d/stop", [Port]),
 	http_open(Stop, S, []), close(S),
 	thread_join(T).
@@ -229,4 +236,65 @@ concurrent_wss :-
 		http_open(Stop, S, [cacert_file(Cert)]), close(S),
 		thread_join(T)
 	;	format("concurrent wss 400~n")		% a build without TLS
+	).
+
+% A task cancelled while it waits in ws_receive/2 leaves the WebSocket to the next reader...
+
+cancelled_reader :-
+	url('/echo', U),
+	http_open_websocket(U, WS, []),
+	task_create(ws_receive(WS, _), Task),
+	run_tasks(0.3),
+	task_cancel(Task),
+	run_tasks(0.3),
+	ws_send(WS, text("after")),
+	ws_receive(WS, Reply),
+	(memberchk(data([a,f,t,e,r]), Reply) -> format("cancelled reader released~n") ; format("cancelled reader got ~q~n", [Reply])),
+	ws_close(WS, 1000, "").
+
+run_tasks(T) :-
+	(catch(task_recv(_, [any([]), timeout(T)]), _, true) -> true ; true).
+
+% A task sends 20 MB while another receives the echoes: a send waiting for room lets the reader run...
+
+tasks :-
+	url('/echo', U),
+	http_open_websocket(U, WS, []),
+	format(string(Big), "~*c", [1000000, 0'a]),
+	task_create(receive_big(WS, 20), _),
+	task_create(forall(between(1, 20, _), ws_send(WS, text(Big))), _),
+	task_wait,
+	ws_close(WS, 1000, "").
+
+receive_big(WS, N) :-
+	length(Ls, N),
+	maplist(receive_length(WS), Ls),
+	(maplist(==(1000000), Ls) -> format("tasks ~d~n", [N]) ; format("tasks got ~w~n", [Ls])).
+
+receive_length(WS, L) :-
+	ws_receive(WS, Reply),
+	memberchk(data(D), Reply),
+	length(D, L).
+
+% A task cancelled part way through a frame: the next writer sends the rest of it first, so the echoes stay whole...
+
+cancelled_writer :-
+	url('/echo', U),
+	http_open_websocket(U, WS, []),
+	format(string(Big), "~*c", [1000000, 0'a]),
+	task_create(forall(between(1, 40, _), ws_send(WS, text(Big))), Task),
+	run_tasks(1.0),
+	task_cancel(Task),
+	run_tasks(0.3),
+	thread_create(drain(WS), T, []),
+	ws_send(WS, text("after")),
+	thread_join(T),
+	ws_close(WS, 1000, "").
+
+drain(WS) :-
+	ws_receive(WS, Reply),
+	memberchk(data(D), Reply),
+	(	D == [a,f,t,e,r] -> format("cancelled writer frames intact~n")
+	;	length(D, 1000000) -> drain(WS)
+	;	format("cancelled writer got ~q~n", [Reply])
 	).

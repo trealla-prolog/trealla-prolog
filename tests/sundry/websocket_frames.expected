@@ -41,6 +41,7 @@ unexpected_eof: error(syntax_error(websocket(unexpected_eof)))
 after_error: error(syntax_error(websocket(reserved_bits)))
 max_message_size: error(resource_error(max_message_size))
 send_errors: type_error(websocket_message) type_error(byte) domain_error(websocket_control_payload) domain_error(websocket_control_payload) domain_error(websocket_close_code) instantiation_error 254
+close_codes_sent: 0 refused 999 refused 1000 sent 1003 sent 1004 refused 1005 refused 1006 refused 1007 sent 1014 sent 1015 refused 2999 refused 3000 sent 4999 sent 5000 refused domain_error(websocket_close_code,0) 26
 property: [subprotocol(chat),mode(server)]
 not_websocket: domain_error(websocket,'$stream'(3))
 wrong_direction: permission_error(output,stream,'$stream'(3)) permission_error(input,stream,'$stream'(3))

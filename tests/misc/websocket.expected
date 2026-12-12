@@ -14,3 +14,6 @@ not an upgrade 400
 version 8 426 '13'
 concurrent ws 400
 concurrent wss 400
+cancelled reader released
+tasks 20
+cancelled writer frames intact

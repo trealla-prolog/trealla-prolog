@@ -26,15 +26,22 @@ bool os_random_bytes(unsigned char *buf, size_t len);
 #define WS_KEEP_BUFFER 65536
 
 struct ws_state_ {
-	lock frame_lock;					// a writer's, for the whole frame
 	lock io_lock;						// around each read or write call, never while waiting
-	unsigned refs;						// the stream's, and each call in progress; under prolog_lock()
-	const query *reader;				// whose read is under way, perhaps parked
+	unsigned refs;						// the stream's, each call in progress and a task parked in one; under prolog_lock()
+	const query *reader;				// whose read is under way, perhaps parked; under io_lock
+	const query *writer;				// whose frame is going out, perhaps parked; under io_lock
 	uint64_t max_size;
 	char *subprotocol;
-	bool is_server, closed, close_sent, close_received, broken;
+	bool is_server, can_read, can_write, closed, close_sent, close_received, broken;
 	uint8_t pend[8];					// a character held back on the stream before it became a WebSocket
 	unsigned pend_len, pend_pos;
+
+	// The bytes still to go out, the writer's alone: its frame, or what is left of one an earlier call gave up on.
+
+	char *out;
+	size_t out_pos, out_len;
+	bool out_close;						// ... they hold a close
+	const query *out_owner;				// ... whose call's frame they are, NULL once that call has given up on it
 
 	// The frame being read: its header, then its payload.
 
@@ -61,11 +68,55 @@ static void ws_unref(prolog *pl, ws_state *ws)
 	if (!last)
 		return;
 
-	deinit_lock(&ws->frame_lock);
 	deinit_lock(&ws->io_lock);
 	TPL_free(ws->subprotocol);
 	TPL_free(ws->msg);
+	TPL_free(ws->out);
 	TPL_free(ws);
+}
+
+// q gives up its read or write on ws: a read under way is anyone's to finish, and a frame part sent is the next writer's.
+
+static void ws_release(ws_state *ws, const query *q, bool reads, bool writes)
+{
+	acquire_lock(&ws->io_lock);
+
+	if (reads && (ws->reader == q))
+		ws->reader = NULL;
+
+	if (writes && (ws->writer == q))
+		ws->writer = NULL;
+
+	if (writes && (ws->out_owner == q))
+		ws->out_owner = NULL;
+
+	release_lock(&ws->io_lock);
+}
+
+// A task back in a WebSocket call lets go of the one it parked in, unless that is this same call come round again.
+
+static void ws_unpark(query *q, ws_state *ws, bool writing)
+{
+	ws_state *parked = q->ws_parked;
+
+	if (!parked)
+		return;
+
+	q->ws_parked = NULL;
+	ws_release(parked, q, (parked != ws) || writing, (parked != ws) || !writing);
+	ws_unref(q->pl, parked);
+}
+
+// A task that ends parked in a WebSocket call, cancelled say, lets go of it.
+
+void ws_query_end(query *q)
+{
+	ws_unpark(q, NULL, false);
+}
+
+static void ws_park(query *q, ws_state *ws)
+{
+	q->ws_parked = ws;					// the call's reference, kept
 }
 
 // From stream_close(): a call still in progress finds the WebSocket closed at its next read or write.
@@ -86,7 +137,8 @@ void ws_detach(prolog *pl, stream *str)
 	ws_unref(pl, ws);
 }
 
-// The stream's WebSocket, refused for a direction its mode lacks: a write to a read-only FILE spoils its read buffer on Windows.
+// The stream's WebSocket, refused for a direction its mode lacked when it became one: a write to a read-only FILE
+// spoils its read buffer on Windows.
 
 static ws_state *ws_get(query *q, cell *pstr, pl_ctx pstr_ctx, stream **pstr_out, bool output)
 {
@@ -111,9 +163,7 @@ static ws_state *ws_get(query *q, cell *pstr, pl_ctx pstr_ctx, stream **pstr_out
 		return NULL;
 	}
 
-	const char *mode = str->mode ? str->mode : "";
-
-	if (output ? !strcmp(mode, "read") : (!strcmp(mode, "write") || !strcmp(mode, "append"))) {
+	if (output ? !ws->can_write : !ws->can_read) {
 		ws_unref(q->pl, ws);
 		throw_error(q, pstr, pstr_ctx, "permission_error", output ? "output,stream" : "input,stream");
 		return NULL;
@@ -537,6 +587,7 @@ static bool bif_sys_ws_read_4(query *q)
 	if (!ws)
 		return false;
 
+	ws_unpark(q, ws, false);
 	acquire_lock(&ws->io_lock);
 	bool busy = ws->reader && (ws->reader != q);
 
@@ -553,8 +604,8 @@ static bool bif_sys_ws_read_4(query *q)
 	ws_result res = {0};
 	int st = ws_next(q, str, ws, &res);
 
-	if ((st == WS_STOP) && !q->did_throw) {
-		ws_unref(q->pl, ws);				// a task parked on the read, which it takes up again
+	if ((st == WS_STOP) && !q->did_throw && q->is_task) {
+		ws_park(q, ws);						// on the read, which it takes up again
 		return false;
 	}
 
@@ -609,23 +660,26 @@ static bool bif_sys_ws_read_4(query *q)
 	return ok;
 }
 
-// The whole of src out, then flushed. Waits for room with no lock held.
+// Sends ws->out from out_pos on, then flushes. Waits for room with no lock held; a task parks instead.
 
-static bool ws_send_bytes(query *q, stream *str, ws_state *ws, const char *src, size_t len)
+static int ws_push_out(query *q, stream *str, ws_state *ws)
 {
 	bool flushed = false;
 
-	while (len || !flushed) {
+	while ((ws->out_pos < ws->out_len) || !flushed) {
 		bool wait = false, wait_read = false, failed = false;
 		acquire_lock(&ws->io_lock);
 
 		if (ws->closed) {
 			release_lock(&ws->io_lock);
-			return throw_stream_gone(q, str);
+			throw_stream_gone(q, str);
+			return WS_STOP;
 		}
 
 		FILE *fp = str->fp_out ? str->fp_out : str->fp;
 		int fd = (fp && !str->is_string) ? fileno(fp) : -1;
+		const char *src = ws->out + ws->out_pos;
+		size_t len = ws->out_len - ws->out_pos;
 		errno = 0;
 
 #if TPL_FEATURE_TLS
@@ -635,10 +689,9 @@ static bool ws_send_bytes(query *q, stream *str, ws_state *ws, const char *src, 
 			else {
 				int n = tls_write(str->sslptr, src, len > INT_MAX ? INT_MAX : (int)len);
 
-				if (n > 0) {
-					src += n;
-					len -= n;
-				} else if (n == TLS_WANT_WRITE)
+				if (n > 0)
+					ws->out_pos += n;
+				else if (n == TLS_WANT_WRITE)
 					wait = true;
 				else if (n == TLS_WANT_READ)
 					wait = wait_read = true;
@@ -651,10 +704,9 @@ static bool ws_send_bytes(query *q, stream *str, ws_state *ws, const char *src, 
 			failed = true;
 		else if (len) {
 			size_t n = fwrite(src, 1, len, fp);
-			src += n;
-			len -= n;
+			ws->out_pos += n;
 
-			if (len) {
+			if (n < len) {
 				if (ferror(fp) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
 					wait = true;
 				else
@@ -674,18 +726,54 @@ static bool ws_send_bytes(query *q, stream *str, ws_state *ws, const char *src, 
 
 		release_lock(&ws->io_lock);
 
-		if (failed)
-			return throw_stream_gone(q, str);
+		if (failed) {
+			throw_stream_gone(q, str);
+			return WS_STOP;
+		}
 
-		if (wait) {
-			bool ok = wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd);
+		if (!wait)
+			continue;
 
-			if (!ok)
-				return throw_timeout(q);
+		if (q->is_task) {
+			errno = EAGAIN;					// what do_yield_on_stream() parks on the descriptor for
+			do_yield_on_stream(q, str, !wait_read);
+			return WS_STOP;
+		}
+
+		if (!(wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd))) {
+			throw_timeout(q);
+			return WS_STOP;
 		}
 	}
 
-	return true;
+	return WS_OK;
+}
+
+// All of ws->out has gone.
+
+static void ws_out_done(ws_state *ws)
+{
+	acquire_lock(&ws->io_lock);
+
+	if (ws->out_close)
+		ws->close_sent = true;
+
+	TPL_free(ws->out);
+	ws->out = NULL;
+	ws->out_pos = ws->out_len = 0;
+	ws->out_close = false;
+	ws->out_owner = NULL;
+	release_lock(&ws->io_lock);
+}
+
+static void ws_nap(void)
+{
+#if defined(_WIN32)
+	Sleep(1);
+#else
+	struct timespec ts = {0, 1000000};
+	nanosleep(&ts, NULL);
+#endif
 }
 
 // The bytes of a cell's text, in a new buffer.
@@ -721,15 +809,11 @@ static char *cell_text(query *q, cell *c, pl_ctx c_ctx, size_t *len)
 	return NULL;
 }
 
-// '$ws_write'(+S, +Opcode, +Code, +Data): one frame, FIN set, masked when a client sends it. Data is text; for
-// binary, ping and pong its characters are bytes. A close has Code and Data as its payload, or none if Code is 0.
+// The frame for Opcode, Code and Data in a new buffer, from *pos to *len: NULL, with an error thrown, for bad arguments.
 
-static bool bif_sys_ws_write_4(query *q)
+static char *ws_frame(query *q, const ws_state *ws, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx,
+	size_t *pos, size_t *len_out, bool *is_close)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	GET_NEXT_ARG(p1,atom);
-	GET_NEXT_ARG(p2,integer);
-	GET_NEXT_ARG(p3,any);
 	unsigned opcode;
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "text"))
@@ -742,14 +826,18 @@ static bool bif_sys_ws_write_4(query *q)
 		opcode = WS_PING;
 	else if (!CMP_STRING_TO_CSTR(q, p1, "pong"))
 		opcode = WS_PONG;
-	else
-		return throw_error(q, p1, p1_ctx, "domain_error", "websocket_opcode");
+	else {
+		throw_error(q, p1, p1_ctx, "domain_error", "websocket_opcode");
+		return NULL;
+	}
 
 	size_t tlen;
 	char *text = cell_text(q, p3, p3_ctx, &tlen);
 
-	if (!text)
-		return throw_error(q, p3, p3_ctx, "type_error", "text");
+	if (!text) {
+		throw_error(q, p3, p3_ctx, "type_error", "text");
+		return NULL;
+	}
 
 	// The payload, as bytes: room before it for the header.
 
@@ -757,7 +845,8 @@ static bool bif_sys_ws_write_4(query *q)
 
 	if (!buf) {
 		TPL_free(text);
-		return throw_error(q, p3, p3_ctx, "resource_error", "memory");
+		throw_error(q, p3, p3_ctx, "resource_error", "memory");
+		return NULL;
 	}
 
 	uint8_t *payload = (uint8_t*)buf + 14;
@@ -767,10 +856,11 @@ static bool bif_sys_ws_write_4(query *q)
 		int64_t code = is_smallint(p2) ? get_smallint(p2) : -1;
 
 		if (code) {
-			if ((code < 1000) || (code > 4999)) {
+			if ((code < 0) || (code > 0xFFFF) || !close_code_valid((unsigned)code)) {
 				TPL_free(text);
 				TPL_free(buf);
-				return throw_error(q, p2, p2_ctx, "domain_error", "websocket_close_code");
+				throw_error(q, p2, p2_ctx, "domain_error", "websocket_close_code");
+				return NULL;
 			}
 
 			payload[0] = (code >> 8) & 0xFF;
@@ -792,7 +882,8 @@ static bool bif_sys_ws_write_4(query *q)
 				TPL_free(buf);
 				cell tmp;
 				make_int(&tmp, ch);
-				return throw_error(q, &tmp, q->st.cur_ctx, "type_error", "byte");
+				throw_error(q, &tmp, q->st.cur_ctx, "type_error", "byte");
+				return NULL;
 			}
 
 			payload[len++] = (uint8_t)ch;
@@ -803,15 +894,8 @@ static bool bif_sys_ws_write_4(query *q)
 
 	if ((opcode & 0x8) && (len > WS_MAX_CONTROL)) {
 		TPL_free(buf);
-		return throw_error(q, p3, p3_ctx, "domain_error", "websocket_control_payload");
-	}
-
-	stream *str;
-	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, true);
-
-	if (!ws) {
-		TPL_free(buf);
-		return false;
+		throw_error(q, p3, p3_ctx, "domain_error", "websocket_control_payload");
+		return NULL;
 	}
 
 	// The header goes just before the payload: 2 bytes, the extended length, then the mask key.
@@ -831,28 +915,123 @@ static bool bif_sys_ws_write_4(query *q)
 
 		if (!os_random_bytes(key, 4)) {
 			TPL_free(buf);
-			ws_unref(q->pl, ws);
-			return throw_error(q, pstr, pstr_ctx, "resource_error", "random_bytes");
+			throw_error(q, p3, p3_ctx, "resource_error", "random_bytes");
+			return NULL;
 		}
 
 		for (size_t i = 0; i < len; i++)
 			payload[i] ^= key[i & 3];
 	}
 
-	acquire_lock(&ws->frame_lock);
-	bool ok = ws_send_bytes(q, str, ws, (const char*)h, hlen + len);
+	*pos = (char*)h - buf;
+	*len_out = *pos + hlen + len;
+	*is_close = opcode == WS_CLOSE;
+	return buf;
+}
 
-	release_lock(&ws->frame_lock);
+// The end of a write: a task parked in the send keeps its place as writer; any other call gives it up, and what it left
+// unsent goes out ahead of the next frame, or is taken up again by a thread's retry after a signal.
 
-	if (ok && (opcode == WS_CLOSE)) {
-		acquire_lock(&ws->io_lock);
-		ws->close_sent = true;
-		release_lock(&ws->io_lock);
+static bool ws_write_end(query *q, ws_state *ws, int st)
+{
+	if ((st == WS_STOP) && !q->did_throw && q->is_task) {
+		ws_park(q, ws);						// in the send, which it takes up again
+		return false;
 	}
 
-	TPL_free(buf);
+	acquire_lock(&ws->io_lock);
+	ws->writer = NULL;
+
+	if (q->did_throw && (ws->out_owner == q))
+		ws->out_owner = NULL;
+
+	release_lock(&ws->io_lock);
 	ws_unref(q->pl, ws);
-	return ok;
+	return st == WS_OK;
+}
+
+// '$ws_write'(+S, +Opcode, +Code, +Data): one frame, FIN set, masked when a client sends it. Data is text; for
+// binary, ping and pong its characters are bytes. A close has Code and Data as its payload, or none if Code is 0.
+// One writer at a time: the others wait, a task by yielding.
+
+static bool bif_sys_ws_write_4(query *q)
+{
+	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_NEXT_ARG(p1,atom);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,any);
+	stream *str;
+	ws_state *ws = ws_get(q, pstr, pstr_ctx, &str, true);
+
+	if (!ws)
+		return false;
+
+	ws_unpark(q, ws, true);
+	bool mine = false;					// out holds this call's own frame, come round again after a park or a signal
+
+	for (;;) {
+		acquire_lock(&ws->io_lock);
+		bool busy = ws->writer && (ws->writer != q), closed = ws->closed;
+
+		if (!busy) {
+			ws->writer = q;
+			mine = ws->out && (ws->out_owner == q) && q->retry;
+
+			if (!mine)
+				ws->out_owner = NULL;		// the rest of a frame whose call gave up on it: it goes out first
+		}
+
+		release_lock(&ws->io_lock);
+
+		if (!busy)
+			break;
+
+		if (closed) {
+			ws_unref(q->pl, ws);
+			return throw_stream_gone(q, str);
+		}
+
+		if (q->is_task) {
+			ws_unref(q->pl, ws);
+			return do_yield(q, 1);
+		}
+
+		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
+			ws_unref(q->pl, ws);
+			return throw_timeout(q);
+		}
+
+		ws_nap();
+	}
+
+	char *buf = NULL;
+	size_t pos = 0, len = 0;
+	bool is_close = false;
+
+	if (!mine && !(buf = ws_frame(q, ws, p1, p1_ctx, p2, p2_ctx, p3, p3_ctx, &pos, &len, &is_close)))
+		return ws_write_end(q, ws, WS_STOP);
+
+	int st = WS_OK;
+
+	if (ws->out && ((st = ws_push_out(q, str, ws)) == WS_OK))
+		ws_out_done(ws);
+
+	if ((st == WS_OK) && buf) {
+		acquire_lock(&ws->io_lock);
+		ws->out = buf;
+		ws->out_pos = pos;
+		ws->out_len = len;
+		ws->out_close = is_close;
+		ws->out_owner = q;
+		release_lock(&ws->io_lock);
+		buf = NULL;
+
+		if ((st = ws_push_out(q, str, ws)) == WS_OK)
+			ws_out_done(ws);
+	}
+
+	TPL_free(buf);						// not started, the rest of another's being stuck: a parked task makes it again
+	return ws_write_end(q, ws, st);
 }
 
 // '$ws_open'(+S, +Mode, +MaxSize, +Subprotocol): S becomes a WebSocket, client or server, taking messages of up to
@@ -895,11 +1074,13 @@ static bool bif_sys_ws_open_4(query *q)
 		return throw_error(q, pstr, pstr_ctx, "resource_error", "memory");
 	}
 
-	init_lock(&ws->frame_lock);
 	init_lock(&ws->io_lock);
 	ws->refs = 1;
 	ws->is_server = is_server;
 	ws->max_size = max_size;
+	const char *mode = str->mode ? str->mode : "";
+	ws->can_read = strcmp(mode, "write") && strcmp(mode, "append");
+	ws->can_write = strcmp(mode, "read");
 	prolog_lock(q->pl);
 	bool taken = str->ws != NULL;
 
