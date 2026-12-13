@@ -121,6 +121,7 @@ A visible Pid is made on every spawn.
 - The node's handler, at its path, answers 403 to a request with an `Origin` header. Browsers always send one and nodes never do. Probed: the header arrives as `origin(Text)`, and `http_reply(forbidden(_))` refuses the upgrade.
 - It answers 400 before upgrading when the request offers no `tpl-node.1`, since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
 - `max_message_size` is fixed at `ws_open/3` and there's no way to change it after, so the node's limit holds during the handshake too.
+- So, built in step 2, the handshake refuses before parsing it any frame over 4096 bytes (`too_big`, by `'$byte_length'/2`) and any that isn't one handshake term over atoms and numbers (`bad_frame`): `challenge(`, `reply(` or `ack(`, with no other `(` outside quotes, and no string, comment, backslash or `0'c` that could end a quote where the check doesn't see it end. A peer not yet authenticated then can't add functor names to the atom table. Such a frame is still read in full, up to the node's limit, as Decision 4 keeps one limit. Its plain atoms are still interned for now (see The atom table, below).
 - The server reads each request within 5 s, not `http_server/2`'s default 60 s. It serves one request at a time, so a silent connection would hold up every other node's.
 - Each upgraded connection gets a thread before it has proved anything, so at most 16 may be in their handshake at once, and the handler answers 503 to the next.
 
@@ -151,9 +152,9 @@ Why sign U:
 
 Built in step 2, each side also refuses a peer that gives one of its own URLs as its name (`self`, "own name"). A node's own challenge passed back to it through a relay then gets no signature at all, where the check on U alone refused it only at the far side.
 
-As built, `upgrade/3` is the node's HTTP handler, `dial/3` connects, and `accept_handshake/3` and `connect_handshake/5` are the two sides. Each gives `ok(peer(Name, Inc, Max))`, or `refused(Why)` with the WebSocket closed: `bad_mac` ("bad signature"), `not_this_node(U)`, `self`, `unexpected(Term)`, `timeout`, `bad_frame` (all 1008), `too_big` (1009), `subprotocol` (1002, from the dialling side), or the peer's own `closed(Code, Text)`.
+As built, `upgrade/3` is the node's HTTP handler, `dial/3` connects, and `accept_handshake/3` and `connect_handshake/5` are the two sides. Each gives `ok(peer(Name, Inc, Max))`, or `refused(Why)` with the WebSocket closed: `bad_mac` ("bad signature"), `not_this_node(U)`, `self`, `unexpected(Term)` (a term out of order, a bad field, or a binary frame, ping or pong), `timeout`, `bad_frame` (all 1008), `too_big` (1009), `subprotocol` (1002, from the dialling side), or the peer's own `closed(Code, Text)`. `dial/3` also gives `bad_url` and `connect(Error)` before any handshake.
 
-A wrong signature, a U that isn't A's, a term out of order, or no answer within 10 s (the stream's timeout during the handshake) closes with 1008. The cookie never goes on the wire. After the handshake nothing protects the frames, so `ws://` is for a trusted LAN only, as Erlang's distribution without TLS is; `wss://` for anything else.
+A wrong signature, a U that isn't A's, a term out of order, or no answer within 10 s closes with 1008. The 10 s is a time limit over the whole handshake, as built in step 2: the stream's timeout alone bounds only each wait for bytes, which a peer sending a frame a byte at a time would renew. A refusal sends its close with `ws_close/3`, which then reads and drops what the peer sends till its close or end of file, for at most 2 s, since a close with bytes unread is a reset that can lose the close frame. The cookie never goes on the wire. After the handshake nothing protects the frames, so `ws://` is for a trusted LAN only, as Erlang's distribution without TLS is; `wss://` for anything else.
 
 ### One connection per pair of nodes
 
@@ -213,7 +214,7 @@ Dropping a `link_exit` once the link is gone makes `actor_unlink/1` take effect 
 
 - The writer task sends `tick` every `Tick/4`, and the reader's stream has `timeout(Tick)`, so a silent peer is down after about `Tick`.
 - Probed: with `timeout(1)`, `ws_receive/3` raised `error(timeout_error(read, S), ws_receive/3)` after 1.0 s, and the WebSocket still read and wrote after that.
-- Ticks aren't WebSocket pings, because `ws_receive/3` answers a ping itself, which would make the reader write.
+- Ticks aren't WebSocket pings, as a ping must be answered, which would make the reader write. The reader reads with `'$ws_read'/4`, as step 2's `read_frame/2` does, and answers neither a ping nor a close, where `ws_receive/3` answers both.
 
 ## Inside tpl
 
@@ -249,7 +250,7 @@ A send, link, monitor, spawn or `whereis` to a node with no connection does this
 
 1. Under the mutex, it joins the dial in progress, or starts a dial thread.
 2. It waits with `task_recv/2` for `'$node_dialed'(URL, R)`. A task parks while it waits, so the other tasks on its thread run. An inline `http_open_websocket/3` would block the thread through the connect and the handshake.
-3. The dial has 10 s for the connect and the handshake together.
+3. The dial has 10 s for the connect and the handshake together. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held.
 
 If the dial fails:
 
@@ -306,7 +307,7 @@ These are found by scanning `'$actor_link'(L, _@Node)`, `'$actor_monitor'(_@Node
 ## Settled from the sketch's "To settle"
 
 - **`@`**: probed and decided as in Pids.
-- **The atom table**: only functor names are interned, so a peer's plain atoms cost nothing, but each new functor name in its messages stays for good, unlike Erlang, where every atom does. It's a trusted cluster either way.
+- **The atom table**: only functor names need be interned, so a peer's plain atoms should cost nothing, but each new functor name in its messages stays for good, unlike Erlang, where every atom does. It's a trusted cluster either way. Checked on 2026-12-13: `read_term/3` still interns every unquoted atom it reads (the tokenizer's `!p->is_quoted` test), so today a peer's plain atoms stay too, the incarnations and nonces of each handshake among them. Stopping that needs the C that takes an interned atom for any atom fixed first: trying it alone broke 20 tests, through `call/1`, the DCG translator, `use_module/1`, the expansion parsers and the toplevel's answers.
 - **A node name on the command line**: not in a first version, as a first directive does it.
 - **`from(Pid)` and remote senders**: the C filter sees the reader as the sender, and a task id can't hold a remote Pid. A first version raises `domain_error(local_actor, Pid)` rather than wait for ever (Decisions, 5). Carrying the remote sender would need a new field in the C message.
 - **`max_message_size` between nodes**: a `node_start/1` option, 16 MB by default as the library has it, applying during the handshake too. Remember the 7× for strings. Each node tells the other its limit in the handshake, and the sender raises for a message too big, so 1009 and the node down it means come only from a peer that ignores this.
@@ -380,11 +381,12 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - **Pids and lifecycle:** `node_start/1` with no cookie, and with no port; the first `node_start/1` refused after an actor was spawned; a cyclic message sent locally once a node is up; `node_stop/0` and then `node_start/1` with the same name while actors run; `gen_server_stop/3`, `supervisor_terminate_child/2` and `actor_call/3` with `Id@Self` locally.
 
 Step 2's `tests/misc/nodes_handshake.pl` runs the dialect and the handshake in one process, over loopback against its own server:
-- URL normalisation and `'$byte_length'/2`;
+- URL normalisation, a node's own URLs and `'$byte_length'/2`;
 - a handshake both ways, then terms through an echo: the round-trip set, a cyclic term refused and the connection kept, a frame of exactly the peer's limit taken and one byte more refused at the sender, and a peer whose limit is `infinite`;
-- a wrong cookie, a relay passing a challenge on and the answer back, a node's own challenge reflected to it, a bad `ack`, a term out of order, a subprotocol mismatch (400), an `Origin` header (403), and a server that agreed no subprotocol (1002).
-
-It doesn't wait out the 10 s handshake timeout.
+- a wrong cookie, a relay passing a challenge on and the answer back, a node's own challenge reflected to it, a bad `ack`, a term out of order, a subprotocol mismatch (400), an `Origin` header (403), and a server that agreed no subprotocol (1002);
+- dials refused before a handshake: a URL that isn't `ws://`, one that isn't text, and a port nothing listens on;
+- what a bare WebSocket gets for each message sent in place of a reply: a binary frame, a ping and a close (none answered), a syntax error, two terms, another functor, a nested compound, a character code, a bad field, and a frame over 4096 bytes;
+- the deadline, cut to 1 s through the dynamic `handshake_seconds/1`: a peer that sends nothing, and one that sends a frame a byte at a time.
 
 Elsewhere:
 

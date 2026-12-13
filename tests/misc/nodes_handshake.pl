@@ -7,6 +7,7 @@
 :- use_module(library(http/http_open)).
 :- use_module(library(http/websocket)).
 :- use_module(library(lists)).
+:- use_module(library(sockets)).
 :- initialization(main).
 
 :- dynamic(self_of/2).
@@ -120,11 +121,18 @@ stop(R) :-
 	http_stop_server(P, []),
 	format("~nbye~n").
 
+% Each check starts with no report queued, so that one a failed check left can't pass for another's.
+
 check(Name, Goal) :-
+	drain,
 	(	\+ \+ catch(call_with_time_limit(30, Goal), E, (format("~w threw ~q~n", [Name, E]), fail)) ->
 		true
 	;	format("~w failed~n", [Name])
 	).
+
+drain :-
+	main_thread(Main),
+	(thread_get_message(Main, _, [timeout(0)]) -> drain ; true).
 
 expected([
 	'url ws://HAL/node/ -> ws://hal:80/node',
@@ -137,6 +145,14 @@ expected([
 	'url ws:///node -> no',
 	'url ws://h:/node -> no',
 	'url ws://h/node?x -> no',
+	'url ws://h?x/node -> no',
+	'url ws://h#x -> no',
+	'url ws://a b/node -> no',
+	'url ws://h/a\\b -> no',
+	'url 42 -> no',
+	'url codes -> ws://h:80/n',
+	'own [ws://127.0.0.1:3060/node,ws://alias:3060/node,ws://hal:3060/node,ws://localhost:3060/node]',
+	'own bad name domain_error(node_url,nope)',
 	'byte length 6 3 0',
 	'connect peer ws://alpha:3461/node 16777216',
 	'accept peer ws://gamma:3462/node 16777216',
@@ -161,7 +177,35 @@ expected([
 	'subprotocol mismatch 400',
 	'origin 403',
 	'no subprotocol connect refused(subprotocol)',
-	'no subprotocol peer closed(1002,\'tpl-node.1 not agreed\')'
+	'no subprotocol peer closed(1002,\'tpl-node.1 not agreed\')',
+	'dial http refused(bad_url)',
+	'dial 42 refused(bad_url)',
+	'dial nothing listening refused(connect(_))',
+	'binary accept refused(unexpected(binary))',
+	'binary peer closed(1008,\'unexpected term\')',
+	'ping accept refused(unexpected(ping))',
+	'ping peer closed(1008,\'unexpected term\')',
+	'close accept refused(closed(1000,bye))',
+	'close peer eof',
+	'syntax accept refused(bad_frame)',
+	'syntax peer closed(1008,\'bad frame\')',
+	'two terms accept refused(bad_frame)',
+	'two terms peer closed(1008,\'bad frame\')',
+	'other functor accept refused(bad_frame)',
+	'other functor peer closed(1008,\'bad frame\')',
+	'nested accept refused(bad_frame)',
+	'nested peer closed(1008,\'bad frame\')',
+	'char code accept refused(bad_frame)',
+	'char code peer closed(1008,\'bad frame\')',
+	'bad field accept refused(unexpected(reply/6))',
+	'bad field peer closed(1008,\'unexpected term\')',
+	'too big accept refused(too_big)',
+	'too big peer closed(1009,\'message too big\')',
+	'silent peer closed(1008,\'handshake timeout\')',
+	'silent accept refused(timeout)',
+	'silent within the deadline',
+	'trickle accept refused(timeout)',
+	'trickle within the deadline'
 ]).
 
 main :-
@@ -190,6 +234,9 @@ run :-
 	check(out_of_order, out_of_order),
 	check(upgrades, upgrades),
 	check(no_subprotocol, no_subprotocol),
+	check(dials, dials),
+	check(raw_frames, raw_frames),
+	check(deadline, deadline),
 	format(atom(Stop), "http://127.0.0.1:~d/stop", [Port]),
 	http_open(Stop, S, []), close(S),
 	thread_join(T).
@@ -197,10 +244,17 @@ run :-
 urls :-
 	forall(
 		member(U, ['ws://HAL/node/', 'WSS://Example.COM:8443/a/b/', 'ws://[::1]:3000', 'ws://h//', 'http://h/node',
-			'ws://user@h/node', 'ws://h:99999/node', 'ws:///node', 'ws://h:/node', 'ws://h/node?x']),
+			'ws://user@h/node', 'ws://h:99999/node', 'ws:///node', 'ws://h:/node', 'ws://h/node?x', 'ws://h?x/node',
+			'ws://h#x', 'ws://a b/node', 'ws://h/a\\b', 42]),
 		(	nodes:normalise_url(U, N) -> format("url ~w -> ~w~n", [U, N])
 		;	format("url ~w -> no~n", [U])
-		)).
+		)),
+	atom_codes('ws://H/n', Codes),
+	(nodes:normalise_url(Codes, NC) -> format("url codes -> ~w~n", [NC]) ; format("url codes -> no~n")),
+	nodes:own_urls('ws://HAL:3060/node/', ['WS://Alias:3060/node'], ws, 3060, node, Own),
+	atomic_list_concat(Own, ',', OwnA),
+	format("own [~w]~n", [OwnA]),
+	catch(nodes:own_urls(nope, [], ws, 3060, '/node', _), error(E, _), format("own bad name ~q~n", [E])).
 
 byte_length :-
 	format(string(S), "~s", [[a,'é','☕']]),
@@ -319,11 +373,11 @@ out_of_order :-
 	nodes:read_frame(WS, term(challenge(_, _, _, _))),
 	zeros(Zeros),
 	nodes:write_frame(WS, infinite, ack(Zeros), test),
+	nodes:read_frame(WS, M),
+	close(WS),
 	from_a(a(node, RA)),
 	say('out of order accept', RA),
-	nodes:read_frame(WS, M),
-	say('out of order peer', M),
-	close(WS).
+	say('out of order peer', M).
 
 % Upgrades /node refuses: one offering only another dialect, and one from a browser.
 
@@ -349,3 +403,99 @@ no_subprotocol :-
 	say('no subprotocol connect', R),
 	from_a(plain(M)),
 	say('no subprotocol peer', M).
+
+% Dials refused before any handshake...
+
+dials :-
+	gamma(secret, Self),
+	nodes:dial('http://127.0.0.1:3461/node', Self, R1),
+	say('dial http', R1),
+	nodes:dial(42, Self, R2),
+	say('dial 42', R2),
+	nodes:dial('ws://127.0.0.1:1/node', Self, R3),
+	(R3 = refused(connect(_)) -> format("dial nothing listening refused(connect(_))~n") ; say('dial nothing listening', R3)).
+
+% What /node makes of each message a bare WebSocket sends in place of a reply: none is answered, a ping or a close
+% included, and a frame that isn't one handshake term over atoms and numbers is refused before it's parsed. The
+% WebSocket reads /node's close and closes before the report, which /node sends only once it has seen that.
+
+raw_frames :-
+	length(Xs, 5000), maplist(=(x), Xs),
+	format(string(Big), "reply('~s') .", [Xs]),
+	raw(binary, binary("abc")),
+	raw(ping, ping),
+	raw(close, close(1000, "bye")),
+	raw(syntax, text("reply(")),
+	raw('two terms', text("ack(x) . y .")),
+	raw('other functor', text("hello(world) .")),
+	raw(nested, text("reply(f(x),a,1,b,c,d) .")),
+	raw('char code', text("ack(0'a) .")),
+	raw('bad field', text("reply('ws://gamma:3462/node',nothex,1,'ws://127.0.0.1:3461/node',x,y) .")),
+	raw('too big', text(Big)).
+
+raw(Label, Msg) :-
+	url(node, U),
+	http_open_websocket(U, WS, [subprotocols(['tpl-node.1'])]),
+	nodes:read_frame(WS, term(challenge(_, _, _, _))),
+	ws_send(WS, Msg),
+	nodes:read_frame(WS, M),
+	close(WS),
+	from_a(a(node, RA)),
+	atom_concat(Label, ' accept', L1),
+	say(L1, RA),
+	atom_concat(Label, ' peer', L2),
+	say(L2, M).
+
+% The handshake's deadline, cut to a second: a peer that sends nothing, and one that sends a frame a byte at a time,
+% which renews the stream's timeout at each byte but not the handshake's.
+
+deadline :-
+	retractall(nodes:handshake_seconds(_)),
+	assertz(nodes:handshake_seconds(1)),
+	catch((silent, trickle), E, true),
+	retractall(nodes:handshake_seconds(_)),
+	assertz(nodes:handshake_seconds(10)),
+	(var(E) -> true ; throw(E)).
+
+silent :-
+	url(node, U),
+	http_open_websocket(U, WS, [subprotocols(['tpl-node.1'])]),
+	nodes:read_frame(WS, term(challenge(_, _, _, _))),
+	get_time(T0),
+	nodes:read_frame(WS, M),
+	get_time(T1),
+	say('silent peer', M),
+	close(WS),
+	from_a(a(node, RA)),
+	say('silent accept', RA),
+	in_time(silent, T0, T1, 2.5).
+
+% The header of a masked text frame of 100 bytes, then one byte every 0.3 s till /node reports, after its refusal and
+% the two seconds at most it then waits for the close.
+
+trickle :-
+	port(P),
+	socket_client_open('127.0.0.1':P, S, [type(binary)]),
+	format(atom(Req), "GET /node HTTP/1.1\r\nHost: 127.0.0.1:~d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: tpl-node.1\r\n\r\n", [P]),
+	atom_codes(Req, Cs),
+	maplist(put_byte(S), Cs),
+	maplist(put_byte(S), [0x81, 0xE4, 0, 0, 0, 0]),
+	flush_output(S),
+	get_time(T0),
+	drip(S, T0, RA),
+	get_time(T1),
+	catch(close(S), _, true),
+	say('trickle accept', RA),
+	in_time(trickle, T0, T1, 6).
+
+drip(S, T0, R) :-
+	main_thread(Main),
+	(	thread_get_message(Main, a(node, R), [timeout(0.3)]) -> true
+	;	get_time(Now), Now - T0 > 12 -> R = timed_out
+	;	catch((put_byte(S, 0'x), flush_output(S)), _, true),
+		drip(S, T0, R)
+	).
+
+in_time(Label, T0, T1, Limit) :-
+	D is T1 - T0,
+	(D < Limit -> format("~w within the deadline~n", [Label]) ; format("~w took ~1f s~n", [Label, D])).

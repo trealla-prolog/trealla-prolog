@@ -8,6 +8,14 @@ url ws://h:99999/node -> no
 url ws:///node -> no
 url ws://h:/node -> no
 url ws://h/node?x -> no
+url ws://h?x/node -> no
+url ws://h#x -> no
+url ws://a b/node -> no
+url ws://h/a\b -> no
+url 42 -> no
+url codes -> ws://h:80/n
+own [ws://127.0.0.1:3060/node,ws://alias:3060/node,ws://hal:3060/node,ws://localhost:3060/node]
+own bad name domain_error(node_url,nope)
 byte length 6 3 0
 connect peer ws://alpha:3461/node 16777216
 accept peer ws://gamma:3462/node 16777216
@@ -33,3 +41,31 @@ subprotocol mismatch 400
 origin 403
 no subprotocol connect refused(subprotocol)
 no subprotocol peer closed(1002,'tpl-node.1 not agreed')
+dial http refused(bad_url)
+dial 42 refused(bad_url)
+dial nothing listening refused(connect(_))
+binary accept refused(unexpected(binary))
+binary peer closed(1008,'unexpected term')
+ping accept refused(unexpected(ping))
+ping peer closed(1008,'unexpected term')
+close accept refused(closed(1000,bye))
+close peer eof
+syntax accept refused(bad_frame)
+syntax peer closed(1008,'bad frame')
+two terms accept refused(bad_frame)
+two terms peer closed(1008,'bad frame')
+other functor accept refused(bad_frame)
+other functor peer closed(1008,'bad frame')
+nested accept refused(bad_frame)
+nested peer closed(1008,'bad frame')
+char code accept refused(bad_frame)
+char code peer closed(1008,'bad frame')
+bad field accept refused(unexpected(reply/6))
+bad field peer closed(1008,'unexpected term')
+too big accept refused(too_big)
+too big peer closed(1009,'message too big')
+silent peer closed(1008,'handshake timeout')
+silent accept refused(timeout)
+silent within the deadline
+trickle accept refused(timeout)
+trickle within the deadline
