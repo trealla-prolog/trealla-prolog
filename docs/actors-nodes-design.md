@@ -4,7 +4,7 @@ Actors in different tpl processes or machines send, link, monitor and spawn as i
 
 **Status: steps 1 and 2 of the order of work are built**, on branch `nodes` (2026-12-13); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
 
-**In one line:** a Prolog library, `library(actors/nodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
+**In one line:** a Prolog library, `library(actors/webnodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
 ## What changed from the sketch
 
@@ -29,7 +29,7 @@ Left out, as in the sketch: a global name registry, shipping code (Web Prolog's 
 
 ## Interface
 
-`library(actors/nodes)` exports `op(200, xfx, @)` and:
+`library(actors/webnodes)` (module `webnodes` rather than `nodes`, a name a user's own module may well have) exports `op(200, xfx, @)` and:
 
 - `node_start(+Opts)` serves `ws://Host:Port/Path`, or `wss://` with `ssl(SSL)`, and returns once it is listening. Options:
   - `port(P)`, the port it listens on, required unless `name(URL)` gives one (Decisions, 2);
@@ -92,7 +92,7 @@ Where each form is made or matched:
   - `gen_server_stop/3` and `gen_statem_stop/3` resolve the server and then wait for `down(Ref, Pid, Why)` with the integer. They should match `down(Ref, _, Why)` instead (a Ref is unique) and name the visible Pid in errors.
   - `'$gs_stop'/3` and `'$sm_stop'/4` ask `'$actor_kind'/2` about `actor_self/1`'s Pid, which would be `Id@Self`. They should use `task_self/1`.
 
-`@` as an infix operator, probed: with `op(200, xfx, @)` declared, `42@'ws://hal:3060/node'` reads, `writeq/1` writes it back the same, and `write_canonical/1` gives `@(42,'ws://hal:3060/node')`. The prefix `@foo` (`fy 100`) still works, and `@a@b` reads as `@(@(a),b)`. An operator in a module's export list reaches the importing module. Three things to know: `a:b@c` reads as `a:(b@c)`, both being 200; `a@b@c` is a syntax error (xfx); and `@` as an operand needs brackets, `current_op(P, T, (@))`, under the existing operator-as-operand rule. SWI 11, Scryer and GNU have no infix `@`. `library/actors.pl` declares the operator for its own clauses, and `library(actors/nodes)` exports it.
+`@` as an infix operator, probed: with `op(200, xfx, @)` declared, `42@'ws://hal:3060/node'` reads, `writeq/1` writes it back the same, and `write_canonical/1` gives `@(42,'ws://hal:3060/node')`. The prefix `@foo` (`fy 100`) still works, and `@a@b` reads as `@(@(a),b)`. An operator in a module's export list reaches the importing module. Three things to know: `a:b@c` reads as `a:(b@c)`, both being 200; `a@b@c` is a syntax error (xfx); and `@` as an operand needs brackets, `current_op(P, T, (@))`, under the existing operator-as-operand rule. SWI 11, Scryer and GNU have no infix `@`. `library/actors.pl` declares the operator for its own clauses, and `library(actors/webnodes)` exports it.
 
 ## C
 
@@ -119,7 +119,7 @@ A visible Pid is made on every spawn.
 ### Upgrade
 
 - The node's handler, at its path, answers 403 to a request with an `Origin` header. Browsers always send one and nodes never do. Probed: the header arrives as `origin(Text)`, and `http_reply(forbidden(_))` refuses the upgrade.
-- It answers 400 before upgrading when the request offers no `tpl-node.1`, since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
+- It answers 400 before upgrading when the request offers no `tpl-node.1`, since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Both read every `Sec-WebSocket-Protocol` header, as a client may split its offer over several. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
 - `max_message_size` is fixed at `ws_open/3` and there's no way to change it after, so the node's limit holds during the handshake too.
 - So, built in step 2, the handshake refuses before parsing it any frame over 4096 bytes (`too_big`, by `'$byte_length'/2`) and any that isn't one handshake term over atoms and numbers (`bad_frame`): `challenge(`, `reply(` or `ack(`, then outside quoted atoms only lower case letters, digits, commas, spaces, `)` and a last `.`, and no backslash or `0'c` that could end a quote where the check doesn't see it end. A peer not yet authenticated then can't add a functor or variable name to the atom table, and its plain atoms stay text (see The atom table, below). Such a frame is still read in full, up to the node's limit, as Decision 4 keeps one limit.
 - The server reads each request within 5 s, not `http_server/2`'s default 60 s. It serves one request at a time, so a silent connection would hold up every other node's.
@@ -235,14 +235,14 @@ When the connection ends (a close, end of file, a timeout or a read error), the 
 
 ### Registry
 
-Dynamic facts in module `nodes`, changed under mutex `'$nodes'`:
+Dynamic facts in module `webnodes`, changed under mutex `'$webnodes'`:
 
 - `conn(Name, Inc, WS, Writer, Dialler)`;
 - `alias(URL, Name)`;
 - `dial(URL, Waiters)`;
 - `pending(Ref, Node, Caller, Kind)`.
 
-Each remote send reads `conn/5`, which takes the `nodes` module's lock briefly when threads run. That is fine for a first version, and a per-thread cache can come later if a benchmark asks for it.
+Each remote send reads `conn/5`, which takes the `webnodes` module's lock briefly when threads run. That is fine for a first version, and a per-thread cache can come later if a benchmark asks for it.
 
 ### First use
 
@@ -272,7 +272,7 @@ The task actors run on the `'$node'` thread, and `thread(true)` gives one a thre
 
 ### Hooks in actors.pl
 
-`library/actors.pl` gets one multifile `'$actor_remote'/1` with no clauses, and `library(actors/nodes)` adds them. A remote Pid can exist only once that library is loaded and a node is up. Nothing in `actors.pl` knows a dialect.
+`library/actors.pl` gets one multifile `'$actor_remote'/1` with no clauses, and `library(actors/webnodes)` adds them. A remote Pid can exist only once that library is loaded and a node is up. Nothing in `actors.pl` knows a dialect.
 
 - **No remote I/O inside `sig_atomic/1` or `with_mutex/2`.** `actor_link/1` adds a link under `with_mutex('$actor_links', _)` inside `sig_atomic/1`. A `ws_send/2` or a dial wait there would park a task holding the mutex, with signals held. Each operation records under the lock and sends after it.
 - `'$actor_resolve'/3` handles the forms in Pids.
@@ -357,13 +357,13 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 
 ## Changes by file
 
-- `library/actors/nodes.pl`: new. Server, registry, dial, reader, writer, handshake, dialect and node-down, perhaps 700 lines.
+- `library/actors/webnodes.pl`: new. Server, registry, dial, reader, writer, handshake, dialect and node-down, perhaps 700 lines.
 - `library/actors.pl`: the Pid rule's sites and the remote branches, perhaps 150 lines.
 - `library/gen_server.pl`, `library/gen_statem.pl`: two places each (Pids).
 - `library/http/thread_httpd.pl`: `started(Goal)`.
 - `src/bif_tasks.c`: the C above, about 40 lines.
 - `src/bif_predicates.c`: `'$byte_length'/2`.
-- `src/library.c` and `GNUmakefile`: embed `library/actors/nodes.pl` (key `nodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
+- `src/library.c` and `GNUmakefile`: embed `library/actors/webnodes.pl` (key `webnodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
 - `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run.
 - README's actors section, `help/1` entries, `site/pages.json`, and the reference table regenerated with `util/gen_reference.py`.
 - `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3463.

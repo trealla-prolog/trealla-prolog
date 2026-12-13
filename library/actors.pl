@@ -39,7 +39,7 @@
 % this library did not spawn, such as a directive or a thread's own goal,
 % cannot be made to die, so it always hears of a linked death as a message.
 %
-% Once library(actors/nodes) has given the process a node name, every Pid
+% Once library(actors/webnodes) has given the process a node name, every Pid
 % handed out is Id@Node, and an integer is still taken. Facts keep task ids.
 %
 % library(actors/tasks) and library(actors/threads), deprecated for this one,

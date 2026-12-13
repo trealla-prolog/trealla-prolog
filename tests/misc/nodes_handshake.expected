@@ -40,6 +40,7 @@ out of order accept refused(unexpected(ack/1))
 out of order peer closed(1008,'unexpected term')
 subprotocol mismatch 400
 origin 403
+split offer 101 refused
 no subprotocol connect refused(subprotocol)
 no subprotocol peer closed(1002,'tpl-node.1 not agreed')
 dial http refused(bad_url)

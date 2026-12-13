@@ -1,7 +1,7 @@
-% library(actors/nodes)' dialect and handshake in one process over a loopback WebSocket, step 2 of
+% library(actors/webnodes)' dialect and handshake in one process over a loopback WebSocket, step 2 of
 % docs/actors-nodes-design.md: URLs, terms both ways, the writer's refusals, and each way a handshake is refused.
 
-:- use_module(library(actors/nodes)).
+:- use_module(library(actors/webnodes)).
 :- use_module(library(http/thread_httpd)).
 :- use_module(library(http/http_dispatch)).
 :- use_module(library(http/http_open)).
@@ -37,16 +37,16 @@ self(Key, self(Name, Inc, Max, Cookie, Own)) :-
 	endpoint(Key, Name, Max, Cookie),
 	port(P),
 	format(atom(Path), "/~w", [Key]),
-	nodes:incarnation(Inc),
-	nodes:own_urls(Name, [], ws, P, Path, Own).
+	webnodes:incarnation(Inc),
+	webnodes:own_urls(Name, [], ws, P, Path, Own).
 
 gamma(Cookie, self('ws://gamma:3462/node', Inc, 16777216, Cookie, Own)) :-
-	nodes:incarnation(Inc),
-	nodes:own_urls('ws://gamma:3462/node', [], ws, 3462, '/node', Own).
+	webnodes:incarnation(Inc),
+	webnodes:own_urls('ws://gamma:3462/node', [], ws, 3462, '/node', Own).
 
 serve(Key, Request) :-
 	self_of(Key, Self),
-	nodes:upgrade(Self, user:accepted(Key), Request).
+	webnodes:upgrade(Self, user:accepted(Key), Request).
 
 % The accepting side reports its result, then echoes terms till the far side closes.
 
@@ -57,8 +57,8 @@ accepted(Key, WS, R) :-
 	).
 
 echo(WS, Max) :-
-	nodes:read_frame(WS, M),
-	(	M = term(T) -> nodes:write_frame(WS, Max, T, echo), echo(WS, Max)
+	webnodes:read_frame(WS, M),
+	(	M = term(T) -> webnodes:write_frame(WS, Max, T, echo), echo(WS, Max)
 	;	catch(close(WS), _, true)
 	).
 
@@ -87,20 +87,20 @@ pass(From, To) :-
 % A node that sends a well-formed challenge and then an ack no cookie made.
 
 badack(WS) :-
-	nodes:incarnation(Inc),
-	nodes:incarnation(Na),
-	nodes:write_frame(WS, infinite, challenge('ws://beta:3461/badack', Inc, 16777216, Na), test),
-	nodes:read_frame(WS, _),
+	webnodes:incarnation(Inc),
+	webnodes:incarnation(Na),
+	webnodes:write_frame(WS, infinite, challenge('ws://beta:3461/badack', Inc, 16777216, Na), test),
+	webnodes:read_frame(WS, _),
 	zeros(Zeros),
-	nodes:write_frame(WS, infinite, ack(Zeros), test),
-	nodes:read_frame(WS, M),
+	webnodes:write_frame(WS, infinite, ack(Zeros), test),
+	webnodes:read_frame(WS, M),
 	tell_main(badack(M)),
 	catch(close(WS), _, true).
 
 % A WebSocket server that agrees no subprotocol.
 
 plain(WS) :-
-	nodes:read_frame(WS, M),
+	webnodes:read_frame(WS, M),
 	tell_main(plain(M)),
 	catch(close(WS), _, true).
 
@@ -177,6 +177,7 @@ expected([
 	'out of order peer closed(1008,\'unexpected term\')',
 	'subprotocol mismatch 400',
 	'origin 403',
+	'split offer 101 refused',
 	'no subprotocol connect refused(subprotocol)',
 	'no subprotocol peer closed(1002,\'tpl-node.1 not agreed\')',
 	'dial http refused(bad_url)',
@@ -251,15 +252,15 @@ urls :-
 		member(U, ['ws://HAL/node/', 'WSS://Example.COM:8443/a/b/', 'ws://[::1]:3000', 'ws://h//', 'http://h/node',
 			'ws://user@h/node', 'ws://h:99999/node', 'ws:///node', 'ws://h:/node', 'ws://h/node?x', 'ws://h?x/node',
 			'ws://h#x', 'ws://a b/node', 'ws://h/a\\b', 42]),
-		(	nodes:normalise_url(U, N) -> format("url ~w -> ~w~n", [U, N])
+		(	webnodes:normalise_url(U, N) -> format("url ~w -> ~w~n", [U, N])
 		;	format("url ~w -> no~n", [U])
 		)),
 	atom_codes('ws://H/n', Codes),
-	(nodes:normalise_url(Codes, NC) -> format("url codes -> ~w~n", [NC]) ; format("url codes -> no~n")),
-	nodes:own_urls('ws://HAL:3060/node/', ['WS://Alias:3060/node'], ws, 3060, node, Own),
+	(webnodes:normalise_url(Codes, NC) -> format("url codes -> ~w~n", [NC]) ; format("url codes -> no~n")),
+	webnodes:own_urls('ws://HAL:3060/node/', ['WS://Alias:3060/node'], ws, 3060, node, Own),
 	atomic_list_concat(Own, ',', OwnA),
 	format("own [~w]~n", [OwnA]),
-	catch(nodes:own_urls(nope, [], ws, 3060, '/node', _), error(E, _), format("own bad name ~q~n", [E])).
+	catch(webnodes:own_urls(nope, [], ws, 3060, '/node', _), error(E, _), format("own bad name ~q~n", [E])).
 
 byte_length :-
 	format(string(S), "~s", [[a,'é','☕']]),
@@ -275,7 +276,7 @@ byte_length :-
 connect :-
 	gamma(secret, Self),
 	url(node, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	R = ok(WS, peer(AName, _, AMax)),
 	format("connect peer ~w ~w~n", [AName, AMax]),
 	from_a(a(node, ok(peer(CName, _, CMax)))),
@@ -286,21 +287,21 @@ connect :-
 	echoed(WS, AMax, T, T2),
 	(T2 =@= T -> format("round trip same~n") ; format("round trip differs ~q~n", [T2])),
 	C = f(C),
-	catch(nodes:write_frame(WS, AMax, C, test), error(type_error(E, _), _), format("cyclic type_error(~w)~n", [E])),
+	catch(webnodes:write_frame(WS, AMax, C, test), error(type_error(E, _), _), format("cyclic type_error(~w)~n", [E])),
 	echoed(WS, AMax, ok, Ok),
 	format("after cyclic ~w~n", [Ok]),
 	close(WS).
 
 echoed(WS, Max, T, T2) :-
-	nodes:write_frame(WS, Max, T, test),
-	nodes:read_frame(WS, term(T2)).
+	webnodes:write_frame(WS, Max, T, test),
+	webnodes:read_frame(WS, term(T2)).
 
 % /small takes at most 1000 bytes: a frame of exactly that goes, one byte more is refused before it's sent.
 
 too_big :-
 	gamma(secret, Self),
 	url(small, U),
-	nodes:dial(U, Self, ok(WS, peer(_, _, Max))),
+	webnodes:dial(U, Self, ok(WS, peer(_, _, Max))),
 	from_a(a(small, ok(_))),
 	length(Es, 499), maplist(=('é'), Es),
 	atom_chars(A1000, Es),
@@ -309,7 +310,7 @@ too_big :-
 	frame_bytes(A1001, N1001),
 	echoed(WS, Max, A1000, Back),
 	(Back == A1000 -> format("~w bytes echoed~n", [N1000]) ; format("~w bytes came back as ~q~n", [N1000, Back])),
-	catch(nodes:write_frame(WS, Max, A1001, test), error(E, _), format("~w bytes ~q~n", [N1001, E])),
+	catch(webnodes:write_frame(WS, Max, A1001, test), error(E, _), format("~w bytes ~q~n", [N1001, E])),
 	echoed(WS, Max, ok, Ok),
 	format("after too big ~w~n", [Ok]),
 	close(WS).
@@ -327,7 +328,7 @@ utf8_bytes(C, N0, N) :-
 infinite :-
 	gamma(secret, Self),
 	url(inf, U),
-	nodes:dial(U, Self, ok(WS, peer(_, _, Max))),
+	webnodes:dial(U, Self, ok(WS, peer(_, _, Max))),
 	from_a(a(inf, ok(_))),
 	format("infinite peer ~w~n", [Max]),
 	length(L, 300000), maplist(=(x), L),
@@ -340,7 +341,7 @@ infinite :-
 wrong_cookie :-
 	gamma(guess, Self),
 	url(node, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	say('wrong cookie connect', R),
 	from_a(a(node, RA)),
 	say('wrong cookie accept', RA).
@@ -351,7 +352,7 @@ wrong_cookie :-
 relay :-
 	gamma(secret, Self),
 	url(relay, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	say('relay connect', R),
 	from_a(a(node, RA)),
 	say('relay accept', RA).
@@ -361,7 +362,7 @@ relay :-
 reflected :-
 	self_of(node, Self),
 	url(relay, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	say('reflected connect', R),
 	from_a(a(node, RA)),
 	say('reflected accept', RA).
@@ -369,7 +370,7 @@ reflected :-
 bad_ack :-
 	gamma(secret, Self),
 	url(badack, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	say('bad ack connect', R),
 	from_a(badack(M)),
 	say('bad ack peer', M).
@@ -377,22 +378,27 @@ bad_ack :-
 out_of_order :-
 	url(node, U),
 	http_open_websocket(U, WS, [subprotocols(['tpl-node.1'])]),
-	nodes:read_frame(WS, term(challenge(_, _, _, _))),
+	webnodes:read_frame(WS, term(challenge(_, _, _, _))),
 	zeros(Zeros),
-	nodes:write_frame(WS, infinite, ack(Zeros), test),
-	nodes:read_frame(WS, M),
+	webnodes:write_frame(WS, infinite, ack(Zeros), test),
+	webnodes:read_frame(WS, M),
 	close(WS),
 	from_a(a(node, RA)),
 	say('out of order accept', RA),
 	say('out of order peer', M).
 
-% Upgrades /node refuses: one offering only another dialect, and one from a browser.
+% Upgrades /node refuses: one offering only another dialect, and one from a browser. One offering tpl-node.1 in a
+% second header is taken, and its handshake then ends with the connection.
 
 upgrades :-
 	upgrade_status(['Sec-WebSocket-Protocol'='web-prolog'], S1),
 	format("subprotocol mismatch ~w~n", [S1]),
 	upgrade_status(['Sec-WebSocket-Protocol'='tpl-node.1', 'Origin'='http://example.com'], S2),
-	format("origin ~w~n", [S2]).
+	format("origin ~w~n", [S2]),
+	upgrade_status(['Sec-WebSocket-Protocol'='web-prolog', 'Sec-WebSocket-Protocol'='tpl-node.1'], S3),
+	from_a(a(node, R3)),
+	(R3 = refused(_) -> Ended = refused ; Ended = R3),
+	format("split offer ~w ~w~n", [S3, Ended]).
 
 upgrade_status(Headers, Status) :-
 	port(P),
@@ -406,7 +412,7 @@ upgrade_status(Headers, Status) :-
 no_subprotocol :-
 	gamma(secret, Self),
 	url(plain, U),
-	nodes:dial(U, Self, R),
+	webnodes:dial(U, Self, R),
 	say('no subprotocol connect', R),
 	from_a(plain(M)),
 	say('no subprotocol peer', M).
@@ -415,11 +421,11 @@ no_subprotocol :-
 
 dials :-
 	gamma(secret, Self),
-	nodes:dial('http://127.0.0.1:3461/node', Self, R1),
+	webnodes:dial('http://127.0.0.1:3461/node', Self, R1),
 	say('dial http', R1),
-	nodes:dial(42, Self, R2),
+	webnodes:dial(42, Self, R2),
 	say('dial 42', R2),
-	nodes:dial('ws://127.0.0.1:1/node', Self, R3),
+	webnodes:dial('ws://127.0.0.1:1/node', Self, R3),
 	(R3 = refused(connect(_)) -> format("dial nothing listening refused(connect(_))~n") ; say('dial nothing listening', R3)).
 
 % What /node makes of each message a bare WebSocket sends in place of a reply: none is answered, a ping or a close
@@ -445,9 +451,9 @@ raw_frames :-
 raw(Label, Msg) :-
 	url(node, U),
 	http_open_websocket(U, WS, [subprotocols(['tpl-node.1'])]),
-	nodes:read_frame(WS, term(challenge(_, _, _, _))),
+	webnodes:read_frame(WS, term(challenge(_, _, _, _))),
 	ws_send(WS, Msg),
-	nodes:read_frame(WS, M),
+	webnodes:read_frame(WS, M),
 	close(WS),
 	from_a(a(node, RA)),
 	atom_concat(Label, ' accept', L1),
@@ -460,17 +466,17 @@ raw(Label, Msg) :-
 
 deadline :-
 	setup_call_cleanup(
-		(retractall(nodes:handshake_seconds(_)), assertz(nodes:handshake_seconds(1))),
+		(retractall(webnodes:handshake_seconds(_)), assertz(webnodes:handshake_seconds(1))),
 		once((silent, trickle)),
-		(retractall(nodes:handshake_seconds(_)), assertz(nodes:handshake_seconds(10)))
+		(retractall(webnodes:handshake_seconds(_)), assertz(webnodes:handshake_seconds(10)))
 	).
 
 silent :-
 	url(node, U),
 	http_open_websocket(U, WS, [subprotocols(['tpl-node.1'])]),
-	nodes:read_frame(WS, term(challenge(_, _, _, _))),
+	webnodes:read_frame(WS, term(challenge(_, _, _, _))),
 	get_time(T0),
-	nodes:read_frame(WS, M),
+	webnodes:read_frame(WS, M),
 	get_time(T1),
 	say('silent peer', M),
 	close(WS),

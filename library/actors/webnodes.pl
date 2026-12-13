@@ -1,4 +1,4 @@
-:- module(nodes, [
+:- module(webnodes, [
 	op(200, xfx, @)
 	]).
 
@@ -188,16 +188,17 @@ upgrade(Self, Goal, Request) :-
 		throw(http_reply(bad_request('tpl-node.1 not offered')))
 	;	Self = self(_, _, Max, _, _),
 		handshake_seconds(Secs),
-		http_upgrade_to_websocket(nodes:accepted(Self, Goal),
+		http_upgrade_to_websocket(webnodes:accepted(Self, Goal),
 			[subprotocols([D]), max_message_size(Max), timeout(Secs), guarded(false)], Request)
 	).
 
 offered(Request, D) :-
-	memberchk(sec_websocket_protocol(Hdr), Request),
+	atom_string(D, DS),
+	member(sec_websocket_protocol(Hdr), Request),
 	text_string(Hdr, S),
 	split_string(S, ",", " \t", Parts),
-	atom_string(D, DS),
-	memberchk(DS, Parts).
+	memberchk(DS, Parts),
+	!.
 
 accepted(Self, Goal, WS) :-
 	accept_handshake(WS, Self, R),

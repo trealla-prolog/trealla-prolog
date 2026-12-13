@@ -1392,7 +1392,7 @@ static bool bif_task_call_n(query *q)
 	return true;
 }
 
-// For library(actors/nodes): the node's name, an interned atom set once, and whether any actor has been spawned.
+// For library(actors/webnodes): the node's name, an interned atom set once, and whether any actor has been spawned.
 // Process-wide, as task ids are.
 
 static pl_idx s_node_name = ERR_IDX;
