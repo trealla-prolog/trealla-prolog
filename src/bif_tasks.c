@@ -1394,6 +1394,38 @@ static bool bif_task_call_n(query *q)
 	return true;
 }
 
+// For library(actors/nodes): the node's name, an interned atom set once, and whether any actor has been spawned.
+// Process-wide, as task ids are.
+
+static pl_idx s_node_name = ERR_IDX;
+static bool s_actors_spawned;
+
+static void note_actor_spawned(void)
+{
+	if (!__atomic_load_n(&s_actors_spawned, __ATOMIC_RELAXED))		// no store per spawn to bounce between threads
+		__atomic_store_n(&s_actors_spawned, true, __ATOMIC_RELAXED);
+}
+
+// Unifies p with a local actor's Pid as users see it: Id, or Id@Name once the node has a name.
+
+static bool unify_actor_pid(query *q, cell *p, pl_ctx p_ctx, pl_int id)
+{
+	pl_idx name = __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE);
+
+	if (name == ERR_IDX) {
+		cell tmp;
+		make_int(&tmp, id);
+		return unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	cell *tmp = alloc_heap(q, 3);
+	CHECKED(tmp);
+	make_struct(tmp, g_at_s, 2, 2);
+	make_int(tmp+1, id);
+	make_atom(tmp+2, name);
+	return unify(q, p, p_ctx, tmp, q->st.cur_ctx);
+}
+
 // task_call/N with the new task's address handed back immediately,
 // mirroring thread_create/2 - unlike task_self/1's lazy registration,
 // this registers eagerly, before the task has run a single instruction,
@@ -1410,6 +1442,12 @@ static bool do_task_create(query *q, bool held, bool actor)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
+	cell *p3 = actor ? get_next_arg(q) : NULL;
+	pl_ctx p3_ctx = q->latest_ctx;
+
+	if (p3 && !is_var(p3))
+		return throw_error(q, p3, p3_ctx, "type_error", "var");
+
 	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
 	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
@@ -1486,7 +1524,15 @@ static bool do_task_create(query *q, bool held, bool actor)
 	task->is_registered = true;
 	cell tmp_qid;
 	make_int(&tmp_qid, (pl_int)task->task_id);
-	return unify(q, p2, p2_ctx, &tmp_qid, q->st.cur_ctx);
+
+	if (!unify(q, p2, p2_ctx, &tmp_qid, q->st.cur_ctx))
+		return false;
+
+	if (!actor)
+		return true;
+
+	note_actor_spawned();
+	return unify_actor_pid(q, p3, p3_ctx, (pl_int)task->task_id);
 }
 
 static bool bif_task_create_2(query *q)
@@ -1500,10 +1546,60 @@ static bool bif_sys_task_create_held_2(query *q)
 }
 
 // Held, and marked as a library(actors) task actor for '$task_actor'/1, which spares the library a fact per actor.
+// '$task_create_actor'(Goal, Id, Pid) gives the task id and the Pid as users see it, refusing a bound one first.
 
-static bool bif_sys_task_create_actor_2(query *q)
+static bool bif_sys_task_create_actor_3(query *q)
 {
 	return do_task_create(q, true, true);
+}
+
+static bool bif_sys_set_actors_spawned_0(query *q)
+{
+	note_actor_spawned();
+	return true;
+}
+
+static bool bif_sys_actors_spawned_0(query *q)
+{
+	return __atomic_load_n(&s_actors_spawned, __ATOMIC_RELAXED);
+}
+
+// Unbound, the node's name or fail; bound, set it once, true again for the same name and false for another.
+
+static bool bif_sys_node_name_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom_or_var);
+	pl_idx name = __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE);
+
+	if (is_var(p1)) {
+		if (name == ERR_IDX)
+			return false;
+
+		cell tmp;
+		make_atom(&tmp, name);
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	pl_idx want = new_atom(q->pl, C_STR(q, p1));
+	CHECKED(want != ERR_IDX);
+
+	if (name == ERR_IDX)
+		__atomic_compare_exchange_n(&s_node_name, &name, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+
+	return __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE) == want;
+}
+
+// A Pid as users see it: a local task id is Id@Name once the node has a name, and anything else is unchanged.
+
+static bool bif_sys_actor_pid_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+
+	if (!is_smallint(p1))
+		return unify(q, p2, p2_ctx, p1, p1_ctx);
+
+	return unify_actor_pid(q, p2, p2_ctx, get_smallint(p1));
 }
 
 // The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
@@ -2417,13 +2513,17 @@ builtins g_tasks_bifs[] =
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_create_held", 2, bif_sys_task_create_held_2, ":callable,-integer", false, false, BLAH},
-	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
+	{"$task_create_actor", 3, bif_sys_task_create_actor_3, ":callable,-integer,-term", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
 	{"$task_actor_down", 1, bif_sys_task_actor_down_1, "-atom", false, false, BLAH},
 	{"$task_mailbox_size", 2, bif_sys_task_mailbox_size_2, "+integer,?integer", false, false, BLAH},
+	{"$set_actors_spawned", 0, bif_sys_set_actors_spawned_0, NULL, false, false, BLAH},
+	{"$actors_spawned", 0, bif_sys_actors_spawned_0, NULL, false, false, BLAH},
+	{"$node_name", 1, bif_sys_node_name_1, "?atom", false, false, BLAH},
+	{"$actor_pid", 2, bif_sys_actor_pid_2, "+term,?term", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
 	{"task_call", 2, bif_task_call_n, ":callable,?term", false, false, BLAH},

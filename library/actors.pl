@@ -39,11 +39,16 @@
 % this library did not spawn, such as a directive or a thread's own goal,
 % cannot be made to die, so it always hears of a linked death as a message.
 %
+% Once library(actors/nodes) has given the process a node name, every Pid
+% handed out is Id@Node, and an integer is still taken. Facts keep task ids.
+%
 % library(actors/tasks) and library(actors/threads), deprecated for this one,
 % are separate and keep their own links, with every actor trapping exits; see
 % docs/DESIGN-GUSTTO-missing.md, items 1, 2, 4 and 6.
 
 :- use_module(library(lists)).
+
+:- op(200, xfx, @).
 
 :- dynamic('$actor_thread'/2).		% Pid is a thread actor, of thread T
 :- dynamic('$actor_trap'/1).		% Pid traps exits
@@ -57,14 +62,14 @@
 
 % Each fact naming a Pid goes in after '$task_actor_facts'(Pid) marks it, so
 % a task actor that none names, as most are, dies without the database. Its
-% kind is kept on its query by '$task_create_actor'/2, so it needs no fact.
+% kind is kept on its query by '$task_create_actor'/3, so it needs no fact.
 
 % Held while a link is added, so actors of two threads linking each other
 % at once make one link. Actors of one thread need only sig_atomic/1.
 
 :- initialization(catch(mutex_create(_, [alias('$actor_links')]), _, true)).
 
-actor_self(Pid) :- task_self(Pid).
+actor_self(Pid) :- task_self(Id), '$actor_pid'(Id, Pid).
 
 % As in Erlang, a send to an actor that has ended succeeds and is dropped,
 % but one to a name nobody holds is an error.
@@ -75,7 +80,28 @@ actor_send(P, Msg) :-
 
 actor_recv(Msg) :- task_recv(Msg, []).
 
-actor_recv(Msg, Opts) :- task_recv(Msg, Opts).
+% The C filter's from(Pid) takes a task id, so Id@Self goes in as Id, and an
+% unbound Pid comes out as users see it.
+
+actor_recv(Msg, Opts) :-
+	(	is_list(Opts), '$actor_has_from'(Opts)
+	->	'$actor_from_opts'(Opts, Opts1, Vs),
+		task_recv(Msg, Opts1),
+		maplist('$actor_from_var', Vs)
+	;	task_recv(Msg, Opts)
+	).
+
+'$actor_has_from'([O|Os]) :- ( nonvar(O), O = from(_) -> true ; '$actor_has_from'(Os) ).
+
+'$actor_from_opts'([], [], []).
+'$actor_from_opts'([O|Os], [O1|Os1], Vs) :-
+	(	nonvar(O), O = from(F), var(F) -> O1 = from(Id), Vs = [Id-F|Vs1]
+	;	nonvar(O), O = from(F), nonvar(F), F = _@_ -> '$actor_resolve_local'(F, Id, actor_recv/2), O1 = from(Id), Vs = Vs1
+	;	O1 = O, Vs = Vs1
+	),
+	'$actor_from_opts'(Os, Os1, Vs1).
+
+'$actor_from_var'(Id-F) :- '$actor_pid'(Id, F).
 
 actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
 
@@ -95,21 +121,24 @@ actor_spawn(Goal, Pid, Opts) :-
 
 '$actor_spawn_task'(Goal, Pid, Opts) :-
 	sig_atomic((
-		'$task_create_actor'('$actor_task_body'(Goal), Pid),
-		'$actor_spawn_opts'(Pid, Opts)
+		'$task_create_actor'('$actor_task_body'(Goal), Id, Pid),
+		'$actor_spawn_opts'(Id, Opts)
 	)).
 
 % A thread actor sends its id and waits for '$actor_go', so the same holds.
 
 '$actor_spawn_thread'(Goal, Pid, Opts) :-
+	( var(Pid) -> true ; throw(error(uninstantiation_error(Pid), actor_spawn/3)) ),
 	task_self(Me),
 	'$actor_ref'(Ref),
+	'$set_actors_spawned',
 	thread_create('$actor_thread_body'(Goal, Me, Ref), T, [detached(true), at_exit('$actor_thread_died')]),
-	task_recv('$actor_pid'(Ref, Pid), []),
-	'$task_actor_facts'(Pid),
-	assertz('$actor_thread'(Pid, T)),
-	'$actor_spawn_opts'(Pid, Opts),
-	task_send(Pid, '$actor_go').
+	task_recv('$actor_tid'(Ref, Id), []),
+	'$task_actor_facts'(Id),
+	assertz('$actor_thread'(Id, T)),
+	'$actor_spawn_opts'(Id, Opts),
+	task_send(Id, '$actor_go'),
+	'$actor_pid'(Id, Pid).
 
 '$actor_spawn_opts'(Pid, Opts) :-
 	(	memberchk(name(N), Opts)
@@ -153,7 +182,7 @@ actor_spawn(Goal, Pid, Opts) :-
 
 '$actor_thread_body'(Goal, Spawner, Ref) :-
 	task_self(Me),
-	task_send(Spawner, '$actor_pid'(Ref, Me)),
+	task_send(Spawner, '$actor_tid'(Ref, Me)),
 	task_recv('$actor_go', []),
 	(	catch(Goal, E, true)
 	->	( var(E) -> R = true ; R = exception(E) )
@@ -208,18 +237,20 @@ actor_spawn(Goal, Pid, Opts) :-
 	;	true
 	),
 	(	'$actor_monitor'(Me, _, _)
-	->	forall(
+	->	'$actor_pid'(Me, P),
+		forall(
 			retract('$actor_monitor'(Me, Ref, W)),
-			( retractall('$actor_watch'(W, Me, Ref)), actor_send(W, down(Ref, Me, R)) )
+			( retractall('$actor_watch'(W, Me, Ref)), actor_send(W, down(Ref, P, R)) )
 		)
 	;	true
 	).
 
 % An exit signal: a message to a trapping actor, or to a query that is not
 % one of ours; nothing for a normal end; otherwise the actor dies with it.
+% To is a task id and From may be one; the message names From as users see it.
 
 '$actor_signal'(To, From, R) :-
-	(	'$actor_traps'(To) -> actor_send(To, exit(From, R))
+	(	'$actor_traps'(To) -> '$actor_pid'(From, F), actor_send(To, exit(F, R))
 	;	R == true -> true
 	;	'$actor_kill'(To, From, R)
 	).
@@ -242,7 +273,8 @@ actor_spawn(Goal, Pid, Opts) :-
 		->	'$actor_cancel'(Kind, To)
 		;	retractall('$actor_exit_reason'(To, _))
 		)
-	;	actor_send(To, exit(From, R))
+	;	'$actor_pid'(From, F),
+		actor_send(To, exit(F, R))
 	).
 
 '$actor_cancel'(task, Pid) :- catch(task_cancel(Pid), _, true).
@@ -261,9 +293,10 @@ actor_link(P) :-
 		->	true
 		;	retract('$actor_link'(Pid, Me))
 		->	retractall('$actor_link'(Me, Pid)),
+			'$actor_pid'(Pid, P1),
 			(	'$actor_traps'(Me)
-			->	actor_send(Me, exit(Pid, noproc))
-			;	throw(error(existence_error(actor, Pid), actor_link/1))
+			->	actor_send(Me, exit(P1, noproc))
+			;	throw(error(existence_error(actor, P1), actor_link/1))
 			)
 		;	retractall('$actor_link'(Me, Pid))
 		)
@@ -304,7 +337,8 @@ actor_monitor(P, Ref) :-
 	->	true
 	;	retract('$actor_monitor'(Pid, Ref, Me))
 	->	retractall('$actor_watch'(Me, Pid, Ref)),
-		actor_send(Me, down(Ref, Pid, noproc))
+		'$actor_pid'(Pid, P1),
+		actor_send(Me, down(Ref, P1, noproc))
 	;	retractall('$actor_watch'(Me, Pid, Ref))
 	).
 
@@ -319,19 +353,53 @@ actor_demonitor(Ref, Opts) :-
 	( memberchk(flush, Opts) -> ignore(task_recv(down(Ref, _, _), [timeout(0)])) ; true ).
 
 % Refs are '$ref'(Me, N) with N counted in Me's own global variables, which
-% are per task and per thread, so a fresh one needs no lock.
+% are per task and per thread, so a fresh one needs no lock. Me is the Pid
+% as users see it, so a ref is unique across nodes.
 
 '$actor_ref'('$ref'(Me, N)) :-
-	task_self(Me),
+	actor_self(Me),
 	( nb_current('$actor_ref_seq', N0) -> true ; N0 = 0 ),
 	N is N0 + 1,
 	nb_setval('$actor_ref_seq', N).
 
+% Any Pid a user may give to the task id kept internally: an integer, a
+% name, or either at this node. No other node can be reached yet.
+
 '$actor_resolve'(P, Pid, Ctx) :-
 	(	integer(P) -> Pid = P
 	;	var(P) -> throw(error(instantiation_error, Ctx))
-	;	atom(P) -> ( '$actor_name'(P, Pid) -> true ; throw(error(existence_error(actor, P), Ctx)) )
+	;	atom(P) -> '$actor_lookup'(P, P, Pid, Ctx)
+	;	P = X@Node
+	->	(	'$actor_node'(Node, self, Ctx) -> '$actor_resolve_here'(X, P, Pid, Ctx)
+		;	throw(error(existence_error(node, Node), Ctx))
+		)
 	;	throw(error(type_error(integer, P), Ctx))
+	).
+
+% As '$actor_resolve'/3, for what only a local actor has.
+
+'$actor_resolve_local'(P, Pid, Ctx) :-
+	(	nonvar(P), P = _@Node, '$actor_node'(Node, other, Ctx)
+	->	throw(error(domain_error(local_actor, P), Ctx))
+	;	'$actor_resolve'(P, Pid, Ctx)
+	).
+
+'$actor_resolve_here'(X, P, Pid, Ctx) :-
+	(	integer(X) -> Pid = X
+	;	var(X) -> throw(error(instantiation_error, Ctx))
+	;	atom(X) -> '$actor_lookup'(X, P, Pid, Ctx)
+	;	throw(error(type_error(integer, P), Ctx))
+	).
+
+'$actor_lookup'(Name, P, Pid, Ctx) :-
+	( '$actor_name'(Name, Pid) -> true ; throw(error(existence_error(actor, P), Ctx)) ).
+
+% Whether Node is this node (self) or another (other); an error if none has started.
+
+'$actor_node'(Node, Where, Ctx) :-
+	(	var(Node) -> throw(error(instantiation_error, Ctx))
+	;	'$node_name'(Self) -> ( Node == Self -> Where = self ; Where = other )
+	;	throw(error(existence_error(node, Node), Ctx))
 	).
 
 % Only an actor this library spawned can stop trapping: anything else
@@ -373,15 +441,16 @@ actor_exit(P, Reason) :-
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
-	'$actor_resolve'(P, Pid, actor_call/4),
+	'$actor_resolve'(P, Id, actor_call/4),
+	'$actor_pid'(Id, Pid),
 	(	Timeout == infinite -> Opts = []
 	;	number(Timeout) -> Opts = [timeout(Timeout)]
 	;	var(Timeout) -> throw(error(instantiation_error, actor_call/4))
 	;	throw(error(type_error(number, Timeout), actor_call/4))
 	),
-	actor_monitor(Pid, Ref),
-	task_self(Me),
-	actor_send(Pid, '$call'('$from'(Me, Ref), Request)),
+	actor_monitor(Id, Ref),
+	actor_self(Me),
+	actor_send(Id, '$call'('$from'(Me, Ref), Request)),
 	(	task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts])
 	->	actor_demonitor(Ref, [flush]),
 		(	M = '$reply'(_, R)
@@ -407,7 +476,7 @@ actor_reply('$from'(Pid, Ref), Reply) :- actor_send(Pid, '$reply'(Ref, Reply)).
 
 actor_register(Name, P) :-
 	'$actor_name_arg'(Name, actor_register/2),
-	'$actor_resolve'(P, Pid, actor_register/2),
+	'$actor_resolve_local'(P, Pid, actor_register/2),
 	( '$task_alive'(Pid) -> true ; throw(error(existence_error(actor, P), actor_register/2)) ),
 	(	\+ '$actor_alias'(Name),
 		'$actor_locked'('$actor_name_add'(Name, Pid))
@@ -441,7 +510,7 @@ actor_whereis(Name, Pid) :-
 	'$actor_name_arg'(Name, actor_whereis/2),
 	'$actor_name'(Name, P),
 	'$task_alive'(P),
-	Pid = P.
+	'$actor_pid'(P, Pid).
 
 '$actor_name_arg'(Name, Ctx) :-
 	(	atom(Name) -> true
@@ -460,9 +529,17 @@ actor_whereis(Name, Pid) :-
 % holds is not alive.
 
 actor_alive(P) :-
-	(	integer(P) -> '$task_alive'(P)
-	;	var(P) -> throw(error(instantiation_error, actor_alive/1))
-	;	atom(P) -> '$actor_name'(P, Pid), '$task_alive'(Pid)
+	(	nonvar(P), P = X@Node
+	->	(	'$actor_node'(Node, self, actor_alive/1) -> '$actor_alive'(X, P)
+		;	throw(error(domain_error(local_actor, P), actor_alive/1))
+		)
+	;	'$actor_alive'(P, P)
+	).
+
+'$actor_alive'(X, P) :-
+	(	integer(X) -> '$task_alive'(X)
+	;	var(X) -> throw(error(instantiation_error, actor_alive/1))
+	;	atom(X) -> '$actor_name'(X, Pid), '$task_alive'(Pid)
 	;	throw(error(type_error(integer, P), actor_alive/1))
 	).
 
@@ -471,7 +548,7 @@ actor_alive(P) :-
 % trap_exit(B) and backend(task|thread). One that has ended has none.
 
 actor_property(P, Prop) :-
-	'$actor_resolve'(P, Pid, actor_property/2),
+	'$actor_resolve_local'(P, Pid, actor_property/2),
 	(	var(Prop) -> true
 	;	functor(Prop, F, 1), memberchk(F, [mailbox_size, links, monitors, monitored_by, name, trap_exit, backend]) -> true
 	;	throw(error(domain_error(actor_property, Prop), actor_property/2))
@@ -480,9 +557,9 @@ actor_property(P, Prop) :-
 	'$actor_prop'(Prop, Pid).
 
 '$actor_prop'(mailbox_size(N), Pid) :- '$task_mailbox_size'(Pid, N).
-'$actor_prop'(links(L), Pid) :- findall(O, '$actor_link'(Pid, O), L).
-'$actor_prop'(monitors(L), Pid) :- findall(T, '$actor_watch'(Pid, T, _), L).
-'$actor_prop'(monitored_by(L), Pid) :- findall(W, '$actor_monitor'(Pid, _, W), L).
+'$actor_prop'(links(L), Pid) :- findall(O, ('$actor_link'(Pid, O0), '$actor_pid'(O0, O)), L).
+'$actor_prop'(monitors(L), Pid) :- findall(T, ('$actor_watch'(Pid, T0, _), '$actor_pid'(T0, T)), L).
+'$actor_prop'(monitored_by(L), Pid) :- findall(W, ('$actor_monitor'(Pid, _, W0), '$actor_pid'(W0, W)), L).
 '$actor_prop'(name(N), Pid) :- '$actor_named'(Pid, N).
 '$actor_prop'(trap_exit(B), Pid) :- ( '$actor_traps'(Pid) -> B = true ; B = false ).
 '$actor_prop'(backend(B), Pid) :- '$actor_kind'(Pid, K), ( K = thread(_) -> B = thread ; B = task ).
@@ -505,18 +582,27 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
-	(	integer(P)
-	->	(	Secs >= 4611686018427 -> Us is 1 << 62		% past any deadline
-		;	integer(Secs) -> Us is Secs * 1000000
-		;	Us is ceiling(Secs * 1000000)
-		),
-		'$task_send_after'(Us, P, Msg, TRef)
-	;	atom(P)
+	'$actor_timer_to'(P, To),
+	(	To == name
 	->	'$monotonic_time'(Now),
 		At is Now + Secs,
 		task_create('$actor_timer'(At, P, Msg), TRef)
-	;	var(P) -> throw(error(instantiation_error, actor_send_after/4))
-	;	throw(error(type_error(integer, P), actor_send_after/4))
+	;	(	Secs >= 4611686018427 -> Us is 1 << 62		% past any deadline
+		;	integer(Secs) -> Us is Secs * 1000000
+		;	Us is ceiling(Secs * 1000000)
+		),
+		'$task_send_after'(Us, To, Msg, TRef)
+	).
+
+% A timer's target: a task id, or name for a name, which is looked up when it fires.
+
+'$actor_timer_to'(P, To) :-
+	(	atom(P) -> To = name
+	;	nonvar(P), P = X@Node, atom(X)
+	->	(	'$actor_node'(Node, self, actor_send_after/4) -> To = name
+		;	throw(error(existence_error(node, Node), actor_send_after/4))
+		)
+	;	'$actor_resolve'(P, To, actor_send_after/4)
 	).
 
 '$actor_timer'(At, P, Msg) :-
@@ -621,7 +707,8 @@ supervisor_start_child(Sup, Spec, Pid) :-
 	( R = ok(Pid0) -> Pid = Pid0 ; R = error(E), throw(E) ).
 
 supervisor_terminate_child(Sup, Child) :-
-	'$actor_resolve'(Child, Pid, supervisor_terminate_child/2),
+	'$actor_resolve'(Child, Id, supervisor_terminate_child/2),
+	'$actor_pid'(Id, Pid),		% as the children list holds them
 	actor_call(Sup, '$sup_terminate_child'(Pid), R, infinite),
 	( R == ok -> true ; throw(error(existence_error(supervisor_child, Child), supervisor_terminate_child/2)) ).
 
@@ -838,8 +925,9 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 		;	actor_exit(Pid, kill),
 			actor_recv(down(Ref, Pid, _))
 		)
-	;	task_self(Me),
-		'$actor_kill'(Pid, Me, shutdown),
+	;	'$actor_resolve'(Pid, To, supervisor/2),
+		task_self(Me),
+		'$actor_kill'(To, Me, shutdown),
 		actor_recv(down(Ref, Pid, _))
 	),
 	ignore(actor_recv(exit(Pid, _), [timeout(0)])).

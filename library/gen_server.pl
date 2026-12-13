@@ -96,12 +96,13 @@ gen_server_reply(From, Reply) :- actor_reply(From, Reply).
 gen_server_stop(Server) :- gen_server_stop(Server, true, infinite).
 
 gen_server_stop(Server, Reason, Timeout) :-
-	actors:'$actor_resolve'(Server, Pid, gen_server_stop/3),
+	actors:'$actor_resolve'(Server, Id, gen_server_stop/3),
+	'$actor_pid'(Id, Pid),
 	'$gs_check_timeout'(Timeout, gen_server_stop/3),
 	( Timeout == infinite -> Opts = [] ; Opts = [timeout(Timeout)] ),
-	actor_monitor(Pid, Ref),
-	actor_send(Pid, '$gen_stop'(Reason)),
-	(	actor_recv(down(Ref, Pid, Why), Opts)
+	actor_monitor(Id, Ref),
+	actor_send(Id, '$gen_stop'(Reason)),
+	(	actor_recv(down(Ref, _, Why), Opts)
 	->	(	Why == noproc -> throw(error(existence_error(actor, Server), gen_server_stop/3))
 		;	Why == Reason -> true
 		;	Reason == kill, Why == killed -> true
@@ -201,7 +202,7 @@ gen_server(H, Arg) :-
 
 '$gs_stop'(H, Reason, S) :-
 	ignore(call(H, terminate(Reason, S))),
-	actor_self(Me),
+	task_self(Me),
 	(	Reason == true
 	->	true
 	;	\+ actors:'$actor_kind'(Me, _)

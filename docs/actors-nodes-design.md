@@ -2,7 +2,7 @@
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: design only, not to be built for now** (2026-12-13). It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
+**Status: step 1 of the order of work is built**, on branch `nodes` (2026-12-13); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
 
 **In one line:** a Prolog library, `library(actors/nodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
@@ -99,8 +99,9 @@ Where each form is made or matched:
 Two process-wide values in `src/bif_tasks.c`. No existing builtin changes behaviour:
 
 - **The node's name.** `'$node_name'(?Name)`: with `Name` unbound it gives the name or fails; bound, it sets the name once, succeeds if the same name is set again, and fails for a different one. The name is kept as an interned atom, one per process.
-- **Whether an actor has ever been spawned.** `'$task_create_actor'/2` sets it, and so does `'$actor_spawn_thread'/3`, through a builtin that does nothing else. `'$actors_spawned'/0` reads it.
+- **Whether an actor has ever been spawned.** `'$task_create_actor'/3` sets it, and so does `'$actor_spawn_thread'/3`, through `'$set_actors_spawned'/0`, a builtin that does nothing else. `'$actors_spawned'/0` reads it.
 - **`'$actor_pid'/2`**, as above, which builds `Id@Name` from those values.
+- **`'$task_create_actor'(Goal, Id, Pid)`** gives the new task actor's visible Pid as well as its task id, and refuses a bound `Pid` before making the task, as the `/2` it replaces did. Doing that in Prolog, with `'$actor_pid'/2` after the spawn and a check that `Pid` is unbound, cost about 1,800 instructions a spawn, 2% of skynet's instructions and its time. Built, skynet's instructions are 0.7% above main's and its time is the same.
 
 Why C, measured over a loop of a million on this Mac:
 
@@ -108,7 +109,7 @@ Why C, measured over a loop of a million on this Mac:
 - `bb_get/2` costs 125-180 ns;
 - `current_prolog_flag/2` costs about 150 ns.
 
-`'$actor_pid'/2` runs on every spawn.
+A visible Pid is made on every spawn.
 
 ## Wire
 
