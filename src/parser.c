@@ -831,10 +831,10 @@ static bool goal_run(parser *p, cell *goal)
 	if (p->error || p->internal || !is_interned(goal))
 		return false;
 
-	if (is_named(goal, g_goal_expansion_s) && (get_arity(goal) == 2))
+	if ((goal->val_off == g_goal_expansion_s) && (get_arity(goal) == 2))
 		return false;
 
-	if (is_named(goal, g_cut_s))
+	if (goal->val_off == g_cut_s)
 		return false;
 
 	query *q = query_create(p->m);
@@ -3331,7 +3331,7 @@ static bool analyze(parser *p, pl_idx start_idx)
 
 		if ((c->num_cells == 1) && is_interned(c) && c->priority) {
 			nops++;
-			double_bar |= is_named(c, g_double_bar_s);
+			double_bar |= (c->val_off == g_double_bar_s);
 		}
 	}
 
@@ -5998,7 +5998,7 @@ next_token:
 
 				if ((p->is_consulting || p->expand_dcg) && !p->skip && !p->internal
 					&& is_interned(p->cl->cells)
-					&& is_named(p->cl->cells, g_dcg_s)
+					&& (p->cl->cells->val_off == g_dcg_s)
 					&& (get_arity(p->cl->cells) == 2)) {
 					// expand_dcg is the re-parse of a term_expansion/2
 					// result (issue #1142). A --> the hook emitted has

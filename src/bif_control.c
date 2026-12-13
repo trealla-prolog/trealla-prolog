@@ -600,10 +600,10 @@ static bool bif_iso_disjunction_2(query *q)
 	// Deref first: the LHS may be a variable bound to (C -> T) at run time.
 
 	if (is_interned(p1) && (get_arity(p1) == 2)) {
-		if (is_named(p1, g_if_then_s))
+		if (p1->val_off == g_if_then_s)
 			return do_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
 
-		if (is_named(p1, g_soft_cut_s))
+		if (p1->val_off == g_soft_cut_s)
 			return do_soft_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
 	}
 

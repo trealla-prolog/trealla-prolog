@@ -1269,7 +1269,7 @@ static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 		if (depth > UNIFY_DEEP)
 			return unify_deep(q, p1, p1_ctx, p2, p2_ctx);
 
-		if (is_named(p1, g_dot_s) && (arity == 2))
+		if ((p1->val_off == g_dot_s) && (arity == 2))
 			return unify_lists(q, p1, p1_ctx, p2, p2_ctx, depth);
 
 		return unify_args(q, p1, p1_ctx, p2, p2_ctx, arity, depth+1);
