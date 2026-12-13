@@ -157,7 +157,9 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 	if (!is_callable(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
-	if (!p1->match) {
+	// A text atom's characters overlay match; match_head() interns it, as call_check() takes only a cell owning nothing
+
+	if (!is_cstring(p1) && !p1->match) {
 		bool status;
 
 		if (!call_check(q, p1, &status, true))
@@ -267,10 +269,8 @@ static bool bif_iso_call_n(query *q)
 	cell *tmp2 = get_tmp_heap(q, 0);
 	tmp2->num_cells = tmp_heap_used(q);
 
-	if (is_cstring(tmp2)) {
-		share_cell(tmp2);
+	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
 		convert_to_literal(q->st.m, tmp2);
-	}
 
 	set_arity(tmp2, arity);
 

@@ -1958,6 +1958,15 @@ void convert_to_literal(module *m, cell *c)
 	set_arity(c, arity);
 }
 
+// For a cell that owns a reference to its text, as a heap, frame or clause cell does; a tmp copy owns none.
+
+void convert_owned_to_literal(module *m, cell *c)
+{
+	cell save = *c;
+	convert_to_literal(m, c);
+	unshare_cell(&save);
+}
+
 predicate *find_functor(module *m, const char *name, unsigned arity)
 {
 	cell tmp = (cell){0};
@@ -2895,7 +2904,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 		return NULL;
 
 	if (is_cstring(c))
-		convert_to_literal(m, c);
+		convert_owned_to_literal(m, c);
 
 	predicate *pr = find_predicate(m, c);
 

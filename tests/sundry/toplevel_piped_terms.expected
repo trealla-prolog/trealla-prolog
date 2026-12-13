@@ -20,5 +20,7 @@ got(foo(bar))
    X = 1.
 [exit 0]
    X = 1.
+Error: error(syntax_error(unterminated),read_term/3)
 [exit 1]
+Error: error(syntax_error(unterminated),read_term/3)
 [exit 1]

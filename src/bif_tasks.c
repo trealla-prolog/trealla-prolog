@@ -1343,10 +1343,8 @@ static bool bif_task_call_n(query *q)
 	cell *tmp2 = get_tmp_heap(q, 0);
 	tmp2->num_cells = tmp_heap_used(q);
 
-	if (is_cstring(tmp2)) {
-		share_cell(tmp2);
+	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
 		convert_to_literal(q->st.m, tmp2);
-	}
 
 	set_arity(tmp2, arity);
 
@@ -1480,10 +1478,8 @@ static bool do_task_create(query *q, bool held, bool actor)
 	cell *tmp2 = get_tmp_heap(q, 0);
 	tmp2->num_cells = tmp_heap_used(q);
 
-	if (is_cstring(tmp2)) {
-		share_cell(tmp2);
+	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
 		convert_to_literal(q->st.m, tmp2);
-	}
 
 	set_arity(tmp2, arity);
 
