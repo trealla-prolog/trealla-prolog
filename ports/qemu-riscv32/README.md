@@ -38,7 +38,7 @@ The first measured RV32IMAC baseline (GCC 16.2.0, Picolibc 1.8.6) is:
 
 | Metric | Baseline bytes | CI limit |
 | --- | ---: | ---: |
-| ELF text | 1,036,678 | 1,250,000 |
+| ELF text | 1,036,678 | 1,300,000 |
 | ELF data | 239,768 | 300,000 |
 | ELF bss | 1,423,536 | 1,600,000 |
 | Peak Trealla-owned heap | 5,446,673 | 6,500,000 |
@@ -47,3 +47,6 @@ The smoke runner enforces these deliberately conservative limits. They leave
 room for ordinary compiler variation while catching a material footprint
 regression. A change which intentionally exceeds a limit must update the
 baseline and limit together with an explanation.
+
+The text limit was 1,250,000 until reading run-time atoms as text took CI's
+build (GCC 13.2.0, Picolibc) to 1,251,264 bytes of text in December 2026.
