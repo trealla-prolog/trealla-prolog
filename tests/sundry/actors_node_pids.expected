@@ -3,6 +3,8 @@ nothing_spawned: ok
 self_is_integer: ok
 at_without_node: ok
 alive_at_without_node: ok
+from_at_without_node: ok
+from_shared_without_name: ok
 spawn_gives_integer: ok
 spawn_noted: ok
 pid_unchanged_without_name: ok
@@ -40,6 +42,8 @@ from_unbound_at_node: ok
 from_at_node: ok
 from_integer: ok
 from_remote: ok
+from_name_at_node: ok
+from_shared_at_node: ok
 children_at_node: ok
 restart_finds_its_child: ok
 restarted_is_new: ok

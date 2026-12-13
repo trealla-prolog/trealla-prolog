@@ -80,28 +80,9 @@ actor_send(P, Msg) :-
 
 actor_recv(Msg) :- task_recv(Msg, []).
 
-% The C filter's from(Pid) takes a task id, so Id@Self goes in as Id, and an
-% unbound Pid comes out as users see it.
+% As task_recv/2, but from(Pid) takes and gives Pids as users see them.
 
-actor_recv(Msg, Opts) :-
-	(	is_list(Opts), '$actor_has_from'(Opts)
-	->	'$actor_from_opts'(Opts, Opts1, Vs),
-		task_recv(Msg, Opts1),
-		maplist('$actor_from_var', Vs)
-	;	task_recv(Msg, Opts)
-	).
-
-'$actor_has_from'([O|Os]) :- ( nonvar(O), O = from(_) -> true ; '$actor_has_from'(Os) ).
-
-'$actor_from_opts'([], [], []).
-'$actor_from_opts'([O|Os], [O1|Os1], Vs) :-
-	(	nonvar(O), O = from(F), var(F) -> O1 = from(Id), Vs = [Id-F|Vs1]
-	;	nonvar(O), O = from(F), nonvar(F), F = _@_ -> '$actor_resolve_local'(F, Id, actor_recv/2), O1 = from(Id), Vs = Vs1
-	;	O1 = O, Vs = Vs1
-	),
-	'$actor_from_opts'(Os, Os1, Vs1).
-
-'$actor_from_var'(Id-F) :- '$actor_pid'(Id, F).
+actor_recv(Msg, Opts) :- '$actor_recv'(Msg, Opts).
 
 actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
 

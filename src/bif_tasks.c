@@ -1406,24 +1406,27 @@ static void note_actor_spawned(void)
 		__atomic_store_n(&s_actors_spawned, true, __ATOMIC_RELAXED);
 }
 
-// Unifies p with a local actor's Pid as users see it: Id, or Id@Name once the node has a name.
+// A local actor's Pid as users see it: the integer, in *tmp, or Id@Name on the heap once the node has a name;
+// NULL if out of memory.
 
-static bool unify_actor_pid(query *q, cell *p, pl_ctx p_ctx, pl_int id)
+static cell *make_actor_pid(query *q, cell *tmp, pl_int id)
 {
 	pl_idx name = __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE);
 
 	if (name == ERR_IDX) {
-		cell tmp;
-		make_int(&tmp, id);
-		return unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+		make_int(tmp, id);
+		return tmp;
 	}
 
-	cell *tmp = alloc_heap(q, 3);
-	CHECKED(tmp);
-	make_struct(tmp, g_at_s, 2, 2);
-	make_int(tmp+1, id);
-	make_atom(tmp+2, name);
-	return unify(q, p, p_ctx, tmp, q->st.cur_ctx);
+	cell *c = alloc_heap(q, 3);
+
+	if (!c)
+		return NULL;
+
+	make_struct(c, g_at_s, 2, 2);
+	make_int(c+1, id);
+	make_atom(c+2, name);
+	return c;
 }
 
 // task_call/N with the new task's address handed back immediately,
@@ -1532,7 +1535,9 @@ static bool do_task_create(query *q, bool held, bool actor)
 		return true;
 
 	note_actor_spawned();
-	return unify_actor_pid(q, p3, p3_ctx, (pl_int)task->task_id);
+	cell tmp_pid, *pid = make_actor_pid(q, &tmp_pid, (pl_int)task->task_id);
+	CHECKED(pid);
+	return unify(q, p3, p3_ctx, pid, q->st.cur_ctx);
 }
 
 static bool bif_task_create_2(query *q)
@@ -1599,7 +1604,9 @@ static bool bif_sys_actor_pid_2(query *q)
 	if (!is_smallint(p1))
 		return unify(q, p2, p2_ctx, p1, p1_ctx);
 
-	return unify_actor_pid(q, p2, p2_ctx, get_smallint(p1));
+	cell tmp, *pid = make_actor_pid(q, &tmp, get_smallint(p1));
+	CHECKED(pid);
+	return unify(q, p2, p2_ctx, pid, q->st.cur_ctx);
 }
 
 // The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
@@ -2318,16 +2325,25 @@ static bool bif_task_recv_1(query *q)
 // Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
 // and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
 
-static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid)
+static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid, bool actor)
 {
 	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx))
 		return 0;
 
 	if (from) {
-		cell tmp;
-		make_int(&tmp, (pl_int)from_qid);
+		cell *f = deref(q, from, from_ctx);			// again: matching the message may have bound it
+		pl_ctx f_ctx = q->latest_ctx;
+		cell tmp, *sender = &tmp;
 
-		if (!unify(q, from, from_ctx, &tmp, q->st.cur_ctx))
+		if (actor && !is_integer(f))
+			sender = make_actor_pid(q, &tmp, (pl_int)from_qid);
+		else
+			make_int(&tmp, (pl_int)from_qid);
+
+		if (!sender)
+			return -1;
+
+		if (!unify(q, f, f_ctx, sender, q->st.cur_ctx))
 			return 0;
 	}
 
@@ -2358,7 +2374,9 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 	return 0;
 }
 
-static bool bif_task_recv_2(query *q)
+// For '$actor_recv'/2 (actor), from(Pid) also takes Id@Node naming this node, and binds an unbound Pid as users see it.
+
+static bool do_task_recv(query *q, bool actor)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
@@ -2406,7 +2424,24 @@ static bool bif_task_recv_2(query *q)
 			from = deref(q, FIRST_ARG(h), h_ctx);
 			from_ctx = q->latest_ctx;
 
-			if (!is_var(from) && !is_integer(from))
+			if (actor && is_compound(from) && (from->val_off == g_at_s) && (get_arity(from) == 2)) {
+				cell *id = deref(q, FIRST_ARG(from), from_ctx);			// Id@Node naming this node; Id may be unbound
+				cell *node = deref(q, NEXT_ARG(FIRST_ARG(from)), from_ctx);
+				pl_ctx node_ctx = q->latest_ctx;
+				pl_idx name = __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE);
+
+				if (is_var(node))
+					return throw_error(q, node, node_ctx, "instantiation_error", "node");
+
+				if (name == ERR_IDX)
+					return throw_error(q, node, node_ctx, "existence_error", "node");
+
+				if (!is_atom(node) || CMP_STRING_TO_CSTR(q, node, GET_POOL(q, name)))
+					return throw_error(q, from, from_ctx, "domain_error", "local_actor");
+
+				if (!is_var(id) && !is_integer(id))
+					return throw_error(q, from, from_ctx, "type_error", "integer");
+			} else if (!is_var(from) && !is_integer(from))
 				return throw_error(q, from, from_ctx, "type_error", "integer");
 		} else
 			return throw_error(q, h, h_ctx, "domain_error", "read_option");
@@ -2440,7 +2475,7 @@ static bool bif_task_recv_2(query *q)
 			CHECKED(push_choice(q), if (s) sched_unlock(s));
 			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, if (s) sched_unlock(s));
-			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid);
+			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid, actor);
 			CHECKED(ok >= 0, if (s) sched_unlock(s));
 
 			if (ok) {
@@ -2502,6 +2537,16 @@ static bool bif_task_recv_2(query *q)
 	return false;
 }
 
+static bool bif_task_recv_2(query *q)
+{
+	return do_task_recv(q, false);
+}
+
+static bool bif_sys_actor_recv_2(query *q)
+{
+	return do_task_recv(q, true);
+}
+
 builtins g_tasks_bifs[] =
 {
 	{"task_self", 1, bif_task_self_1, "-integer", false, false, BLAH},
@@ -2524,6 +2569,7 @@ builtins g_tasks_bifs[] =
 	{"$actors_spawned", 0, bif_sys_actors_spawned_0, NULL, false, false, BLAH},
 	{"$node_name", 1, bif_sys_node_name_1, "?atom", false, false, BLAH},
 	{"$actor_pid", 2, bif_sys_actor_pid_2, "+term,?term", false, false, BLAH},
+	{"$actor_recv", 2, bif_sys_actor_recv_2, "?term,+list", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
 	{"task_call", 2, bif_task_call_n, ":callable,?term", false, false, BLAH},

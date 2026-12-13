@@ -69,6 +69,8 @@ before :-
 	check(self_is_integer, integer(Me), yes),
 	err(actor_send(1@n, x), E1), report(at_without_node, E1, existence_error(node, n)),
 	err(actor_alive(1@n), E2), report(alive_at_without_node, E2, existence_error(node, n)),
+	err(actor_recv(_, [from(1@n), timeout(0)]), E3), report(from_at_without_node, E3, existence_error(node, n)),
+	shared_from(Me, R0), report(from_shared_without_name, R0, Me-other),
 	actor_spawn(echo, P),
 	check(spawn_gives_integer, integer(P), yes),
 	check(spawn_noted, '$actors_spawned', yes),
@@ -155,13 +157,24 @@ properties :-
 	actor_unlink(P), actor_demonitor(Ref2), actor_send(P, quit), recv(down(Ref, _, _), _).
 
 receiving :-
+	self_node(N),
 	actor_self(Me),
 	task_self(MeId),
 	actor_send(Me, one), actor_recv(one, [from(F1)]),
 	report(from_unbound_at_node, F1, Me),
 	actor_send(Me, two), check(from_at_node, actor_recv(two, [from(Me)]), yes),
 	actor_send(Me, three), check(from_integer, actor_recv(three, [from(MeId)]), yes),
-	err(actor_recv(_, [from(1@other), timeout(0)]), E), report(from_remote, E, domain_error(local_actor, 1@other)).
+	err(actor_recv(_, [from(1@other), timeout(0)]), E), report(from_remote, E, domain_error(local_actor, 1@other)),
+	err(actor_recv(_, [from(foo@N), timeout(0)]), E2), report(from_name_at_node, E2, type_error(integer, foo@N)),
+	shared_from(Me, R), report(from_shared_at_node, R, Me-other).
+
+% A from(P) whose P the pattern also binds takes only a message naming its
+% own sender, and leaves the other.
+
+shared_from(Me, Got-Left) :-
+	actor_send(Me, m(other)), actor_send(Me, m(Me)),
+	( actor_recv(m(P), [from(P), timeout(1)]) -> Got = P ; Got = none ),
+	( actor_recv(m(L), [timeout(0)]) -> Left = L ; Left = none ).
 
 supervisors :-
 	actor_self(Me),

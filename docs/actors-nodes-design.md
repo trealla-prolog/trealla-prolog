@@ -85,7 +85,7 @@ Where each form is made or matched:
   - `actor_call/4` sends `'$from'(Me@Self, Ref)`, and its errors name the visible Pid.
   - `actor_property/2` maps its lists.
   - `supervisor_terminate_child/2` compares visible Pids, as its children list holds what `actor_spawn/3` returned.
-  - `actor_recv/2` turns `from(Id@Self)` into `from(Id)` for the C filter.
+  - `actor_recv/2` is `'$actor_recv'/2` (see C), whose `from(Pid)` takes `Id@Self` and binds an unbound Pid in its visible form.
   - `actor_send_after/4` sends `Id@Self` the C timer's way and a remote Pid the Prolog timer's way, which fires locally.
   - `actor_alive/1` takes `Id@Self`.
 - `library/gen_server.pl` and `library/gen_statem.pl`:
@@ -96,12 +96,14 @@ Where each form is made or matched:
 
 ## C
 
-Two process-wide values in `src/bif_tasks.c`. No existing builtin changes behaviour:
+Two process-wide values in `src/bif_tasks.c`. No existing builtin changes behaviour, apart from the `task_recv/2` fix below:
 
 - **The node's name.** `'$node_name'(?Name)`: with `Name` unbound it gives the name or fails; bound, it sets the name once, succeeds if the same name is set again, and fails for a different one. The name is kept as an interned atom, one per process.
 - **Whether an actor has ever been spawned.** `'$task_create_actor'/3` sets it, and so does `'$actor_spawn_thread'/3`, through `'$set_actors_spawned'/0`, a builtin that does nothing else. `'$actors_spawned'/0` reads it.
 - **`'$actor_pid'/2`**, as above, which builds `Id@Name` from those values.
 - **`'$task_create_actor'(Goal, Id, Pid)`** gives the new task actor's visible Pid as well as its task id, and refuses a bound `Pid` before making the task, as the `/2` it replaces did. Doing that in Prolog, with `'$actor_pid'/2` after the spawn and a check that `Pid` is unbound, cost about 1,800 instructions a spawn, 2% of skynet's instructions and its time. Built, skynet's instructions are 0.7% above main's and its time is the same.
+- **`'$actor_recv'/2`** is `task_recv/2` with `from(Pid)` checked or bound against the sender's visible Pid when the message is matched. A first version rewrote `from(F)` in Prolog to a fresh `from(Id)` and converted after, but then an `F` the pattern also binds no longer chose the message: a message naming another sender was taken and the receive failed. Matching on the visible Pid also brought `from(Id@Other)`'s `domain_error(local_actor, _)` and `existence_error(node, _)` into C.
+- **`task_recv/2`'s `from(Pid)`** is looked up again when a message is matched. It was read once, as the options were parsed, so a `Pid` the pattern bound was bound a second time: `task_recv(m(P), [from(P)])` took `m(other)` and gave the sender, or crashed (SIGSEGV) on `m(Me)`. Found reviewing step 1; it is on main too.
 
 Why C, measured over a loop of a million on this Mac:
 
