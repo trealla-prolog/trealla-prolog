@@ -1581,7 +1581,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 	if (is_compound(p1) && !strcmp(name, "library")) {
 		is_library = true;
 		p1 = p1 + 1;
-		if (!is_interned(p1)) return false;
+		if (!is_interned(p1) && (!is_cstring(p1) || is_string(p1))) return false;	// an atom read at run time is text
 		snprintf(dstbuf, sizeof(dstbuf), "%s", g_tpl_lib);
 		name = C_STR(cur_m, p1);
 		int cnt = 1;
@@ -1594,7 +1594,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		// A path too long for the buffer is cut short, and so not found: it overflowed the stack before
 		size_t used = strlen(dstbuf);
 
-		while (cnt-- && is_interned(p1) && !get_arity(p1) && (p1->val_off != g_nil_s)) {
+		while (cnt-- && ((is_interned(p1) && !get_arity(p1) && (p1->val_off != g_nil_s)) || (is_cstring(p1) && !is_string(p1)))) {
 			name = C_STR(cur_m, p1);
 
 			if (used < sizeof(dstbuf))

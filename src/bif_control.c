@@ -98,6 +98,11 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 {
 	cell *save_p1 = p1;
 
+	// A goal's name is a predicate's, so intern a text atom: callers pass a tmp clone or a cell they made, holding no reference.
+
+	if (is_cstring(p1) && !is_string(p1))
+		convert_to_literal(q->st.m, p1);
+
 	if (calln || !get_arity(p1)) {
 		// A goal built at run time is looked up on every call, so the lookups that found something are kept
 

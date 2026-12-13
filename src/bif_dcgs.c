@@ -672,7 +672,16 @@ static dcg_rc xlate_nonterminal(dcg_ctx *c, const cell *nt, pl_ctx nt_ctx,
 		return DCG_ERROR;
 	}
 
-	unsigned at = emit_open(c, nt->val_off, get_arity(nt) + 2);
+	// A nonterminal read at run time is text, and its name becomes a functor's here: intern it.
+
+	pl_idx name = is_interned(nt) ? nt->val_off : new_atom(c->pl, C_STR(c, nt));
+
+	if (name == ERR_IDX) {
+		c->oom = true;
+		return DCG_ERROR;
+	}
+
+	unsigned at = emit_open(c, name, get_arity(nt) + 2);
 
 	if (c->oom)
 		return DCG_ERROR;

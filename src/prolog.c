@@ -690,11 +690,22 @@ builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity)
 	return NULL;
 }
 
-// For the few callers that hold a string rather than a cell.
+// For the few callers that hold a string rather than a cell. A name not interned names no builtin, and asking doesn't intern it.
 
 builtins *get_builtin(prolog *pl, const char *name, size_t len, unsigned arity, bool *found, bool *evaluable)
 {
-	return get_builtin_by_atom(pl, new_atom(pl, name), arity, found, evaluable);
+	acquire_lock(&g_symtab_guard);
+	const void *val;
+	bool known = sl_get(g_symtab, name, &val);
+	release_lock(&g_symtab_guard);
+
+	if (!known) {
+		if (found) *found = false;
+		if (evaluable) *evaluable = false;
+		return NULL;
+	}
+
+	return get_builtin_by_atom(pl, (pl_idx)(size_t)val, arity, found, evaluable);
 }
 
 builtins *get_fn_ptr(void *fn)

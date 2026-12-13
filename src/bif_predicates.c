@@ -2213,7 +2213,7 @@ static bool bif_iso_univ_2(query *q)
 		cell *tmp2 = get_tmp_heap(q, 0);
 		pl_idx num_cells = tmp_heap_used(q);
 
-		if (is_cstring(tmp2) && !is_string(save_p2)) {
+		if (is_cstring(tmp2) && !is_string(save_p2) && arity) {	// only a functor's name is interned: T =.. [A] leaves A text
 			// convert_to_literal() reads the text out and rewrites the
 			// cell in place as an interned atom, clearing FLAG_MANAGED
 			// - after which the cell no longer looks managed and
@@ -2241,7 +2241,7 @@ static bool bif_iso_univ_2(query *q)
 		set_arity(tmp, arity);
 		bool found = false;
 
-		if (is_callable(tmp)) {
+		if (is_callable(tmp) && is_interned(tmp)) {	// bif_ptr shares a text atom's characters
 			if ((tmp->bif_ptr = get_builtin_term(q->st.m, tmp, &found, NULL)), found) {
 				if (tmp->bif_ptr->evaluable)
 					tmp->flags |= FLAG_INTERNED_EVALUABLE;
