@@ -1,6 +1,7 @@
 % http_server/2's timeout(Secs): a connection that says nothing, over HTTP, before a TLS handshake or after one, or
 % that dribbles its TLS handshake, holds up the requests behind it no longer than that, and plain HTTP sent to HTTPS
-% no longer ends the server. A WebSocket handed over keeps no timeout. A build without TLS or threads prints the same.
+% no longer ends the server. A WebSocket handed over keeps no timeout, and started(:Started) gets the port bound. A
+% build without TLS or threads prints the same.
 
 :- use_module(library(http/thread_httpd)).
 :- use_module(library(http/http_dispatch)).
@@ -34,6 +35,7 @@ key('tests/misc/tls_socket_key.pem').
 
 expected([
 	'timeout(0): domain_error(timeout,0)',
+	'started: the port bound, for port(0) and Host:0',
 	'http: served behind a quiet connection',
 	'https: served behind a quiet connection',
 	'https: served behind a quiet TLS client',
@@ -59,6 +61,11 @@ tls :-
 run :-
 	catch(http_server(hi, [port(3444), timeout(0)]), error(E, _), true),
 	format("timeout(0): ~q~n", [E]),
+	started_port(0, P1),
+	started_port('127.0.0.1':0, P2),
+	(	integer(P1), P1 > 0, integer(P2), P2 > 0 -> format("started: the port bound, for port(0) and Host:0~n")
+	;	format("started: ~q~n", [P1/P2])
+	),
 	cert(C),
 	key(K),
 	thread_create(http_server(http_dispatch, [port(3444), timeout(1)]), T1, []),
@@ -75,6 +82,14 @@ run :-
 	get(https, 3445, '/stop', _),
 	thread_join(T1),
 	thread_join(T2).
+
+% started(:Started) is given the port bound, which for port(0) is the one the system picked.
+
+started_port(Port, P) :-
+	catch(http_server(hi, [port(Port), started(found)]), found(P), true).
+
+found(P) :-
+	throw(found(P)).
 
 % A first client that says nothing, or sends plain HTTP to HTTPS, then a request that must be answered.
 

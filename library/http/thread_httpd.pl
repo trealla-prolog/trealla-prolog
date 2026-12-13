@@ -9,11 +9,15 @@ called, so it is usually the last thing a program does.
 
 Options:
 
-  * port(?Port): an integer, Host:Port, or unbound for any free port.
+  * port(?Port): an integer, Host:Port, or 0 or unbound for any free port.
   * ssl([certificate_file(File), key_file(File)]): serve HTTPS.
   * timeout(Secs): how long a TLS handshake may take, and reading a
     request wait for more input, 60 by default, or infinite. A connection
     slower than that is closed, so it can't hold up the requests behind it.
+  * started(:Started): call(Started, Port) once the socket listens and
+    before the first accept, Port being the bound port. If it fails or
+    raises an error, the server closes and so does http_server/2. Started
+    runs in Goal's module unless qualified.
 
 A client whose TLS handshake fails, such as one sending plain HTTP to
 HTTPS, is dropped, and the server goes on.
@@ -23,8 +27,9 @@ Other options, such as workers(N), are accepted and ignored.
 Request is a list of fields: method(M) (lower case), path(P), search(Q)
 (a list of Name=Value), request_uri(U), http_version(Major-Minor),
 protocol(http|https), peer(ip(A,B,C,D)), host(H), port(P), input(S),
-and each header as Name(Value). Text values are strings; content_length
-is an integer.
+and each header as Name(Value), or as header(Name, Value) if no atom has
+that name yet, so a client can't add to the atom table. Text values are
+strings; content_length is an integer.
 
 Goal writes a CGI-style reply to current output: header lines, a blank
 line, then the body. Status: Code sets the status, Location: alone makes
@@ -58,7 +63,7 @@ http_switch_protocol(Goal, Options) :-
 :- dynamic('$http_stop'/1).
 
 http_server(Goal, Options) :-
-	(memberchk(port(Port), Options) -> true ; Port = _),
+	(memberchk(port(Port0), Options) -> any_port(Port0, Port) ; true),
 	(	memberchk(ssl(SSL), Options) ->
 		(memberchk(certificate_file(Cert), SSL) -> true ; Cert = 'fullchain.pem'),
 		(memberchk(key_file(Key), SSL) -> true ; Key = 'privkey.pem'),
@@ -71,7 +76,23 @@ http_server(Goal, Options) :-
 	(Port = _:PortNum -> true ; PortNum = Port),
 	print_message(informational, format("Started server at ~a://localhost:~w/", [Scheme, PortNum])),
 	retractall('$http_stop'(PortNum)),
-	setup_call_cleanup(true, accept_loop(S, Goal, Scheme, PortNum, T), socket_server_close(S)).
+	setup_call_cleanup(true, (started(Goal, Options, PortNum), accept_loop(S, Goal, Scheme, PortNum, T)), socket_server_close(S)).
+
+% Port 0 is left unbound, so socket_server_open/3 binds it to the port the system picks.
+
+any_port(Port0, Port) :-
+	(	Port0 == 0 -> true
+	;	nonvar(Port0), Port0 = Host:P, P == 0 -> Port = Host:_
+	;	Port = Port0
+	).
+
+started(Goal, Options, Port) :-
+	(	memberchk(started(G0), Options) ->
+		strip_module(Goal, M, _),
+		(G0 = _:_ -> G = G0 ; G = M:G0),
+		call(G, Port)
+	;	true
+	).
 
 timeout_option(T) :-
 	(	T == infinite -> true
@@ -103,8 +124,9 @@ accept_loop(S, Goal, Scheme, Port, T) :-
 	).
 
 % A connection handed over by http_switch_protocol/2 is the goal's to
-% close; every other one is closed here. One that times out is closed
-% without a word, as a client going quiet is no error of ours.
+% close; every other one is closed here. One that times out, or ends
+% before a request, is closed without a word, as a client going quiet is
+% no error of ours.
 
 serve(C, Peer, Goal, Scheme, Port) :-
 	catch(serve_(C, Peer, Goal, Scheme, Port, Kept), E, (quiet_or_report(E), Kept = false)),
@@ -117,7 +139,10 @@ report(E) :-
 	format(user_error, "% http_server: ~q~n", [E]).
 
 serve_(C, Peer, Goal, Scheme, Port, Kept) :-
-	(	read_request(C, Peer, Scheme, Port, Request) ->
+	read_line(C, Line),
+	(	Line == end_of_file ->		% closed before a request: no one to answer
+		Kept = false
+	;	read_request(Line, C, Peer, Scheme, Port, Request) ->
 		memberchk(method(Method), Request),
 		run_goal(Goal, Request, Reply),
 		(	Reply = switch(SwitchGoal, Options) ->
@@ -136,7 +161,7 @@ switch_protocol(C, Goal, Options, Kept) :-
 	;	Headers = []
 	),
 	format(C, "HTTP/1.1 101 Switching Protocols\r\n", []),
-	forall((member(H, Headers), H =.. [Name, Value]), send_field(C, Name, Value)),
+	forall((member(H, Headers), field_pair(H, Name, Value)), send_field(C, Name, Value)),
 	format(C, "\r\n", []),
 	flush_output(C),
 	set_stream(C, timeout(infinite)),
@@ -144,9 +169,7 @@ switch_protocol(C, Goal, Options, Kept) :-
 
 % The request...
 
-read_request(C, Peer, Scheme, Port, Request) :-
-	read_line(C, Line),
-	Line \== end_of_file,
+read_request(Line, C, Peer, Scheme, Port, Request) :-
 	append(MethodCs, [' '|Rest], Line),
 	append(URI, [' '|VersionCs], Rest),
 	append("HTTP/", Ver, VersionCs),
@@ -248,7 +271,12 @@ header_field(Line, Field) :-
 		catch(number_chars(Value, Value0), _, fail)
 	;	Value = Value0
 	),
-	Field =.. [Name, Value].
+	('$interned_atom'(Name) -> Field =.. [Name, Value] ; Field = header(Name, Value)).
+
+% field_pair(+Field, -Name, -Value): a header field either way header_field/2 makes it.
+
+field_pair(header(Name, Value), Name, Value) :- !.
+field_pair(Field, Name, Value) :- Field =.. [Name, Value].
 
 dash_underscore(C0, C) :- (C0 == (-) -> C = '_' ; C = C0).
 
@@ -344,7 +372,7 @@ send_reply(C, Method, reply(Code0, Headers, Body)) :-
 	format(C, "HTTP/1.1 ~d ~s\r\n", [Code, Reason]),
 	(memberchk(content_type(_), Headers) -> true ; format(C, "Content-Type: text/plain; charset=UTF-8\r\n", [])),
 	forall(
-		(member(H, Headers), H =.. [Name, Value], Name \== content_length, Name \== connection),
+		(member(H, Headers), field_pair(H, Name, Value), Name \== content_length, Name \== connection),
 		send_field(C, Name, Value)),
 	format(C, "Content-Length: ~d\r\nConnection: close\r\n\r\n", [Len]),
 	(Method == head -> true ; format(C, "~s", [Body])),

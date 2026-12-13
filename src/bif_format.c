@@ -796,7 +796,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		{
 			int saveq = q->quoted;
 			bool canonical = false, quoted = false;
-			q->numbervars = true;
+			q->numbervars = ch != 'k';		// ~k is write_canonical/1, which writes '$VAR'(1) as itself, as SWI and GNU do
 
 			if ((ch != 'q') && (ch != 'p'))
 				q->double_quotes = true;

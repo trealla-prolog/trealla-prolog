@@ -25,7 +25,8 @@ at a time). Options: guarded(Bool) (default true) closes WS when Goal
 ends, with 1000 if it succeeded, 1011 if it failed or raised an error
 (1002, 1007 or 1009 for the peer's protocol errors), the error's message
 being the reason;
-subprotocols(List), the first one the client offers being taken;
+subprotocols(List), the first one the client offers being taken, over all its
+Sec-WebSocket-Protocol headers;
 max_message_size(Bytes); timeout(T) on reads. A request that is not a
 WebSocket upgrade gets 400, a version other than 13 gets 426.
 
@@ -100,14 +101,17 @@ http_open_websocket(URL, WS, Options) :-
 		HttpOptions0
 	], HttpOptions),
 	http_open(HttpURL, S, HttpOptions),
-	(	Status == 101,
-		accept_key(Key, Expected),
-		same_text(Accept, Expected),
-		selected_subprotocol(Selected, Offered, Sub) ->
-		max_size_options(Options, MaxOpts),
-		ws_open(S, WS, [mode(client), subprotocol(Sub)|MaxOpts])
-	;	close(S),
-		throw(error(permission_error(open, websocket, URL), http_open_websocket/3))
+	catch(
+		(	Status == 101,
+			accept_key(Key, Expected),
+			same_text(Accept, Expected),
+			selected_subprotocol(Selected, Offered, Sub) ->
+			max_size_options(Options, MaxOpts),
+			ws_open(S, WS, [mode(client), subprotocol(Sub)|MaxOpts])
+		;	throw(error(permission_error(open, websocket, URL), http_open_websocket/3))
+		),
+		E,
+		(close(S), throw(E))		% S is closed here alone, a time limit's exception too
 	).
 
 not_for_http_open(subprotocols(_)).
@@ -199,9 +203,11 @@ key_valid(Key) :-
 	append(Data, ['=','='], Key),
 	forall(member(C, Data), b64_char(_, C)).
 
+% A client may split its offer over several Sec-WebSocket-Protocol headers, so each is read.
+
 choose_subprotocol(Request, Options, Sub, Extra) :-
-	memberchk(sec_websocket_protocol(Hdr), Request),
 	memberchk(subprotocols(Ours), Options),
+	member(sec_websocket_protocol(Hdr), Request),
 	text_chars(Hdr, Cs),
 	split(Cs, ',', Parts),
 	member(Part, Parts),

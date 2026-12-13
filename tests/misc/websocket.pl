@@ -1,4 +1,5 @@
-% library(http/websocket) against its own server: each kind of message, a fragmented message from a raw socket, the
+% library(http/websocket) against its own server: each kind of message, a fragmented message from a raw socket, an
+% offer of subprotocols split over two headers, the
 % size limit, closes from either side, refused upgrades, threads sending while one receives, over ws and wss, and
 % tasks: big sends while another task receives, and a reader and a writer cancelled while they wait.
 
@@ -66,6 +67,7 @@ expected([
 	'prolog f(x,\'A b\',[1.5])',
 	'pong hi',
 	'fragmented \'Hello\'',
+	'split offer chat',
 	'too big 1009 ws_receive/3: Not enough resources: max_message_size',
 	'goal error 1011 atom_length/2: Arguments are not sufficiently instantiated',
 	'client close ok',
@@ -93,6 +95,7 @@ run :-
 	sleep(0.2),
 	check(messages, messages),
 	check(fragmented, fragmented),
+	check(split_offer, split_offer),
 	check(too_big, too_big),
 	check(goal_error, goal_error),
 	check(client_close, client_close),
@@ -152,6 +155,21 @@ fragmented :-
 	ws_receive(WS, Reply),
 	memberchk(data(D), Reply),
 	show(fragmented, D),
+	ws_close(WS, 1000, "").
+
+% A client may offer subprotocols over several headers, here the one the server takes in the second.
+
+split_offer :-
+	port(Port),
+	socket_client_open('127.0.0.1':Port, S, []),
+	format(S, "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n", []),
+	format(S, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", []),
+	format(S, "Sec-WebSocket-Protocol: nope\r\nSec-WebSocket-Protocol: chat\r\n\r\n", []),
+	flush_output(S),
+	read_head(S, Head),
+	(memberchk("Sec-Websocket-Protocol: chat", Head) -> P = chat ; P = Head),
+	format("split offer ~w~n", [P]),
+	ws_open(S, WS, [mode(client)]),
 	ws_close(WS, 1000, "").
 
 read_head(S, Head) :-
