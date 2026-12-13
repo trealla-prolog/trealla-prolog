@@ -1706,7 +1706,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 	cell *c1 = get_arity(c) && running ? deref(q, FIRST_ARG(c), c_ctx) : NULL;
 
 	if (running && is_interned(c) && get_arity(c)
-		&& q->numbervars && is_named(c, g_sys_var_s) && c1
+		&& q->numbervars && (c->val_off == g_sys_var_s) && c1
 		&& is_integer(c1) && (get_smallint(c1) >= 0)) {
 		char tmpbuf[256];
 		emit(q, varformat2(tmpbuf, sizeof(tmpbuf), c1));

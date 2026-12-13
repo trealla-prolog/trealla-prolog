@@ -1881,7 +1881,7 @@ bool do_use_module_2(module *cur_m, cell *c)
 		cell *head = PROLOG_LIST_HEAD(p2);
 
 		if (is_interned(head) && (get_arity(head) == 2)
-			&& (is_named(head, g_as_s) || is_named(head, g_colon_s))) {
+			&& ((head->val_off == g_as_s) || (head->val_off == g_colon_s))) {
 			cell *lhs = head + 1;
 			cell *rhs = lhs + lhs->num_cells;
 

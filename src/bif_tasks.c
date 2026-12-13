@@ -1760,8 +1760,8 @@ static bool is_closer(const cell *c)
 	if (!is_interned(c) || (get_arity(c) != 1) || (!is_var(c+1) && !is_integer(c+1)))
 		return false;
 
-	return (is_named(c, g_sys_cut_s)) || is_named(c, g_sys_drop_barrier_s)
-		|| is_named(c, g_sys_block_catcher_s) || is_named(c, g_sys_catch_exit_s);
+	return (c->val_off == g_sys_cut_s) || (c->val_off == g_sys_drop_barrier_s)
+		|| (c->val_off == g_sys_block_catcher_s) || (c->val_off == g_sys_catch_exit_s);
 }
 
 typedef struct { pl_ctx ctx; unsigned num; bool opened; } fork_var;

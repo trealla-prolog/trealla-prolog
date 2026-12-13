@@ -1016,7 +1016,7 @@ cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extr
 	unsigned arity = get_arity(p1);
 
 	if (!is_interned(p1) || (p1->num_cells < (arity + SHARE_ARG_CELLS))
-		|| is_control_functor(p1->val_off, arity) || ((arity == 2) && is_named(p1, g_colon_s)))
+		|| is_control_functor(p1->val_off, arity) || ((arity == 2) && (p1->val_off == g_colon_s)))
 		return prepare_call(q, noskip, p1, p1_ctx, extras);
 
 	int var_num = bind_args_to_vars(q, p1, p1_ctx);
@@ -1957,9 +1957,9 @@ static const cell *skip_landings(const cell *c)
 		if (!is_interned(c))
 			break;
 
-		if (is_named(c, g_true_s) && !get_arity(c))
+		if ((c->val_off == g_true_s) && !get_arity(c))
 			c += c->num_cells;						// landing
-		else if (is_named(c, g_sys_jump_s) && (get_arity(c) == 1)
+		else if ((c->val_off == g_sys_jump_s) && (get_arity(c) == 1)
 			&& is_smallint(c+1) && (get_smallint(c+1) > 0))
 			c += get_smallint(c+1);					// jump to a landing
 		else

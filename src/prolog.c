@@ -147,10 +147,13 @@ pl_idx find_atom(prolog *pl, const char *name)
 	return known ? (pl_idx)(size_t)val : ERR_IDX;
 }
 
-// is_named() for a cell not interned: a text atom, not a string, of the same name
+// An atom or variable named by off, interned or as text, not a string: a text cell's val_off overlays its characters or length
 
-bool is_text_named(const cell *c, pl_idx off)
+bool is_named(const cell *c, pl_idx off)
 {
+	if (is_interned(c) || is_var(c))
+		return c->val_off == off;
+
 	if (!is_cstring(c) || is_string(c))
 		return false;
 

@@ -115,8 +115,6 @@ char *realpath(const char *path, char resolved_path[PATH_MAX]);
 
 #define is_var(c) ((c)->tag == TAG_VAR)
 #define is_interned(c) ((c)->tag == TAG_INTERNED)
-// An atom or variable named by off, an atom interned or as text: a text cell's val_off overlays its characters or length
-#define is_named(c, off) ((is_interned(c) || is_var(c)) ? ((c)->val_off == (off)) : (is_cstring(c) && is_text_named((c), (off))))
 #define is_cstring(c) ((c)->tag == TAG_CSTR)
 #define is_integer(c) ((c)->tag == TAG_INT)
 #define is_float(c) ((c)->tag == TAG_FLOAT)
@@ -370,7 +368,7 @@ typedef struct query_ query;
 typedef struct predicate_ predicate;
 typedef struct rule_ rule;
 typedef struct cell_ cell;
-bool is_text_named(const cell *c, pl_idx off);
+bool is_named(const cell *c, pl_idx off);
 typedef struct clause_ clause;
 typedef struct trail_ trail;
 typedef struct trail_page_ trail_page;

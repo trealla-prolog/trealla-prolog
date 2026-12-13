@@ -68,8 +68,8 @@ static bool is_lists_member(const predicate *pr)
 static bool body_needs_call_check(const cell *c)
 {
 	while (is_interned(c) && (get_arity(c) == 2)
-		&& (is_named(c, g_conjunction_s) || is_named(c, g_disjunction_s)
-			|| is_named(c, g_if_then_s) || is_named(c, g_soft_cut_s))) {
+		&& ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
+			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))) {
 		const cell *lhs = c + 1;
 
 		if (body_needs_call_check(lhs))
