@@ -2228,10 +2228,12 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 		return 0;
 
 	if (from) {
+		cell *f = deref(q, from, from_ctx);			// again: matching the message may have bound it
+		pl_ctx f_ctx = q->latest_ctx;
 		cell tmp;
 		make_int(&tmp, (pl_int)from_qid);
 
-		if (!unify(q, from, from_ctx, &tmp, q->st.cur_ctx))
+		if (!unify(q, f, f_ctx, &tmp, q->st.cur_ctx))
 			return 0;
 	}
 
