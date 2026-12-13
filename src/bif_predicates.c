@@ -7386,7 +7386,9 @@ static bool bif_sys_byte_length_2(query *q)
 	GET_NEXT_ARG(p2,integer_or_var);
 	cell tmp;
 
-	if (is_nil(p1))
+	if (is_var(p1))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+	else if (is_nil(p1))
 		make_int(&tmp, 0);
 	else if (is_string(p1) || is_atom(p1))
 		make_uint(&tmp, C_STRLEN(q, p1));
@@ -7394,6 +7396,14 @@ static bool bif_sys_byte_length_2(query *q)
 		return throw_error(q, p1, p1_ctx, "type_error", "string");
 
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
+// Atom's name is in the atom table already, so a functor of that name adds nothing to it.
+
+static bool bif_sys_interned_atom_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	return get_atom_idx(q->pl, p1) != ERR_IDX;
 }
 
 static bool bif_string_length_2(query *q)
@@ -8882,6 +8892,7 @@ builtins g_other_bifs[] =
 	{"$incr", 2, bif_sys_incr_2, "@integer,+integer", false, false, BLAH},
 	{"$first_non_octet", 2, bif_sys_first_non_octet_2, "+chars,-integer", false, false, BLAH},
 	{"$byte_length", 2, bif_sys_byte_length_2, "+string,?integer", false, false, BLAH},
+	{"$interned_atom", 1, bif_sys_interned_atom_1, "+atom", false, false, BLAH},
 	{"$skip_max_list", 4, bif_sys_skip_max_list_4, "?integer,?integer?,?term,?term", false, false, BLAH},
 	{"$integer_in_radix", 3, bif_sys_integer_in_radix_3, "+integer,+integer,-string", false, false, BLAH},
 	{"$lt", 3, bif_sys_lt_3, NULL, false, false, BLAH},

@@ -154,6 +154,7 @@ expected([
 	'own [ws://127.0.0.1:3060/node,ws://alias:3060/node,ws://hal:3060/node,ws://localhost:3060/node]',
 	'own bad name domain_error(node_url,nope)',
 	'byte length 6 3 0',
+	'byte length of a variable instantiation_error',
 	'connect peer ws://alpha:3461/node 16777216',
 	'accept peer ws://gamma:3462/node 16777216',
 	'round trip same',
@@ -265,7 +266,9 @@ byte_length :-
 	'$byte_length'(S, A),
 	'$byte_length'(abc, B),
 	'$byte_length'([], C),
-	format("byte length ~w ~w ~w~n", [A, B, C]).
+	format("byte length ~w ~w ~w~n", [A, B, C]),
+	catch('$byte_length'(_, _), error(E, _), true),
+	format("byte length of a variable ~q~n", [E]).
 
 % The handshake both ways, then terms through /node's echo...
 
@@ -456,12 +459,11 @@ raw(Label, Msg) :-
 % which renews the stream's timeout at each byte but not the handshake's.
 
 deadline :-
-	retractall(nodes:handshake_seconds(_)),
-	assertz(nodes:handshake_seconds(1)),
-	catch((silent, trickle), E, true),
-	retractall(nodes:handshake_seconds(_)),
-	assertz(nodes:handshake_seconds(10)),
-	(var(E) -> true ; throw(E)).
+	setup_call_cleanup(
+		(retractall(nodes:handshake_seconds(_)), assertz(nodes:handshake_seconds(1))),
+		once((silent, trickle)),
+		(retractall(nodes:handshake_seconds(_)), assertz(nodes:handshake_seconds(10)))
+	).
 
 silent :-
 	url(node, U),

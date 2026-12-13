@@ -17,6 +17,7 @@ url codes -> ws://h:80/n
 own [ws://127.0.0.1:3060/node,ws://alias:3060/node,ws://hal:3060/node,ws://localhost:3060/node]
 own bad name domain_error(node_url,nope)
 byte length 6 3 0
+byte length of a variable instantiation_error
 connect peer ws://alpha:3461/node 16777216
 accept peer ws://gamma:3462/node 16777216
 round trip same

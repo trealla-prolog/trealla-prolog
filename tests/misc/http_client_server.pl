@@ -18,6 +18,7 @@
 :- http_handler(root(goauth), goauth, []).
 :- http_handler(root(cross), cross, []).
 :- http_handler(root(teapot), teapot, []).
+:- http_handler(root(fresh), fresh, []).
 :- http_handler(root(stop), stop, []).
 
 hello(R) :-
@@ -35,6 +36,15 @@ auth(R) :-
 goauth(R) :- http_redirect(see_other, root(auth), R).
 cross(R) :- http_redirect(see_other, 'http://127.0.0.1:3428/', R).
 teapot(_) :- format("Status: 418 I'm a teapot~n~nshort~n").
+
+% A header name no atom has yet comes as header(Name, Value), still no atom after, both ways. The names are spelt as
+% character lists here, as an atom in this file would be in the table.
+
+fresh(R) :-
+	(	member(header(N, V), R), atom_chars(N, [x,'_',f,r,e,s,h,'_',i,n]), \+ '$interned_atom'(N) -> In = V
+	;	In = "missing"
+	),
+	format("X-Fresh-Out: out~nX-Fresh-Two: two~n~n~s.~n", [In]).
 stop(_) :- http_stop_server(3427, []), format("~nbye~n").
 
 run_server :-
@@ -90,6 +100,12 @@ main :-
 	check(redirect, (url('/go', U), http_get(U, D, [final_url(F), to(atom)]), atom_chars(FA, F), writeq(D-FA), nl)),
 	check(same_origin_auth, (url('/goauth', U), atom_concat('http://', R, U), atom_concat('http://u:p@', R, UA), http_get(UA, D, [request_header('Cookie'='c=1'), to(atom)]), writeq(D), nl)),
 	check(cross_origin_auth, (url('/cross', U), atom_concat('http://', R, U), atom_concat('http://u:p@', R, UA), cross_headers(UA, [request_header('Cookie'='c=1'), request_header(x_keep='1')], Hs), writeq(Hs), nl)),
+	check(fresh_headers, (url('/fresh', U), atom_chars(Two, [x,'_',f,r,e,s,h,'_',t,w,o]),
+		http_open(U, S, [request_header('X-Fresh-In'=in), headers(Hs), header(Two, V2)]), read_term(S, In, []), close(S),
+		(	member(header(N, V), Hs), atom_chars(N, [x,'_',f,r,e,s,h,'_',o,u,t]), \+ '$interned_atom'(N) -> atom_chars(Out, V)
+		;	Out = missing
+		),
+		atom_chars(TwoV, V2), writeq(In-Out-TwoV), nl)),
 	check(status, (url('/teapot', U), http_get(U, D, [status_code(C), to(atom)]), writeq(C-D), nl)),
 	check(not_found, (url('/nope', U), catch(http_get(U, _, []), error(E, _), true), E =.. [N|_], writeq(N), nl)),
 	check(not_allowed, (url('/hello', U), http_get(U, _, [method(delete), status_code(C)]), writeq(C), nl)),

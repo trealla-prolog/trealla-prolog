@@ -234,9 +234,10 @@ open_refused(E, _) :- throw(E).
 % The handshake...
 %
 % A, accepting, sends challenge(AName, AInc, AMax, Na); C, connecting, sends reply(CName, CInc, CMax, U, Nc, MacC),
-% U being the URL it dialled; A checks U is one of its own and MacC, and sends ack(MacA); C checks MacA. Each MAC is
-% over mac(Role, AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc) written with ~k. A peer claiming one of this node's
-% own URLs as its name is refused, so a node's answer can't be passed back to it as another's.
+% U being the URL it dialled; A checks MacC, then that U is one of its own, and sends ack(MacA); C checks MacA. Each
+% MAC is over mac(Role, AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc) written with ~k. A peer claiming one of this
+% node's own URLs as its name is refused, so a node's answer can't be passed back to it as another's. A checks its own
+% names only after MacC, so a peer without the cookie can't learn them.
 
 accept_handshake(WS, Self, Result) :-
 	handshake_seconds(Secs),
@@ -253,11 +254,11 @@ accept_steps(WS, self(AName, AInc, AMax, Cookie, Own), Deadline, peer(CName, CIn
 		true
 	;	unexpected(T)
 	),
-	(memberchk(CName, Own) -> refuse(self) ; true),
-	(normalise_url(U, NU), memberchk(NU, Own) -> true ; refuse(not_this_node(U))),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
 	mac(Cookie, connect, Data, Want),
 	(same_mac(MacC, Want) -> true ; refuse(bad_mac)),
+	(memberchk(CName, Own) -> refuse(self) ; true),
+	(normalise_url(U, NU), memberchk(NU, Own) -> true ; refuse(not_this_node(U))),
 	mac(Cookie, accept, Data, MacA),
 	put(WS, ack(MacA)).
 

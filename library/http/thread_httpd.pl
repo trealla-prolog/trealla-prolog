@@ -23,8 +23,9 @@ Other options, such as workers(N), are accepted and ignored.
 Request is a list of fields: method(M) (lower case), path(P), search(Q)
 (a list of Name=Value), request_uri(U), http_version(Major-Minor),
 protocol(http|https), peer(ip(A,B,C,D)), host(H), port(P), input(S),
-and each header as Name(Value). Text values are strings; content_length
-is an integer.
+and each header as Name(Value), or as header(Name, Value) if no atom has
+that name yet, so a client can't add to the atom table. Text values are
+strings; content_length is an integer.
 
 Goal writes a CGI-style reply to current output: header lines, a blank
 line, then the body. Status: Code sets the status, Location: alone makes
@@ -136,7 +137,7 @@ switch_protocol(C, Goal, Options, Kept) :-
 	;	Headers = []
 	),
 	format(C, "HTTP/1.1 101 Switching Protocols\r\n", []),
-	forall((member(H, Headers), H =.. [Name, Value]), send_field(C, Name, Value)),
+	forall((member(H, Headers), field_pair(H, Name, Value)), send_field(C, Name, Value)),
 	format(C, "\r\n", []),
 	flush_output(C),
 	set_stream(C, timeout(infinite)),
@@ -248,7 +249,12 @@ header_field(Line, Field) :-
 		catch(number_chars(Value, Value0), _, fail)
 	;	Value = Value0
 	),
-	Field =.. [Name, Value].
+	('$interned_atom'(Name) -> Field =.. [Name, Value] ; Field = header(Name, Value)).
+
+% field_pair(+Field, -Name, -Value): a header field either way header_field/2 makes it.
+
+field_pair(header(Name, Value), Name, Value) :- !.
+field_pair(Field, Name, Value) :- Field =.. [Name, Value].
 
 dash_underscore(C0, C) :- (C0 == (-) -> C = '_' ; C = C0).
 
@@ -344,7 +350,7 @@ send_reply(C, Method, reply(Code0, Headers, Body)) :-
 	format(C, "HTTP/1.1 ~d ~s\r\n", [Code, Reason]),
 	(memberchk(content_type(_), Headers) -> true ; format(C, "Content-Type: text/plain; charset=UTF-8\r\n", [])),
 	forall(
-		(member(H, Headers), H =.. [Name, Value], Name \== content_length, Name \== connection),
+		(member(H, Headers), field_pair(H, Name, Value), Name \== content_length, Name \== connection),
 		send_field(C, Name, Value)),
 	format(C, "Content-Length: ~d\r\nConnection: close\r\n\r\n", [Len]),
 	(Method == head -> true ; format(C, "~s", [Body])),

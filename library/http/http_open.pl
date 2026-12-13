@@ -19,7 +19,9 @@ Options are those of SWI-Prolog, less proxies and keep-alive:
   * status_code(-Code): also stops a reply that is not 2xx being an error.
   * headers(-Fields): the reply's header fields as Name(Value), Name the
     lower-case field name with '-' as '_', Value a string, except that
-    content_length is an integer. status_code(Code) comes first.
+    content_length is an integer, or as header(Name, Value) if no atom has
+    that name yet, so a server can't add to the atom table. status_code(Code)
+    comes first.
   * header(+Name, -Value): one reply field, "" if there was none.
   * final_url(-URL): as a string, after any redirects.
   * size(-Size): the content length, when the reply gives one.
@@ -393,7 +395,7 @@ header_field(Line, Field) :-
 		catch(number_chars(Value, Value0), _, fail)
 	;	Value = Value0
 	),
-	Field =.. [Name, Value].
+	('$interned_atom'(Name) -> Field =.. [Name, Value] ; Field = header(Name, Value)).
 
 field_name(Cs, Name) :-
 	lower_chars(Cs, Lower),
@@ -466,7 +468,7 @@ return_options(Options, URL, Version, Code, Fields) :-
 return_header_options([], _).
 return_header_options([O|Os], Fields) :-
 	(	O = header(Name, Value) ->
-		(F =.. [Name, V], memberchk(F, Fields) -> Value = V ; Value = "")
+		((F =.. [Name, V], memberchk(F, Fields) ; memberchk(header(Name, V), Fields)) -> Value = V ; Value = "")
 	;	true
 	),
 	return_header_options(Os, Fields).
