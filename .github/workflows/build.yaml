@@ -135,6 +135,10 @@
           run: make release
         - name: Test
           run: make test
+        - name: Nodes
+          run: |
+            bash tests/misc/nodes.sh > nodes.out
+            diff tests/misc/nodes.expected nodes.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

@@ -2,7 +2,7 @@
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: steps 1 and 2 of the order of work are built**, on branch `nodes` (2026-12-13); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
+**Status: steps 1 to 3 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, step 3 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
 
 **In one line:** a Prolog library, `library(actors/webnodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
@@ -32,7 +32,7 @@ Left out, as in the sketch: a global name registry, shipping code (Web Prolog's 
 `library(actors/webnodes)` (module `webnodes` rather than `nodes`, a name a user's own module may well have) exports `op(200, xfx, @)` and:
 
 - `node_start(+Opts)` serves `ws://Host:Port/Path`, or `wss://` with `ssl(SSL)`, and returns once it is listening. Options:
-  - `port(P)`, the port it listens on, required unless `name(URL)` gives one (Decisions, 2);
+  - `port(P)`, the port it listens on, required unless `name(URL)` gives one, written in it (Decisions, 2);
   - `path(P)`, default `/node`;
   - `name(URL)`, the name other nodes use; by default made from `gethostname/1` (library(socket)), the port and the path. Here that gives `'MacMini.local'`, which other machines may not resolve, as with Erlang's `-name`, so a cluster gives `name(URL)`;
   - `cookie(C)`, required (Decisions, 1);
@@ -41,8 +41,9 @@ Left out, as in the sketch: a global name registry, shipping code (Web Prolog's 
   - `max_message_size(Bytes)`, default 16 MB. `infinite` is refused, as the limit also covers the handshake (Decisions, 4);
   - `alias(URLs)`, further URLs that reach this node.
 - `node_stop/0` stops listening and closes every connection, with node-down rules for each. Actors keep running and keep their Pids. A later `node_start/1` must give the same name, and the refusal after a spawn doesn't apply to it.
-- `node_self(-Name)`, `nodes(-Names)` (connected nodes), `node_connect(+URL)`, `node_disconnect(+Node)`.
-- `node_monitor(+Node)` sends `nodedown(Node)` when the connection to `Node` goes, or at once if it can't be made. `node_demonitor(+Node)` stops that.
+- `node_self(-Name)`, `nodes(-Names)` (connected nodes), `node_connect(+URL)`, `node_disconnect(+Node)`. As built in step 3: `node_self/1` gives the name once one is set, after `node_stop/0` too, as Pids keep it, and fails before; `node_connect/1` succeeds if connected already; `node_disconnect/1` succeeds whether or not there was a connection.
+- `node_monitor(+Node)` sends `nodedown(Node)` when the connection to `Node` goes, or at once if it can't be made. `node_demonitor(+Node)` stops that. As built, `Node` in the message is as the caller gave it, each call makes one that is sent once, as Erlang's `monitor_node/2` does, and `node_demonitor/1` takes back all of the caller's for that `Node`.
+- After `node_stop/0` a send to another node is dropped, and nothing is dialled till the node starts again.
 
 What changes in `library(actors)` itself:
 
@@ -57,6 +58,9 @@ Errors:
 - `max_message_size(infinite)`: `domain_error(max_message_size, infinite)`.
 - `node_start/1` with a name other than an earlier one: `permission_error(modify, node, Name)`.
 - `node_start/1` in a build without threads: `resource_error(threads)`.
+- `node_start/1` while the node is up: `permission_error(create, node, Name)`. A `name(URL)` that isn't a `ws://` or `wss://` URL: `domain_error(node_url, URL)`; `tick(T)` not above 0: `domain_error(tick, T)`; a `port(P)` outside 1-65535: `domain_error(port, P)` (step 3).
+- `node_connect/1` when the node can't be reached: `existence_error(node, Node)`, its context `context(node_connect/1, Why)` with `Why` as `dial/3` gives it, such as `closed(1008, "bad signature")` for a wrong cookie (step 3).
+- `node_connect/1`, `node_disconnect/1`, `node_monitor/1` and `node_demonitor/1` before any `node_start/1`: `existence_error(node, Node)`, as for `X@Node` (step 3).
 - `X@Node` used when no node has started: `existence_error(node, Node)`.
 - `actor_alive/1`, `actor_property/2` or `actor_register/2` on a remote Pid: `domain_error(local_actor, P)`, as Erlang's equivalents raise `badarg`.
 - `actor_recv/2` with `from(Pid)` naming a remote actor: `domain_error(local_actor, Pid)` (Decisions, 5).
@@ -163,9 +167,12 @@ When a handshake completes on either side, under the registry's mutex, any other
 - **The other one is up, with a different incarnation of the peer.** The peer restarted, so the old connection goes down (node-down rules, `noconnection`) and the new one is kept.
 - **The other one has the same incarnation.** Both nodes dialled each other at once, or one dialled by an alias not yet known. The connection kept is the one dialled by the node whose name is greater in standard order. The other is closed with 1000 `duplicate` and no node-down, as the peer is still there.
 - **The other one is this node's own dial, still in progress**, to that name or a known alias of it, so the peer's incarnation isn't known yet. This is the usual case of two nodes dialling at once, and it counts as the same incarnation.
+- **The other one was dialled by the same node as this one** (found building step 3). A node dials only when it holds no connection, so that node has given the other up, as after `node_disconnect/1` when its close hasn't reached this side yet. The new one is kept and the other goes down (node-down rules).
 - A applies this at step 3, before its `ack`, so a refused dial never completes at C, as Erlang's `nok` does. A dial that loses wakes its waiters once the winning connection is up. If that never comes, as when the winning dial fails, they fail at the 10 s dial limit.
 
 Both nodes compare the same names and incarnations, so both keep the same connection.
+
+Until step 6 the newer connection always replaces the older, with node-down rules for it, which is right for a restart and for a redial after `node_disconnect/1` but not for two nodes dialling each other at once.
 
 A Pid of a node that has restarted can name a new actor there, since task ids start again from 1. Erlang's Pids carry a creation number for this; ours keep the `Id@URL` shape. Links and monitors to the old node are told `noconnection`. Pids held in variables aren't, and this is documented.
 
@@ -212,7 +219,7 @@ Dropping a `link_exit` once the link is gone makes `actor_unlink/1` take effect 
 
 ### Liveness
 
-- The writer task sends `tick` every `Tick/4`, and the reader's stream has `timeout(Tick)`, so a silent peer is down after about `Tick`.
+- The writer task sends `tick` every `Tick/4`, and the reader's stream has `timeout(Tick)`, so a silent peer is down after about `Tick`. Ticks aren't agreed in the handshake, so the nodes of a cluster give the same `tick(Secs)`, as Erlang's give the same `net_ticktime`: a peer ticking less often than every quarter of this node's tick is taken as down.
 - Probed: with `timeout(1)`, `ws_receive/3` raised `error(timeout_error(read, S), ws_receive/3)` after 1.0 s, and the WebSocket still read and wrote after that.
 - Ticks aren't WebSocket pings, as a ping must be answered, which would make the reader write. The reader reads with `'$ws_read'/4`, as step 2's `read_frame/2` does, and answers neither a ping nor a close, where `ws_receive/3` answers both.
 
@@ -220,7 +227,7 @@ Dropping a `link_exit` once the link is gone makes `actor_unlink/1` take effect 
 
 ### Threads and tasks
 
-- **The server thread** runs `http_server/2`, detached, with `timeout(5)`. It is started with a new `started(Goal)` option of `library(http/thread_httpd)`, called with the bound port once the socket is open. `node_start/1` waits for that, or for the error, so a port already in use is raised to the caller.
+- **The server thread** runs `http_server/2`, detached, with `timeout(5)`. It is started with a new `started(Goal)` option of `library(http/thread_httpd)`, called with the bound port once the socket is open. `node_start/1` waits for that, or for the error, so a port already in use is raised to the caller. As built, the thread isn't detached, so `node_stop/0` can join it and a restart finds the port free, and it waits in `started` till `node_start/1` has recorded the node, so no request finds it half made.
 - **The `'$node'` thread** is a plain thread with alias `'$node'`. It isn't an actor, so user code can't link to it or kill it. It holds the task actors spawned from other nodes. It lasts as long as the process. `node_stop/0` leaves it running, as the actors on it would end with it.
 - **The reader** is one thread per connection: the guard thread `http_upgrade_to_websocket/3` makes for an accepted connection, or the dial thread for an outgoing one. It is the connection's only reader. It does the handshake, then reads a term, acts on it locally and loops. After the handshake it never writes.
 - **The `'$node_io'` thread** holds one writer task per connection and nothing else. Task actors aren't time-sliced by default (`task_time_slice` is 0, probed). A writer sharing a thread with a busy actor would stop sending ticks, and the peer would drop the node.
@@ -229,7 +236,7 @@ Dropping a `link_exit` once the link is gone makes `actor_unlink/1` take effect 
 
 Why the reader never writes: otherwise both nodes' readers could block writing while each side's sender held the write turn on a full socket, and neither would read again.
 
-`node_stop/0` calls `http_stop_server/2`, which takes effect only once the accept returns. So it then connects once to its own port and closes, which wakes the accept. With `ssl(_)` that connection's TLS handshake fails, and the loop goes on to its stop check just the same.
+`node_stop/0` calls `http_stop_server/2`, which takes effect only once the accept returns. So it then connects once to its own port and closes, which wakes the accept. With `ssl(_)` that connection's TLS handshake fails, and the loop goes on to its stop check just the same. The server used to answer a connection that closed before any request with a 400 to a stream already gone, and print the error; built in step 3, it closes such a connection without a word.
 
 When the connection ends (a close, end of file, a timeout or a read error), the reader applies the node-down rules and then calls `close/1`, without the close handshake. A writer parked on a full socket holds the write turn, and `ws_close/3` would wait behind it.
 
@@ -237,10 +244,12 @@ When the connection ends (a close, end of file, a timeout or a read error), the 
 
 Dynamic facts in module `webnodes`, changed under mutex `'$webnodes'`:
 
-- `conn(Name, Inc, WS, Writer, Dialler)`;
-- `alias(URL, Name)`;
-- `dial(URL, Waiters)`;
-- `pending(Ref, Node, Caller, Kind)`.
+- `conn(Name, Inc, Max, WS, Writer, Dialler)`, `Max` being the peer's limit, which each send checks against;
+- `dialled_as(URL, Name)`, `alias/2` being a builtin;
+- `dialling(URL, Waiters)`, each waiter a `Task-Ref` pair;
+- `pending(Ref, Node, Caller, Kind)`, from step 5.
+
+Step 3 added `node(Self, Info)` while the node is up, `watcher(Name, Task, Node)` for `node_monitor/1`, `io_task(Id)` for `'$node_io'`'s query, and `handshakes(N)` for the limit of 16.
 
 Each remote send reads `conn/5`, which takes the `webnodes` module's lock briefly when threads run. That is fine for a first version, and a per-thread cache can come later if a benchmark asks for it.
 
@@ -250,7 +259,7 @@ A send, link, monitor, spawn or `whereis` to a node with no connection does this
 
 1. Under the mutex, it joins the dial in progress, or starts a dial thread.
 2. It waits with `task_recv/2` for `'$node_dialed'(URL, R)`. A task parks while it waits, so the other tasks on its thread run. An inline `http_open_websocket/3` would block the thread through the connect and the handshake.
-3. The dial has 10 s for the connect and the handshake together. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held.
+3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held.
 
 If the dial fails:
 
@@ -272,11 +281,12 @@ The task actors run on the `'$node'` thread, and `thread(true)` gives one a thre
 
 ### Hooks in actors.pl
 
-`library/actors.pl` gets one multifile `'$actor_remote'/1` with no clauses, and `library(actors/webnodes)` adds them. A remote Pid can exist only once that library is loaded and a node is up. Nothing in `actors.pl` knows a dialect.
+`library/actors.pl` gets one multifile `'$actor_remote'/1` with no clauses, and `library(actors/webnodes)` adds them. A remote Pid can exist only once that library is loaded and a node is up. Nothing in `actors.pl` knows a dialect. With no clause for an operation, as when `'$node_name'/1` was set by hand, it raises `existence_error(node, Node)`.
 
 - **No remote I/O inside `sig_atomic/1` or `with_mutex/2`.** `actor_link/1` adds a link under `with_mutex('$actor_links', _)` inside `sig_atomic/1`. A `ws_send/2` or a dial wait there would park a task holding the mutex, with signals held. Each operation records under the lock and sends after it.
 - `'$actor_resolve'/3` handles the forms in Pids.
-- `actor_send/2`: a remote target goes to `'$actor_remote'(send(To, Msg))`. A send to a dead actor never fails, so a missing connection or a write error drops the message.
+- `actor_send/2`: a remote target goes to `'$actor_remote'(send(To, Msg))`. A send to a dead actor never fails, so a missing connection or a write error drops the message. Built in step 3, with `Name@Node` targets, which the far reader looks up, so a name nobody holds there is dropped.
+- `actor_send_after/4` to a remote Pid is a timer task that sends when it fires (built in step 3). A cyclic message is refused when the timer is set, and one too big for the peer is dropped when it fires.
 - `actor_link/1` to a remote Pid records `'$actor_link'(Me, Pid)` and sends `link`. It marks only `Me`, as `'$task_actor_facts'/1` takes integers. A remote actor that is already dead raises no error; an exit with `noproc` arrives instead, as Erlang's `link/1` does for a remote Pid.
 - `actor_unlink/1` retracts the fact and sends `unlink`.
 - `actor_monitor/2` records the watch and the monitor and sends `monitor`.
@@ -360,13 +370,13 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `library/actors/webnodes.pl`: new. Server, registry, dial, reader, writer, handshake, dialect and node-down, perhaps 700 lines.
 - `library/actors.pl`: the Pid rule's sites and the remote branches, perhaps 150 lines.
 - `library/gen_server.pl`, `library/gen_statem.pl`: two places each (Pids).
-- `library/http/thread_httpd.pl`: `started(Goal)`.
+- `library/http/thread_httpd.pl`: `started(Goal)`, and a connection that ends before any request closed quietly.
 - `src/bif_tasks.c`: the C above, about 40 lines.
 - `src/bif_predicates.c`: `'$byte_length'/2`.
 - `src/library.c` and `GNUmakefile`: embed `library/actors/webnodes.pl` (key `webnodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
-- `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run.
+- `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run, in the Native job.
 - README's actors section, `help/1` entries, `site/pages.json`, and the reference table regenerated with `util/gen_reference.py`.
-- `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3463.
+- `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3463, with each node's program in `tests/misc/nodes/` (`main.pl`, `peer.pl`, `lifecycle.pl`), a folder `make misc` passes over.
 - `tests/misc/nodes_handshake.pl` and its `.expected`, step 2's test, on port 3461.
 
 ## Testing
@@ -379,6 +389,8 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - **Handshake:** a wrong cookie; a peer whose limit is `infinite`; a nonce sent back on a second connection; a `reply` naming another node's URL (1008); a subprotocol mismatch; an `Origin` header (403).
 - **Connections:** the peer killed (`nodedown`, `noconnection`); the peer stopped with SIGSTOP (down after about `Tick`); the peer restarted under its name (old links told, new connection kept); both nodes dialling each other at once (one connection, no node down); a dial by `localhost` (Pids carry the canonical name); a dial by `ws://HAL:Port/node/` (normalised); a remote actor looping without yielding for longer than `tick(2)` (no node down); a silent TCP connection to the server (another node still connects within 5 s); 17 handshakes at once (503).
 - **Pids and lifecycle:** `node_start/1` with no cookie, and with no port; the first `node_start/1` refused after an actor was spawned; a cyclic message sent locally once a node is up; `node_stop/0` and then `node_start/1` with the same name while actors run; `gen_server_stop/3`, `supervisor_terminate_child/2` and `actor_call/3` with `Id@Self` locally.
+
+As built in step 3, with sends only, it covers: sends both ways by name and by Pid, and to nobody (dropped); a cyclic message refused, and taken locally; a message over B's limit raised at the sender, the connection kept; heavy traffic both ways for 3 s with `tick(2)`; an actor on B looping without yielding for 3 s; a remote timer, and a cyclic one refused; `node_disconnect/1` and a send that connects again; a wrong cookie (`node_connect/1`'s error, `nodedown` at once, a send dropped); 16 handshakes held and the 17th upgrade answered 503, then 101 once they close; a silent TCP connection to B's server, with a node still connecting; `node_stop/0` and `node_start/1` again under the node's name, with an actor alive and its Pid kept, a send while stopped dropped, and another name refused; B stopped with SIGSTOP, taken as down after about the tick; and B killed. In processes of their own: `node_start/1`'s option errors, the calls that need a node before one starts, the default name, a second start, a restart and `node_stop/0` twice; and the first start refused after a spawn. It ran clean six times in a row here. The rest of the list waits for the steps that build it.
 
 Step 2's `tests/misc/nodes_handshake.pl` runs the dialect and the handshake in one process, over loopback against its own server:
 - URL normalisation, a node's own URLs and `'$byte_length'/2`;
@@ -401,7 +413,7 @@ Each step can be tested alone:
 
 1. The C values and the Pid rule in `actors.pl`, `gen_server.pl` and `gen_statem.pl`. A sundry test sets `'$node_name'/1` directly, with no network, and checks supervisors, `gen_server_stop/3` and `actor_call/3` with `Id@Self`. Check skynet.
 2. The dialect's writer and reader, and the handshake as predicates, tested in one process over a loopback WebSocket.
-3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only.
+3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only. Built; the TCP connect and a TLS handshake still have no time limit in C (First use).
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`.
 5. Remote spawn, `whereis` and `Name@Node`.
 6. The connection rule (restarts, dialling at once) and aliases.

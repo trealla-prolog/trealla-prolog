@@ -1,12 +1,22 @@
 :- module(webnodes, [
-	op(200, xfx, @)
+	op(200, xfx, @),
+	node_start/1,
+	node_stop/0,
+	node_self/1,
+	nodes/1,
+	node_connect/1,
+	node_disconnect/1,
+	node_monitor/1,
+	node_demonitor/1
 	]).
 
 /** Erlang-style nodes for library(actors), as docs/actors-nodes-design.md has them.
 
-Built so far (step 2 of its order of work): the dialect tpl-node.1, its
-writer and reader, the upgrade's checks and the handshake, as
-predicates for the steps after it. Nothing here is exported yet.
+Built so far (steps 2 and 3 of its order of work): the dialect tpl-node.1,
+its writer and reader, the upgrade's checks and the handshake; and
+node_start/1, node_stop/0, the registry, dials, a reader per connection,
+the writers on '$node_io', ticks and node down, with sends only. Links,
+monitors, exits, calls and remote spawns are later steps.
 
 A node's own side of a handshake is self(Name, Inc, Max, Cookie, Own):
 its normalised name, its incarnation (incarnation/1), its
@@ -17,10 +27,29 @@ unless the peer closed it first.
 */
 
 :- use_module(library(lists)).
+:- use_module(library(sockets)).
+:- use_module(library(actors)).
 :- use_module(library(http/websocket)).
+:- use_module(library(http/thread_httpd)).
 
 :- meta_predicate(upgrade(+, 2, +)).
 :- dynamic(handshake_seconds/1).
+
+% The registry, changed under mutex '$webnodes'...
+
+:- dynamic(node/2).		% self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, Server): while the node is up
+:- dynamic(conn/6).		% Name, Inc, Max, WS, Writer, Dialler: a connection, Max being the peer's limit
+:- dynamic(dialled_as/2).	% URL, Name: a URL dialled that reached the node Name
+:- dynamic(dialling/2).		% URL, Waiters: a dial in progress, and the Task-Ref pairs waiting on it
+:- dynamic(watcher/3).		% Name, Task, Node: a node_monitor/1, Node as Task gave it
+:- dynamic(io_task/1).		% the id of the query of thread '$node_io'
+:- dynamic(handshakes/1).	% how many accepted connections are in their handshake
+
+handshakes(0).
+
+:- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
+
+locked(G) :- with_mutex('$webnodes', G).
 
 dialect('tpl-node.1').
 
@@ -138,6 +167,11 @@ write_frame(WS, Max, T, Ctx) :-
 	(	acyclic_term(T) -> true
 	;	throw(error(type_error(acyclic_term, T), Ctx))
 	),
+	send_frame(WS, Max, T, Ctx).
+
+% As write_frame/4, for a term already known to be acyclic.
+
+send_frame(WS, Max, T, Ctx) :-
 	format(string(S), "~k .", [T]),
 	(	Max \== infinite, '$byte_length'(S, N), N > Max ->
 		throw(error(resource_error(max_message_size), Ctx))
@@ -329,6 +363,7 @@ close_frame(bad_frame, 1008, "bad frame").
 close_frame(too_big, 1009, "message too big").
 close_frame(subprotocol, 1002, "tpl-node.1 not agreed").
 close_frame(error(_), 1011, "handshake error").
+close_frame(stopped, 1001, "node stopped").
 
 put(WS, T) :-
 	write_frame(WS, infinite, T, handshake).
@@ -410,6 +445,471 @@ same_mac(A, B) :-
 	D =:= 0.
 
 xor_or(X, Y, D0, D) :- D is D0 \/ xor(X, Y).
+
+% The node...
+
+% node_start(+Opts) serves the node and returns once it listens. The server thread calls started/3 once its socket
+% is open and waits there till the node is recorded, so no request finds it half made.
+
+node_start(Opts) :-
+	must_be(list, Opts),
+	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), node_start/1))),
+	start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL),
+	(	'$node_name'(Old) -> (Old == Name -> true ; throw(error(permission_error(modify, node, Name), node_start/1)))
+	;	'$actors_spawned' -> throw(error(permission_error(create, node, Name), node_start/1))
+	;	true
+	),
+	(node(_, _) -> throw(error(permission_error(create, node, Name), node_start/1)) ; true),
+	incarnation(Inc),
+	start_io,
+	task_self(Me),
+	next_ref(Ref),
+	(SSL == none -> SOpts = [] ; SOpts = [ssl(SSL)]),
+	HOpts = [port(Port), timeout(5), started(webnodes:started(Me, Ref))|SOpts],
+	thread_create(webnodes:server(Me, Ref, HOpts), T, []),
+	task_recv('$node_server'(Ref, R), []),
+	(	R = error(E) ->
+		catch(thread_join(T, _), _, true),
+		throw(E)
+	;	R = started(S),
+		(	'$node_name'(Name) ->
+			locked(assertz(node(self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, T)))),
+			task_send(S, '$node_go'(Ref, go))
+		;	task_send(S, '$node_go'(Ref, stop)),
+			catch(thread_join(T, _), _, true),
+			throw(error(permission_error(modify, node, Name), node_start/1))
+		)
+	).
+
+start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
+	(	memberchk(cookie(Cookie), Opts) ->
+		((atom(Cookie) ; string(Cookie)) -> true ; must_be(atom, Cookie))
+	;	throw(error(existence_error(option, cookie), node_start/1))
+	),
+	(memberchk(ssl(SSL), Opts) -> Scheme = wss ; SSL = none, Scheme = ws),
+	(memberchk(path(Path0), Opts) -> true ; Path0 = '/node'),
+	text_atom(Path0, Path1),
+	(sub_atom(Path1, 0, 1, _, '/') -> Path = Path1 ; atom_concat('/', Path1, Path)),
+	(	memberchk(name(Name0), Opts) ->
+		(normalise_url(Name0, Name) -> true ; throw(error(domain_error(node_url, Name0), node_start/1)))
+	;	true
+	),
+	(	memberchk(port(Port), Opts) ->
+		must_be(integer, Port),
+		(between(1, 65535, Port) -> true ; throw(error(domain_error(port, Port), node_start/1)))
+	;	nonvar(Name0), url_port(Name0, Port) -> true
+	;	throw(error(existence_error(option, port), node_start/1))
+	),
+	(	nonvar(Name) -> true
+	;	'$current_host'(Host),
+		format(atom(Name1), "~a://~a:~d~a", [Scheme, Host, Port, Path]),
+		(normalise_url(Name1, Name) -> true ; throw(error(domain_error(node_url, Name1), node_start/1)))
+	),
+	(	memberchk(max_message_size(Max), Opts) ->
+		(	Max == infinite -> throw(error(domain_error(max_message_size, infinite), node_start/1))
+		;	must_be(integer, Max),
+			(Max > 0 -> true ; throw(error(domain_error(max_message_size, Max), node_start/1)))
+		)
+	;	Max is 16*1024*1024
+	),
+	(	memberchk(tick(Tick), Opts) ->
+		must_be(number, Tick),
+		(Tick > 0 -> true ; throw(error(domain_error(tick, Tick), node_start/1)))
+	;	Tick = 60
+	),
+	(memberchk(alias(Aliases), Opts) -> must_be(list, Aliases) ; Aliases = []),
+	own_urls(Name, Aliases, Scheme, Port, Path, Own).
+
+% The port a URL gives, if it gives one.
+
+url_port(URL, Port) :-
+	url_chars(URL, Cs),
+	once(append(_, [':','/','/'|Rest], Cs)),
+	(once(append(Auth, ['/'|_], Rest)) -> true ; Auth = Rest),
+	host_port(Auth, _, PortCs),
+	PortCs \== [],
+	catch(number_chars(Port, PortCs), _, fail),
+	integer(Port).
+
+% The server thread. An error before it listens goes to node_start/1, and one after it is reported.
+
+server(Me, Ref, HOpts) :-
+	catch(http_server(webnodes:request, HOpts), E, true),
+	(	var(E) -> true
+	;	E == '$node_stop' -> true
+	;	nb_current('$node_serving', true) -> print_message(error, E)
+	;	task_send(Me, '$node_server'(Ref, error(E)))
+	).
+
+started(Me, Ref, _) :-
+	task_self(S),
+	task_send(Me, '$node_server'(Ref, started(S))),
+	task_recv('$node_go'(Ref, Go), []),
+	(Go == go -> nb_setval('$node_serving', true) ; throw('$node_stop')).
+
+% node_stop/0 stops listening and takes down every connection, each with node down's rules. Actors keep running and
+% keep their Pids, and the node's name stays, for a later node_start/1 to give again. http_stop_server/2 takes effect
+% at the next accept, so a connection to the node's own port wakes it.
+
+node_stop :-
+	locked(stop_registry(R)),
+	(	R = stopped(info(Port, _, _, _, T), Conns) ->
+		forall(member(conn(Name, _, _, _, W, _), Conns), conn_dropped(Name, W, close(1001, "node stopped"))),
+		http_stop_server(Port, []),
+		catch((socket_client_open(localhost:Port, S, []), close(S)), _, true),
+		catch(thread_join(T, _), _, true)
+	;	true
+	).
+
+stop_registry(R) :-
+	(	retract(node(_, Info)) ->
+		findall(conn(N, I, M, WS, W, D), retract(conn(N, I, M, WS, W, D)), Conns),
+		retractall(dialled_as(_, _)),
+		R = stopped(Info, Conns)
+	;	R = none
+	).
+
+% A connection taken out of the registry here rather than by its reader: its writer sends a close, which the peer's
+% reader takes as its node down; the peer then closes, and this one's reader closes its side.
+
+conn_dropped(Name, W, Close) :-
+	catch(task_send(W, Close), _, true),
+	node_down(Name).
+
+node_self(Name) :- '$node_name'(Name).
+
+nodes(Names) :- findall(N, conn(N, _, _, _, _, _), Names).
+
+% node_connect(+Node) connects, if not connected already. One that can't be made raises existence_error(node, Node),
+% with why in its context.
+
+node_connect(Node) :-
+	node_arg(Node, node_connect/1),
+	connect(Node, R),
+	(	R = ok(_) -> true
+	;	R = refused(Why),
+		throw(error(existence_error(node, Node), context(node_connect/1, Why)))
+	).
+
+% node_disconnect(+Node) closes the connection to Node, if there is one, with node down's rules.
+
+node_disconnect(Node) :-
+	node_arg(Node, node_disconnect/1),
+	locked(take_conn(Node, C)),
+	(C = conn(Name, _, _, _, W, _) -> conn_dropped(Name, W, close(1000, "disconnect")) ; true).
+
+take_conn(Node, C) :-
+	(	(conn_of(Node, C0) -> true ; normalise_url(Node, N), conn_of(N, C0)) ->
+		retract(C0),
+		C = C0
+	;	C = none
+	).
+
+% node_monitor(+Node) connects, if not connected already, and sends nodedown(Node) to the caller when the connection
+% goes, or at once if it can't be made. Each call makes one, sent once; node_demonitor(+Node) takes back the caller's.
+
+node_monitor(Node) :-
+	node_arg(Node, node_monitor/1),
+	task_self(Me),
+	connect(Node, R),
+	(	R = ok(conn(Name, _, _, _, _, _)),
+		locked((conn(Name, _, _, _, _, _), assertz(watcher(Name, Me, Node)))) ->
+		true
+	;	task_send(Me, nodedown(Node))
+	).
+
+node_demonitor(Node) :-
+	node_arg(Node, node_demonitor/1),
+	task_self(Me),
+	locked(retractall(watcher(_, Me, Node))).
+
+node_arg(Node, Ctx) :-
+	(	var(Node) -> throw(error(instantiation_error, Ctx))
+	;	'$node_name'(_) -> true
+	;	throw(error(existence_error(node, Node), Ctx))
+	).
+
+% Connections...
+
+% connect(+Node, -Result): ok(Conn) with a connection to Node, dialling it first if there is none, or refused(Why).
+
+connect(Node, R) :-
+	(	conn_of(Node, C) -> R = ok(C)
+	;	\+ node(_, _) -> R = refused(not_started)
+	;	normalise_url(Node, N) ->
+		(	conn_of(N, C) -> R = ok(C)
+		;	dial_wait(N, D),
+			(	D \== ok -> R = D
+			;	conn_of(N, C) -> R = ok(C)
+			;	R = refused(closed)
+			)
+		)
+	;	R = refused(bad_url)
+	).
+
+conn_of(N, C) :-
+	C = conn(N, _, _, _, _, _),
+	call(C),
+	!.
+conn_of(U, C) :-
+	dialled_as(U, N),
+	C = conn(N, _, _, _, _, _),
+	call(C),
+	!.
+
+% The first to need a node with no connection starts a dial thread; others join it. Each waits for its own
+% '$node_dialed'(Ref, R), parked if it is a task. One that gives up takes itself off the list, or if the dial has
+% taken the list already, its answer is on the way.
+
+dial_wait(N, R) :-
+	next_ref(Ref),
+	task_self(Me),
+	locked(join_dial(N, Me-Ref, Start)),
+	(	Start == up -> R = ok
+	;	(	Start == new ->
+			catch(thread_create(webnodes:dialler(N), _, [detached(true)]), E, (locked(take_dial(N, Ws)), wake(Ws, refused(error(E)))))
+		;	true
+		),
+		handshake_seconds(Secs),
+		(	task_recv('$node_dialed'(Ref, R0), [timeout(Secs)]) -> R = R0
+		;	locked(leave_dial(N, Me-Ref, Left)),
+			(Left == true -> R = refused(timeout) ; task_recv('$node_dialed'(Ref, R), []))
+		)
+	).
+
+join_dial(N, W, Start) :-
+	(	conn_of(N, _) -> Start = up
+	;	retract(dialling(N, Ws)) -> assertz(dialling(N, [W|Ws])), Start = joined
+	;	assertz(dialling(N, [W])), Start = new
+	).
+
+leave_dial(N, W, Left) :-
+	(	dialling(N, Ws), select(W, Ws, Ws1) ->
+		retract(dialling(N, Ws)),
+		assertz(dialling(N, Ws1)),		% kept while the dial runs, even with none waiting, so a later need joins it
+		Left = true
+	;	Left = false
+	).
+
+take_dial(N, Ws) :-
+	(retract(dialling(N, Ws)) -> true ; Ws = []).
+
+wake(Ws, R) :-
+	forall(member(T-Ref, Ws), catch(task_send(T, '$node_dialed'(Ref, R)), _, true)).
+
+dialler(N) :-
+	(	node(Self, info(_, _, _, Tick, _)) -> catch(dial(N, Self, R), E, R = refused(error(E)))
+	;	R = refused(not_started)
+	),
+	(	R = ok(WS, peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, true, Tick, N)
+	;	locked(take_dial(N, Ws)),
+		wake(Ws, R)
+	).
+
+% A connection through its handshake, on its reader's thread: its writer is made, then it is registered and its
+% waiters woken. One made as the node stops is closed. One to a node already connected replaces the older, which goes
+% down with node down's rules: a node dials only when it holds no connection, so the peer has given the older up, as
+% after node_disconnect/1. Choosing between two nodes' dials to each other at once is step 6's.
+
+connection_up(Name, Inc, Max, WS, Dialler, Tick, U) :-
+	new_writer(WS, Tick, W),
+	locked(register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws)),
+	(Reg == stopped -> wake(Ws, refused(not_started)) ; wake(Ws, ok)),
+	(	Reg == stopped ->
+		catch(task_cancel(W), _, true),
+		end(WS, stopped)
+	;	(Reg = replaced(Old) -> conn_dropped(Name, Old, close(1000, "replaced")) ; true),
+		reader(Name, WS, W, Tick)
+	).
+
+register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws) :-
+	(nonvar(U) -> take_dial(U, Ws) ; Ws = []),
+	(	\+ node(_, _) -> Reg = stopped
+	;	retract(conn(Name, _, _, _, Old, _)) -> Reg = replaced(Old)
+	;	Reg = ok
+	),
+	(Reg == stopped -> true ; assertz(conn(Name, Inc, Max, WS, W, Dialler))),
+	(	nonvar(U), U \== Name, Reg \== stopped, \+ dialled_as(U, _) -> assertz(dialled_as(U, Name))
+	;	true
+	).
+
+% The reader, the connection's only one: it acts on each term, and after the handshake it never writes. A close, end
+% of file, a read error or Tick seconds with nothing read end the connection.
+
+reader(Name, WS, W, Tick) :-
+	(node(self(_, _, _, _, Own), _) -> true ; Own = []),
+	catch(set_stream(WS, timeout(Tick)), _, true),
+	read_loop(WS, Own, Why),
+	conn_ended(Name, WS, W, Why).
+
+read_loop(WS, Own, Why) :-
+	catch(read_frame(WS, M), E, M = error(E)),
+	(	M = term(T) ->
+		act(T, Own),
+		read_loop(WS, Own, Why)
+	;	Why = M
+	).
+
+act(send(To, Msg), Own) :- !, deliver(To, Msg, Own).
+act(_, _).		% tick, and what a later dialect might send
+
+% A send to this node: to a task id, or to a name, dropped if nobody holds it, as Erlang's {Name, Node} ! Msg is. One
+% naming another node is dropped too.
+
+deliver(X@N, Msg, Own) :-
+	memberchk(N, Own),
+	local_target(X, Pid),
+	!,
+	catch(task_send(Pid, Msg), error(_, _), true).
+deliver(_, _, _).
+
+local_target(X, X) :- integer(X), !.
+local_target(X, Pid) :- atom(X), actors:'$actor_name'(X, Pid).
+
+% The reader closes without the close handshake, as a writer parked on a full socket holds the write turn. Node
+% down's rules run only if this connection was still the registered one.
+
+conn_ended(Name, WS, W, _Why) :-
+	locked((retract(conn(Name, _, _, WS, _, _)) -> Mine = true ; Mine = false)),
+	catch(task_cancel(W), _, true),
+	(Mine == true -> node_down(Name) ; true),
+	catch(close(WS), _, true).
+
+% Node down: each node_monitor/1 holder is told. Links, monitors and pending spawns come in later steps.
+
+node_down(Name) :-
+	locked(findall(T-Node, retract(watcher(Name, T, Node)), Ws)),
+	forall(member(T-Node, Ws), catch(task_send(T, nodedown(Node)), error(_, _), true)).
+
+% Writers...
+
+% Thread '$node_io' holds one writer task per connection and nothing else, so no busy actor holds up the ticks.
+
+start_io :-
+	(	io_task(_) -> true
+	;	task_self(Me),
+		thread_create(webnodes:io_main(Me), _, [detached(true), alias('$node_io')]),
+		task_recv('$node_io_up'(Io), []),
+		locked(assertz(io_task(Io)))
+	).
+
+io_main(Parent) :-
+	task_self(Me),
+	task_send(Parent, '$node_io_up'(Me)),
+	io_loop.
+
+io_loop :-
+	task_recv(M, []),
+	(	M = new_writer(From, Ref, WS, Tick) ->
+		task_create(webnodes:writer(WS, Tick), W),
+		task_send(From, '$node_writer'(Ref, W))
+	;	true
+	),
+	io_loop.
+
+new_writer(WS, Tick, W) :-
+	io_task(Io),
+	next_ref(Ref),
+	task_self(Me),
+	task_send(Io, new_writer(Me, Ref, WS, Tick)),
+	task_recv('$node_writer'(Ref, W), []).
+
+% A writer sends a tick when it has sent nothing for Tick/4 seconds, and a close when told; it ends at that, or at a
+% write error, which the reader sees as the connection going.
+
+writer(WS, Tick) :-
+	Period is Tick / 4,
+	writer_loop(WS, Period).
+
+writer_loop(WS, Period) :-
+	(	task_recv(M, [timeout(Period)]) ->
+		(	M = close(Code, Text) -> catch(ws_send(WS, close(Code, Text)), error(_, _), true), Next = stop
+		;	Next = go
+		)
+	;	catch((ws_send(WS, text("tick .")), Next = go), error(_, _), Next = stop)
+	),
+	(Next == go -> writer_loop(WS, Period) ; true).
+
+% The HTTP side...
+
+% request(+Request), the server's handler: the node's path alone, at most 16 accepted connections in their handshake
+% at once (503 to the next), each in a thread of its own.
+
+request(Request) :-
+	(	node(Self, info(_, _, Path, Tick, _)) -> serve(Self, Path, Tick, Request)
+	;	unavailable("node stopped")
+	).
+
+serve(Self, Path, Tick, Request) :-
+	memberchk(path(P), Request),
+	(same_path(P, Path) -> true ; throw(http_reply(not_found(P)))),
+	(	locked(take_handshake) ->
+		catch(upgrade(Self, webnodes:accepted_conn(Tick), Request), E, true),
+		(	var(E) -> locked(handshake_done)
+		;	E = http_reply(switching_protocols(_, _)) -> throw(E)
+		;	locked(handshake_done), throw(E)
+		)
+	;	unavailable("too many handshakes")
+	).
+
+unavailable(Why) :-
+	format("Status: 503 Service Unavailable~n~n~s~n", [Why]).
+
+same_path(P, Path) :-
+	text_chars(P, Cs0),
+	strip_slashes(Cs0, Cs),
+	atom_chars(Path, PCs0),
+	strip_slashes(PCs0, PCs),
+	Cs == PCs.
+
+take_handshake :-
+	handshakes(N),
+	N < 16,
+	N1 is N + 1,
+	retract(handshakes(N)),
+	assertz(handshakes(N1)).
+
+handshake_done :-
+	retract(handshakes(N)),
+	N1 is max(N - 1, 0),
+	assertz(handshakes(N1)).
+
+accepted_conn(Tick, WS, R) :-
+	locked(handshake_done),
+	(R = ok(peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, false, Tick, _) ; true).
+
+% Sends...
+
+% A send to another node, from actor_send/2: refused if cyclic or too big for the peer, and dropped if the node can't
+% be reached or the write fails.
+
+:- multifile(actors:'$actor_remote'/1).
+
+actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg).
+
+remote_send(X@Node, Msg) :-
+	(acyclic_term(Msg) -> true ; throw(error(type_error(acyclic_term, Msg), actor_send/2))),
+	connect(Node, R),
+	(	R = ok(conn(Name, _, Max, WS, _, _)) ->
+		catch(send_frame(WS, Max, send(X@Name, Msg), actor_send/2), E, send_failed(E))
+	;	true
+	).
+
+send_failed(E) :-
+	E = error(F, _),
+	nonvar(F),
+	F \= resource_error(max_message_size),
+	F \= unwind(_),
+	\+ functor(F, '$abort', _),
+	!.
+send_failed(E) :-
+	throw(E).
+
+next_ref(r(Me, N)) :-
+	task_self(Me),
+	(nb_current('$node_ref_seq', N0) -> true ; N0 = 0),
+	N is N0 + 1,
+	nb_setval('$node_ref_seq', N).
 
 % Text...
 

@@ -72,11 +72,49 @@
 actor_self(Pid) :- task_self(Id), '$actor_pid'(Id, Pid).
 
 % As in Erlang, a send to an actor that has ended succeeds and is dropped,
-% but one to a name nobody holds is an error.
+% but one to a name nobody holds is an error. One to another node goes to
+% '$actor_remote'/1, which drops it if the node can't be reached.
 
 actor_send(P, Msg) :-
-	'$actor_resolve'(P, Pid, actor_send/2),
-	catch(task_send(Pid, Msg), error(existence_error(task, _), _), true).
+	(	integer(P) -> catch(task_send(P, Msg), error(existence_error(task, _), _), true)
+	;	'$actor_send'(P, Msg)
+	).
+
+'$actor_send'(P, Msg) :-
+	(	nonvar(P), P = X@Node
+	->	'$actor_node'(Node, Where, actor_send/2),
+		(	Where == self
+		->	'$actor_resolve_here'(X, P, Pid, actor_send/2),
+			catch(task_send(Pid, Msg), error(existence_error(task, _), _), true)
+		;	'$actor_remote_target'(X, P, actor_send/2),
+			'$actor_remote'(send(P, Msg), Node, actor_send/2)
+		)
+	;	'$actor_resolve'(P, Pid, actor_send/2),
+		catch(task_send(Pid, Msg), error(existence_error(task, _), _), true)
+	).
+
+% What library(actors/webnodes) does for a Pid on another node: send(Pid, Msg).
+% With no clause for it, no other node can be reached.
+
+:- multifile('$actor_remote'/1).
+
+'$actor_remote'(Op, Node, Ctx) :-
+	'$actor_remote_ok'(Node, Ctx),
+	(	'$actor_remote'(Op) -> true
+	;	throw(error(existence_error(node, Node), Ctx))
+	).
+
+'$actor_remote_ok'(Node, Ctx) :-
+	(	predicate_property('$actor_remote'(_), number_of_clauses(N)), N > 0 -> true
+	;	throw(error(existence_error(node, Node), Ctx))
+	).
+
+'$actor_remote_target'(X, P, Ctx) :-
+	(	integer(X) -> true
+	;	atom(X) -> true
+	;	var(X) -> throw(error(instantiation_error, Ctx))
+	;	throw(error(type_error(integer, P), Ctx))
+	).
 
 actor_recv(Msg) :- task_recv(Msg, []).
 
@@ -549,8 +587,9 @@ actor_property(P, Prop) :-
 % thread that set it and sent when that thread runs its tasks once it is
 % due, those due by then in the order of their due times and then of being
 % set. So it costs what its message does, and outlives an actor that set it
-% and ends, as Erlang's do, though not that thread. One to a name is a task
-% that sleeps and then sends, as the name is looked up when it fires. A ref
+% and ends, as Erlang's do, though not that thread. One to a name, or to
+% another node, is a task that sleeps and then sends, as the name is looked
+% up when it fires; its message must be acyclic to go to another node. A ref
 % is never reused, so a stale one cannot cancel another timer. Deadlines,
 % here and in a supervisor's restart period, are taken at the call on the
 % monotonic clock, so a change of the wall clock moves none.
@@ -564,7 +603,9 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
 	'$actor_timer_to'(P, To),
-	(	To == name
+	(	To == remote, \+ acyclic_term(Msg)
+	->	throw(error(type_error(acyclic_term, Msg), actor_send_after/4))
+	;	(To == name ; To == remote)
 	->	'$monotonic_time'(Now),
 		At is Now + Secs,
 		task_create('$actor_timer'(At, P, Msg), TRef)
@@ -575,13 +616,16 @@ actor_send_after(Secs, P, Msg, TRef) :-
 		'$task_send_after'(Us, To, Msg, TRef)
 	).
 
-% A timer's target: a task id, or name for a name, which is looked up when it fires.
+% A timer's target: a task id, name for a name, which is looked up when it fires, or remote for another node's Pid,
+% whose send goes when it fires.
 
 '$actor_timer_to'(P, To) :-
 	(	atom(P) -> To = name
-	;	nonvar(P), P = X@Node, atom(X)
-	->	(	'$actor_node'(Node, self, actor_send_after/4) -> To = name
-		;	throw(error(existence_error(node, Node), actor_send_after/4))
+	;	nonvar(P), P = X@Node
+	->	'$actor_node'(Node, Where, actor_send_after/4),
+		(	Where == other -> '$actor_remote_target'(X, P, actor_send_after/4), '$actor_remote_ok'(Node, actor_send_after/4), To = remote
+		;	atom(X) -> To = name
+		;	'$actor_resolve_here'(X, P, To, actor_send_after/4)
 		)
 	;	'$actor_resolve'(P, To, actor_send_after/4)
 	).
@@ -591,7 +635,12 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	Secs is max(0, At - Now),
 	sleep(Secs),
 	'$task_actor_down',		% from here a cancel fails
-	catch(actor_send(P, Msg), error(existence_error(actor, _), _), true).
+	catch(actor_send(P, Msg), error(E, C), ( '$actor_timer_drop'(E) -> true ; throw(error(E, C)) )).
+
+% What a timer's send may meet and drops: a name nobody holds, or a message too big for another node.
+
+'$actor_timer_drop'(existence_error(actor, _)).
+'$actor_timer_drop'(resource_error(max_message_size)).
 
 % Fails if the timer has already fired, or ended by an earlier cancel. A
 % cancel that succeeds stops the message, except that one of a timer to a
