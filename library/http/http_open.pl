@@ -56,31 +56,37 @@ http_open(URL, Stream, Options0) :-
 	),
 	http_open_(Parts, Stream, Options, []).
 
+% The socket is setup_call_cleanup/3's Setup, which holds a time limit run out in the connect or a TLS handshake until
+% the cleanup can close it. The cleanup alone closes it, unless it's the body stream: a slot closed twice may be another's.
+
 http_open_(Parts, Stream, Options, Visited) :-
 	request_method(Options, Method),
-	connect(Parts, S, Options),
-	catch(
-		(	send_request(S, Method, Parts, Options),
-			read_reply_head(S, Version, Code, Reason, Fields)
-		),
-		E,
-		(close(S), throw(E))
+	setup_call_cleanup(
+		connect(Parts, S, Options),
+		once(reply(S, Method, Parts, Stream, Options, Visited, Next)),
+		(Next == kept -> true ; close(S))
 	),
+	(Next = redirect(Parts2, Options2, Visited2) -> http_open_(Parts2, Stream, Options2, Visited2) ; true).
+
+% reply(+S, +Method, +Parts, -Stream, +Options, +Visited, -Next): Next is kept if Stream is S, done if it's a copy of
+% the body, or redirect(Parts2, Options2, Visited2).
+
+reply(S, Method, Parts, Stream, Options, Visited, Next) :-
+	send_request(S, Method, Parts, Options),
+	read_reply_head(S, Version, Code, Reason, Fields),
 	parts_url(Parts, URL),
 	(	redirect(Code, Fields, Options, Loc)
-	->	close(S),
-		resolve_url(Parts, Loc, Parts2),
+	->	resolve_url(Parts, Loc, Parts2),
 		parts_url(Parts2, URL2),
 		Visited2 = [URL|Visited],
 		check_redirect(URL2, Visited2, Options),
 		redirect_options(Code, Options, Options1),
 		cross_origin_options(Parts, Parts2, Options1, Options2),
-		http_open_(Parts2, Stream, Options2, Visited2)
+		Next = redirect(Parts2, Options2, Visited2)
 	;	(memberchk(status_code(_), Options) ; between(200, 299, Code))
-	->	body_stream(S, Method, Code, Fields, Stream),
-		return_options(Options, URL, Version, Code, Fields)
-	;	close(S),
-		(map_error_code(Code, Error) -> true ; Error = existence_error),
+	->	return_options(Options, URL, Version, Code, Fields),
+		body_stream(S, Method, Code, Fields, Stream, Next)
+	;	(map_error_code(Code, Error) -> true ; Error = existence_error),
 		Formal =.. [Error, url, URL],
 		throw(error(Formal, context(http_open/3, status(Code, Reason))))
 	).
@@ -408,19 +414,17 @@ drop_ws(Cs, Cs).
 % A chunked body is decoded into memory, anything else is read from the
 % connection as it arrives...
 
-body_stream(S, Method, Code, Fields, Stream) :-
+body_stream(S, Method, Code, Fields, Stream, Next) :-
 	(	Code == 101 ->
-		Stream = S
+		Stream = S, Next = kept
 	;	(Method == head ; Code < 200 ; Code == 204 ; Code == 304) ->
-		close(S),
-		open_string("", Stream)
+		open_string("", Stream), Next = done
 	;	memberchk(transfer_encoding(TE), Fields),
 		lower_chars(TE, "chunked") ->
-		catch(read_chunks(S, Chunks), E, (close(S), throw(E))),
-		close(S),
+		read_chunks(S, Chunks),
 		(Chunks = [C0|Cs] -> concat_chunks(Cs, C0, Body) ; Body = ""),
-		open_string(Body, Stream)
-	;	Stream = S
+		open_string(Body, Stream), Next = done
+	;	Stream = S, Next = kept
 	).
 
 read_chunks(S, Chunks) :-

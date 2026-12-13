@@ -100,14 +100,17 @@ http_open_websocket(URL, WS, Options) :-
 		HttpOptions0
 	], HttpOptions),
 	http_open(HttpURL, S, HttpOptions),
-	(	Status == 101,
-		accept_key(Key, Expected),
-		same_text(Accept, Expected),
-		selected_subprotocol(Selected, Offered, Sub) ->
-		max_size_options(Options, MaxOpts),
-		ws_open(S, WS, [mode(client), subprotocol(Sub)|MaxOpts])
-	;	close(S),
-		throw(error(permission_error(open, websocket, URL), http_open_websocket/3))
+	catch(
+		(	Status == 101,
+			accept_key(Key, Expected),
+			same_text(Accept, Expected),
+			selected_subprotocol(Selected, Offered, Sub) ->
+			max_size_options(Options, MaxOpts),
+			ws_open(S, WS, [mode(client), subprotocol(Sub)|MaxOpts])
+		;	throw(error(permission_error(open, websocket, URL), http_open_websocket/3))
+		),
+		E,
+		(close(S), throw(E))		% S is closed here alone, a time limit's exception too
 	).
 
 not_for_http_open(subprotocols(_)).

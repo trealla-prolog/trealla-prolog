@@ -197,6 +197,10 @@ expected([
 	'nested peer closed(1008,\'bad frame\')',
 	'char code accept refused(bad_frame)',
 	'char code peer closed(1008,\'bad frame\')',
+	'variable accept refused(bad_frame)',
+	'variable peer closed(1008,\'bad frame\')',
+	'symbol char accept refused(bad_frame)',
+	'symbol char peer closed(1008,\'bad frame\')',
 	'bad field accept refused(unexpected(reply/6))',
 	'bad field peer closed(1008,\'unexpected term\')',
 	'too big accept refused(too_big)',
@@ -275,7 +279,7 @@ connect :-
 	format("accept peer ~w ~w~n", [CName, CMax]),
 	B is 2^100,
 	T = [f(X, Y, X), "café", B, 1r3, -(3), - a, '[]', '{}', '|', ',', end_of_file, 'A b', 0.1,
-		42@'ws://hal:3060/node', '$ref'(1@'ws://h:1/n', 7), [1,2|_], Y],
+		42@'ws://hal:3060/node', '$ref'(1@'ws://h:1/n', 7), [1,2|_], '$VAR'(1), '$VAR'('N'), Y],
 	echoed(WS, AMax, T, T2),
 	(T2 =@= T -> format("round trip same~n") ; format("round trip differs ~q~n", [T2])),
 	C = f(C),
@@ -430,6 +434,8 @@ raw_frames :-
 	raw('other functor', text("hello(world) .")),
 	raw(nested, text("reply(f(x),a,1,b,c,d) .")),
 	raw('char code', text("ack(0'a) .")),
+	raw(variable, text("ack(Mac) .")),
+	raw('symbol char', text("ack(a+b) .")),
 	raw('bad field', text("reply('ws://gamma:3462/node',nothex,1,'ws://127.0.0.1:3461/node',x,y) .")),
 	raw('too big', text(Big)).
 

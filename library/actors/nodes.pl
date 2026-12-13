@@ -205,7 +205,8 @@ accepted(Self, Goal, WS) :-
 
 % dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no tpl-node.1, and runs the
 % connecting side of the handshake: ok(WS, Peer) or refused(Why). The upgrade and the handshake have ten seconds
-% together; the TCP connect and a TLS handshake don't count yet, as each blocks in C where no time limit reaches.
+% together; the TCP connect and a TLS handshake block in C, where no time limit reaches, and one that ends past them
+% is refused(timeout), its socket closed by http_open/3.
 
 dial(URL, Self, Result) :-
 	handshake_seconds(Secs),
@@ -348,8 +349,9 @@ get(WS, Deadline, T) :-
 	;	M = unexpected(Op), refuse(unexpected(Op))
 	).
 
-% Name(...) for a handshake name, with no other '(' outside quotes, and nothing that would end a quoted atom where
-% this scan doesn't see it end: a string, a comment, a backslash, or a character code such as 0'a.
+% Name(...) for a handshake name, and outside quoted atoms only lower case letters, digits, commas, spaces, ')' and a
+% last '.': no variable, as the reader interns its name, and nothing that would end a quoted atom where this scan
+% doesn't see it end, a backslash or a character code such as 0'a.
 
 handshake_text(D) :-
 	string_chars(D, Cs),
@@ -361,11 +363,15 @@ handshake_text(D) :-
 
 plain_args([]).
 plain_args([C|Cs]) :-
-	\+ memberchk(C, ['(', '"', '`', '%', '/', '\\']),
 	(	C == '\'' -> in_quotes(Cs, Rest)
-	;	\+ (Cs = ['\''|_], C @>= '0', C @=< '9'), Rest = Cs
+	;	C == '.' -> forall(member(L, Cs), memberchk(L, [' ', '\n'])), Rest = []
+	;	plain_char(C), \+ (Cs = ['\''|_], C @>= '0', C @=< '9'), Rest = Cs
 	),
 	plain_args(Rest).
+
+plain_char(C) :- C @>= a, C @=< z, !.
+plain_char(C) :- C @>= '0', C @=< '9', !.
+plain_char(C) :- memberchk(C, [',', ' ', ')']).
 
 in_quotes([C|Cs], Rest) :-
 	C \== '\\',
