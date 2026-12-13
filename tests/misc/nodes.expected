@@ -4,6 +4,7 @@ name_without_port: existence_error(option,port)
 infinite_max: domain_error(max_message_size,infinite)
 bad_name: domain_error(node_url,nope)
 zero_tick: domain_error(tick,0)
+ssl_not_list: type_error(list,none)
 connect_before_start: existence_error(node,'ws://127.0.0.1:3462/node')
 monitor_before_start: existence_error(node,'ws://127.0.0.1:3462/node')
 send_before_start: existence_error(node,'ws://127.0.0.1:3462/node')
@@ -15,6 +16,9 @@ other_name_after_stop: permission_error(modify,node,'ws://h:3463/other')
 same_name_after_stop: ok
 stop_twice: ok
 start_after_spawn: permission_error(create,node,'ws://h:3463/node')
+name_path_served: '400'
+default_path_served: '404'
+racing_starts: [ok,permission_error(create,node,'ws://h:3463/node')]
 name_send: got
 reply_pid_names_b: yes
 pid_send: got
@@ -37,6 +41,22 @@ nodes_after_disconnect: []
 disconnect_twice: ok
 send_connects_again: got
 nodes_after_send: ['ws://127.0.0.1:3462/node']
+self_by_alias: got
+self_alias_nobody: existence_error(actor,nobody@'ws://localhost:3461/node')
+nodes_after_self_alias: ['ws://127.0.0.1:3462/node']
+crossings: [ok,ok,ok]
+alias_send: got
+alias_resend: got
+alias_resend_nodedown: no
+nodes_after_alias: ['ws://127.0.0.1:3462/node']
+stale_slots_set: got
+connect_past_stale_slots: succeeded
+slots_after: 0
+io_ended: yes
+connect_after_io_ended: succeeded
+io_restarted_nodedown: no
+mixed_ticks_nodedown: no
+mixed_ticks_connected: yes
 wrong_cookie: existence_error(node,'ws://127.0.0.1:3463/node')-closed(1008,'bad signature')
 wrong_cookie_nodedown: got
 wrong_cookie_send: dropped

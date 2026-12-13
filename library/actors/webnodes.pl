@@ -38,14 +38,14 @@ unless the peer closed it first.
 % The registry, changed under mutex '$webnodes'...
 
 :- dynamic(node/2).		% self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, Server): while the node is up
+:- dynamic(own/1).		% Own: the node's own URLs, from its last start, kept after node_stop/0
+:- dynamic(starting/0).		% while a node_start/1 is under way
 :- dynamic(conn/6).		% Name, Inc, Max, WS, Writer, Dialler: a connection, Max being the peer's limit
-:- dynamic(dialled_as/2).	% URL, Name: a URL dialled that reached the node Name
+:- dynamic(dialled_as/2).	% URL, Name: a URL dialled that reached the node Name, the last time it was dialled
 :- dynamic(dialling/2).		% URL, Waiters: a dial in progress, and the Task-Ref pairs waiting on it
 :- dynamic(watcher/3).		% Name, Task, Node: a node_monitor/1, Node as Task gave it
 :- dynamic(io_task/1).		% the id of the query of thread '$node_io'
-:- dynamic(handshakes/1).	% how many accepted connections are in their handshake
-
-handshakes(0).
+:- dynamic(slot/2).		% Ref, Deadline: an accepted connection in its handshake, taken back after Deadline
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
@@ -459,7 +459,17 @@ node_start(Opts) :-
 	;	'$actors_spawned' -> throw(error(permission_error(create, node, Name), node_start/1))
 	;	true
 	),
-	(node(_, _) -> throw(error(permission_error(create, node, Name), node_start/1)) ; true),
+	locked(reserve_start(Name)),
+	catch(start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL), E, (locked(retractall(starting)), throw(E))).
+
+% One start at a time: another while a node is up or starting is refused.
+
+reserve_start(Name) :-
+	(	(node(_, _) ; starting) -> throw(error(permission_error(create, node, Name), node_start/1))
+	;	assertz(starting)
+	).
+
+start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
 	incarnation(Inc),
 	start_io,
 	task_self(Me),
@@ -473,7 +483,13 @@ node_start(Opts) :-
 		throw(E)
 	;	R = started(S),
 		(	'$node_name'(Name) ->
-			locked(assertz(node(self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, T)))),
+			locked((
+				retractall(starting),
+				retractall(slot(_, _)),
+				retractall(own(_)),
+				assertz(own(Own)),
+				assertz(node(self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, T)))
+			)),
 			task_send(S, '$node_go'(Ref, go))
 		;	task_send(S, '$node_go'(Ref, stop)),
 			catch(thread_join(T, _), _, true),
@@ -486,14 +502,19 @@ start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
 		((atom(Cookie) ; string(Cookie)) -> true ; must_be(atom, Cookie))
 	;	throw(error(existence_error(option, cookie), node_start/1))
 	),
-	(memberchk(ssl(SSL), Opts) -> Scheme = wss ; SSL = none, Scheme = ws),
-	(memberchk(path(Path0), Opts) -> true ; Path0 = '/node'),
-	text_atom(Path0, Path1),
-	(sub_atom(Path1, 0, 1, _, '/') -> Path = Path1 ; atom_concat('/', Path1, Path)),
+	(	memberchk(ssl(SSL), Opts) -> must_be(list, SSL), Scheme = wss
+	;	SSL = none, Scheme = ws
+	),
 	(	memberchk(name(Name0), Opts) ->
 		(normalise_url(Name0, Name) -> true ; throw(error(domain_error(node_url, Name0), node_start/1)))
 	;	true
 	),
+	(	memberchk(path(Path0), Opts) -> true
+	;	nonvar(Name) -> url_path(Name, Path0)
+	;	Path0 = '/node'
+	),
+	text_atom(Path0, Path1),
+	(sub_atom(Path1, 0, 1, _, '/') -> Path = Path1 ; atom_concat('/', Path1, Path)),
 	(	memberchk(port(Port), Opts) ->
 		must_be(integer, Port),
 		(between(1, 65535, Port) -> true ; throw(error(domain_error(port, Port), node_start/1)))
@@ -531,6 +552,13 @@ url_port(URL, Port) :-
 	catch(number_chars(Port, PortCs), _, fail),
 	integer(Port).
 
+% The path of a normalised URL, or / if it has none.
+
+url_path(URL, Path) :-
+	atom_chars(URL, Cs),
+	once(append(_, [':','/','/'|Rest], Cs)),
+	(once(append(_, ['/'|P], Rest)) -> atom_chars(Path, ['/'|P]) ; Path = '/').
+
 % The server thread. An error before it listens goes to node_start/1, and one after it is reported.
 
 server(Me, Ref, HOpts) :-
@@ -553,8 +581,9 @@ started(Me, Ref, _) :-
 
 node_stop :-
 	locked(stop_registry(R)),
-	(	R = stopped(info(Port, _, _, _, T), Conns) ->
-		forall(member(conn(Name, _, _, _, W, _), Conns), conn_dropped(Name, W, close(1001, "node stopped"))),
+	(	R = stopped(info(Port, _, _, _, T), Conns, Ws) ->
+		forall(member(conn(_, _, _, _, W, _), Conns), close_conn(W, close(1001, "node stopped"))),
+		notify_down(Ws),
 		http_stop_server(Port, []),
 		catch((socket_client_open(localhost:Port, S, []), close(S)), _, true),
 		catch(thread_join(T, _), _, true)
@@ -564,17 +593,26 @@ node_stop :-
 stop_registry(R) :-
 	(	retract(node(_, Info)) ->
 		findall(conn(N, I, M, WS, W, D), retract(conn(N, I, M, WS, W, D)), Conns),
+		findall(T-Node, retract(watcher(_, T, Node)), Ws),
 		retractall(dialled_as(_, _)),
-		R = stopped(Info, Conns)
+		R = stopped(Info, Conns, Ws)
 	;	R = none
 	).
 
 % A connection taken out of the registry here rather than by its reader: its writer sends a close, which the peer's
 % reader takes as its node down; the peer then closes, and this one's reader closes its side.
 
-conn_dropped(Name, W, Close) :-
-	catch(task_send(W, Close), _, true),
-	node_down(Name).
+close_conn(W, Close) :-
+	catch(task_send(W, Close), _, true).
+
+% Node down: the watchers of a connection are taken under the lock in the same step as the connection, so none set
+% on a newer one is told, and told after it. Links, monitors and pending spawns come in later steps.
+
+take_watchers(Name, Ws) :-
+	findall(T-Node, retract(watcher(Name, T, Node)), Ws).
+
+notify_down(Ws) :-
+	forall(member(T-Node, Ws), catch(task_send(T, nodedown(Node)), error(_, _), true)).
 
 node_self(Name) :- '$node_name'(Name).
 
@@ -595,14 +633,17 @@ node_connect(Node) :-
 
 node_disconnect(Node) :-
 	node_arg(Node, node_disconnect/1),
-	locked(take_conn(Node, C)),
-	(C = conn(Name, _, _, _, W, _) -> conn_dropped(Name, W, close(1000, "disconnect")) ; true).
+	locked(take_conn(Node, C, Ws)),
+	(C = conn(_, _, _, _, W, _) -> close_conn(W, close(1000, "disconnect")), notify_down(Ws) ; true).
 
-take_conn(Node, C) :-
+take_conn(Node, C, Ws) :-
 	(	(conn_of(Node, C0) -> true ; normalise_url(Node, N), conn_of(N, C0)) ->
 		retract(C0),
+		C0 = conn(Name, _, _, _, _, _),
+		take_watchers(Name, Ws),
 		C = C0
-	;	C = none
+	;	C = none,
+		Ws = []
 	).
 
 % node_monitor(+Node) connects, if not connected already, and sends nodedown(Node) to the caller when the connection
@@ -706,52 +747,92 @@ dialler(N) :-
 		wake(Ws, R)
 	).
 
-% A connection through its handshake, on its reader's thread: its writer is made, then it is registered and its
-% waiters woken. One made as the node stops is closed. One to a node already connected replaces the older, which goes
-% down with node down's rules: a node dials only when it holds no connection, so the peer has given the older up, as
-% after node_disconnect/1. Choosing between two nodes' dials to each other at once is step 6's.
+% A connection through its handshake, on its reader's thread: its writer is made, then it is registered by
+% register/9 and its waiters woken. One made as the node stops, or that gets no writer, is closed.
 
 connection_up(Name, Inc, Max, WS, Dialler, Tick, U) :-
-	new_writer(WS, Tick, W),
-	locked(register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws)),
-	(Reg == stopped -> wake(Ws, refused(not_started)) ; wake(Ws, ok)),
-	(	Reg == stopped ->
-		catch(task_cancel(W), _, true),
-		end(WS, stopped)
-	;	(Reg = replaced(Old) -> conn_dropped(Name, Old, close(1000, "replaced")) ; true),
-		reader(Name, WS, W, Tick)
+	(	new_writer(WS, Tick, W) ->
+		locked(register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws)),
+		(Reg == stopped -> wake(Ws, refused(not_started)) ; wake(Ws, ok)),
+		(	Reg == stopped ->
+			catch(task_cancel(W), _, true),
+			end(WS, stopped)
+		;	(	Reg = replaced(Old, Watchers) ->
+				close_conn(Old, close(1000, "replaced")),
+				notify_down(Watchers)
+			;	Reg = duplicate(Drop) ->
+				close_conn(Drop, close(1000, "duplicate"))
+			;	true
+			),
+			reader(Name, WS, W, Tick)
+		)
+	;	(nonvar(U) -> locked(take_dial(U, Ws)), wake(Ws, refused(no_writer)) ; true),
+		end(WS, error(no_writer))
 	).
+
+% The connection rule, applied by each side as its own side of a handshake completes. With no other connection to
+% the peer, this one is registered (ok). Another with the same incarnation of the peer, dialled by the other node,
+% means both dialled at once: both sides keep the one dialled by the node whose name is greater in standard order,
+% and close the other with duplicate and no node down, so it is dropped here (duplicate(W)) or replaces the other
+% (duplicate(Old)). Otherwise the peer restarted, or gave the other up as after node_disconnect/1 with its close not
+% yet read here, and the other goes down with node down's rules (replaced). A URL dialled is recorded as reaching
+% the peer, in place of any it reached before.
 
 register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws) :-
 	(nonvar(U) -> take_dial(U, Ws) ; Ws = []),
 	(	\+ node(_, _) -> Reg = stopped
-	;	retract(conn(Name, _, _, _, Old, _)) -> Reg = replaced(Old)
+	;	conn(Name, OldInc, _, _, Old, OldDialler) ->
+		(	OldInc == Inc, OldDialler \== Dialler ->
+			node(self(Me, _, _, _, _), _),
+			(Me @> Name -> Keep = true ; Keep = false),
+			(	Dialler == Keep ->
+				retract(conn(Name, _, _, _, Old, _)),
+				Reg = duplicate(Old)
+			;	Reg = duplicate(W)
+			)
+		;	retract(conn(Name, _, _, _, Old, _)),
+			take_watchers(Name, Watchers),
+			Reg = replaced(Old, Watchers)
+		)
 	;	Reg = ok
 	),
-	(Reg == stopped -> true ; assertz(conn(Name, Inc, Max, WS, W, Dialler))),
-	(	nonvar(U), U \== Name, Reg \== stopped, \+ dialled_as(U, _) -> assertz(dialled_as(U, Name))
+	(	Reg == stopped -> true
+	;	Reg == duplicate(W) -> true
+	;	assertz(conn(Name, Inc, Max, WS, W, Dialler))
+	),
+	(	nonvar(U), U \== Name, Reg \== stopped ->
+		retractall(dialled_as(U, _)),
+		assertz(dialled_as(U, Name))
 	;	true
 	).
 
 % The reader, the connection's only one: it acts on each term, and after the handshake it never writes. A close, end
-% of file, a read error or Tick seconds with nothing read end the connection.
+% of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
+% longer of that and the peer's tick once the peer's first tick(Ms) says what that is.
 
 reader(Name, WS, W, Tick) :-
-	(node(self(_, _, _, _, Own), _) -> true ; Own = []),
+	(own(Own) -> true ; Own = []),
 	catch(set_stream(WS, timeout(Tick)), _, true),
-	read_loop(WS, Own, Why),
+	catch(read_loop(WS, Own, Tick, Tick, Why), E, Why = error(E)),
 	conn_ended(Name, WS, W, Why).
 
-read_loop(WS, Own, Why) :-
+read_loop(WS, Own, Tick, Wait, Why) :-
 	catch(read_frame(WS, M), E, M = error(E)),
 	(	M = term(T) ->
-		act(T, Own),
-		read_loop(WS, Own, Why)
+		act(T, Own, WS, Tick, Wait, Wait1),
+		read_loop(WS, Own, Tick, Wait1, Why)
 	;	Why = M
 	).
 
-act(send(To, Msg), Own) :- !, deliver(To, Msg, Own).
-act(_, _).		% tick, and what a later dialect might send
+act(send(To, Msg), Own, _, _, Wait, Wait) :- !, deliver(To, Msg, Own).
+act(tick(Ms), _, WS, Tick, Wait, Wait1) :-
+	integer(Ms),
+	Ms > 0,
+	Wait1 is max(Tick, Ms / 1000),
+	Wait1 =\= Wait,
+	!,
+	catch(set_stream(WS, timeout(Wait1)), _, true).
+act(_, _, _, _, Wait, Wait).		% a tick that changes nothing, and what a later dialect might send
 
 % A send to this node: to a task id, or to a name, dropped if nobody holds it, as Erlang's {Name, Node} ! Msg is. One
 % naming another node is dropped too.
@@ -770,27 +851,23 @@ local_target(X, Pid) :- atom(X), actors:'$actor_name'(X, Pid).
 % down's rules run only if this connection was still the registered one.
 
 conn_ended(Name, WS, W, _Why) :-
-	locked((retract(conn(Name, _, _, WS, _, _)) -> Mine = true ; Mine = false)),
+	locked((retract(conn(Name, _, _, WS, _, _)) -> take_watchers(Name, Ws) ; Ws = [])),
 	catch(task_cancel(W), _, true),
-	(Mine == true -> node_down(Name) ; true),
+	notify_down(Ws),
 	catch(close(WS), _, true).
-
-% Node down: each node_monitor/1 holder is told. Links, monitors and pending spawns come in later steps.
-
-node_down(Name) :-
-	locked(findall(T-Node, retract(watcher(Name, T, Node)), Ws)),
-	forall(member(T-Node, Ws), catch(task_send(T, nodedown(Node)), error(_, _), true)).
 
 % Writers...
 
-% Thread '$node_io' holds one writer task per connection and nothing else, so no busy actor holds up the ticks.
+% Thread '$node_io' holds one writer task per connection and nothing else, so no busy actor holds up the ticks. If it
+% has ended, the next to need it starts it again; a start that loses the race for its alias leaves the winner's.
 
 start_io :-
-	(	io_task(_) -> true
+	(	io_task(_), catch(thread_property('$node_io', status(running)), _, fail) -> true
 	;	task_self(Me),
-		thread_create(webnodes:io_main(Me), _, [detached(true), alias('$node_io')]),
+		catch(thread_create(webnodes:io_main(Me), _, [detached(true), alias('$node_io')]), _, fail) ->
 		task_recv('$node_io_up'(Io), []),
-		locked(assertz(io_task(Io)))
+		locked((retractall(io_task(_)), assertz(io_task(Io))))
+	;	true
 	).
 
 io_main(Parent) :-
@@ -798,37 +875,52 @@ io_main(Parent) :-
 	task_send(Parent, '$node_io_up'(Me)),
 	io_loop.
 
+% A writer whose asker has gone is cancelled, and an error here ends no other connection's writer.
+
 io_loop :-
 	task_recv(M, []),
 	(	M = new_writer(From, Ref, WS, Tick) ->
-		task_create(webnodes:writer(WS, Tick), W),
-		task_send(From, '$node_writer'(Ref, W))
+		catch(task_create(webnodes:writer(WS, Tick), W), _, W = none),
+		(	catch(task_send(From, '$node_writer'(Ref, W)), _, fail) -> true
+		;	W == none -> true
+		;	catch(task_cancel(W), _, true)
+		)
 	;	true
 	),
 	io_loop.
 
+% Fails if '$node_io' doesn't answer within five seconds or can't make the task.
+
 new_writer(WS, Tick, W) :-
+	catch(start_io, _, true),
 	io_task(Io),
 	next_ref(Ref),
 	task_self(Me),
-	task_send(Io, new_writer(Me, Ref, WS, Tick)),
-	task_recv('$node_writer'(Ref, W), []).
+	catch(task_send(Io, new_writer(Me, Ref, WS, Tick)), _, fail),
+	task_recv('$node_writer'(Ref, W), [timeout(5)]),
+	W \== none.
 
-% A writer sends a tick when it has sent nothing for Tick/4 seconds, and a close when told; it ends at that, or at a
-% write error, which the reader sees as the connection going.
+% A writer sends tick(Ms), its node's tick in milliseconds, at once and then every Tick/4 seconds whatever else goes
+% out, and a close when told. It ends at that, or at a write error, which the reader sees as the connection going.
 
 writer(WS, Tick) :-
 	Period is Tick / 4,
-	writer_loop(WS, Period).
+	Ms is max(1, round(Tick * 1000.0)),
+	format(string(Beat), "tick(~d) .", [Ms]),
+	(beat(WS, Beat) -> writer_loop(WS, Period, Beat) ; true).
 
-writer_loop(WS, Period) :-
+writer_loop(WS, Period, Beat) :-
 	(	task_recv(M, [timeout(Period)]) ->
 		(	M = close(Code, Text) -> catch(ws_send(WS, close(Code, Text)), error(_, _), true), Next = stop
 		;	Next = go
 		)
-	;	catch((ws_send(WS, text("tick .")), Next = go), error(_, _), Next = stop)
+	;	beat(WS, Beat) -> Next = go
+	;	Next = stop
 	),
-	(Next == go -> writer_loop(WS, Period) ; true).
+	(Next == go -> writer_loop(WS, Period, Beat) ; true).
+
+beat(WS, Beat) :-
+	catch(ws_send(WS, text(Beat)), error(_, _), fail).
 
 % The HTTP side...
 
@@ -843,11 +935,13 @@ request(Request) :-
 serve(Self, Path, Tick, Request) :-
 	memberchk(path(P), Request),
 	(same_path(P, Path) -> true ; throw(http_reply(not_found(P)))),
-	(	locked(take_handshake) ->
-		catch(upgrade(Self, webnodes:accepted_conn(Tick), Request), E, true),
-		(	var(E) -> locked(handshake_done)
+	next_ref(Ref),
+	(	locked(take_slot(Ref)) ->
+		catch(upgrade(Self, webnodes:accepted_conn(Tick, Ref), Request), E, true),
+		(	var(E) -> locked(slot_done(Ref))
 		;	E = http_reply(switching_protocols(_, _)) -> throw(E)
-		;	locked(handshake_done), throw(E)
+		;	locked(slot_done(Ref)),
+			throw(E)
 		)
 	;	unavailable("too many handshakes")
 	).
@@ -862,37 +956,57 @@ same_path(P, Path) :-
 	strip_slashes(PCs0, PCs),
 	Cs == PCs.
 
-take_handshake :-
-	handshakes(N),
+% A slot is held from the upgrade till accepted_conn/4 gives it back. One never given back, as when the upgrade's
+% thread can't be made, is taken back once the handshake's time and five seconds more have passed.
+
+take_slot(Ref) :-
+	'$monotonic_time'(Now),
+	forall((slot(R, D), D < Now), retract(slot(R, D))),
+	findall(R, slot(R, _), Rs),
+	length(Rs, N),
 	N < 16,
-	N1 is N + 1,
-	retract(handshakes(N)),
-	assertz(handshakes(N1)).
+	handshake_seconds(Secs),
+	Deadline is Now + Secs + 5,
+	assertz(slot(Ref, Deadline)).
 
-handshake_done :-
-	retract(handshakes(N)),
-	N1 is max(N - 1, 0),
-	assertz(handshakes(N1)).
+slot_done(Ref) :-
+	retractall(slot(Ref, _)).
 
-accepted_conn(Tick, WS, R) :-
-	locked(handshake_done),
+accepted_conn(Tick, Ref, WS, R) :-
+	locked(slot_done(Ref)),
 	(R = ok(peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, false, Tick, _) ; true).
 
 % Sends...
 
 % A send to another node, from actor_send/2: refused if cyclic or too big for the peer, and dropped if the node can't
-% be reached or the write fails.
+% be reached or the write fails. One to this node by another of its URLs, such as an alias or localhost, is taken
+% here, as a send by its name is.
 
 :- multifile(actors:'$actor_remote'/1).
 
 actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg).
 
 remote_send(X@Node, Msg) :-
-	(acyclic_term(Msg) -> true ; throw(error(type_error(acyclic_term, Msg), actor_send/2))),
-	connect(Node, R),
-	(	R = ok(conn(Name, _, Max, WS, _, _)) ->
-		catch(send_frame(WS, Max, send(X@Name, Msg), actor_send/2), E, send_failed(E))
-	;	true
+	(	this_node(Node) ->
+		actors:'$actor_resolve_here'(X, X@Node, Pid, actor_send/2),
+		catch(task_send(Pid, Msg), error(existence_error(task, _), _), true)
+	;	acyclic_term(Msg) ->
+		connect(Node, R),
+		(	R = ok(conn(Name, _, Max, WS, _, _)) ->
+			catch(send_frame(WS, Max, send(X@Name, Msg), actor_send/2), E, send_failed(E))
+		;	true
+		)
+	;	throw(error(type_error(acyclic_term, Msg), actor_send/2))
+	).
+
+% Whether a URL is one of this node's own, as given or normalised; a connected one is another node's.
+
+this_node(Node) :-
+	own(Own),
+	(	memberchk(Node, Own) -> true
+	;	\+ conn_of(Node, _),
+		normalise_url(Node, N),
+		memberchk(N, Own)
 	).
 
 send_failed(E) :-

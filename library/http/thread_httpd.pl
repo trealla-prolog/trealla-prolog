@@ -9,7 +9,7 @@ called, so it is usually the last thing a program does.
 
 Options:
 
-  * port(?Port): an integer, Host:Port, or unbound for any free port.
+  * port(?Port): an integer, Host:Port, or 0 or unbound for any free port.
   * ssl([certificate_file(File), key_file(File)]): serve HTTPS.
   * timeout(Secs): how long a TLS handshake may take, and reading a
     request wait for more input, 60 by default, or infinite. A connection
@@ -63,7 +63,7 @@ http_switch_protocol(Goal, Options) :-
 :- dynamic('$http_stop'/1).
 
 http_server(Goal, Options) :-
-	(memberchk(port(Port), Options) -> true ; Port = _),
+	(memberchk(port(Port0), Options) -> any_port(Port0, Port) ; true),
 	(	memberchk(ssl(SSL), Options) ->
 		(memberchk(certificate_file(Cert), SSL) -> true ; Cert = 'fullchain.pem'),
 		(memberchk(key_file(Key), SSL) -> true ; Key = 'privkey.pem'),
@@ -77,6 +77,14 @@ http_server(Goal, Options) :-
 	print_message(informational, format("Started server at ~a://localhost:~w/", [Scheme, PortNum])),
 	retractall('$http_stop'(PortNum)),
 	setup_call_cleanup(true, (started(Goal, Options, PortNum), accept_loop(S, Goal, Scheme, PortNum, T)), socket_server_close(S)).
+
+% Port 0 is left unbound, so socket_server_open/3 binds it to the port the system picks.
+
+any_port(Port0, Port) :-
+	(	Port0 == 0 -> true
+	;	nonvar(Port0), Port0 = Host:P, P == 0 -> Port = Host:_
+	;	Port = Port0
+	).
 
 started(Goal, Options, Port) :-
 	(	memberchk(started(G0), Options) ->

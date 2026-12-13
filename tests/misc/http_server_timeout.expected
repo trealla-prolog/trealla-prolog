@@ -1,4 +1,5 @@
 timeout(0): domain_error(timeout,0)
+started: the port bound, for port(0) and Host:0
 http: served behind a quiet connection
 https: served behind a quiet connection
 https: served behind a quiet TLS client

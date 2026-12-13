@@ -1,5 +1,5 @@
-% Node A of tests/misc/nodes.sh, at ws://127.0.0.1:3461/node with tick(2). It drives B (nodes/peer.pl, port 3462) and
-% C (port 3463, another cookie), and is given B's process id to stop and kill it.
+% Node A of tests/misc/nodes.sh, at ws://127.0.0.1:3461/node with tick(2). It drives B (nodes/peer.pl, port 3462), C
+% (port 3463, another cookie) and D (port 3464, tick(30)), and is given B's process id to stop and kill it.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -9,18 +9,26 @@
 a('ws://127.0.0.1:3461/node').
 b('ws://127.0.0.1:3462/node').
 c('ws://127.0.0.1:3463/node').
+d('ws://127.0.0.1:3464/node').
 
 main(BPid) :-
-	a(A), b(B), c(C),
+	a(A), b(B), c(C), d(D),
 	node_start([port(3461), name(A), cookie(secret), tick(2)]),
 	await_node(B, 100),
 	await_port(3463, 100),
+	await_port(3464, 100),
 	sends(B),
 	limits(B),
 	traffic(B),
 	busy_peer(B),
 	timers(B),
 	disconnect(B),
+	self_aliases,
+	crossing(B),
+	alias_redial(B),
+	slots_reclaimed(B),
+	io_restart(B),
+	mixed_ticks(D),
 	cookie(C),
 	handshakes(B),
 	silent(B),
@@ -251,6 +259,112 @@ killed(B, BPid) :-
 	say(send_to_killed_peer, dropped),
 	nodes(Ns),
 	say(nodes_after_kill, Ns).
+
+% A send to this node by another of its URLs is taken here, as one by its name is, with no connection to itself.
+
+self_aliases :-
+	actor_self(Id@_),
+	actor_send(Id@'ws://localhost:3461/node', alias(1)),
+	actor_send(Id@'WS://127.0.0.1:3461/node/', alias(2)),
+	(	actor_recv(alias(1), [timeout(2)]), actor_recv(alias(2), [timeout(2)]) -> say(self_by_alias, got)
+	;	say(self_by_alias, lost)
+	),
+	e(actor_send(nobody@'ws://localhost:3461/node', x), self_alias_nobody),
+	nodes(Ns),
+	say(nodes_after_self_alias, Ns).
+
+% Both nodes dial each other at once, each with node_monitor/1, three times: each keeps the connection dialled by the
+% node whose name is greater and closes the other as a duplicate with no node down, so both end with the same one.
+
+crossing(B) :-
+	actor_self(Me),
+	crossings(B, Me, 3, Rs),
+	say(crossings, Rs).
+
+crossings(_, _, 0, []) :- !.
+crossings(B, Me, K, [R|Rs]) :-
+	get_time(T0),
+	At is T0 + 0.5,
+	actor_send(ctl@B, cross(Me, At)),
+	node_disconnect(B),
+	get_time(T1),
+	Wait is max(0, At - T1),
+	sleep(Wait),
+	node_monitor(B),
+	N is 20 + K,
+	actor_send(ctl@B, ping(Me, N)),
+	(	actor_recv(crossed(P), [timeout(5)]), actor_recv(pong(_, N), [timeout(5)]) ->
+		sleep(0.5),
+		nodes(NsA),
+		actor_send(ctl@B, nodes(Me)),
+		(actor_recv(nodes(NsB), [timeout(5)]) -> true ; NsB = timeout),
+		(actor_recv(nodedown(_), [timeout(0)]) -> Down = yes ; Down = no),
+		node_demonitor(B),
+		actor_send(P, report(Me)),
+		(actor_recv(crosser_down(DownB), [timeout(5)]) -> true ; DownB = timeout),
+		a(A),
+		(NsA == [B], NsB == [A], Down == no, DownB == no -> R = ok ; R = r(NsA, NsB, Down, DownB))
+	;	R = lost
+	),
+	K1 is K - 1,
+	crossings(B, Me, K1, Rs).
+
+% A URL that last reached another node is recorded afresh when it reaches this one: one dial, not one per send.
+
+alias_redial(B) :-
+	actor_self(Me),
+	L = 'ws://localhost:3462/node',
+	assertz(webnodes:dialled_as(L, 'ws://ghost:1/node')),
+	actor_send(ctl@L, ping(Me, 30)),
+	recv(pong(_, 30), R1),
+	say(alias_send, R1),
+	node_monitor(B),
+	actor_send(ctl@L, ping(Me, 31)),
+	recv(pong(_, 31), R2),
+	say(alias_resend, R2),
+	sleep(0.3),
+	nodedown_since(alias_resend_nodedown),
+	node_demonitor(B),
+	nodes(Ns),
+	say(nodes_after_alias, Ns).
+
+% Handshake slots never given back, as by upgrades whose threads couldn't be made, are taken back after their time.
+
+slots_reclaimed(B) :-
+	actor_self(Me),
+	actor_send(ctl@B, stale_slots(Me)),
+	recv(stale_slots, R),
+	say(stale_slots_set, R),
+	node_disconnect(B),
+	sleep(0.3),
+	e(node_connect(B), connect_past_stale_slots),
+	actor_send(ctl@B, slots(Me)),
+	(actor_recv(slots(N), [timeout(5)]) -> say(slots_after, N) ; say(slots_after, timeout)).
+
+% Thread '$node_io' ended: the next connection starts it again, and its ticks keep the node up.
+
+io_restart(B) :-
+	thread_signal('$node_io', throw(stop)),
+	sleep(0.3),
+	(catch(thread_property('$node_io', status(running)), _, fail) -> say(io_ended, no) ; say(io_ended, yes)),
+	node_disconnect(B),
+	sleep(0.3),
+	e(node_connect(B), connect_after_io_ended),
+	node_monitor(B),
+	sleep(3),
+	nodedown_since(io_restarted_nodedown),
+	node_demonitor(B).
+
+% D runs tick(30) and A tick(2): A waits the longer of the two, so D's ticks every 7.5 s keep the connection up.
+
+mixed_ticks(D) :-
+	node_monitor(D),
+	sleep(3),
+	nodedown_since(mixed_ticks_nodedown),
+	node_demonitor(D),
+	nodes(Ns),
+	(memberchk(D, Ns) -> say(mixed_ticks_connected, yes) ; say(mixed_ticks_connected, no)),
+	node_disconnect(D).
 
 % Helpers...
 
