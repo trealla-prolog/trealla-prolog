@@ -1,0 +1,15 @@
+call_1 ok
+call_2 ok
+once_call_2 ok
+qualified ok
+qualified_call ok
+findall ok
+forall ok
+not ok
+clause ok
+retract ok
+assertz ok
+task_call ok
+task_call_2 ok
+task_create ok
+repeated

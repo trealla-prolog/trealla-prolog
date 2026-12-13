@@ -33,6 +33,7 @@ void set_unloaded(module *m, const char *filename);
 const char *get_loaded(const module *m, const char *filename);
 void set_parent(const module *m, const char *filename, const char *parent);
 void convert_to_literal(module *m, cell *c);
+void convert_owned_to_literal(module *m, cell *c);
 unsigned search_op(module *m, const char *name, unsigned *specifier, bool prefer_unifix);
 unsigned match_op(module *m, const char *name, unsigned *specifier, unsigned arity);
 unsigned get_op(module *m, const char *name, unsigned specifier);

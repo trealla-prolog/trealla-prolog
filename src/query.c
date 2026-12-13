@@ -3411,7 +3411,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 
 	if (m) {
 		if (is_cstring(c))
-			convert_to_literal(m, c);
+			convert_owned_to_literal(m, c);
 
 		pr = inherit ? search_predicate(m, c) : find_predicate(m, c);
 		return pr ? thread_local_shadow(pr) : NULL;
@@ -3420,7 +3420,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	if (is_interned(c))
 		pr = c->match;
 	else if (is_cstring(c))
-		convert_to_literal(q->st.m, c);
+		convert_owned_to_literal(q->st.m, c);
 
 	if (pr && pr->is_abolished) {
 		if ((pr = search_predicate(q->st.m, c)) != NULL)
@@ -3678,9 +3678,8 @@ bool match_head(query *q)
 
 		if (is_interned(c))
 			pr = c->match;
-		else if (is_cstring(c)) {
-			convert_to_literal(q->st.m, c);
-		}
+		else if (is_cstring(c))
+			convert_owned_to_literal(q->st.m, c);
 
 		// One abolished and since redefined is cached afresh, or every call here would search for it.
 
