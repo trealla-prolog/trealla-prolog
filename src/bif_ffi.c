@@ -2247,7 +2247,14 @@ static void ffi_callback_error(query *q, query *subq, const char *kind, const ch
 {
 	cell pi[3];
 	make_struct(pi, g_slash_s, 2, 2);
-	make_atom(pi+1, g->val_off);
+
+	if (is_interned(g))
+		make_atom(pi+1, g->val_off);
+	else {
+		pi[1] = *g;			// a text name: only printed, while g still holds it
+		pi[1].num_cells = 1;
+	}
+
 	make_int(pi+2, arity);
 	char *ctx = print_ball_to_strbuf(subq, pi, 0);
 	char *culprit = c ? print_ball_to_strbuf(subq, c, c_ctx) : NULL;
@@ -2429,7 +2436,17 @@ static void ffi_callback_run(query *q, const ffi_callback *cb, void *ret, void *
 	make_struct(goal+1, g_colon_s, 2, total-2);
 	copy_cells(goal+2, cb->goal+1, 1);
 	copy_cells(goal+3, g, gn);
-	make_struct(goal+3, g->val_off, arity, gn-1+extra);
+	pl_idx name = is_interned(g) ? g->val_off : new_atom(q->pl, C_STR(q, g));	// it names the predicate called
+
+	if (name == ERR_IDX) {
+		if (goal != stackbuf)
+			TPL_free(goal);
+
+		ffi_callback_no_memory(q);
+		return;
+	}
+
+	make_struct(goal+3, name, arity, gn-1+extra);
 	pl_idx first = 3 + gn, at = first;
 	unsigned var_num = cb->num_vars;
 	bool ok = true;
@@ -2559,7 +2576,7 @@ static bool bif_foreign_callback_4(query *q)
 	cell *g = p1;
 	pl_ctx g_ctx = p1_ctx;
 
-	while (is_compound(g) && (get_arity(g) == 2) && (g->val_off == g_colon_s)) {
+	while (is_compound(g) && (get_arity(g) == 2) && is_named(g, g_colon_s)) {
 		cell *cm = deref(q, g+1, g_ctx);
 		pl_ctx cm_ctx = q->latest_ctx;
 

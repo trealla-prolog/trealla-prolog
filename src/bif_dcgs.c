@@ -402,7 +402,7 @@ static cell *dcg_deref(dcg_ctx *c, const cell *t, pl_ctx t_ctx, pl_ctx *out_ctx)
 
 static bool is_functor(const cell *t, pl_idx functor, unsigned arity)
 {
-	return is_interned(t) && (t->val_off == functor) && (get_arity(t) == arity);
+	return is_named(t, functor) && (get_arity(t) == arity);
 }
 
 static cell *nth_arg(const cell *t, unsigned n)
@@ -429,7 +429,7 @@ static bool dcg_is_constr(const cell *t)
 		return true;
 
 	if (!is_interned(t))
-		return false;
+		return is_named(t, g_cut_s);	// of the constructs only ! has arity 0, as text has
 
 	const pl_idx f = t->val_off;
 	const unsigned a = get_arity(t);
@@ -764,7 +764,7 @@ static dcg_rc xlate_alt(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 
 	dcg_rc rc;
 
-	if ((b->val_off == g_disjunction_s) && is_functor(lhs, g_if_then_s, 2))
+	if (is_named(b, g_disjunction_s) && is_functor(lhs, g_if_then_s, 2))
 		rc = xlate_pair(c, g_if_then_s, lhs, l_ctx, s0, s0_ctx, s, s_ctx);
 	else
 		rc = xlate_body(c, lhs, l_ctx, s0, s0_ctx, s, s_ctx);
@@ -858,15 +858,15 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 		return rc;
 	}
 
-	if (!is_interned(b)) {
+	const pl_idx f = get_atom_idx(c->pl, b);	// a text atom may name a construct too: !
+	const unsigned a = get_arity(b);
+
+	if (f == ERR_IDX) {
 		// 15. nonvar, non-callable: raised here, never emitted bare.
 		rc = xlate_nonterminal(c, b, b_ctx, s0, s0_ctx, s, s_ctx);
 		c->depth--;
 		return rc;
 	}
-
-	const pl_idx f = b->val_off;
-	const unsigned a = get_arity(b);
 
 	// 4. (A, B) (7.14.3)
 

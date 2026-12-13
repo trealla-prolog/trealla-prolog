@@ -1,0 +1,21 @@
+match_consulted ok
+sort_dedup ok
+assert_and_match ok
+retract ok
+first_arg_index ok
+assoc_key ok
+write_quoted ok
+flag_value_error ok
+zz_listed_fact(1).
+listing_name ok
+zz_listed_fact(1).
+listing_indicator ok
+listing_unknown ok
+abolish_table ok
+import_as ok
+write_option ok
+evaluable ok
+dcg_cut ok
+tail_call ok
+tail_call_quoted ok
+goal_expansion ok

@@ -19,7 +19,7 @@ static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, boo
 	*mp = NULL;
 
 	if (!is_var(*p1)) {
-		if (((*p1)->val_off == g_colon_s) && (get_arity(*p1) == 2)) {
+		if (is_named(*p1, g_colon_s) && (get_arity(*p1) == 2)) {
 			cell *cm = deref(q, *p1 + 1, *p1_ctx);
 
 			if (is_var(cm)) {
@@ -89,7 +89,7 @@ static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
 
 	cell *t = *p1;
 	pl_ctx t_ctx = *p1_ctx;
-	bool is_rule = (t->val_off == g_neck_s) && (get_arity(t) == 2);
+	bool is_rule = (is_named(t, g_neck_s)) && (get_arity(t) == 2);
 	cell *h = is_rule ? deref(q, t+1, t_ctx) : t;
 	pl_ctx h_ctx = is_rule ? q->latest_ctx : t_ctx;
 
@@ -375,13 +375,13 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 
 static bool rule_head_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, bool *status)
 {
-	if (*mp || ((*p1)->val_off != g_neck_s) || (get_arity(*p1) != 2))
+	if (*mp || !is_named(*p1, g_neck_s) || (get_arity(*p1) != 2))
 		return true;
 
 	cell *h = deref(q, *p1 + 1, *p1_ctx);
 	pl_ctx h_ctx = q->latest_ctx;
 
-	if ((h->val_off != g_colon_s) || (get_arity(h) != 2))
+	if (!is_named(h, g_colon_s) || (get_arity(h) != 2))
 		return true;
 
 	cell *cm = deref(q, h + 1, h_ctx);
@@ -1479,12 +1479,12 @@ static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arit
 static bool do_listing(query *q, bool alt, bool dump)
 {
 	GET_FIRST_ARG(p1,callable);
-	pl_idx name = p1->val_off;
+	pl_idx name = get_atom_idx(q->pl, p1);
 	pl_int arity = -1;
 
 	module *m = NULL;
 
-	if (p1->val_off == g_colon_s) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		p1 = p1 + 1;
 		cell *cm = deref(q, p1, p1_ctx);
 
@@ -1499,7 +1499,7 @@ static bool do_listing(query *q, bool alt, bool dump)
 		p1 += p1->num_cells;
 		p1 = deref(q, p1, p1_ctx);
 		p1_ctx = q->latest_ctx;
-		name = p1->val_off;
+		name = get_atom_idx(q->pl, p1);
 	}
 
 	if (get_arity(p1)) {
@@ -1528,12 +1528,15 @@ static bool do_listing(query *q, bool alt, bool dump)
 		if (get_smallint(p3) < 0)
 			return throw_error(q, p3, p3_ctx, "domain_error", "not_less_than_zero");
 
-		name = new_atom(q->pl, C_STR(q, p2));
+		name = get_atom_idx(q->pl, p2);
 		arity = get_smallint(p3);
 
 		if (!CMP_STRING_TO_CSTR(q, p1, "//"))
 			arity += 2;
 	}
+
+	if (name == ERR_IDX)
+		return false;		// a name never interned names no predicate, as an unknown interned one doesn't
 
 	if (arity >= 0) {
 		cell tmp;
@@ -1571,7 +1574,7 @@ static bool bif_sys_dump_term_2(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,atom);
 	GET_FIRST_RAW_ARG(p1x,any);
-	bool deref = p2->val_off == g_true_s;
+	bool deref = is_named(p2, g_true_s);
 	p1 = deref ? p1 : p1x;
 	return do_dump_term(q, p1x, p1x_ctx, p1, p1_ctx, deref, 0);
 }

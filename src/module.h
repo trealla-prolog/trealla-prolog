@@ -98,7 +98,7 @@ bool is_bif_overridden(module *m, cell *c);
 
 inline static builtins *get_builtin_term(module *m, cell *c, bool *found, bool *evaluable)
 {
-	builtins *b = get_builtin_by_atom(m->pl, c->val_off, get_arity(c), found, evaluable);
+	builtins *b = get_builtin_by_atom(m->pl, get_atom_idx(m->pl, c), get_arity(c), found, evaluable);
 
 	if (b && !b->evaluable && m->bif_overrides && is_bif_overridden(m, c)) {
 		if (found) *found = false;

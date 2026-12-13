@@ -614,7 +614,7 @@ bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 	// set, so nothing is left to put back, where a refusal threw with it set and later goals ran as arithmetic:
 	// float(3) and rational(1.5) succeeded as type tests after catch(_ is integer(2), _, true)
 
-	if (!b->evaluable && (c->val_off != g_float_s) && (b->fn != bif_rational_1)) {
+	if (!b->evaluable && !is_named(c, g_float_s) && (b->fn != bif_rational_1)) {
 		builtins *e = NULL;
 #if USE_FFI
 		e = ffi_evaluable_twin(b);
@@ -668,7 +668,16 @@ bool call_userfun(query *q, cell *c, pl_ctx c_ctx)
 	// An expression built or read at run time arrives untagged, so bind it to the evaluable of
 	// its name and arity as rebind_builtin() does for a goal, rather than refusing it (#1183).
 
-	builtins *b = get_evaluable_by_atom(q->pl, c->val_off, get_arity(c));
+	pl_idx off = get_atom_idx(q->pl, c);
+	builtins *b = off != ERR_IDX ? get_evaluable_by_atom(q->pl, off, get_arity(c)) : NULL;
+
+	if (b && !is_interned(c)) {
+		cell tmp;						// a text atom's characters overlay bif_ptr, so an interned copy is called
+		make_atom(&tmp, off);
+		tmp.bif_ptr = b;
+		tmp.flags |= FLAG_INTERNED_EVALUABLE;
+		return call_builtin(q, &tmp, c_ctx);
+	}
 
 	if (b) {
 		c->bif_ptr = b;

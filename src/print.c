@@ -1706,7 +1706,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 	cell *c1 = get_arity(c) && running ? deref(q, FIRST_ARG(c), c_ctx) : NULL;
 
 	if (running && is_interned(c) && get_arity(c)
-		&& q->numbervars && (c->val_off == g_sys_var_s) && c1
+		&& q->numbervars && is_named(c, g_sys_var_s) && c1
 		&& is_integer(c1) && (get_smallint(c1) >= 0)) {
 		char tmpbuf[256];
 		emit(q, varformat2(tmpbuf, sizeof(tmpbuf), c1));
@@ -1905,8 +1905,8 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool is_lhs_yf = IS_YF(lhs_specifier);
 		bool is_op_lhs = lhs_pri;
 		bool parens = is_lhs_xf;
-		bool space = (c->val_off == g_minus_s) && (is_number(lhs) || is_op_lhs);
-		if ((c->val_off == g_plus_s) && is_op_lhs) space = true;
+		bool space = (is_named(c, g_minus_s)) && (is_number(lhs) || is_op_lhs);
+		if (is_named(c, g_plus_s) && is_op_lhs) space = true;
 		int ch = peek_char_utf8(src);
 		if (uni_isalpha(ch)) space = true;
 		if (lhs_pri > my_priority) { parens = true; space = false; }
@@ -1990,8 +1990,8 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 			q->last_thing = WAS_SPACE;
 		}
 
-		bool space = (c->val_off == g_minus_s) && (is_number(rhs) || is_op_rhs);
-		if ((c->val_off == g_plus_s) && is_op_rhs) space = true;
+		bool space = (is_named(c, g_minus_s)) && (is_number(rhs) || is_op_rhs);
+		if (is_named(c, g_plus_s) && is_op_rhs) space = true;
 		int ch = peek_char_utf8(src);
 		if (uni_isalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
 		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
@@ -2004,9 +2004,9 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		if ((rhs_pri > 0) && !get_arity(rhs)) parens = true;
 		//if (my_priority && (rhs_pri == my_priority) && strcmp(src, "-") && strcmp(src, "+")) parens = true;
 		if (!strcmp(src, "-") && (rhs_pri == my_priority) && (get_arity(rhs) > 1)) parens = true;
-		if ((c->val_off == g_minus_s) && starts_with_number(q, rhs, rhs_ctx, running)) parens = true;
-		if ((c->val_off == g_minus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
-		if ((c->val_off == g_plus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
+		if (is_named(c, g_minus_s) && starts_with_number(q, rhs, rhs_ctx, running)) parens = true;
+		if (is_named(c, g_minus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
+		if (is_named(c, g_plus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
 
 		if (!strcmp(src, "?-") || !strcmp(src, ":-")) space = 1;
 
@@ -2286,7 +2286,7 @@ static unsigned written_op_priority(query *q, cell *c, pl_ctx c_ctx, bool runnin
 
 	// '$VAR'(N) is written as a variable under numbervars even when '$VAR' is an operator
 
-	if (my_priority && running && q->numbervars && (c->val_off == g_sys_var_s) && (get_arity(c) == 1)) {
+	if (my_priority && running && q->numbervars && is_named(c, g_sys_var_s) && (get_arity(c) == 1)) {
 		cell *c1 = deref(q, FIRST_ARG(c), c_ctx);
 
 		if (is_integer(c1) && (get_smallint(c1) >= 0))

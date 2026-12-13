@@ -68,8 +68,8 @@ static bool is_lists_member(const predicate *pr)
 static bool body_needs_call_check(const cell *c)
 {
 	while (is_interned(c) && (get_arity(c) == 2)
-		&& ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))) {
+		&& (is_named(c, g_conjunction_s) || is_named(c, g_disjunction_s)
+			|| is_named(c, g_if_then_s) || is_named(c, g_soft_cut_s))) {
 		const cell *lhs = c + 1;
 
 		if (body_needs_call_check(lhs))
@@ -86,7 +86,7 @@ static bool body_needs_call_check(const cell *c)
 static bool is_runtime_goal(const cell *c)
 {
 	return is_var(c) || !is_callable(c)
-		|| ((c->val_off == g_call_s) && (get_arity(c) == 1) && is_var(c+1));
+		|| (is_named(c, g_call_s) && (get_arity(c) == 1) && is_var(c+1));
 }
 
 // A Recovery only known at run time still goes through call/1, as catch/3 did.
@@ -155,7 +155,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 	for (;;) {
 		// T1 , T2
 
-		while (((*src)->val_off == g_conjunction_s) && (get_arity((*src)) == 2)) {
+		while (is_named(*src, g_conjunction_s) && (get_arity((*src)) == 2)) {
 			*src += 1;
 			compile_term(pr, cl, dst, src);							// LHS
 		}
@@ -164,7 +164,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 
 		// T1 -> T2 ; T3
 
-		if (((*src)->val_off == g_disjunction_s) && (get_arity((*src)) == 2)
+		if (is_named(*src, g_disjunction_s) && (get_arity((*src)) == 2)
 			&& c->bif_ptr && (get_arity(c) == 2)
 			&& (c->bif_ptr->fn == bif_iso_if_then_2)) {
 			cell *src0 = *src;
@@ -194,7 +194,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 
 		// T1 *-> T2 ; T3
 
-		if (((*src)->val_off == g_disjunction_s) && (get_arity((*src)) == 2)
+		if (is_named(*src, g_disjunction_s) && (get_arity((*src)) == 2)
 			&& c->bif_ptr && (get_arity(c) == 2)
 			&& (c->bif_ptr->fn == bif_soft_if_then_2)) {
 			cell *src0 = *src;
@@ -225,7 +225,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 
 		// T1 ; T2
 
-		if (((*src)->val_off == g_disjunction_s) && (get_arity((*src)) == 2)) {
+		if (is_named(*src, g_disjunction_s) && (get_arity((*src)) == 2)) {
 			cell *src0 = *src;
 			*src += 1;
 			cell *save_dst1 = *dst;
@@ -245,7 +245,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 			break;
 		}
 
-		if (((*src)->val_off == g_if_s) && (get_arity((*src)) == 3)) {
+		if (is_named(*src, g_if_s) && (get_arity((*src)) == 3)) {
 			cell *src0 = *src;
 			*src += 1;
 			unsigned var_num = cl->num_vars++;
@@ -288,7 +288,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 
 	// T1 -> T2
 
-	if (((*src)->val_off == g_if_then_s) && (get_arity((*src)) == 2)) {
+	if (is_named(*src, g_if_then_s) && (get_arity((*src)) == 2)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -307,7 +307,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 
 	// T1 *-> T2
 
-	if (((*src)->val_off == g_soft_cut_s) && (get_arity((*src)) == 2)) {
+	if (is_named(*src, g_soft_cut_s) && (get_arity((*src)) == 2)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -323,7 +323,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_call_s) && (get_arity((*src)) > 1) && is_callable(c)) {
+	if (is_named(*src, g_call_s) && (get_arity((*src)) > 1) && is_callable(c)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		uint32_t arity = get_arity((*src)) - 1;
@@ -370,7 +370,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_call_s) && (get_arity((*src)) == 1)) {
+	if (is_named(*src, g_call_s) && (get_arity((*src)) == 1)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -391,7 +391,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_once_s) && (get_arity((*src)) == 1)) {
+	if (is_named(*src, g_once_s) && (get_arity((*src)) == 1)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -415,7 +415,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 
 	// catch(Goal, Catcher, Recovery), left to catch/3 itself when Goal is only known at run time
 
-	if (((*src)->val_off == g_catch_s) && (get_arity((*src)) == 3) && !is_runtime_goal(c)) {
+	if (is_named(*src, g_catch_s) && (get_arity((*src)) == 3) && !is_runtime_goal(c)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -445,7 +445,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_ignore_s) && (get_arity((*src)) == 1)) {
+	if (is_named(*src, g_ignore_s) && (get_arity((*src)) == 1)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -470,7 +470,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_negation_s) && (get_arity((*src)) == 1)) {
+	if (is_named(*src, g_negation_s) && (get_arity((*src)) == 1)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -496,7 +496,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_forall_s) && (get_arity((*src)) == 2)) {
+	if (is_named(*src, g_forall_s) && (get_arity((*src)) == 2)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		unsigned var_num2 = cl->num_vars++;
@@ -549,7 +549,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_notunify_s) && (get_arity((*src)) == 2)) {
+	if (is_named(*src, g_notunify_s) && (get_arity((*src)) == 2)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
@@ -573,7 +573,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (((*src)->val_off == g_colon_s) && (get_arity((*src)) == 2) && is_callable((c))) {
+	if (is_named(*src, g_colon_s) && (get_arity((*src)) == 2) && is_callable((c))) {
 		unsigned var_num1 = cl->num_vars++;
 		*src += 1;
 		make_instr((*dst)++, g_sys_module_s, bif_sys_module_1, 1, 1);
@@ -595,7 +595,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 	// member(X, L) that resolves to lists:member/2 runs as '$member'(X, L, V), V a hidden variable for its place in L
 
 
-	if (((*src)->val_off == g_member_s) && (get_arity(*src) == 2) && is_lists_member((*src)->match)) {
+	if (is_named(*src, g_member_s) && (get_arity(*src) == 2) && is_lists_member((*src)->match)) {
 		unsigned var_num = cl->num_vars++;
 		*src += 1;
 		cell *save_dst = *dst;

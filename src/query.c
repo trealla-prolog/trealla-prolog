@@ -296,31 +296,31 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 		return;
 
 #ifndef DEBUG
-	if (c->val_off == g_sys_succeed_on_retry_s)
+	if (is_named(c, g_sys_succeed_on_retry_s))
 		return;
 
-	if (c->val_off == g_sys_fail_on_retry_s)
+	if (is_named(c, g_sys_fail_on_retry_s))
 		return;
 
-	if (c->val_off == g_sys_jump_s)
+	if (is_named(c, g_sys_jump_s))
 		return;
 
-	if (c->val_off == g_sys_drop_barrier_s)
+	if (is_named(c, g_sys_drop_barrier_s))
 		return;
 
-	if (c->val_off == g_sys_block_catcher_s)
+	if (is_named(c, g_sys_block_catcher_s))
 		return;
 
-	if (c->val_off == g_sys_catch_s)
+	if (is_named(c, g_sys_catch_s))
 		return;
 
-	if (c->val_off == g_sys_catch_exit_s)
+	if (is_named(c, g_sys_catch_exit_s))
 		return;
 
-	if (c->val_off == g_conjunction_s)
+	if (is_named(c, g_conjunction_s))
 		return;
 
-	if (c->val_off == g_disjunction_s)
+	if (is_named(c, g_disjunction_s))
 		return;
 #endif
 
@@ -331,7 +331,7 @@ static void trace_call(query *q, cell *c, pl_ctx c_ctx, box_t box)
 
 	cell *as_member = NULL;
 
-	if ((c->val_off == g_sys_member_s) && (get_arity(c) == 3)) {
+	if (is_named(c, g_sys_member_s) && (get_arity(c) == 3)) {
 		pl_idx n = c->num_cells - 1;
 
 		if ((as_member = TPL_malloc(sizeof(cell)*n)) != NULL) {
@@ -1016,7 +1016,7 @@ cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extr
 	unsigned arity = get_arity(p1);
 
 	if (!is_interned(p1) || (p1->num_cells < (arity + SHARE_ARG_CELLS))
-		|| is_control_functor(p1->val_off, arity) || ((arity == 2) && (p1->val_off == g_colon_s)))
+		|| is_control_functor(p1->val_off, arity) || ((arity == 2) && is_named(p1, g_colon_s)))
 		return prepare_call(q, noskip, p1, p1_ctx, extras);
 
 	int var_num = bind_args_to_vars(q, p1, p1_ctx);
@@ -1957,9 +1957,9 @@ static const cell *skip_landings(const cell *c)
 		if (!is_interned(c))
 			break;
 
-		if ((c->val_off == g_true_s) && !get_arity(c))
+		if (is_named(c, g_true_s) && !get_arity(c))
 			c += c->num_cells;						// landing
-		else if ((c->val_off == g_sys_jump_s) && (get_arity(c) == 1)
+		else if (is_named(c, g_sys_jump_s) && (get_arity(c) == 1)
 			&& is_smallint(c+1) && (get_smallint(c+1) > 0))
 			c += get_smallint(c+1);					// jump to a landing
 		else
@@ -2027,7 +2027,7 @@ static void reuse_frame(query *q, unsigned num_vars)
 
 	// This is if the last call was actually call/n
 
-	if (c_next->val_off == g_sys_drop_barrier_s)
+	if (is_named(c_next, g_sys_drop_barrier_s))
 		drop_choice(q);
 
 	// Release all the current frame's slots before copying: the new frame's can overlap them...
@@ -2886,7 +2886,7 @@ bool has_next_key(query *q)
 	for (rule *next = chain_next(q, q->st.dbe); next; next = chain_next(q, next)) {
 		cell *dkey = next->cl.cells;
 
-		if ((dkey->val_off == g_neck_s) && (get_arity(dkey) == 2))
+		if (is_named(dkey, g_neck_s) && (get_arity(dkey) == 2))
 			dkey++;
 
 		//DUMP_TERM("next", dkey, q->st.cur_ctx, 0);
@@ -2944,7 +2944,7 @@ static bool expand_meta_predicate(query *q, predicate *pr)
 
 		// Already qualified, whatever M is, as in SWI and Scryer.
 
-		if ((get_arity(k0) == 2) && (k0->val_off == g_colon_s))
+		if ((get_arity(k0) == 2) && is_named(k0, g_colon_s))
 			;
 		else if (!is_interned(k0) || is_iso_list(k0))
 			;

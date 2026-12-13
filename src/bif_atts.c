@@ -42,7 +42,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx, bool is_minus)
 	if (!c->val_attrs && is_minus)
 		return true;
 
-	if (((attr->val_off == g_minus_s) || (attr->val_off == g_plus_s)) && (get_arity(attr) == 1))
+	if ((is_named(attr, g_minus_s) || is_named(attr, g_plus_s)) && (get_arity(attr) == 1))
 		attr++;
 
 	CHECKED(add_trail(q, p1_ctx, p1->var_num, c->val_attrs));
@@ -126,7 +126,7 @@ static bool bif_put_atts_2(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 	GET_NEXT_ARG(p2,callable);
-	bool is_minus = (p2->val_off == g_minus_s) && (get_arity(p2) == 1);
+	bool is_minus = (is_named(p2, g_minus_s)) && (get_arity(p2) == 1);
 
 	if (is_iso_list(p2)) {
 		PROLOG_LIST_HANDLER(p2);
@@ -161,7 +161,7 @@ static bool bif_get_atts_2(query *q)
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
 	pl_ctx c_ctx = q->latest_ctx;
-	bool is_minus = !is_var(p2) && (p2->val_off == g_minus_s) && (get_arity(p2) == 1);
+	bool is_minus = !is_var(p2) && is_named(p2, g_minus_s) && (get_arity(p2) == 1);
 
 	if (!c->val_attrs)
 		return is_minus ? true : false;
@@ -196,7 +196,7 @@ static bool bif_get_atts_2(query *q)
 
 	cell *attr = p2;
 
-	if (((p2->val_off == g_minus_s) || (p2->val_off == g_plus_s)) && (get_arity(p2) == 1))
+	if ((is_named(p2, g_minus_s) || is_named(p2, g_plus_s)) && (get_arity(p2) == 1))
 		attr++;
 
 	unsigned a_arity = get_arity(attr);

@@ -313,19 +313,19 @@ bool bif_parse_csv_line_3(query *q)
 
 			cell *c = deref(q, h + 1, h_ctx);
 
-			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				trim = true;
-			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				numbers = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				use_strings = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_false_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
 			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
 				arity = get_smallint(c);
 			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
 				functor = C_STR(q, c);
-			else if (!strcmp("assert", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("assert", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				do_assert = true;
 			else if (!strcmp("sep", C_STR(q, h)) && is_atom(c) && (C_STRLEN_UTF8(c) == 1))
 				sep = peek_char_utf8(C_STR(q, c));
@@ -373,17 +373,17 @@ bool bif_parse_csv_file_2(query *q)
 
 			cell *c = deref(q, h + 1, h_ctx);
 
-			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				trim = true;
-			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				numbers = true;
-			else if (!strcmp("comments", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("comments", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				comments = true;
-			else if (!strcmp("header", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("header", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				header = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				use_strings = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_false_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
 			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
 				arity = get_smallint(c);
@@ -579,19 +579,19 @@ bool bif_write_csv_file_3(query *q)
 
 			cell *c = deref(q, h + 1, h_ctx);
 
-			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			if (!strcmp("trim", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				trim = true;
-			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("numbers", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				numbers = true;
-			else if (!strcmp("comments", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("comments", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				comments = true;
-			else if (!strcmp("append", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("append", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				append = true;
-			else if (!strcmp("header", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("header", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				header = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_true_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				use_strings = true;
-			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && (c->val_off == g_false_s))
+			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
 			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
 				arity = get_smallint(c);

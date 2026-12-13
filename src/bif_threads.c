@@ -1580,7 +1580,7 @@ static bool bif_thread_create_3(query *q)
 			if (!is_boolean(name))
 				return throw_error(q, name, name_ctx, "type_error", "bool");
 
-			if (name->val_off == g_true_s)
+			if (is_named(name, g_true_s))
 				is_detached = true;
 		} else if (!CMP_STRING_TO_CSTR(q, c, "stack_limit")) {
 			if (is_var(name))
