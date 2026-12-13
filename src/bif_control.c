@@ -138,10 +138,10 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 	}
 
 	if ((get_arity(p1) == 2) && is_builtin(p1)
-		&& ((p1->val_off == g_conjunction_s)
-			|| (p1->val_off == g_disjunction_s)
-			|| (p1->val_off == g_if_then_s)
-			|| (p1->val_off == g_soft_cut_s)
+		&& (is_named(p1, g_conjunction_s)
+			|| is_named(p1, g_disjunction_s)
+			|| is_named(p1, g_if_then_s)
+			|| is_named(p1, g_soft_cut_s)
 			)
 		&& (p1 = check_body_callable(p1)) != NULL) {
 		*status = throw_error(q, save_p1, q->st.cur_ctx, "type_error", "callable");
@@ -199,7 +199,7 @@ static bool bif_iso_call_n(query *q)
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -226,7 +226,7 @@ static bool bif_iso_call_n(query *q)
 
 	const bool share = !is_cstring(p1)
 		&& !is_control_functor(p1->val_off, goal_arity)
-		&& !((goal_arity == 2) && (p1->val_off == g_colon_s));
+		&& !((goal_arity == 2) && is_named(p1, g_colon_s));
 
 	CHECKED(init_tmp_heap(q));
 
@@ -326,7 +326,7 @@ bool bif_iso_call_1(query *q)
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -385,7 +385,7 @@ static bool bif_iso_once_1(query *q)
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -459,7 +459,7 @@ static bool bif_ignore_1(query *q)
 			return status;
 	}
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -600,10 +600,10 @@ static bool bif_iso_disjunction_2(query *q)
 	// Deref first: the LHS may be a variable bound to (C -> T) at run time.
 
 	if (is_interned(p1) && (get_arity(p1) == 2)) {
-		if (p1->val_off == g_if_then_s)
+		if (is_named(p1, g_if_then_s))
 			return do_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
 
-		if (p1->val_off == g_soft_cut_s)
+		if (is_named(p1, g_soft_cut_s))
 			return do_soft_if_then_else(q, p1+1, p1+1+p1[1].num_cells, p1_ctx);
 	}
 
@@ -952,9 +952,9 @@ static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
 
 	unsigned arity = get_arity(c);
 
-	if (!((c->val_off == g_sys_succeed_on_retry_s) && ((arity == 3) || (arity == 4)))
-		&& !((c->val_off == g_sys_fail_on_retry_s) && (arity == 3))
-		&& !((c->val_off == g_sys_catch_s) && (arity == 5)))
+	if (!(is_named(c, g_sys_succeed_on_retry_s) && ((arity == 3) || (arity == 4)))
+		&& !(is_named(c, g_sys_fail_on_retry_s) && (arity == 3))
+		&& !(is_named(c, g_sys_catch_s) && (arity == 5)))
 		return false;
 
 	const cell *tail = c + c->num_cells;
@@ -999,7 +999,7 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 		// These close off a construct the shift is inside, and only work in place too.
 
 		if (is_interned(c) && ((c->val_off == g_sys_block_catcher_s)
-			|| (c->val_off == g_sys_catch_exit_s) || (c->val_off == g_sys_cut_s))) {
+			|| is_named(c, g_sys_catch_exit_s) || is_named(c, g_sys_cut_s))) {
 			c += c->num_cells;
 			continue;
 		}
@@ -1251,8 +1251,8 @@ bool bif_sys_call_check_1(query *q)
 	GET_FIRST_ARG(p1,callable);
 
 	if ((is_builtin(p1) && !is_evaluable(p1)
-		&& ((p1->val_off == g_conjunction_s) || (p1->val_off == g_disjunction_s)
-			|| (p1->val_off == g_if_then_s) || (p1->val_off == g_soft_cut_s))
+		&& (is_named(p1, g_conjunction_s) || is_named(p1, g_disjunction_s)
+			|| is_named(p1, g_if_then_s) || is_named(p1, g_soft_cut_s))
 		) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
 		p1 = clone_term_to_tmp(q, p1, p1_ctx);
@@ -2192,7 +2192,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	if (no_context && (tmp->num_cells > 2)) {
 		cell *culprit = tmp + tmp->num_cells - 3;
 
-		if (is_compound(culprit) && (culprit->val_off == g_slash_s)
+		if (is_compound(culprit) && is_named(culprit, g_slash_s)
 			&& (get_arity(culprit) == 2)) {
 			// A fresh slot: var zero would print the frame's first binding, and failing must not corrupt the term.
 

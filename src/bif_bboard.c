@@ -280,7 +280,7 @@ static bool bif_bb_b_put_2(query *q)
 	GET_NEXT_ARG(p2,any);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;
@@ -399,7 +399,7 @@ static bool bif_bb_put_2(query *q)
 	GET_NEXT_ARG(p2,any);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;
@@ -494,7 +494,7 @@ static bool bif_bb_get_2(query *q)
 	GET_FIRST_ARG(p1,nonvar);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;
@@ -564,7 +564,7 @@ static bool bif_bb_delete_2(query *q)
 	GET_FIRST_ARG(p1,nonvar);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;
@@ -643,7 +643,7 @@ static bool bif_sys_bb_update_3(query *q)
 	GET_FIRST_ARG(p1,nonvar);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;
@@ -731,7 +731,7 @@ static bool bif_sys_bb_is_live_1(query *q)
 	GET_FIRST_ARG(p1,nonvar);
 
 	if (is_compound(p1) &&
-		((p1->val_off != g_colon_s) || (get_arity(p1) != 2)))
+		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
 	module *m;

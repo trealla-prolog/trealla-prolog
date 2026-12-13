@@ -2823,7 +2823,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2835,7 +2835,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2847,7 +2847,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2859,7 +2859,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2871,7 +2871,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2883,7 +2883,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2895,7 +2895,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2920,7 +2920,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}
@@ -2932,7 +2932,7 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (!is_interned(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
+		if (!is_iso_atom(c1) || (CMP_STRING_TO_CSTR(q, c1, "true") && CMP_STRING_TO_CSTR(q, c1, "false"))) {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;
 		}

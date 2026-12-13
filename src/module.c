@@ -308,9 +308,8 @@ predicate *find_predicate(module *m, cell *c)
 	tmp.num_cells = 1;
 	tmp.match = NULL;
 
-	if (is_cstring(c)) {
-		tmp.val_off = new_atom(m->pl, C_STR(m, c));
-	}
+	if (is_cstring(c) && ((tmp.val_off = get_atom_idx(m->pl, c)) == ERR_IDX))
+		return NULL;		// a name never interned names no predicate, and looking doesn't intern it
 
 	set_arity(&tmp, arity);
 	predicate *pr = NULL;
@@ -499,7 +498,7 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 	if (created) *created = false;
 	bool found, evaluable;
 
-	if ((c->val_off == g_neck_s) || is_var(c) || (get_arity(c) > MAX_PROCEDURE_ARITY))
+	if (is_named(c, g_neck_s) || is_var(c) || (get_arity(c) > MAX_PROCEDURE_ARITY))
 		return NULL;
 
 	builtins *b;
@@ -660,17 +659,24 @@ static void destroy_predicate(module *m, predicate *pr)
 	TPL_free(pr);
 }
 
-bool find_goal_expansion(module *m, cell *c)
+// By the name's offset, from get_atom_idx(): a goal's name may be text, and ERR_IDX matches no hook
+
+static inline bool find_goal_expansion_idx(const module *m, pl_idx off, unsigned arity)
 {
 	if (m->wild_goal_expansion)
 		return true;
 
-	for (pi *g = m->gex_head; g; g = g->next) {
-		if ((g->key.val_off == c->val_off) && (get_arity(&g->key) == get_arity(c)))
+	for (const pi *g = m->gex_head; g; g = g->next) {
+		if ((g->key.val_off == off) && (get_arity(&g->key) == arity))
 			return true;
 	}
 
 	return false;
+}
+
+bool find_goal_expansion(module *m, cell *c)
+{
+	return find_goal_expansion_idx(m, get_atom_idx(m->pl, c), get_arity(c));
 }
 
 // Like find_goal_expansion but ignores a module's wildcard (var-headed)
@@ -680,8 +686,13 @@ bool find_goal_expansion(module *m, cell *c)
 
 bool find_goal_expansion_specific(module *m, cell *c)
 {
+	if (!m->gex_head)
+		return false;
+
+	pl_idx off = get_atom_idx(m->pl, c);
+
 	for (pi *g = m->gex_head; g; g = g->next) {
-		if ((g->key.val_off == c->val_off) && (get_arity(&g->key) == get_arity(c)))
+		if ((g->key.val_off == off) && (get_arity(&g->key) == get_arity(c)))
 			return true;
 	}
 
@@ -690,18 +701,21 @@ bool find_goal_expansion_specific(module *m, cell *c)
 
 bool search_goal_expansion(module *m, cell *c)
 {
-	if (find_goal_expansion(m, c))
+	const pl_idx off = get_atom_idx(m->pl, c);
+	const unsigned arity = get_arity(c);
+
+	if (find_goal_expansion_idx(m, off, arity))
 		return true;
 
 	if (m->pl->user_m) {
-		if (find_goal_expansion(m->pl->user_m, c))
+		if (find_goal_expansion_idx(m->pl->user_m, off, arity))
 			return true;
 	}
 
 	for (unsigned i = 0; i < m->idx_used; i++) {
 		module *tmp_m = m->used[i];
 
-		if (find_goal_expansion(tmp_m, c))
+		if (find_goal_expansion_idx(tmp_m, off, arity))
 			return true;
 	}
 
@@ -711,7 +725,7 @@ bool search_goal_expansion(module *m, cell *c)
 		if (m == tmp_m)
 			continue;
 
-		if (find_goal_expansion(tmp_m, c))
+		if (find_goal_expansion_idx(tmp_m, off, arity))
 			return true;
 	}
 
@@ -1529,7 +1543,7 @@ void set_meta_predicate_in_db(module *m, cell *c)
 
 static bool is_check_directive(const cell *c)
 {
-	if ((c->val_off == g_neck_s) && (get_arity(c) == 1))
+	if (is_interned(c) && (c->val_off == g_neck_s) && (get_arity(c) == 1))
 		return true;
 
 	return false;
@@ -1867,7 +1881,7 @@ bool do_use_module_2(module *cur_m, cell *c)
 		cell *head = PROLOG_LIST_HEAD(p2);
 
 		if (is_interned(head) && (get_arity(head) == 2)
-			&& ((head->val_off == g_as_s) || (head->val_off == g_colon_s))) {
+			&& (is_named(head, g_as_s) || is_named(head, g_colon_s))) {
 			cell *lhs = head + 1;
 			cell *rhs = lhs + lhs->num_cells;
 
@@ -1876,7 +1890,8 @@ bool do_use_module_2(module *cur_m, cell *c)
 			if (get_import_pi(m, lhs, &tmp) && is_atom(rhs)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
-				tmp.val_off = rhs->val_off;
+				tmp.val_off = is_interned(rhs) ? rhs->val_off : new_atom(m->pl, C_STR(m, rhs));	// it names a predicate
+				if (tmp.val_off == ERR_IDX) return false;
 				do_import_predicate(cur_m, m, pr, &tmp);
 			} else if (get_import_pi(m, lhs, &tmp)
 				&& is_structure(rhs) && (get_arity(rhs) == 2)) {
@@ -2512,7 +2527,7 @@ static void check_goal_expansion(module *m, cell *p1)
 {
 	cell *h = get_head(p1);
 
-	if (h->val_off != g_goal_expansion_s)
+	if (!is_named(h, g_goal_expansion_s))
 		return;
 
 	cell *arg1 = h + 1;
@@ -2571,7 +2586,7 @@ static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, boo
 
 	if ((arity == 2)
 		&& !GET_OP(c)
-		&& (c->val_off != g_braces_s)) {
+		&& !is_named(c, g_braces_s)) {
 		if (!e->op_done) {
 			e->is_op = search_op(m, C_STR(m, c), &e->specifier, false);
 			e->op_done = true;
@@ -2594,7 +2609,7 @@ static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, boo
 		else
 			c->flags |= FLAG_INTERNED_BUILTIN;
 
-		if (c->val_off != g_call_s)
+		if (!is_named(c, g_call_s))
 			return;
 	} else {
 		c->flags &= ~FLAG_INTERNED_BUILTIN;		// bound before a user definition overrode it
@@ -2652,24 +2667,24 @@ static void mark_tail_positions(cell *body)
 		cell *arg1 = body + 1;
 		cell *arg2 = arg1 + arg1->num_cells;
 
-		if ((body->val_off == g_conjunction_s) && (get_arity(body) == 2)) {
+		if (is_named(body, g_conjunction_s) && (get_arity(body) == 2)) {
 			body = arg2;							// (_ , Tail)
 			continue;
 		}
 
-		if ((body->val_off == g_disjunction_s) && (get_arity(body) == 2)) {
+		if (is_named(body, g_disjunction_s) && (get_arity(body) == 2)) {
 			mark_tail_positions(arg1);				// (Tail ; _)
 			body = arg2;							// (_ ; Tail)
 			continue;
 		}
 
-		if (((body->val_off == g_if_then_s) || (body->val_off == g_soft_cut_s))
+		if ((is_named(body, g_if_then_s) || is_named(body, g_soft_cut_s))
 			&& (get_arity(body) == 2)) {
 			body = arg2;							// (_ -> Tail)
 			continue;
 		}
 
-		if ((body->val_off == g_if_s) && (get_arity(body) == 3)) {
+		if (is_named(body, g_if_s) && (get_arity(body) == 3)) {
 			cell *arg3 = arg2 + arg2->num_cells;
 			mark_tail_positions(arg2);				// if(_, Tail, _)
 			body = arg3;							// if(_, _, Tail)
@@ -2686,7 +2701,7 @@ void process_clause(module *m, clause *cl)
 	cl->is_unique = false;
 	cell *c = cl->cells;
 
-	if (c->val_off == g_sys_record_key_s)
+	if (is_interned(c) && (c->val_off == g_sys_record_key_s))
 		return;
 
 	bool is_directive = is_check_directive(c);
@@ -2700,7 +2715,7 @@ void process_clause(module *m, clause *cl)
 
 		// Don't want to match on module qualified predicates
 
-		if (c->val_off == g_colon_s) {
+		if (is_named(c, g_colon_s)) {
 			process_cell(m, cl, c, 0, is_directive, &next_var, lookups);
 			last_was_colon = 3;
 		} else {
@@ -2823,6 +2838,60 @@ static bool clause_is_purgeable(cell *cells)
 
 pl_thread_local bool g_assert_oom;
 
+// Intern each goal named by a text atom as the clause enters the database, as a head is: process_clause() marks only
+// interned goals, and an unmarked last goal loses last-call optimisation. Arguments are data. True if any goal was.
+
+static inline bool is_body_construct(const cell *c)
+{
+	if (!is_interned(c))
+		return false;
+
+	const unsigned arity = get_arity(c);
+
+	if (arity == 2)
+		return (is_named(c, g_conjunction_s)) || is_named(c, g_disjunction_s) || is_named(c, g_if_then_s)
+			|| is_named(c, g_soft_cut_s) || is_named(c, g_colon_s);
+
+	return (arity == 3) && is_named(c, g_if_s);
+}
+
+static bool intern_body_goals(module *m, cell *body)
+{
+	bool any = false;
+
+	for (;;) {
+		if (is_cstring(body) && !is_string(body)) {
+			convert_owned_to_literal(m, body);
+			return true;
+		}
+
+		if (!is_body_construct(body))
+			return any;
+
+		cell *arg1 = body + 1;
+		cell *arg2 = arg1 + arg1->num_cells;
+
+		if (is_named(body, g_colon_s)) {
+			body = arg2;					// M:Goal
+			continue;
+		}
+
+		// The goal on the left is nearly always a plain one, so it's seen to here rather than by a call
+
+		if (is_cstring(arg1) && !is_string(arg1)) {
+			convert_owned_to_literal(m, arg1);
+			any = true;
+		} else if (is_body_construct(arg1))
+			any |= intern_body_goals(m, arg1);
+
+		if (get_arity(body) == 3) {
+			any |= intern_body_goals(m, arg2);	// if(_, Then, _)
+			body = arg2 + arg2->num_cells;
+		} else
+			body = arg2;
+	}
+}
+
 static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consulting)
 {
 	bool is_dirty = false;
@@ -2832,7 +2901,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	if (!is_check_directive(c)) {
 		c = get_head(p1);
 
-		if ((c->val_off == g_neck_s) && (get_arity(c) == 1)) {
+		if (is_named(c, g_neck_s) && (get_arity(c) == 1)) {
 			if (consulting)
 				fprintf(stderr, "Error: permission error modifying %s:(%s)/%u\n", m->name, C_STR(m, c), get_arity(c));
 
@@ -2841,7 +2910,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 		// Remove module from head if present...
 
-		if ((p1->val_off == g_neck_s) && (c->val_off == g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
+		if (is_named(p1, g_neck_s) && is_named(c, g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
 			const char *name = C_STR(m, FIRST_ARG(c));
 			module *tmp_m = find_module(m->pl, name), *save_m = m;
 
@@ -2876,7 +2945,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 				return NULL;
 			}
 
-		} else if ((c->val_off == g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
+		} else if (is_named(c, g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
 			const char *name = C_STR(m, FIRST_ARG(c));
 			module *tmp_m = find_module(m->pl, name);
 
@@ -2905,6 +2974,11 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 	if (is_cstring(c))
 		convert_owned_to_literal(m, c);
+
+	// An asserted clause keeps the marks process_clause() gave the term it copies, which a text goal never had
+
+	cell *body = get_body(p1);
+	bool reprocess = body && intern_body_goals(m, body) && !consulting;
 
 	predicate *pr = find_predicate(m, c);
 
@@ -3003,6 +3077,10 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	pr->last_modified = r->dbgen_created;	// incremental tabling (item 3)
 	r->filename = m->filename;
 	r->owner = pr;
+
+	if (reprocess)
+		process_clause(m, &r->cl);
+
 	return r;
 }
 

@@ -2784,12 +2784,10 @@ static bool bif_tbl_variant_table_3(query *q)
 		t = TPL_calloc(1, sizeof(table));
 		CHECKED(t);
 		t->status = TBL_FRESH;
-		// A non-interned callable would record functor 0 and then be
-		// invisible to abolish_table/1. Callables reaching here are
-		// interned in practice; if that ever changes this needs a real
-		// key rather than a silent 0.
+		// By name, as a goal read at run time may hold it as text: a tabled predicate's name is always interned
 
-		t->functor = is_interned(p1) ? p1->val_off : 0;
+		pl_idx functor = get_atom_idx(q->pl, p1);
+		t->functor = functor != ERR_IDX ? functor : 0;
 		t->arity = get_arity(p1);
 		t->ground = !num_vars;
 		t->leaf = leaf;
@@ -2864,7 +2862,8 @@ static bool tbl_directive_pred(query *q, predicate **prp)
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
-	tmp.val_off = p1->val_off;
+	tmp.val_off = is_interned(p1) ? p1->val_off : new_atom(q->pl, C_STR(q, p1));	// it names a predicate
+	CHECKED(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
 
 	// The module being CONSULTED, not q->st.m. This runs as a goal from
@@ -3027,11 +3026,11 @@ static bool bif_tbl_set_moded_3(query *q)
 
 	tbl_intern_atoms(q);
 
-	if (p3->val_off == s_min) t->agg_op = TBL_AGG_MIN;
-	else if (p3->val_off == s_max) t->agg_op = TBL_AGG_MAX;
-	else if (p3->val_off == s_first) t->agg_op = TBL_AGG_FIRST;
-	else if (p3->val_off == s_last) t->agg_op = TBL_AGG_LAST;
-	else if (p3->val_off == s_join) t->agg_op = TBL_AGG_JOIN;
+	if (is_named(p3, s_min)) t->agg_op = TBL_AGG_MIN;
+	else if (is_named(p3, s_max)) t->agg_op = TBL_AGG_MAX;
+	else if (is_named(p3, s_first)) t->agg_op = TBL_AGG_FIRST;
+	else if (is_named(p3, s_last)) t->agg_op = TBL_AGG_LAST;
+	else if (is_named(p3, s_join)) t->agg_op = TBL_AGG_JOIN;
 	else return throw_error(q, p3, p3_ctx, "domain_error", "table_mode");
 
 	t->agg_mask = (uint64_t)get_smallint(p2);
@@ -3081,9 +3080,9 @@ static bool bif_tbl_set_status_2(query *q)
 	if (!t)
 		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
 
-	if (p2->val_off == s_fresh) t->status = TBL_FRESH;
-	else if (p2->val_off == s_active) t->status = TBL_ACTIVE;
-	else if (p2->val_off == s_complete) t->status = TBL_COMPLETE;
+	if (is_named(p2, s_fresh)) t->status = TBL_FRESH;
+	else if (is_named(p2, s_active)) t->status = TBL_ACTIVE;
+	else if (is_named(p2, s_complete)) t->status = TBL_COMPLETE;
 	else return throw_error(q, p2, p2_ctx, "domain_error", "table_status");
 
 	return true;
@@ -3847,7 +3846,7 @@ static bool bif_tbl_goal_delem_2(query *q)
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,any);
 	tbl_intern_atoms(q);
-	bool neg = (p1->val_off == s_tnot) && (get_arity(p1) == 1);
+	bool neg = (is_named(p1, s_tnot)) && (get_arity(p1) == 1);
 	cell *g = neg ? deref(q, p1+1, p1_ctx) : p1;
 	pl_ctx g_ctx = neg ? q->latest_ctx : p1_ctx;
 
@@ -3863,7 +3862,8 @@ static bool bif_tbl_goal_delem_2(query *q)
 			return false;
 	} else {
 		const tbl_ans *a = tbl_cond_answer(q, t, g, g_ctx);
-		pl_idx functor = is_interned(g) ? g->val_off : 0;
+		pl_idx functor = get_atom_idx(q->pl, g);
+		functor = functor != ERR_IDX ? functor : 0;
 
 		for (table *t2 = s->all_tables; !a && t2; t2 = t2->all_next) {
 			if ((t2 != t) && (t2->functor == functor) && (t2->arity == get_arity(g)) && (a = tbl_cond_answer(q, t2, g, g_ctx)))
@@ -4554,8 +4554,11 @@ static bool bif_tbl_abolish_1(query *q)
 	if (s->in_use)
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
 
-	const pl_idx functor = p1->val_off;
+	const pl_idx functor = get_atom_idx(q->pl, p1);
 	const unsigned arity = (unsigned)get_smallint(p2);
+
+	if (functor == ERR_IDX)
+		return true;		// a name never interned names no tabled predicate
 
 	if (tbl_abolish(s, false, functor, arity))
 		s->generation++;

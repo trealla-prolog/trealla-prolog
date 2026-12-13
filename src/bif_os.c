@@ -1267,7 +1267,7 @@ static bool proc_env_inherit(proc_env *env)
 
 static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
 {
-	if (!is_compound(c) || (get_arity(c) != 2) || (c->val_off != g_eq_s))
+	if (!is_compound(c) || (get_arity(c) != 2) || !is_named(c, g_eq_s))
 		return NULL;
 
 	cell *k = deref(q, c + 1, c_ctx);

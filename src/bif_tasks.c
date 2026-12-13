@@ -1310,7 +1310,7 @@ static bool bif_task_call_n(query *q)
 	GET_FIRST_ARG(p1,callable);
 	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -1451,7 +1451,7 @@ static bool do_task_create(query *q, bool held, bool actor)
 
 	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -1743,11 +1743,11 @@ static const cell *opened_var(const cell *c)
 	unsigned a = get_arity(c);
 	const cell *v = c + 1;
 
-	if ((c->val_off == g_sys_member_s) && (a == 3))
+	if (is_named(c, g_sys_member_s) && (a == 3))
 		v += v->num_cells, v += v->num_cells;
-	else if (!(((c->val_off == g_sys_succeed_on_retry_s) && (a == 4))
-		|| ((c->val_off == g_sys_fail_on_retry_s) && (a == 3))
-		|| ((c->val_off == g_sys_catch_s) && (a == 5))))
+	else if (!((is_named(c, g_sys_succeed_on_retry_s) && (a == 4))
+		|| (is_named(c, g_sys_fail_on_retry_s) && (a == 3))
+		|| (is_named(c, g_sys_catch_s) && (a == 5))))
 		return NULL;
 
 	return is_var(v) ? v : NULL;
@@ -1760,8 +1760,8 @@ static bool is_closer(const cell *c)
 	if (!is_interned(c) || (get_arity(c) != 1) || (!is_var(c+1) && !is_integer(c+1)))
 		return false;
 
-	return (c->val_off == g_sys_cut_s) || (c->val_off == g_sys_drop_barrier_s)
-		|| (c->val_off == g_sys_block_catcher_s) || (c->val_off == g_sys_catch_exit_s);
+	return (is_named(c, g_sys_cut_s)) || is_named(c, g_sys_drop_barrier_s)
+		|| is_named(c, g_sys_block_catcher_s) || is_named(c, g_sys_catch_exit_s);
 }
 
 typedef struct { pl_ctx ctx; unsigned num; bool opened; } fork_var;

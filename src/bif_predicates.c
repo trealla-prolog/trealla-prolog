@@ -376,7 +376,7 @@ static bool bif_sys_sto_watch_2(query *q)
 	if (!unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx))
 		return false;
 
-	q->sto_watch = p2->val_off == g_true_s;
+	q->sto_watch = is_named(p2, g_true_s);
 	return true;
 }
 
@@ -2380,7 +2380,7 @@ static bool bif_sys_free_variable_set_3(query *q)
 	GET_NEXT_ARG(p3,any);
 	collect_vars_begin(q);
 
-	while (is_compound(p1) && (p1->val_off == g_caret_s) && (get_arity(p1) == 2)) {
+	while (is_compound(p1) && is_named(p1, g_caret_s) && (get_arity(p1) == 2)) {
 		cell *c = p1 + 1;
 		cell *v = deref(q, c, p1_ctx);
 		collect_vars_add(q, v, q->latest_ctx);
@@ -2689,7 +2689,7 @@ static bool pi_name_arity(query *q, cell *p1, pl_ctx p1_ctx, cell **name, unsign
 	const bool dcg = is_compound(p1) && (get_arity(p1) == 2) && !CMP_STRING_TO_CSTR(q, p1, "//");
 	*name = NULL;
 
-	if (!is_compound(p1) || (get_arity(p1) != 2) || ((p1->val_off != g_slash_s) && !dcg))
+	if (!is_compound(p1) || (get_arity(p1) != 2) || (!is_named(p1, g_slash_s) && !dcg))
 		return throw_error(q, p1, p1_ctx, "type_error", "predicate_indicator");
 
 	cell *pn = deref(q, p1 + 1, p1_ctx);
@@ -2711,7 +2711,7 @@ static bool bif_iso_current_rule_1(query *q)
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-	if (is_compound(p1) && (p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_compound(p1) && is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *pm = deref(q, p1 + 1, p1_ctx);
 		pl_ctx pm_ctx = q->latest_ctx;
 
@@ -3196,7 +3196,7 @@ static bool flag_value_error(query *q, cell *p1, cell *p2)
 	cell *tmp = alloc_heap(q, 2+p2->num_cells);
 	CHECKED(tmp);
 	make_instr(tmp, g_plus_s, bif_iso_add_2, 2, 1+p2->num_cells);
-	make_atom(tmp+1, p1->val_off);
+	dup_cells(tmp+1, p1, 1);
 	dup_cells(tmp+2, p2, p2->num_cells);
 	SET_OP(tmp, OP_YFX);
 	return throw_error(q, tmp, q->st.cur_ctx, "domain_error", "flag_value");
@@ -4629,7 +4629,7 @@ static bool is_predicate_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool *has_
 	if (is_var(p1))
 		return false;
 
-	if (!is_compound(p1) || (get_arity(p1) != 2) || (p1->val_off != g_slash_s))
+	if (!is_compound(p1) || (get_arity(p1) != 2) || !is_named(p1, g_slash_s))
 		return false;
 
 	cell *f = FIRST_ARG(p1), *a = NEXT_ARG(f);
@@ -4798,7 +4798,7 @@ static bool bif_must_be_4(query *q)
 	} else if (!strcmp(src, "pair")) {
 		if (!is_compound(p1) || (get_arity(p1) != 2))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
-		if (p1->val_off != g_minus_s)
+		if (!is_named(p1, g_minus_s))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
 	}
 
@@ -4940,7 +4940,7 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 	} else if (!strcmp(src, "pair")) {
 		if (!is_compound(p1) || (get_arity(p1) != 2))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
-		if (p1->val_off != g_minus_s)
+		if (!is_named(p1, g_minus_s))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
 	} else if (!strcmp(src, "assoc")) {
 		if (!is_callable(p1) || strcmp(C_STR(q, p1), "t") || (get_arity(p1) && (get_arity(p1) != 5)))
@@ -5013,7 +5013,7 @@ static bool bif_can_be_4(query *q)
 	} else if (!strcmp(src, "pair")) {
 		if (!is_compound(p1) || (get_arity(p1) != 2))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
-		if (p1->val_off != g_minus_s)
+		if (!is_named(p1, g_minus_s))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
 	}
 
@@ -5118,7 +5118,7 @@ static bool bif_can_be_2(query *q)
 	} else if (!strcmp(src, "pair")) {
 		if (!is_compound(p1) || (get_arity(p1) != 2))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
-		if (p1->val_off != g_minus_s)
+		if (!is_named(p1, g_minus_s))
 			return throw_error(q, p1, p1_ctx, "type_error", "pair");
 	} else if (!strcmp(src, "assoc")) {
 		if (!is_callable(p1) || strcmp(C_STR(q, p1), "t") || (get_arity(p1) && (get_arity(p1) != 5)))
@@ -6703,7 +6703,7 @@ static bool bif_sys_predicate_property_2(query *q)
 	cell tmp;
 	bool found = false, evaluable = false;
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 
@@ -6912,7 +6912,7 @@ static bool bif_sys_predicate_counts_3(query *q)
 	GET_NEXT_ARG(p3,any);
 	module *m = q->st.m;
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1 + 1, p1_ctx);
 
 		if (!is_atom(cm) || !(m = find_module(q->pl, C_STR(q, cm))))
@@ -7640,7 +7640,7 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 
 		cell *rhs = p1 + 1 + p1[1].num_cells;
 
-		if ((p1->val_off == g_conjunction_s) || (p1->val_off == g_dot_s)) {
+		if (is_named(p1, g_conjunction_s) || is_named(p1, g_dot_s)) {
 			bool ok = decl_spec(q, m, p1 + 1, p1_ctx, kind, incremental);
 
 			if (!ok || q->did_throw)
@@ -7650,7 +7650,7 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 			continue;
 		}
 
-		if (p1->val_off == g_colon_s) {
+		if (is_named(p1, g_colon_s)) {
 			cell *pm = deref(q, p1 + 1, p1_ctx);
 			pl_ctx pm_ctx = q->latest_ctx;
 
@@ -7671,7 +7671,7 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 			cell *o = deref(q, rhs, p1_ctx);
 			pl_ctx o_ctx = q->latest_ctx;
 
-			while (is_compound(o) && (o->val_off == g_conjunction_s) && (get_arity(o) == 2)) {
+			while (is_compound(o) && is_named(o, g_conjunction_s) && (get_arity(o) == 2)) {
 				cell *opt = deref(q, o + 1, o_ctx);
 				bool ok = dynamic_option(q, opt, q->latest_ctx, &incremental);
 
@@ -7804,7 +7804,7 @@ static bool bif_strip_module_3(query *q)
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,any);
 
-	if ((p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1+1, p1_ctx);
 		pl_ctx cm_ctx = q->latest_ctx;
 		cell *ct = deref(q, p1+2, p1_ctx);
@@ -7812,7 +7812,7 @@ static bool bif_strip_module_3(query *q)
 
 		// As in SWI, the innermost of nested qualifications: a:b:c is b and c.
 
-		while (is_atom(cm) && (ct->val_off == g_colon_s) && (get_arity(ct) == 2)) {
+		while (is_atom(cm) && is_named(ct, g_colon_s) && (get_arity(ct) == 2)) {
 			cell *ct2 = ct;
 			pl_ctx ct2_ctx = ct_ctx;
 			cell *cm2 = deref(q, ct2+1, ct2_ctx);

@@ -8,6 +8,16 @@ builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity);
 builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bool *evaluable);
 module *find_module(prolog *pl, const char *name);
 pl_idx new_atom(prolog *pl, const char *name);
+pl_idx find_atom(prolog *pl, const char *name);
+pl_idx get_text_atom_idx(prolog *pl, const cell *c);
+
+// An atom's or callable's offset by its name, interned or text, adding nothing: ERR_IDX for text never interned, which
+// therefore names no predicate, builtin, flag or hook.
+
+static inline pl_idx get_atom_idx(prolog *pl, const cell *c)
+{
+	return is_interned(c) ? c->val_off : get_text_atom_idx(pl, c);
+}
 bool is_multifile_in_db(prolog *pl, const char *mod, const char *name, unsigned arity);
 void load_builtins(prolog *pl);
 void uuid_gen(prolog *pl, uuid *u);

@@ -135,6 +135,61 @@ pl_idx new_atom(prolog *pl, const char *name)
 	return off;
 }
 
+// The offset of a name interned already, adding nothing: ERR_IDX for one that never was.
+
+pl_idx find_atom(prolog *pl, const char *name)
+{
+	(void)pl;
+	acquire_lock(&g_symtab_guard);
+	const void *val;
+	bool known = sl_get(g_symtab, name, &val);
+	release_lock(&g_symtab_guard);
+	return known ? (pl_idx)(size_t)val : ERR_IDX;
+}
+
+// is_named() for a cell not interned: a text atom, not a string, of the same name
+
+bool is_text_named(const cell *c, pl_idx off)
+{
+	if (!is_cstring(c) || is_string(c))
+		return false;
+
+	const char *name = g_global_atoms + off;
+	size_t len = _CSTRING_LEN(c);
+	return (strnlen(name, len + 1) == len) && !memcmp(_CSTRING_STR(c), name, len);	// never past the name's NUL
+}
+
+// get_atom_idx() for a cell not interned
+
+pl_idx get_text_atom_idx(prolog *pl, const cell *c)
+{
+	if (!is_cstring(c))
+		return ERR_IDX;
+
+	const char *s = _C_STR(pl, c);
+	size_t len = _C_STRLEN(pl, c);
+
+	if (memchr(s, 0, len))
+		return ERR_IDX;		// interned names stop at a NUL
+
+	if (!s[len])
+		return find_atom(pl, s);
+
+	char buf[256], *tmp = len < sizeof(buf) ? buf : TPL_malloc(len + 1);	// a slice of a longer text
+
+	if (!tmp)
+		return ERR_IDX;
+
+	memcpy(tmp, s, len);
+	tmp[len] = '\0';
+	pl_idx off = find_atom(pl, tmp);
+
+	if (tmp != buf)
+		TPL_free(tmp);
+
+	return off;
+}
+
 module *find_module(prolog *pl, const char *name)
 {
 	for (module *m = list_front(&pl->modules);
@@ -694,18 +749,15 @@ builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity)
 
 builtins *get_builtin(prolog *pl, const char *name, size_t len, unsigned arity, bool *found, bool *evaluable)
 {
-	acquire_lock(&g_symtab_guard);
-	const void *val;
-	bool known = sl_get(g_symtab, name, &val);
-	release_lock(&g_symtab_guard);
+	pl_idx off = find_atom(pl, name);
 
-	if (!known) {
+	if (off == ERR_IDX) {
 		if (found) *found = false;
 		if (evaluable) *evaluable = false;
 		return NULL;
 	}
 
-	return get_builtin_by_atom(pl, (pl_idx)(size_t)val, arity, found, evaluable);
+	return get_builtin_by_atom(pl, off, arity, found, evaluable);
 }
 
 builtins *get_fn_ptr(void *fn)

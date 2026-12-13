@@ -480,22 +480,22 @@ static unsigned parser_search_op(parser *p, const char *name, unsigned *specifie
 	return e->priority;
 }
 
-// new_atom() for the tokenizer: an atom's offset never changes, so a short name's is kept, and the global
-// symtab's lock and search skipped for the few names a big term repeats
+// new_atom() for the tokenizer, or find_atom() if add is false: an atom's offset never changes, so a short name's is
+// kept, and the global symtab's lock and search skipped for the few names a big term repeats
 
-static pl_idx parser_new_atom(parser *p, const char *name)
+static pl_idx parser_atom(parser *p, const char *name, bool add)
 {
 	size_t len = strlen(name);
 
 	if (!len || (len >= sizeof(p->atom_lookups[0].name)))
-		return new_atom(p->pl, name);
+		return add ? new_atom(p->pl, name) : find_atom(p->pl, name);
 
 	atom_lookup *e = &p->atom_lookups[((unsigned char)name[0] + (unsigned char)name[len-1] + (unsigned)len * 7) % (sizeof(p->atom_lookups) / sizeof(p->atom_lookups[0]))];
 
 	if (e->off && !strcmp(e->name, name))
 		return e->off;
 
-	pl_idx off = new_atom(p->pl, name);
+	pl_idx off = add ? new_atom(p->pl, name) : find_atom(p->pl, name);
 
 	if (off != ERR_IDX) {
 		memcpy(e->name, name, len+1);
@@ -831,10 +831,10 @@ static bool goal_run(parser *p, cell *goal)
 	if (p->error || p->internal || !is_interned(goal))
 		return false;
 
-	if ((goal->val_off == g_goal_expansion_s) && (get_arity(goal) == 2))
+	if (is_named(goal, g_goal_expansion_s) && (get_arity(goal) == 2))
 		return false;
 
-	if (goal->val_off == g_cut_s)
+	if (is_named(goal, g_cut_s))
 		return false;
 
 	query *q = query_create(p->m);
@@ -1347,7 +1347,7 @@ static bool quads(parser *p, cell *d)
 
 	// '?- Query.' or, labelled with a ground term, 'Name ?- Query.'
 
-	if ((d->val_off == g_quad_s) && ((get_arity(d) == 1) || (get_arity(d) == 2))) {
+	if (is_named(d, g_quad_s) && ((get_arity(d) == 1) || (get_arity(d) == 2))) {
 		cell *id = (get_arity(d) == 2) ? d + 1 : NULL;
 		cell *q = id ? id + id->num_cells : d + 1;
 
@@ -1678,9 +1678,9 @@ static bool directive_term(parser *p, cell *c)
 
 	// Every conjunct is then a declaration, so the chain is walked in a loop, checked once
 
-	if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)
+	if (is_named(c, g_conjunction_s) && (get_arity(c) == 2)
 		&& is_declaration(p, c) && !has_initialization(p, c)) {
-		while ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+		while (is_named(c, g_conjunction_s) && (get_arity(c) == 2)) {
 			cell *lhs = c + 1;
 
 			if (!directive_term(p, lhs) || p->error)
@@ -1881,7 +1881,7 @@ static bool directive_term(parser *p, cell *c)
 	if (!strcmp(dirname, "attribute") && (get_arity(c) == 1)) {
 		cell *arg = c + 1;
 
-		if (arg->val_off == g_slash_s) {
+		if (is_named(arg, g_slash_s)) {
 			cell *f = arg;
 			char *name = C_STR(p->m, f+1);
 			unsigned arity = get_smallint(f+2);
@@ -1889,10 +1889,10 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
-		while (arg->val_off == g_conjunction_s) {
+		while (is_named(arg, g_conjunction_s)) {
 			cell *f = arg + 1;
 
-			if ((!is_compound(f)) || (f->val_off != g_slash_s))
+			if ((!is_compound(f)) || !is_named(f, g_slash_s))
 				break;
 
 			char *name = C_STR(p->m, f+1);
@@ -1903,7 +1903,7 @@ static bool directive_term(parser *p, cell *c)
 
 		cell *f = arg;
 
-		if ((!is_compound(f)) || (f->val_off != g_slash_s))
+		if ((!is_compound(f)) || !is_named(f, g_slash_s))
 			return true;
 
 		char *name = C_STR(p->m, f+1);
@@ -2388,7 +2388,7 @@ static bool directive_term(parser *p, cell *c)
 		} else if (!strcmp(dirname, "encoding")) {
 			p1 += 1;
 		} else if (!strcmp(dirname, "meta_predicate")) {
-			if (p1->val_off == g_conjunction_s)
+			if (is_named(p1, g_conjunction_s))
 				p1 += 1;
 
 			set_meta_predicate_in_db(m, p1);
@@ -2441,7 +2441,7 @@ static void mark_next_cut(cell *c)
 		cell *arg1 = c + 1;
 		cell *arg2 = arg1 + arg1->num_cells;
 
-		if ((c->val_off == g_conjunction_s) && (get_arity(c) == 2)) {
+		if (is_named(c, g_conjunction_s) && (get_arity(c) == 2)) {
 			if (starts_with_cut(arg2))
 				arg1->flags |= FLAG_INTERNED_NEXT_CUT;
 
@@ -2450,14 +2450,14 @@ static void mark_next_cut(cell *c)
 			continue;
 		}
 
-		if (((c->val_off == g_disjunction_s) || (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))
+		if ((is_named(c, g_disjunction_s) || is_named(c, g_if_then_s) || is_named(c, g_soft_cut_s))
 			&& (get_arity(c) == 2)) {
 			mark_next_cut(arg1);
 			c = arg2;
 			continue;
 		}
 
-		if ((c->val_off == g_if_s) && (get_arity(c) == 3)) {
+		if (is_named(c, g_if_s) && (get_arity(c) == 3)) {
 			mark_next_cut(arg1);
 			mark_next_cut(arg2);
 			c = arg2 + arg2->num_cells;
@@ -2477,15 +2477,15 @@ static void check_first_cut(clause *cl)
 
 	mark_next_cut(c);
 
-	if (c->val_off == g_cut_s) {
+	if (is_interned(c) && !get_arity(c) && (c->val_off == g_cut_s)) {
 		cl->is_first_cut = true;
 		return;
 	}
 
-	if (c->val_off == g_conjunction_s) {
+	if (is_interned(c) && (get_arity(c) == 2) && (c->val_off == g_conjunction_s)) {
 		c += 1;
 
-		if (c->val_off == g_cut_s) {
+		if (is_interned(c) && !get_arity(c) && (c->val_off == g_cut_s)) {
 			cl->is_first_cut = true;
 			return;
 		}
@@ -2868,7 +2868,7 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 			continue;
 		}
 
-		if (c->val_off == g_anon_s)
+		if (is_named(c, g_anon_s))
 			c->flags |= FLAG_VAR_ANON;
 
 		unsigned var_in_head = get_in_head(p, C_STR(p, c));
@@ -2902,8 +2902,8 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 			// && (p->vartab.name[i][strlen(p->vartab.name[i])-1] != '_')
 			&& (GET_POOL(p, vartab_off(p, i))[0] != '_')) {
 			if (!p->pl->quiet
-				&& !((cl->cells->val_off == g_neck_s) && get_arity(cl->cells) == 1)
-				&& !((cl->cells->val_off == g_quad_s) && ((get_arity(cl->cells) == 1) || (get_arity(cl->cells) == 2)))
+				&& !(is_named(cl->cells, g_neck_s) && get_arity(cl->cells) == 1)
+				&& !(is_named(cl->cells, g_quad_s) && ((get_arity(cl->cells) == 1) || (get_arity(cl->cells) == 2)))
 				&& !p->m->in_quad)
 				fprintf(stderr, "Warning: singleton: %s, near %s:%d\n", GET_POOL(p, vartab_off(p, i)), get_loaded(p->m, p->m->filename), p->line_num);
 		}
@@ -3265,7 +3265,7 @@ __attribute__((noinline)) static bool reduce(parser *p, pl_idx start_idx, unsign
 
 		if (it->nkids == 2) {
 			const reduce_item *lhs = items + it->kid[0];
-			unsigned eq = (dst->val_off == g_eq_s) && lhs->leaf && is_var(cells + lhs->idx);
+			unsigned eq = (is_named(dst, g_eq_s)) && lhs->leaf && is_var(cells + lhs->idx);
 			stack[sp++] = (it->kid[1] << 1) | global | eq;
 		}
 
@@ -3331,7 +3331,7 @@ static bool analyze(parser *p, pl_idx start_idx)
 
 		if ((c->num_cells == 1) && is_interned(c) && c->priority) {
 			nops++;
-			double_bar |= c->val_off == g_double_bar_s;
+			double_bar |= is_named(c, g_double_bar_s);
 		}
 	}
 
@@ -3395,7 +3395,7 @@ static bool term_expansion_once(parser *p, bool *fixpoint)
 
 	cell *h = get_head(c);
 
-	//if (h->val_off == g_term_expansion_s)
+	//if (is_named(h, g_term_expansion_s))
 	//	return false;
 
 	// Module-qualified heads: skip expansion for hook installations
@@ -3403,7 +3403,7 @@ static bool term_expansion_once(parser *p, bool *fixpoint)
 	// back into the expander), but let ordinary M:Head clauses through -
 	// eg. clauses of tabled predicates need the rename expansion.
 
-	if (h->val_off == g_colon_s) {
+	if (is_interned(h) && (get_arity(h) == 2) && (h->val_off == g_colon_s)) {
 		cell *qh = h + 1;
 		qh = qh + qh->num_cells;
 
@@ -3628,15 +3628,31 @@ static void report_expansion_error(parser *p)
 	// Anything else is a syntax error the sub-parser has already reported.
 }
 
+// An expansion's text atoms are new copies, so they match the old goal's by name, not by pointer
+
+static bool same_expansion(const cell *a, const cell *b, unsigned num_cells)
+{
+	for (unsigned i = 0; i < num_cells; i++, a++, b++) {
+		if (!memcmp(a, b, sizeof(cell)))
+			continue;
+
+		if (!is_cstring(a) || !is_cstring(b) || (is_string(a) != is_string(b))
+			|| (_CSTRING_LEN(a) != _CSTRING_LEN(b)) || memcmp(_CSTRING_STR(a), _CSTRING_STR(b), _CSTRING_LEN(a)))
+			return false;
+	}
+
+	return true;
+}
+
 static cell *goal_expansion_(parser *p, cell *goal)
 {
-	if (p->error || p->internal || !is_interned(goal) || !is_callable(goal))
+	if (p->error || p->internal || !is_callable(goal))		// a text atom too: a general hook may expand it
 		return goal;
 
-	if ((goal->val_off == g_goal_expansion_s) && (get_arity(goal) == 2))
+	if (is_named(goal, g_goal_expansion_s) && (get_arity(goal) == 2))
 		return goal;
 
-	if (goal->val_off == g_cut_s)
+	if (is_named(goal, g_cut_s))
 		return goal;
 
 	// Builtins are not expanded, unlike SWI and Scryer: library(format)'s format/2,3 rules and the get_attr/put_attr ones in clpz, clpb and atts must stay dormant.
@@ -3794,6 +3810,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 		return goal;
 	}
 
+	clear_clause(p2->cl);		// parser_reset() drops the hook query's cells without releasing a text atom's buffer
 	parser_reset(p2);
 	p2->cl->num_vars = p->cl->num_vars;
 	if (!vartab_copy(p2, p)) { p->error = true; }
@@ -3833,6 +3850,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	cell *save_cells = TPL_malloc(sizeof(cell) * save_num_cells);
 	if (!save_cells) return goal;
 	memcpy(save_cells, goal, sizeof(cell) * save_num_cells);
+	share_cells(save_cells, save_num_cells);	// compared below, after the goal's own are released
 	unsigned trailing = p->cl->cidx - (goal_idx + goal->num_cells);
 	p->cl->cidx -= goal->num_cells;
 	unshare_cells(goal, goal->num_cells);
@@ -3845,8 +3863,11 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	// Like every other early-out here, hand back the goal unexpanded;
 	// p->error is already set, so the clause is discarded regardless.
 
-	if (!make_room(p, new_cells))
+	if (!make_room(p, new_cells)) {
+		unshare_cells(save_cells, save_num_cells);
+		TPL_free(save_cells);
 		return p->cl->cells + goal_idx;
+	}
 
 	goal = p->cl->cells + goal_idx;
 
@@ -3857,6 +3878,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	// paste the new goal...
 
 	memcpy(goal, p2->cl->cells, sizeof(cell)*new_cells);
+	share_cells(goal, new_cells);		// p2's are released with it: a text atom's buffer was freed under the clause
 	p->cl->cidx += new_cells;
 
 	//DUMP_TERM("new", p->cl->cells, 0, 0);
@@ -3867,8 +3889,9 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	query_destroy(q);
 
 	const bool unchanged = (new_cells == save_num_cells)
-		&& !memcmp(goal, save_cells, sizeof(cell) * new_cells);
+		&& same_expansion(goal, save_cells, new_cells);
 
+	unshare_cells(save_cells, save_num_cells);
 	TPL_free(save_cells);
 
 	if (unchanged)
@@ -3890,7 +3913,7 @@ static void expand_meta_predicate(parser *p, predicate *pr, cell *goal)
 	for (cell *k = goal+1, *m = pr->meta_args+1; arity--; k += k->num_cells, m += m->num_cells) {
 		cell tmpbuf[2];
 
-		if ((get_arity(k) == 2) && (k->val_off == g_colon_s))
+		if ((get_arity(k) == 2) && is_named(k, g_colon_s))
 			continue;		// already qualified, whatever M is, as in SWI and Scryer
 		else if (!is_interned(k) || is_iso_list(k))
 			continue;
@@ -3991,11 +4014,11 @@ next:;
 	bool is_head = c_idx == 0;
 
 	if (is_xfx(c) || is_xfy(c)) {
-		if ((c->val_off == g_conjunction_s)
-			|| (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s)
-			|| (c->val_off == g_soft_cut_s)
-			|| (c->val_off == g_neck_s)) {
+		if (is_named(c, g_conjunction_s)
+			|| is_named(c, g_disjunction_s)
+			|| is_named(c, g_if_then_s)
+			|| is_named(c, g_soft_cut_s)
+			|| is_named(c, g_neck_s)) {
 			cell *lhs = c + 1;
 			int extra = 0;
 
@@ -4005,7 +4028,7 @@ next:;
 			} else {
 				set_arity(lhs, get_arity(lhs) + extra);
 
-				if ((c->val_off != g_neck_s))
+				if (!is_named(c, g_neck_s))
 					lhs = goal_expansion(p, lhs);
 
 				if (!is_head)
@@ -4038,7 +4061,7 @@ next:;
 			c->num_cells = 1 + lhs->num_cells + rhs->num_cells;
 		}
 	} else if (is_prefix(c)) {
-		if (c->val_off == g_neck_s) {
+		if (is_named(c, g_neck_s)) {
 			cell *rhs = c + 1;
 
 			if (is_var(rhs)) {
@@ -4051,7 +4074,7 @@ next:;
 			}
 
 			c->num_cells = 1 + rhs->num_cells;
-		} else if (c->val_off == g_negation_s) {
+		} else if (is_named(c, g_negation_s)) {
 			cell *rhs = c + 1;
 
 			if (!is_var(rhs)) {
@@ -4066,9 +4089,9 @@ next:;
 		bool meta = !pr || pr->is_meta_predicate || is_goal_expansion || p->m->wild_goal_expansion;
 		bool control = false;
 
-		if ((c->val_off == g_throw_s) && (get_arity(c) == 1))
+		if (is_named(c, g_throw_s) && (get_arity(c) == 1))
 			control = true;
-		else if ((c->val_off == g_catch_s) && (get_arity(c) == 3))
+		else if (is_named(c, g_catch_s) && (get_arity(c) == 3))
 			control = true;
 
 		if (pr) {
@@ -4085,12 +4108,12 @@ next:;
 		}
 
 		if (meta) {
-			pl_idx old_val_off = c->val_off;
+			pl_idx old_off = get_atom_idx(p->pl, c);	// by name: the expansion may give a text one
 			unsigned old_arity = get_arity(c);
 			c = goal_expansion(p, c);
 			c_idx = c - p->cl->cells;
 
-			if ((c->val_off != old_val_off) || (get_arity(c) != old_arity)) {
+			if ((get_atom_idx(p->pl, c) != old_off) || (get_arity(c) != old_arity)) {
 				pr = find_predicate(p->m, c);
 
 				if (pr) {
@@ -4105,9 +4128,9 @@ next:;
 
 				control = false;
 
-				if ((c->val_off == g_throw_s) && (get_arity(c) == 1))
+				if (is_named(c, g_throw_s) && (get_arity(c) == 1))
 					control = true;
-				else if ((c->val_off == g_catch_s) && (get_arity(c) == 3))
+				else if (is_named(c, g_catch_s) && (get_arity(c) == 3))
 					control = true;
 			}
 		}
@@ -4167,11 +4190,11 @@ void term_to_body(parser *p)
 cell *check_body_callable(cell *c)
 {
 	while ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))) {
-		if ((c->val_off != g_conjunction_s)
-			&& (c->val_off != g_disjunction_s)
-			&& (c->val_off != g_if_then_s)
-			&& (c->val_off != g_soft_cut_s)
-			&& (c->val_off != g_neck_s))
+		if (!is_named(c, g_conjunction_s)
+			&& !is_named(c, g_disjunction_s)
+			&& !is_named(c, g_if_then_s)
+			&& !is_named(c, g_soft_cut_s)
+			&& !is_named(c, g_neck_s))
 			return NULL;
 
 		cell *lhs = c + 1;
@@ -5975,7 +5998,7 @@ next_token:
 
 				if ((p->is_consulting || p->expand_dcg) && !p->skip && !p->internal
 					&& is_interned(p->cl->cells)
-					&& (p->cl->cells->val_off == g_dcg_s)
+					&& is_named(p->cl->cells, g_dcg_s)
 					&& (get_arity(p->cl->cells) == 2)) {
 					// expand_dcg is the re-parse of a term_expansion/2
 					// result (issue #1142). A --> the hook emitted has
@@ -6612,7 +6635,7 @@ next_token:
 		c->flags = p->v.flags;
 		SET_OP(c,specifier);
 		c->priority = priority;
-		bool found = false;
+		pl_idx known = ERR_IDX;
 		last_num = is_number(c);
 
 		if (is_bigint(&p->v) || is_rational(&p->v)) {
@@ -6626,10 +6649,12 @@ next_token:
 			feclearexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
 #endif
 		} else if (!p->is_string
-			&& (!p->is_quoted || is_func || p->is_op || p->is_var
+			&& (is_func || p->is_op || p->is_var
 			|| (p->is_consulting && !contains_null(SB_cstr(p->token), SB_strlen(p->token))) // interning stops at a NUL
-			|| (get_builtin(p->pl, SB_cstr(p->token), SB_strlen(p->token), 0, &found, NULL), found)
-			|| !SB_strcmp(p->token, "[]"))
+			|| !SB_strcmp(p->token, "[]")
+			// Read at run time, a plain atom adds nothing to the atom table, but one already there is used as it is
+			|| (!p->is_number_chars && !contains_null(SB_cstr(p->token), SB_strlen(p->token))
+				&& ((known = parser_atom(p, SB_cstr(p->token), false)) != ERR_IDX)))
 			) {
 			if (is_func && !SB_strcmp(p->token, "."))
 				c->priority = 0;
@@ -6643,7 +6668,7 @@ next_token:
 			}
 
 			if (!p->is_number_chars) {
-				c->val_off = parser_new_atom(p, SB_cstr(p->token));
+				c->val_off = known != ERR_IDX ? known : parser_atom(p, SB_cstr(p->token), true);
 				ENSURE(c->val_off != ERR_IDX);
 			}
 		} else {
