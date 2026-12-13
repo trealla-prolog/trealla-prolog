@@ -1,0 +1,35 @@
+url ws://HAL/node/ -> ws://hal:80/node
+url WSS://Example.COM:8443/a/b/ -> wss://example.com:8443/a/b
+url ws://[::1]:3000 -> ws://[::1]:3000
+url ws://h// -> ws://h:80
+url http://h/node -> no
+url ws://user@h/node -> no
+url ws://h:99999/node -> no
+url ws:///node -> no
+url ws://h:/node -> no
+url ws://h/node?x -> no
+byte length 6 3 0
+connect peer ws://alpha:3461/node 16777216
+accept peer ws://gamma:3462/node 16777216
+round trip same
+cyclic type_error(acyclic_term)
+after cyclic ok
+1000 bytes echoed
+1001 bytes resource_error(max_message_size)
+after too big ok
+infinite peer infinite
+infinite echoed
+wrong cookie connect refused(closed(1008,'bad signature'))
+wrong cookie accept refused(bad_mac)
+relay connect refused(closed(1008,'not this node'))
+relay accept refused(not_this_node('ws://127.0.0.1:3461/relay'))
+reflected connect refused(self)
+reflected accept refused(closed(1008,'own name'))
+bad ack connect refused(bad_mac)
+bad ack peer closed(1008,'bad signature')
+out of order accept refused(unexpected(ack/1))
+out of order peer closed(1008,'unexpected term')
+subprotocol mismatch 400
+origin 403
+no subprotocol connect refused(subprotocol)
+no subprotocol peer closed(1002,'tpl-node.1 not agreed')

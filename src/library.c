@@ -105,6 +105,8 @@ extern unsigned char library_actors_threads_pl[];
 extern unsigned int library_actors_threads_pl_len;
 extern unsigned char library_actors_tasks_pl[];
 extern unsigned int library_actors_tasks_pl_len;
+extern unsigned char library_actors_nodes_pl[];
+extern unsigned int library_actors_nodes_pl_len;
 extern unsigned char library_concurrent_pl[];
 extern unsigned int library_concurrent_pl_len;
 extern unsigned char library_gen_server_pl[];
@@ -178,6 +180,7 @@ library g_libs[] = {
 	 {"actors", library_actors_pl, &library_actors_pl_len},
 	 {"threads", library_actors_threads_pl, &library_actors_threads_pl_len},
 	 {"tasks", library_actors_tasks_pl, &library_actors_tasks_pl_len},
+	 {"nodes", library_actors_nodes_pl, &library_actors_nodes_pl_len},
 	 {"concurrent", library_concurrent_pl, &library_concurrent_pl_len},
 	 {"clpb", library_clpb_pl, &library_clpb_pl_len},
 	 {"clpz", library_clpz_pl, &library_clpz_pl_len},

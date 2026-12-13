@@ -2,7 +2,7 @@
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: step 1 of the order of work is built**, on branch `nodes` (2026-12-13); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
+**Status: steps 1 and 2 of the order of work are built**, on branch `nodes` (2026-12-13); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review.
 
 **In one line:** a Prolog library, `library(actors/nodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
@@ -103,6 +103,7 @@ Two process-wide values in `src/bif_tasks.c`. No existing builtin changes behavi
 - **`'$actor_pid'/2`**, as above, which builds `Id@Name` from those values.
 - **`'$task_create_actor'(Goal, Id, Pid)`** gives the new task actor's visible Pid as well as its task id, and refuses a bound `Pid` before making the task, as the `/2` it replaces did. Doing that in Prolog, with `'$actor_pid'/2` after the spawn and a check that `Pid` is unbound, cost about 1,800 instructions a spawn, 2% of skynet's instructions and its time. Built, skynet's instructions are 0.7% above main's and its time is the same.
 - **`'$actor_recv'/2`** is `task_recv/2` with `from(Pid)` checked or bound against the sender's visible Pid when the message is matched. A first version rewrote `from(F)` in Prolog to a fresh `from(Id)` and converted after, but then an `F` the pattern also binds no longer chose the message: a message naming another sender was taken and the receive failed. Matching on the visible Pid also brought `from(Id@Other)`'s `domain_error(local_actor, _)` and `existence_error(node, _)` into C.
+- **`'$byte_length'/2`**, in `src/bif_predicates.c`, gives an atom's or a packed string's length in bytes of UTF-8, which the string holds, slice or not. The writer checks each frame's size with it in O(1). Without it, a frame's size took a Prolog fold over its characters, as `library(http)` counts a body, or a read through a string stream for its byte position, 42 ms for a 7 MB frame (built in step 2).
 - **`task_recv/2`'s `from(Pid)`** is looked up again when a message is matched. It was read once, as the options were parsed, so a `Pid` the pattern bound was bound a second time: `task_recv(m(P), [from(P)])` took `m(other)` and gave the sender, or crashed (SIGSEGV) on `m(Me)`. Found reviewing step 1; it is on main too.
 
 Why C, measured over a loop of a million on this Mac:
@@ -148,6 +149,10 @@ Why sign U:
 - With U signed, C's answer is over M's URL, which A refuses.
 - The role and both nonces still stop a node's answer being reflected back to it on a second connection. A signs nothing until C has proved itself.
 
+Built in step 2, each side also refuses a peer that gives one of its own URLs as its name (`self`, "own name"). A node's own challenge passed back to it through a relay then gets no signature at all, where the check on U alone refused it only at the far side.
+
+As built, `upgrade/3` is the node's HTTP handler, `dial/3` connects, and `accept_handshake/3` and `connect_handshake/5` are the two sides. Each gives `ok(peer(Name, Inc, Max))`, or `refused(Why)` with the WebSocket closed: `bad_mac` ("bad signature"), `not_this_node(U)`, `self`, `unexpected(Term)`, `timeout`, `bad_frame` (all 1008), `too_big` (1009), `subprotocol` (1002, from the dialling side), or the peer's own `closed(Code, Text)`.
+
 A wrong signature, a U that isn't A's, a term out of order, or no answer within 10 s (the stream's timeout during the handshake) closes with 1008. The cookie never goes on the wire. After the handshake nothing protects the frames, so `ws://` is for a trusted LAN only, as Erlang's distribution without TLS is; `wss://` for anything else.
 
 ### One connection per pair of nodes
@@ -178,7 +183,7 @@ The encoding belongs to the dialect, so a later `tpl-node.2` could use list and 
 
 - **Cyclic terms are not accepted.** The dialect's writer checks `acyclic_term/1` before writing anything and raises the error above. A death path can't raise, so a cyclic exit reason goes out as the atom `cyclic_term`. A received frame can't hold a cycle, as text has no way to write one. Local sends still take cyclic terms, as `task_send/2` copies them (Decisions, 6).
 - **Attributes** are dropped: a frozen variable goes as a plain one.
-- **Size is checked by the sender.** The writer compares the frame's length with the peer's limit from the handshake. A bigger one raises `resource_error(max_message_size)` and nothing goes, so one actor's big message can't close the connection with 1009 and take the node down for every linked actor. A death path can't raise, so an exit reason that is too big goes as the atom `too_big`.
+- **Size is checked by the sender.** The writer compares the frame's length in bytes, from `'$byte_length'/2` (see C), with the peer's limit from the handshake. A bigger one raises `resource_error(max_message_size)` and nothing goes, so one actor's big message can't close the connection with 1009 and take the node down for every linked actor. A death path can't raise, so an exit reason that is too big goes as the atom `too_big`.
 
 ### Control terms
 
@@ -356,10 +361,12 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `library/gen_server.pl`, `library/gen_statem.pl`: two places each (Pids).
 - `library/http/thread_httpd.pl`: `started(Goal)`.
 - `src/bif_tasks.c`: the C above, about 40 lines.
+- `src/bif_predicates.c`: `'$byte_length'/2`.
 - `src/library.c` and `GNUmakefile`: embed `library/actors/nodes.pl` (key `nodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
 - `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run.
 - README's actors section, `help/1` entries, `site/pages.json`, and the reference table regenerated with `util/gen_reference.py`.
 - `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3463.
+- `tests/misc/nodes_handshake.pl` and its `.expected`, step 2's test, on port 3461.
 
 ## Testing
 
@@ -371,6 +378,13 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - **Handshake:** a wrong cookie; a peer whose limit is `infinite`; a nonce sent back on a second connection; a `reply` naming another node's URL (1008); a subprotocol mismatch; an `Origin` header (403).
 - **Connections:** the peer killed (`nodedown`, `noconnection`); the peer stopped with SIGSTOP (down after about `Tick`); the peer restarted under its name (old links told, new connection kept); both nodes dialling each other at once (one connection, no node down); a dial by `localhost` (Pids carry the canonical name); a dial by `ws://HAL:Port/node/` (normalised); a remote actor looping without yielding for longer than `tick(2)` (no node down); a silent TCP connection to the server (another node still connects within 5 s); 17 handshakes at once (503).
 - **Pids and lifecycle:** `node_start/1` with no cookie, and with no port; the first `node_start/1` refused after an actor was spawned; a cyclic message sent locally once a node is up; `node_stop/0` and then `node_start/1` with the same name while actors run; `gen_server_stop/3`, `supervisor_terminate_child/2` and `actor_call/3` with `Id@Self` locally.
+
+Step 2's `tests/misc/nodes_handshake.pl` runs the dialect and the handshake in one process, over loopback against its own server:
+- URL normalisation and `'$byte_length'/2`;
+- a handshake both ways, then terms through an echo: the round-trip set, a cyclic term refused and the connection kept, a frame of exactly the peer's limit taken and one byte more refused at the sender, and a peer whose limit is `infinite`;
+- a wrong cookie, a relay passing a challenge on and the answer back, a node's own challenge reflected to it, a bad `ack`, a term out of order, a subprotocol mismatch (400), an `Origin` header (403), and a server that agreed no subprotocol (1002).
+
+It doesn't wait out the 10 s handshake timeout.
 
 Elsewhere:
 
