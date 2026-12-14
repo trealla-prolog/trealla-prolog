@@ -50,7 +50,7 @@
 :- dynamic('$actor_link'/2).		% when A dies, tell B
 :- dynamic('$actor_monitor'/3).	% Target, Ref, Watcher
 :- dynamic('$actor_watch'/3).		% Watcher, Target, Ref: the monitors a watcher holds
-:- dynamic('$actor_exit_reason'/2).	% why a cancelled actor dies, first one wins
+:- dynamic('$actor_exit_reason'/2).	% why an actor dies once an exit signal has reached it, first one wins
 :- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
 :- dynamic('$actor_name'/2).		% Name, Pid
 :- dynamic('$actor_named'/2).		% Pid, Name: the name a Pid holds, for its death to drop
@@ -176,8 +176,10 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_status_reason'(exited(cancelled), cancelled) :- '$thread_cancelled', !.
 '$actor_status_reason'(S, S).
 
-% The one death path. A cancel from a link carries its reason in a fact,
-% which is taken however the actor ended, so none is left behind. Links
+% The one death path. An exit signal that kills carries its reason in a
+% fact, which is taken however the actor ended, so none is left behind, and
+% is why it died even if its goal ended first, as an actor that exits itself
+% has not waited since and so has not yet been cancelled. Links
 % come in pairs, so with no Me-Other fact there is nothing to do, and a link
 % or monitor made from now on finds Me down and answers noproc itself. With
 % no mark, no fact names Me.
@@ -189,7 +191,7 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_died_facts'(Me, R0) :-
 	(	retract('$actor_exit_reason'(Me, Why))
 	->	retractall('$actor_exit_reason'(Me, _)),
-		( R0 == cancelled -> R = Why ; R = R0 )
+		R = Why
 	;	R = R0
 	),
 	retractall('$actor_thread'(Me, _)),

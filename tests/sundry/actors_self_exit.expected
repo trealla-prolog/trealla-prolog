@@ -1,0 +1,6 @@
+exit_then_end: boom
+kill_then_end: killed
+exit_then_wait: boom
+thread_exit_then_end: boom
+normal_exit_ignored: true
+trapped_exit_then_end: true
