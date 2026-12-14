@@ -1,8 +1,101 @@
-# Design: Erlang-style nodes for library(actors)
+# Trealla Web Actors
+
+Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
+
+The positioning below is a draft for Andrew (2026-12-14), and nothing in it is posted. The design after it is the nodes layer, `library(actors/webnodes)`.
+
+## Positioning
+
+### The name
+
+- **Trealla Web Actors** names the whole: `library(actors)` is the actor layer, and `library(actors/webnodes)` carries it between machines. "Nodes" stays the general concept, as in Erlang.
+- It says what the thing is, and it doesn't borrow "Web Prolog", which is Trinity's.
+- Check before using it in public. "Actors" is Apify's product term for its cloud programs, and "web actors" is a generic phrase. The Trealla prefix should keep it apart, but search first.
+
+### Two platforms, two audiences
+
+Trinity's Web Prolog, as Andrew reads it, is built around people. Someone works at a shell or a notebook in a browser and talks to Prolog on the web. Its design follows from that: it ships source to the far side (`src_text`) and sandboxes the goals it runs.
+
+Web Actors is built around programs. Agents run for a long time, talk to other agents rather than to a person, and fail and recover without anyone watching. Its design follows from that instead:
+
+- Code is installed on each node, as in Erlang.
+- The cluster is trusted, and a shared cookie admits a node.
+- Failure is handled by links, monitors and supervisors, and a lost node is reported to every actor that watched across it.
+
+So the two meet the same web from different ends and need not compete. Both write Pids as `Id@URL`, and interop is neither a goal nor ruled out (Co-existing with Web Prolog, below). One possible meeting point is a person in a Trinity notebook driving a cluster of Web Actors.
+
+The line should be drawn by audience, not by how capable each is. Lager's own writing may pitch Web Prolog at agents too, so read how he describes it before drawing the line in public.
+
+### Why actors fit agents
+
+- **An agent is an actor.** It has private state, a mailbox and a goal of its own, and it acts on messages. That is the actor model with a different word.
+- **Agents fail all the time.** A language model times out or returns junk, a host goes away, a tool raises. Erlang's answer is to let the agent crash and have a supervisor restart it, so failure handling isn't written into every agent. Web Actors keeps that answer across machines.
+- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they use the same ports, proxies and TLS as other web traffic.
+- **Prolog is the reasoning, not just the glue.** A language model proposes and Prolog checks: a grammar, a constraint model or a planner accepts or rejects what the model wrote. `samples/gpt` already shows the pattern in small, since the grammar that wrote its training stories judges what the model writes.
+
+### What an agent gets today
+
+| Need | What provides it |
+|---|---|
+| A life and a mailbox | `actor_spawn/2,3`, `actor_send/2`, `actor_recv/1,2`, timers with `actor_send_after/4` |
+| Request and reply | `actor_call/3,4`, `actor_reply/2`; `gen_server` and `gen_statem` for agents with explicit states |
+| Failure handling | links, monitors, `actor_exit/2`, supervisors, `node_monitor/1` |
+| Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)` |
+| Safe connections | a handshake with cookie-keyed MACs over the URL dialled; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
+| Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings |
+| Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
+| Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
+| Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |
+
+A node that dies or is cut off gives `noconnection` to every link and monitor across it, and `nodedown` to `node_monitor/1` holders, as in Erlang.
+
+### What the claim still needs
+
+Each of these is a decision for Andrew, and each lists its options.
+
+1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
+   - Option: say so plainly, and pitch a platform for your own fleet.
+   - Option: add credentials per peer, and run remote spawns from less-trusted peers through `library(sandbox)`'s `safe_goal/1`, which is already in the tree.
+2. **Discovery.** There is no global registry. Agents find each other by node URL and registered name.
+   - Option: a registry actor on a known node, as a library, in the manner of Erlang's `global` or `pg`.
+   - Option: leave discovery to the application.
+3. **Code on other nodes.** A remote spawn runs a goal whose code must already be loaded on the far node, so deploying an agent means installing code on each node.
+   - Option: keep it that way.
+   - Option: ship source as Web Prolog does. That only makes sense alongside the sandbox in item 1.
+4. **Bridges to other agent systems.** MCP (Model Context Protocol) lets a model's host call tools, and A2A (Agent2Agent) lets agents from different frameworks talk.
+   - Both are JSON-RPC over HTTP, and MCP also runs over stdio, so `library(http)` and `library(json)` cover the transport.
+   - A Web Actors agent exposed through either becomes reachable from the mainstream agent tools.
+   - Without one, the platform is an island.
+5. **A tool-calling loop.** `library(llm)` accepts `tool` messages but has no helper for the loop where a model picks a tool and Prolog runs it. Agents would write that loop themselves today.
+6. **Step 7.** The `wss://` run, the README and `help/1` entries, and the Windows VM run. Nothing should be called a platform until it's merged and documented.
+
+### A demo to back it
+
+Three nodes on one machine, all Prolog:
+
+- **A planner** schedules tasks with `clpz`.
+- **A writer** drafts text for each task through `library(llm)` and a local llama-server.
+- **A checker** parses the writer's output with a grammar and rejects what fails.
+
+A supervisor restarts the writer when it crashes on bad output. Killing the writer's node shows `noconnection` arrive and the work move elsewhere.
+
+It needs a language model server, so it would be a sample, not a CI test.
+
+### Where this ends up
+
+The decision is open. Options:
+
+- a README section once step 7 is done;
+- a site page;
+- a Show and tell discussion with the demo.
+
+Any of them is posted only on Andrew's word.
+
+## Design: Erlang-style nodes for library(actors)
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: steps 1 to 5 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 5 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
+**Status: steps 1 to 6 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 6 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
 
 **In one line:** a Prolog library, `library(actors/webnodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 

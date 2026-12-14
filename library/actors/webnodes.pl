@@ -10,7 +10,7 @@
 	node_demonitor/1
 	]).
 
-/** Erlang-style nodes for library(actors), as docs/actors-nodes-design.md has them.
+/** Erlang-style nodes for library(actors), as docs/web-actors.md has them.
 
 Built so far (steps 2 to 5 of its order of work): the dialect tpl-node.1,
 its writer and reader, the upgrade's checks and the handshake;

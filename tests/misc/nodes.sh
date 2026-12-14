@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Nodes of library(actors/webnodes) as separate processes, steps 3 to 5 of docs/actors-nodes-design.md: node_start/1
+# Nodes of library(actors/webnodes) as separate processes, steps 3 to 5 of docs/web-actors.md: node_start/1
 # and node_stop/0, dials, readers, writers, ticks and node down, with sends, calls, links, monitors, exit signals,
 # remote spawns and whereis.
 # Node A (nodes/main.pl, port 3461) drives B (nodes/peer.pl, port 3462), C (port 3463, another cookie) and D (port

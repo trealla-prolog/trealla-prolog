@@ -1,5 +1,5 @@
 % library(actors/webnodes)' dialect and handshake in one process over a loopback WebSocket, step 2 of
-% docs/actors-nodes-design.md: URLs, terms both ways, the writer's refusals, and each way a handshake is refused.
+% docs/web-actors.md: URLs, terms both ways, the writer's refusals, and each way a handshake is refused.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(http/thread_httpd)).
