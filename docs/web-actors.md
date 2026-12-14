@@ -163,6 +163,16 @@ The proposal:
 
 ### 2. Discovery: process groups
 
+**Built** 2026-12-14, tested by `tests/misc/nodes_groups.sh` and, for a restricted peer, `tests/misc/nodes_trust.sh`. What the build settled:
+
+- The predicates are `pg_join/2,3`, `pg_leave/2`, `pg_members/2` and `pg_groups/1`, exported by `library(actors/webnodes)`. `pg_members/2` gives `Pid-Card` pairs, this node's and its peers', in standard order. A group is any ground term, and `pg_join/2` gives the card `[]`. Only an actor of this node may join, and one elsewhere raises `domain_error(local_actor, P)`.
+- `'$pg'` is a thread actor that `node_start/1` starts, so it runs whatever the caller's thread is doing. It stays across `node_stop/0`. Before any `node_start/1`, the `pg_*` predicates raise `existence_error(actor, '$pg')`.
+- The nodeup notices are `monitor_nodes(true|false)`, named for Erlang's `net_kernel:monitor_nodes/1`. A subscriber gets `nodeup(Name)` and `nodedown(Name)` for every connection, by the peer's own name. A duplicate swapped for another gives neither.
+- On nodeup, `'$pg'` sends the peer all its members at once, and only if it has any, so nodes that use no groups exchange nothing. Members go to trusted peers, and to restricted peers whose list names `'$pg'`. A seed answers its node list to trusted peers only.
+- `seeds(URLs)` is tried up to five times, a second apart, as seeds often start together. A seed not reached by then is left, and `node_connect/1` can reach it later.
+
+The proposal:
+
 **Erlang's `pg` model, not `global`.**
 - `global` keeps names consistent across the cluster with locks.
 - `pg` keeps groups that are eventually consistent, which suits agents found by role ("planner", "checker").

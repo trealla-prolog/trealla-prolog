@@ -22,5 +22,7 @@ signals_dropped: got
 monitor_allowed: no_down
 monitor_other: noproc
 call_allowed: echoed(hi)
+trusted_sees_join: [g]
+restricted_drops_join: []
 insecure: existence_error(node,'ws://10.255.255.1:3466/node')-insecure
 rate_limited: yes

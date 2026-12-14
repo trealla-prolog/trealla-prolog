@@ -24,6 +24,7 @@ main :-
 	signals(C),
 	monitors(C),
 	calls(C),
+	groups(B, C),
 	insecure,
 	rate(C),
 	halt.
@@ -140,6 +141,27 @@ monitors(C) :-
 
 calls(C) :-
 	(catch(actor_call(echo@C, hi, R), E, (R = E)) -> say(call_allowed, R) ; say(call_allowed, failed)).
+
+% A's group joins reach B's '$pg', and not C's, as C's list for A doesn't name it.
+
+groups(B, C) :-
+	actor_self(Me),
+	pg_join(g, Me),
+	until_groups(B, [g], 100, GB),
+	say(trusted_sees_join, GB),
+	\+ actor_recv('$never_sent', [timeout(0.5)]),
+	actor_send(echo@C, groups(Me)),
+	(actor_recv(groups(GC), [timeout(5)]) -> say(restricted_drops_join, GC) ; say(restricted_drops_join, timeout)),
+	pg_leave(g, Me).
+
+until_groups(B, Want, N, Got) :-
+	actor_self(Me),
+	actor_send(echo@B, groups(Me)),
+	(actor_recv(groups(Gs), [timeout(5)]) -> true ; Gs = timeout),
+	(	Gs == Want -> Got = Gs
+	;	N > 1 -> \+ actor_recv('$never_sent', [timeout(0.05)]), N1 is N - 1, until_groups(B, Want, N1, Got)
+	;	Got = Gs
+	).
 
 % With peers(...), plain ws:// goes only to loopback and named hosts.
 

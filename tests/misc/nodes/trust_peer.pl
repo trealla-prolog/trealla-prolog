@@ -36,6 +36,9 @@ echo(count(From, Name)) :-
 	actor_send(From, count(Name, N)).
 echo('$call'(From, Req)) :-
 	actor_reply(From, echoed(Req)).
+echo(groups(From)) :-
+	pg_groups(Gs),
+	actor_send(From, groups(Gs)).
 
 counter(N) :-
 	actor_recv(M),

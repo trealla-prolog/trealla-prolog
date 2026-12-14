@@ -141,6 +141,8 @@
             diff tests/misc/nodes.expected nodes.out
             bash tests/misc/nodes_trust.sh > nodes_trust.out
             diff tests/misc/nodes_trust.expected nodes_trust.out
+            bash tests/misc/nodes_groups.sh > nodes_groups.out
+            diff tests/misc/nodes_groups.expected nodes_groups.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

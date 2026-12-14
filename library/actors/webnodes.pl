@@ -7,7 +7,13 @@
 	node_connect/1,
 	node_disconnect/1,
 	node_monitor/1,
-	node_demonitor/1
+	node_demonitor/1,
+	monitor_nodes/1,
+	pg_join/2,
+	pg_join/3,
+	pg_leave/2,
+	pg_members/2,
+	pg_groups/1
 	]).
 
 /** Erlang-style nodes for library(actors), as docs/web-actors.md has them.
@@ -18,7 +24,8 @@ node_start/1, node_stop/0, the registry, dials, a reader per connection,
 the writers on '$node_io', ticks and node down, with sends; links,
 monitors, exits and kills across nodes, and so actor_call/3; and remote
 spawns on thread '$node', actor_whereis/2 and links by Name@Node. From
-Closing the gaps: a key per peer and trust levels (1).
+Closing the gaps: a key per peer and trust levels (1), and process groups
+with nodeup notices and seeds (2).
 
 node_start/1 takes cookie(C), every peer trusted under it, or
 peers([peer(Pattern, Cookie, Level), ...]), each peer's key and level by
@@ -65,6 +72,10 @@ unless the peer closed it first.
 :- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
 :- dynamic(spawns_held/1).	% Spawns: those for thread '$node' while it starts, newest first
 :- dynamic(spawned_by/2).	% Name, Id: a spawn for the restricted peer Name, its task Id, or pending(Ref) till it is made
+:- dynamic(all_watcher/1).	% Task: a monitor_nodes(true), told nodeup(Name) and nodedown(Name) for every connection
+:- dynamic(pg_local/3).		% Group, Pid, Card: a member on this node, written by '$pg' alone
+:- dynamic(pg_remote/4).	% Node, Group, Pid, Card: a member on the connected node Node, written by '$pg' alone
+:- dynamic(pg_mon/2).		% Pid, Ref: '$pg''s monitor of a member on this node
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
@@ -492,7 +503,9 @@ node_start(Opts) :-
 	;	true
 	),
 	locked(reserve_start(Name)),
-	catch(start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL), E, (locked(retractall(starting)), throw(E))).
+	catch(start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL), E, (locked(retractall(starting)), throw(E))),
+	start_pg,
+	(memberchk(seeds(Seeds), Opts), Seeds \== [] -> actor_send('$pg', seed(Seeds)) ; true).
 
 % One start at a time: another while a node is up or starting is refused.
 
@@ -582,6 +595,11 @@ start_options(Opts, Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 	;	Tick = 60
 	),
 	(memberchk(alias(Aliases), Opts) -> must_be(list, Aliases) ; Aliases = []),
+	(	memberchk(seeds(Seeds), Opts) ->
+		must_be(list, Seeds),
+		forall(member(U, Seeds), (normalise_url(U, _) -> true ; throw(error(domain_error(node_url, U), node_start/1))))
+	;	true
+	),
 	own_urls(Name, Aliases, Scheme, Port, Path, Own).
 
 cookie_arg(Cookie) :-
@@ -779,7 +797,9 @@ downs_of(Name, N) :-
 	(downs(Name, N0) -> N = N0 ; N = 0).
 
 take_watchers(Name, Ws) :-
-	findall(T-Node, retract(watcher(Name, T, Node)), Ws).
+	findall(T-Node, retract(watcher(Name, T, Node)), Ws0),
+	findall(T-Name, all_watcher(T), As),
+	append(Ws0, As, Ws).
 
 notify_down(none).
 notify_down(down(Ws, Links, Downs, Ps)) :-
@@ -787,6 +807,20 @@ notify_down(down(Ws, Links, Downs, Ps)) :-
 	forall(member(L-P, Links), catch(actors:'$actor_signal'(L, P, noconnection), error(_, _), true)),
 	forall(member(W-Ref-P, Downs), catch(task_send(W, down(Ref, P, noconnection)), error(_, _), true)),
 	forall(member(C-Ref, Ps), reply(C, Ref, down)).
+
+% monitor_nodes(+Flag), as Erlang's net_kernel:monitor_nodes/1: with true, the caller is sent nodeup(Name) as each
+% connection comes up and nodedown(Name) as each goes, Name being the peer's own name; with false, no longer. A
+% duplicate swapped for another is neither.
+
+monitor_nodes(Flag) :-
+	must_be(boolean, Flag),
+	task_self(Me),
+	(	Flag == true -> locked((all_watcher(Me) -> true ; assertz(all_watcher(Me))))
+	;	locked(retractall(all_watcher(Me)))
+	).
+
+notify_up(Name) :-
+	forall(all_watcher(T), (catch(task_send(T, nodeup(Name)), error(_, _), locked(retractall(all_watcher(T)))) -> true ; true)).
 
 node_self(Name) :- '$node_name'(Name).
 
@@ -979,10 +1013,11 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 			end(WS, stopped)
 		;	(	Reg = replaced(Old, D) ->
 				close_conn(Old, close(1000, "replaced")),
-				notify_down(D)
+				notify_down(D),
+				notify_up(Name)
 			;	Reg = duplicate(Drop) ->
 				close_conn(Drop, close(1000, "duplicate"))
-			;	true
+			;	notify_up(Name)
 			),
 			level_of(Name, Level),
 			reader(Name, Inc, D0, WS, W, Tick, Level)
@@ -1086,7 +1121,7 @@ act(T, C, Level, _, _, Wait, Wait) :-
 	act_on(T, C).
 act(_, _, _, _, _, Wait, Wait).
 
-act_on(send(To, Msg), c(_, _, Own, _)) :- !, deliver(To, Msg, Own).
+act_on(send(To, Msg), c(Name, _, Own, _)) :- !, deliver(To, Msg, Own, Name).
 act_on(T, C) :-
 	catch(control(T, C), error(_, _), true),
 	!.
@@ -1207,13 +1242,14 @@ within_rate(r(_, _, _, Rate)) :-
 	).
 
 % A send to this node: to a task id, or to a name, dropped if nobody holds it, as Erlang's {Name, Node} ! Msg is. One
-% naming another node is dropped too.
+% naming another node is dropped too. The group actor is given the connection's name with each, as '$pg_from'(Name, Msg).
 
-deliver(To, Msg, Own) :-
+deliver(To, Msg, Own, Name) :-
 	here(To, Own, Pid),
 	!,
-	catch(task_send(Pid, Msg), error(_, _), true).
-deliver(_, _, _).
+	(To = '$pg'@_ -> M = '$pg_from'(Name, Msg) ; M = Msg),
+	catch(task_send(Pid, M), error(_, _), true).
+deliver(_, _, _, _).
 
 % here(+Pid, +Own, -Id): Pid is an actor of this node, Id@N or Name@N with N one of its URLs, and Id its task id.
 % here_id/3 takes only Id@N, as a link needs.
@@ -1342,6 +1378,155 @@ conn_ended(Name, WS, W, _Why) :-
 	catch(task_cancel(W), _, true),
 	notify_down(D),
 	catch(close(WS), _, true).
+
+% Process groups...
+
+% Erlang's pg: groups that are eventually consistent, of actors found by role. Each node's group actor, '$pg', keeps its
+% own members, monitors them, and tells the '$pg' of every peer that takes part (pg_peer/1) of each join and leave, and
+% all of them at once when a connection comes up; it drops a node's members when the node goes down. A join from a
+% peer is kept only for that peer's own actors. A Card is any acyclic term saying what a member offers.
+
+pg_join(Group, Pid) :-
+	pg_join(Group, Pid, []).
+
+pg_join(Group, P, Card) :-
+	pg_group(Group, pg_join/3),
+	(acyclic_term(Card) -> true ; throw(error(type_error(acyclic_term, Card), pg_join/3))),
+	actors:'$actor_resolve_local'(P, Id, pg_join/3),
+	('$task_alive'(Id) -> true ; throw(error(existence_error(actor, P), pg_join/3))),
+	'$actor_pid'(Id, Pid),
+	pg_call(join(Group, Pid, Card), pg_join/3).
+
+pg_leave(Group, P) :-
+	pg_group(Group, pg_leave/2),
+	actors:'$actor_resolve_local'(P, Id, pg_leave/2),
+	'$actor_pid'(Id, Pid),
+	pg_call(leave(Group, Pid), pg_leave/2).
+
+% pg_members(+Group, -Members): Pid-Card pairs, this node's and those of the peers that have told it, in standard order.
+
+pg_members(Group, Members) :-
+	pg_group(Group, pg_members/2),
+	findall(P-C, (pg_local(Group, P, C) ; pg_remote(_, Group, P, C)), Ms),
+	sort(Ms, Members).
+
+pg_groups(Groups) :-
+	findall(G, (pg_local(G, _, _) ; pg_remote(_, G, _, _)), Gs),
+	sort(Gs, Groups).
+
+pg_group(G, Ctx) :-
+	(	var(G) -> throw(error(instantiation_error, Ctx))
+	;	ground(G), acyclic_term(G) -> true
+	;	throw(error(type_error(ground, G), Ctx))
+	).
+
+pg_call(Req, Ctx) :-
+	(actor_whereis('$pg', _) -> true ; throw(error(existence_error(actor, '$pg'), Ctx))),
+	actor_call('$pg', Req, R),
+	(R == ok -> true ; throw(R)).
+
+% Started by node_start/1 on a thread of its own, unless one is running, and kept across node_stop/0.
+
+start_pg :-
+	(	actor_whereis('$pg', _) -> true
+	;	catch(actor_spawn(webnodes:pg_main, _, [name('$pg'), thread(true)]), error(permission_error(create, actor_name, _), _), true)
+	).
+
+pg_main :-
+	monitor_nodes(true),
+	pg_loop.
+
+pg_loop :-
+	actor_recv(M),
+	catch(pg(M), error(_, _), true),
+	pg_loop.
+
+pg('$call'(From, Req)) :- !, (pg_local_call(Req) -> R = ok ; R = error(domain_error(pg_request, Req), '$pg')), actor_reply(From, R).
+pg('$pg_from'(Node, M)) :- !, pg_remote_msg(M, Node).
+pg(down(Ref, Pid, _)) :-
+	!,
+	retract(pg_mon(Pid, Ref)),
+	findall(G, retract(pg_local(G, Pid, _)), Gs),
+	forall(member(G, Gs), pg_tell(leave(G, Pid))).
+pg(nodeup(Node)) :-
+	!,
+	(	pg_peer(Node), findall(m(G, P, C), pg_local(G, P, C), Ms), Ms \== [] ->
+		actor_send('$pg'@Node, sync(Ms))
+	;	true
+	).
+pg(nodedown(Node)) :- !, retractall(pg_remote(Node, _, _, _)).
+pg(seed(URLs)) :- !, actor_spawn(webnodes:seed(URLs), _).
+pg(_).
+
+pg_local_call(join(G, Pid, Card)) :-
+	retractall(pg_local(G, Pid, _)),
+	assertz(pg_local(G, Pid, Card)),
+	(	pg_mon(Pid, _) -> true
+	;	actor_monitor(Pid, Ref),
+		assertz(pg_mon(Pid, Ref))
+	),
+	pg_tell(join(G, Pid, Card)).
+pg_local_call(leave(G, Pid)) :-
+	(	retract(pg_local(G, Pid, _)) ->
+		(	\+ pg_local(_, Pid, _), retract(pg_mon(Pid, Ref)) -> actor_demonitor(Ref, [flush])
+		;	true
+		),
+		pg_tell(leave(G, Pid))
+	;	true
+	).
+
+% A peer's '$pg' tells of its own actors only; the nodes it is connected to go only to a trusted peer.
+
+pg_remote_msg(join(G, P, Card), Node) :-
+	ground(G),
+	pg_own(P, Node),
+	retractall(pg_remote(Node, G, P, _)),
+	assertz(pg_remote(Node, G, P, Card)).
+pg_remote_msg(leave(G, P), Node) :-
+	retractall(pg_remote(Node, G, P, _)).
+pg_remote_msg(sync(Ms), Node) :-
+	is_list(Ms),
+	retractall(pg_remote(Node, _, _, _)),
+	forall((member(m(G, P, C), Ms), ground(G), pg_own(P, Node)), assertz(pg_remote(Node, G, P, C))).
+pg_remote_msg('$call'(From, nodes), Node) :-
+	level_of(Node, trusted),
+	nodes(Ns),
+	actor_reply(From, Ns).
+
+pg_own(Id@N, Node) :-
+	integer(Id),
+	N == Node.
+
+% Each peer that takes part: a trusted one, or a restricted one whose list has '$pg'.
+
+pg_tell(M) :-
+	nodes(Ns),
+	forall((member(N, Ns), pg_peer(N)), actor_send('$pg'@N, M)).
+
+pg_peer(N) :-
+	level_of(N, L),
+	(L == trusted -> true ; L = restricted(r(Names, _, _, _)), memberchk('$pg', Names)).
+
+% A node started with seeds(URLs) connects to each, asks its '$pg' for the nodes it is connected to, and connects to
+% those, so the cluster is a full mesh, as Erlang's is. A seed not reached is tried again, five times in all a second
+% apart, as seeds often start together.
+
+seed(URLs) :-
+	'$node_name'(Self),
+	forall(member(U, URLs), seed_one(U, Self, 5)).
+
+seed_one(U, Self, Tries) :-
+	(	catch(node_connect(U), _, fail) ->
+		(	catch(actor_call('$pg'@U, nodes, Ns, 5), _, fail), is_list(Ns) ->
+			forall((member(N, Ns), atom(N), N \== Self, \+ conn_of(N, _)), ignore(catch(node_connect(N), _, true)))
+		;	true
+		)
+	;	Tries > 1 ->
+		\+ actor_recv('$pg_never_sent', [timeout(1)]),
+		T1 is Tries - 1,
+		seed_one(U, Self, T1)
+	;	true
+	).
 
 % Writers...
 
