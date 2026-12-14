@@ -1,0 +1,4 @@
+f('$VAR'(1),'$VAR'('N'),'a b')
+f('$VAR'(1),'$VAR'('N'),'a b')
+f(B,'$VAR'('N'),'a b')
+f('$VAR'(1),'$VAR'('N'),'a b')
