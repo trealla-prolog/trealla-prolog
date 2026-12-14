@@ -40,14 +40,15 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 | A life and a mailbox | `actor_spawn/2,3`, `actor_send/2`, `actor_recv/1,2`, timers with `actor_send_after/4` |
 | Request and reply | `actor_call/3,4`, `actor_reply/2`; `gen_server` and `gen_statem` for agents with explicit states |
 | Failure handling | links, monitors, `actor_exit/2`, supervisors, `node_monitor/1` |
-| Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)` |
-| Connections | a handshake with cookie-keyed MACs over the URL dialled, which guards only the handshake, so frames after it need `wss://`; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
-| Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings |
+| Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)`, its code sent by hash with `code(Modules)`; process groups with `pg_join/3` and `pg_members/2`, and `monitor_nodes/1` |
+| Connections | a handshake with MACs over the URL dialled, keyed per peer, which guards only the handshake, so frames after it need `wss://`; trusted and restricted peers; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
+| Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings, and tool calls run by `llm_agent/4` |
+| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP |
 | Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
 | Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
 | Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |
 
-The location and connection rows, and `node_monitor/1`, are on branch `nodes`, not merged.
+The location and connection rows, `node_monitor/1`, tool calls and `library(mcp)` are on branch `nodes`, not merged.
 
 A node that dies or is cut off gives `noconnection` to every link and monitor across it, and `nodedown` to `node_monitor/1` holders, as in Erlang.
 
@@ -55,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and A2A in 4. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -97,7 +98,7 @@ Nothing is posted until that's decided.
 
 ## Closing the gaps
 
-Proposed on 2026-12-14. Each item says whether it is built, and what the build changed from the proposal. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
+Proposed on 2026-12-14, and built the same day in the suggested order, but the sandboxed level of trust and A2A. Each item says what the build settled, then the proposal. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
 
 Suggested order:
 
@@ -728,6 +729,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - README's actors section, `help/1` entries, `site/pages.json`, and the reference table regenerated with `util/gen_reference.py`.
 - `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3464, with each node's program in `tests/misc/nodes/` (`main.pl`, `peer.pl`, `lifecycle.pl`), a folder `make misc` passes over.
 - `tests/misc/nodes_handshake.pl` and its `.expected`, step 2's test, on port 3461.
+- Closing the gaps: `library/llm.pl` for the tool loop; `library/mcp.pl`, new, embedded as `mcp`; `src/compile.c` and `src/bif_control.c`, so `call(M:G, A...)` keeps its extra arguments when G is unbound at compile time or `M:G` is nested, as a tool's goal is called; and the tests each item names, run by name in CI.
 
 ## Testing
 
