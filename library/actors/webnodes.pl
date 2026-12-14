@@ -52,7 +52,7 @@ unless the peer closed it first.
 :- dynamic(conn_seq/2).		% Name, N: the count at which the connection to Name was registered, kept after it goes
 :- dynamic(acked/3).		% Name, Inc, WS: an accepted handshake from Name's incarnation Inc, ack sent, not registered yet
 :- dynamic(joined/2).		% WS, Waiters: the waiters of dials that stopped at the challenge on the acked handshake WS
-:- dynamic(pending/4).		% Ref, Name, Caller, Kind: a spawn(Link, MRef) or whereis by Caller, waiting for Name's answer
+:- dynamic(pending/4).		% Ref, Name, Caller, Kind: spawn(Link, MRef), whereis or url by Caller, awaiting Name's answer
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
 :- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
 :- dynamic(spawns_held/1).	% Spawns: those for thread '$node' while it starts, newest first
@@ -791,23 +791,47 @@ dialler(N) :-
 	;	R = refused(not_started)
 	),
 	(	R = ok(WS, peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, true, none, Tick, N)
-	;	R = refused(known(Name, Inc)) -> locked(known_as(N, Name, Inc, Ws, R1)), wake(Ws, R1)
+	;	R = refused(known(Name, Inc)) ->
+		catch(confirm(N, Name, Inc, R0), E, R0 = refused(error(E))),
+		locked(known_as(N, Name, R0, Ws, R1)),
+		wake(Ws, R1)
 	;	locked(take_dial(N, Ws)),
 		wake(Ws, R)
 	).
 
-% A dial that found the peer it reached already connected, or its handshake acked, its incarnation the same: the URL
-% is recorded as reaching it, and the dial's waiters use that connection, woken as the acked one ends if not yet
-% registered.
+% A dial that found the peer it reached already connected, or its handshake acked, its incarnation the same: once
+% that connection is registered, and if U isn't the peer's name, the peer is asked over it whether U is one of its own,
+% as the challenge isn't signed. ok, or refused(Why).
 
-known_as(U, Name, Inc, Ws, R) :-
-	take_dial(U, Ws0),
-	(	\+ node(_, _) -> Ws = Ws0, R = refused(not_started)
-	;	(U \== Name -> retractall(dialled_as(U, _)), assertz(dialled_as(U, Name)) ; true),
-		R = ok,
-		(	\+ conn(Name, Inc, _, _, _, _), acked(Name, Inc, WS) -> assertz(joined(WS, Ws0)), Ws = []
-		;	Ws = Ws0
+confirm(U, Name, Inc, R) :-
+	handshake_seconds(Secs),
+	task_self(Me),
+	next_ref(Ref),
+	locked(join_acked(Name, Inc, Me-Ref, J)),
+	(	J == joined, \+ task_recv('$node_dialed'(Ref, _), [timeout(Secs)]) -> R = refused(timeout)
+	;	\+ conn(Name, Inc, _, _, _, _) -> R = refused(closed)
+	;	U == Name -> R = ok
+	;	catch(call_with_time_limit(Secs, request(Name, url, Q, url(Q, U), node_connect/1, A)),
+			error(time_limit_exceeded(_, _), _), A = timeout),
+		(	A == yes -> R = ok
+		;	A == no -> R = refused(not_this_node(U))
+		;	A == timeout -> R = refused(timeout)
+		;	R = refused(closed)
 		)
+	).
+
+join_acked(Name, Inc, W, J) :-
+	(	\+ conn(Name, Inc, _, _, _, _), acked(Name, Inc, WS) -> assertz(joined(WS, [W])), J = joined
+	;	J = now
+	).
+
+% The dial's waiters are woken with its answer, and on ok the URL is recorded as reaching the peer.
+
+known_as(U, Name, R0, Ws, R) :-
+	take_dial(U, Ws),
+	(	\+ node(_, _) -> R = refused(not_started)
+	;	R0 == ok -> (U \== Name -> retractall(dialled_as(U, _)), assertz(dialled_as(U, Name)) ; true), R = ok
+	;	R = R0
 	).
 
 % A connection through its handshake, on its reader's thread: its writer is made, then it is registered by
@@ -843,7 +867,7 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 % node down, so it is dropped here (duplicate(W)) or replaces the other (duplicate(Old)). Otherwise the peer
 % restarted, or gave the other up as after node_disconnect/1 with its close not yet read here, and the other goes
 % down with node down's rules (replaced). A dialler holding a connection to the incarnation it reaches, or a
-% handshake from it acked, stops at the challenge (known_as/5), so one that dialled has given the other up: if this
+% handshake from it acked, stops at the challenge (confirm/4), so one that dialled has given the other up: if this
 % node dialled the other, and registered it before its challenge to this one (Since), the other is given up too, as
 % in both dialling at once it was registered after. A URL dialled is recorded as reaching the peer, in place of any
 % it reached before; an accepted one's waiters are the dials that joined it.
@@ -1028,6 +1052,16 @@ control(whereis_reply(Ref, R0), c(Name, _, _, _)) :-
 		(peer_pid(R0, Name, P) -> R = ok(P) ; R = none),
 		reply(Caller, Ref, R)
 	;	retract(abandoned(Ref, Name, _, whereis))
+	).
+control(url(Ref, U), c(Name, Inc, Own, _)) :-
+	ground(Ref),
+	atom(U),
+	(normalise_url(U, NU), memberchk(NU, Own) -> R = yes ; R = no),
+	answer(Name, Inc, url_reply(Ref), R).
+control(url_reply(Ref, R), c(Name, _, _, _)) :-
+	nonvar(R),
+	(	retract(pending(Ref, Name, Caller, url)) -> reply(Caller, Ref, R)
+	;	retract(abandoned(Ref, Name, _, url))
 	).
 
 % A link or monitor for the peer's actor goes in, under the lock, only if node down hasn't run for the peer since this
@@ -1330,8 +1364,8 @@ lookup(Me, X, Node, Ctx, R) :-
 	request(Node, whereis, Ref, whereis(Ref, MeP, X), Ctx, R).
 
 % request(+Node, +Kind, -Ref, +T, +Context, -R): T, which holds Ref, sent to Node with Kind pending, and its answer:
-% ok(Pid), none or error(E), or down if Node can't be reached or goes down first. As for a link, T goes only if no node
-% down has run for the peer since the caller connected, and node down wakes the caller with down.
+% ok(Pid), none, error(E), yes or no, or down if Node can't be reached or goes down first. As for a link, T goes only
+% if no node down has run for the peer since the caller connected, and node down wakes the caller with down.
 
 request(Node, Kind, Ref, T, Ctx, R) :-
 	connect(Node, C),

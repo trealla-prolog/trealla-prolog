@@ -53,9 +53,12 @@ nodes_after_alias: ['ws://127.0.0.1:3462/node']
 alias_recorded: yes
 alias_dial_node_down: none
 nodes_after_alias_dial: ['ws://127.0.0.1:3462/node']
+url_own: ok
+url_foreign: refused(not_this_node('ws://evil:1/node'))
+url_foreign_recorded: no
 register_given_up: replaced
 register_dialled_at_once: duplicate
-dial_joins_acceptance: [ok,[],[w-r1],ok,gone]
+dial_joins_acceptance: [joined,[w-r1],ok,gone]
 stale_slots_set: got
 connect_past_stale_slots: succeeded
 slots_after: 0

@@ -28,6 +28,7 @@ main(BPid) :-
 	crossing(B),
 	alias_redial(B),
 	alias_known(B),
+	url_check(B),
 	register_rule,
 	slots_reclaimed(B),
 	io_restart(B),
@@ -380,6 +381,19 @@ alias_known(B) :-
 	nodes(Ns),
 	say(nodes_after_alias_dial, Ns).
 
+% Step 6: a dial stopped at the challenge asks the peer whether the URL it dialled is one of its own, as the challenge
+% isn't signed: yes for an alias of B's, no for a URL of another's, as when a challenge of B's is replayed.
+
+url_check(B) :-
+	actor_self(Me),
+	webnodes:current_conn(B, conn(Name, Inc, _, _, _, _)),
+	actor_spawn((webnodes:confirm('ws://localhost:3462/node', Name, Inc, R1),
+		webnodes:confirm('ws://evil:1/node', Name, Inc, R2), actor_send(Me, confirmed(R1, R2))), _, [thread(true)]),
+	(	actor_recv(confirmed(S1, S2), [timeout(10)]) -> say(url_own, S1), say(url_foreign, S2)
+	;	say(url_check, none)
+	),
+	(webnodes:dialled_as('ws://evil:1/node', _) -> say(url_foreign_recorded, yes) ; say(url_foreign_recorded, no)).
+
 b_downs(B, N) :-
 	actor_self(Me),
 	actor_send(ctl@B, downs(Me)),
@@ -408,18 +422,15 @@ rule_case(F, Inc, When, Kind) :-
 	retractall(webnodes:conn_seq(F, _)),
 	retractall(webnodes:downs(F, _)).
 
-% Step 6: a dial that stops at the challenge on a handshake acked but not yet registered waits for its registration.
+% Step 6: a dial that stops at the challenge on a handshake acked but not yet registered is woken by its registration.
 
-acked_join(F, Inc, [R, Ws1, Ws2, Reg, Left]) :-
-	U = 'ws://fake:2/node',
+acked_join(F, Inc, [J, Ws, Reg, Left]) :-
 	assertz(webnodes:acked(F, Inc, ws3)),
-	assertz(webnodes:dialling(U, [w-r1])),
-	webnodes:locked(webnodes:known_as(U, F, Inc, Ws1, R)),
-	webnodes:locked(webnodes:register(F, Inc, 100, ws3, w3, false, none, _, Reg, Ws2)),
+	webnodes:locked(webnodes:join_acked(F, Inc, w-r1, J)),
+	webnodes:locked(webnodes:register(F, Inc, 100, ws3, w3, false, none, _, Reg, Ws)),
 	(webnodes:acked(_, _, ws3) -> Left = left ; Left = gone),
 	retractall(webnodes:conn(F, _, _, _, _, _)),
-	retractall(webnodes:conn_seq(F, _)),
-	retractall(webnodes:dialled_as(U, _)).
+	retractall(webnodes:conn_seq(F, _)).
 
 % Handshake slots never given back, as by upgrades whose threads couldn't be made, are taken back after their time.
 
