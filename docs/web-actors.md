@@ -226,6 +226,17 @@ The proposal:
 
 ### 4. Bridges: gateways at the edge, MCP first
 
+**Built** 2026-12-14 for MCP, tested by `tests/misc/mcp_stdio.sh` and `tests/misc/mcp_http.sh`. A2A is not built. What the build settled:
+
+- It is `library(mcp)`, with one predicate, `mcp_serve(Transport, Tools, Options)`. Tools is the list `llm_agent/4` takes, each `tool(Name, Description, Schema, Goal)`, so one list serves both, instead of the proposed `mcp_tool/4` declarations. A gateway serves only the tools it is given.
+- A call runs as it does in `llm_agent/4`, by the same code in library(llm): arguments checked against the schema, `call(Goal, Args, Result)` in user unless qualified. A Result that is a JSON object also goes back as `structuredContent`.
+- Arguments that don't fit the schema, a tool that fails and one that raises an error give a result marked `isError`, as the 2025-11-25 revision of MCP asks, so the model can correct itself. An unknown tool is a protocol error (-32602). Any other ball ends the server.
+- Protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 are answered. A client asking for another gets the newest.
+- Over stdio, `user_output` is stderr only while the server runs, and is restored when the host closes stdin.
+- Over HTTP it answers each POST with JSON, without SSE streams, which the protocol allows. A notification gets 202, and other methods 405. A request whose Origin isn't loopback or listed in `origins/1` gets 403. An `MCP-Protocol-Version` header not answered here gets 400. Without `token/1` the server binds 127.0.0.1. With it, it binds every address and wants `Authorization: Bearer Token`.
+
+The proposal:
+
 **A gateway is a trust boundary.**
 - Its clients get whatever its tools do, on trusted nodes.
 - Over HTTP it listens on localhost unless it is given a token for clients to present (proposed).

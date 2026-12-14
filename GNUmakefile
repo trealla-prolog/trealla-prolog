@@ -484,6 +484,7 @@ LIBOBJECTS +=  \
 	library/tmp/lists.o \
 	library/tmp/nlopt.o \
 	library/tmp/llm.o \
+	library/tmp/mcp.o \
 	library/tmp/ordsets.o \
 	library/tmp/pairs.o \
 	library/tmp/pcre.o \

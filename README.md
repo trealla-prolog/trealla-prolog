@@ -1139,6 +1139,7 @@ Files, networking and the system:
 	             llama-server, Ollama and hosted services: llm_ask/2,3, llm_chat/3,
 	             tool calls run by llm_agent/4, grammar and JSON-schema replies,
 	             embeddings
+	mcp          the same tools served to MCP hosts over stdio or HTTP: mcp_serve/3
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
 	             closure; needs libsqlite3
 	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
@@ -3032,6 +3033,24 @@ tool, and a tool that fails or raises an error go back to the model as
 an error for it to correct. `messages(-All)` gives the whole conversation.
 llama-server takes tool calls by default, as do Ollama, LM Studio and
 hosted services; vLLM needs `--enable-auto-tool-choice`.
+
+*library(mcp)* serves the same tool list to Model Context Protocol hosts,
+such as Claude Desktop and IDEs, with *mcp_serve(Transport, Tools,
+Options)*. Over `stdio` the host starts `tpl` and stdout carries the
+protocol alone, so `user_output` is stderr while it serves. Over
+`http(Port)` it answers POSTed JSON-RPC on `/mcp`, on 127.0.0.1 only
+unless `token(Token)` is given for clients to present as a bearer token,
+and refuses Origin headers that aren't loopback or listed in
+`origins/1`. A tool whose goal is an *actor_call/3* to `Name@Node` puts a
+whole cluster behind one endpoint:
+
+```prolog
+	main :- mcp_serve(stdio, [tool(weather, "Weather in a city",
+		'{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}', weather)], []).
+```
+
+Arguments that don't fit the schema, and a tool that fails or raises an
+error, come back marked `isError` for the model to correct.
 
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),

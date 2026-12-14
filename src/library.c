@@ -17,6 +17,8 @@ extern unsigned char library_lists_pl[];
 extern unsigned int library_lists_pl_len;
 extern unsigned char library_llm_pl[];
 extern unsigned int library_llm_pl_len;
+extern unsigned char library_mcp_pl[];
+extern unsigned int library_mcp_pl_len;
 extern unsigned char library_http_pl[];
 extern unsigned int library_http_pl_len;
 extern unsigned char library_http_http_open_pl[];
@@ -213,6 +215,7 @@ library g_libs[] = {
 	 {"lambda", library_lambda_pl, &library_lambda_pl_len},
 	 {"lists", library_lists_pl, &library_lists_pl_len},
 	 {"llm", library_llm_pl, &library_llm_pl_len},
+	 {"mcp", library_mcp_pl, &library_mcp_pl_len},
 	 {"nlopt", library_nlopt_pl, &library_nlopt_pl_len},
 	 {"ordsets", library_ordsets_pl, &library_ordsets_pl_len},
 	 {"pairs", library_pairs_pl, &library_pairs_pl_len},

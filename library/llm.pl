@@ -223,21 +223,30 @@ agent_(Ms, M, Tools, Step, N, Os, Ctx, Reply, All, R) :-
 % The model never writes a goal: it names a tool, and only that tool's Goal runs
 
 run_call_(M, Tools, Ctx, call(Id, Name, Args), tool(Id)-Content) :-
+	tool_run_(M, Tools, Ctx, Name, Args, _, Content).
+
+% tool_run_(+M, +Tools, +Ctx, +Name, +Args, -Status, -Content), shared with library(mcp): Status is ok(Result), or
+% no_tool, bad_args, failed, no_result or error(E), and Content the text for the model, an error's beginning Error:.
+
+tool_run_(M, Tools, Ctx, Name, Args, Status, Content) :-
 	(	atom_chars(Name, Ns), member(tool(T, _, Schema, Goal), Tools), atom_chars(T, Ns)
 	->	schema_(Schema, S, Ctx),
 		findall(E, schema_error_(S, Args, [], E), Es),
 		(	Es \== []
-		->	errors_text_(Es, Content)
+		->	Status = bad_args,
+			errors_text_(Es, Content)
 		;	strip_module(Goal, GM0, G),
 			(	atom(GM0) -> GM = GM0 ; GM = M ),
 			catch(call(GM:G, Args, Result), error(Err, _), true)
-		->	(	nonvar(Err) -> format(string(Content), "Error: ~q", [Err])
-			;	var(Result) -> Content = "Error: the tool gave no result"
-			;	result_text_(Result, Cs, Ctx), chars_string_(Cs, Content)
+		->	(	nonvar(Err) -> Status = error(Err), format(string(Content), "Error: ~q", [Err])
+			;	var(Result) -> Status = no_result, Content = "Error: the tool gave no result"
+			;	Status = ok(Result), result_text_(Result, Cs, Ctx), chars_string_(Cs, Content)
 			)
-		;	Content = "Error: the tool failed"
+		;	Status = failed,
+			Content = "Error: the tool failed"
 		)
-	;	format(string(Content), "Error: there is no tool named ~q", [Name])
+	;	Status = no_tool,
+		format(string(Content), "Error: there is no tool named ~q", [Name])
 	).
 
 result_text_(R, Cs, Ctx) :-
