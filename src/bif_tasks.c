@@ -2044,17 +2044,12 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	if (!c)
 		return NULL;
 
-	for (pl_idx i = 0; i < c->num_cells; i++)
-		share_cell(c + i);
+	// The tmp heap holds no references (see alloc_tmp()): dup_cells() takes the message's own, which its reader drops.
 
 	task_msg *m = TPL_malloc(sizeof(task_msg) + (sizeof(cell)*c->num_cells));
 
-	if (!m) {
-		for (pl_idx i = 0; i < c->num_cells; i++)
-			unshare_cell(c + i);
-
+	if (!m)
 		return NULL;
-	}
 
 	m->from_qid = from_qid;
 	dup_cells(m->c, c, c->num_cells);
@@ -2066,10 +2061,6 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	if (!unslice_cells(m->c, m->c->num_cells)) {
 		unshare_cells(m->c, m->c->num_cells);
 		TPL_free(m);
-
-		for (pl_idx i = 0; i < c->num_cells; i++)
-			unshare_cell(c + i);
-
 		return NULL;
 	}
 

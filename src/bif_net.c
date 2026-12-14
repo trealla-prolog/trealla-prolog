@@ -1097,6 +1097,15 @@ static bool bif_sys_peer_addr_3(query *q)
 	return true;
 }
 
+// '$http_chunked'(+Stream): Stream's reads from here on decode a chunked HTTP body, for library(http/http_open).
+static bool bif_sys_http_chunked_1(query *q)
+{
+	GET_FIRST_ARG(pstr,stream);
+	int n = get_stream(q, pstr);
+	stream *str = &q->pl->streams[n];
+	return tpl_set_chunked(str);
+}
+
 builtins g_net_bifs[] =
 {
 	{"$server", 3, bif_sys_server_3, "+source_sink,--stream,+list", false, false, BLAH},
@@ -1107,6 +1116,7 @@ builtins g_net_bifs[] =
 	{"$client_tls", 4, bif_sys_client_tls_4, "+stream,+atom,+atom,+source_sink", false, false, BLAH},
 	{"$current_host", 1, bif_sys_current_host_1, "-atom", false, false, BLAH},
 	{"$peer_addr", 3, bif_sys_peer_addr_3, "+stream,-atom,-integer", false, false, BLAH},
+	{"$http_chunked", 1, bif_sys_http_chunked_1, "+stream", false, false, BLAH},
 	{"$udp_recv", 5, bif_sys_udp_recv_5, "+stream,-string,-atom,-integer,+list", false, false, BLAH},
 	{"$udp_send", 5, bif_sys_udp_send_5, "+stream,+term,+atom,+integer,+list", false, false, BLAH},
 	{"$host_address", 2, bif_sys_host_address_2, "+atom,-atom", false, false, BLAH},

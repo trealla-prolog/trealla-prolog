@@ -1125,7 +1125,8 @@ Files, networking and the system:
 	             http_delete/3, http_read_data/3 (library(http/http_client))
 	http_server  http_server/2 and http_stop_server/2, with routing from
 	             http_dispatch: http_handler/3, http_redirect/3, http_404/2,
-	             and http_switch_protocol/2 for websockets and the like
+	             http_switch_protocol/2 for websockets and the like,
+	             http_spawn/2 and http_stream_reply/2
 	             (library(http/http_server), library(http/thread_httpd),
 	             library(http/http_dispatch))
 	websocket    WebSockets over ws:// and wss://: http_open_websocket/3,
@@ -2353,8 +2354,10 @@ HTTP 1.1
 ========
 
 After SWI-Prolog's libraries of the same names. Text comes back as
-strings, not atoms, unless asked for with *to(atom)*. The server serves
-one request at a time and returns only when stopped. A connection whose
+strings, not atoms, unless asked for with *to(atom)*. *http_open/3*
+reads the body as it arrives, a chunked one too. The server serves one
+request at a time, unless a handler moves it to a thread of its own,
+and returns only when stopped. A connection whose
 TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given
 (or *infinite*), or which then sends nothing for as long, is closed, so
 it can't hold up the requests behind it. A failed TLS handshake, such as
@@ -2381,6 +2384,8 @@ plain HTTP sent to HTTPS, drops that client and the server goes on.
 	http_redirect/3			# http_redirect(+How, +To, +Request)
 	http_404/2				# http_404(+Opts, +Request)
 	http_switch_protocol/2	# http_switch_protocol(:Goal, +Opts)
+	http_spawn/2			# http_spawn(:Goal, +Opts)
+	http_stream_reply/2		# http_stream_reply(:Goal, +Opts)
 
 ```console
 	?- http_get("https://github.com/trealla-prolog/trealla", Data, [status_code(Code)]).
@@ -2410,6 +2415,35 @@ Out are the one socket stream, to close once. If Goal succeeds the
 connection is its own, to keep or pass to a thread; if it fails or
 throws, the server closes it. As the server takes one request at a
 time, a long-lived protocol belongs in a thread Goal creates.
+
+A handler that waits, on a model or a long computation, can move the
+rest of its request to a thread of its own with *http_spawn/2*, as in
+SWI-Prolog, or with the handler option *spawn([])*, and the server
+goes back to accepting at once. Goal's output is the reply, as a
+handler's is. The server's *max_spawned(N)* option, 100 unless given
+(or *infinite*), caps such requests; one more gets 503 Service
+Unavailable. Without threads, Goal runs in place.
+
+*http_stream_reply/2* replies 200 at once, with any *headers([...])*
+given, *Connection: close* and no *Content-Length*, then calls
+*call(Goal, Out)* on the connection: what Goal writes reaches the client
+as it is flushed, and the body ends when the connection closes after
+Goal. A client hanging up ends Goal quietly.
+
+```prolog
+	:- http_handler(root(events), events, [spawn([])]).
+
+	events(_Request) :-
+		http_stream_reply(emit, [headers([content_type('text/event-stream'), cache_control('no-cache')])]).
+
+	emit(Out) :-
+		between(1, 3, I),
+			format(Out, "data: ~d~n~n", [I]),
+			flush_output(Out),
+			sleep(1),
+		fail.
+	emit(_).
+```
 
 
 WebSockets

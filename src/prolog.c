@@ -1404,6 +1404,7 @@ void pl_destroy(prolog *pl)
 			TPL_free(str->filename);
 			TPL_free(str->mode);
 			TPL_free(str->data);
+			TPL_free(str->chunk);
 		}
 	}
 
