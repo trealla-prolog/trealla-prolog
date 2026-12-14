@@ -1137,7 +1137,8 @@ Files, networking and the system:
 	tftp         TFTP client and server: tftp_get/3,4, tftp_put/3,4, tftp_serve/2,3
 	llm          large language models over the OpenAI-style HTTP API of llama.cpp's
 	             llama-server, Ollama and hosted services: llm_ask/2,3, llm_chat/3,
-	             grammar and JSON-schema replies, embeddings
+	             tool calls run by llm_agent/4, grammar and JSON-schema replies,
+	             embeddings
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
 	             closure; needs libsqlite3
 	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
@@ -3009,6 +3010,28 @@ the `base_url(URL)` option or `LLM_BASE_URL` says otherwise, and
 `temperature/1`, `max_tokens/1`, `seed/1`, `stop/1`, `json_schema/1`,
 `grammar/1` (llama-server's GBNF) and `response(-JSON)` for the whole
 reply; *llm_set_options/1* sets defaults.
+
+With `tools(Tools)`, each `tool(Name, Description, Schema, Goal)`, the
+model may ask for tool calls instead of replying: *llm_chat/3* then gives
+`tool_calls([call(Id, Name, Args), ...])`. *llm_agent/4* runs them and
+asks again until the reply is text:
+
+```prolog
+	weather(pairs(Ps), Result) :- memberchk(string("city")-string(C), Ps), forecast(C, Result).
+
+	?- llm_agent([user-"Weather in Paris?"],
+		[tool(weather, "Weather in a city", '{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}', weather)],
+		Reply, [max_steps(5)]).
+```
+
+Each call runs as `call(Goal, Args, Result)`, Args being the model's
+arguments as a `json_chars//1` term, in user unless Goal is qualified.
+The model only picks a tool and its arguments, never a goal. Arguments
+that don't fit the schema (types, required properties, enums), an unknown
+tool, and a tool that fails or raises an error go back to the model as
+an error for it to correct. `messages(-All)` gives the whole conversation.
+llama-server takes tool calls by default, as do Ollama, LM Studio and
+hosted services; vLLM needs `--enable-auto-tool-choice`.
 
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),

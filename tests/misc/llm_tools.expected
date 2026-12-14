@@ -1,0 +1,47 @@
+chat_tools: tool_calls([call("call_1", weather, {"city":"Paris"})])
+  tools sent: [{"type":"function","function":{"name":"weather","description":"Weather in a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]
+agent: "Sunny in Paris."
+  {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]}
+  {"role":"tool","tool_call_id":"call_1","content":"sunny"}
+  messages: 4
+last: assistant-"Sunny in Paris."
+in_order: "Done."
+  ran: Oslo, Paris
+  {"role":"tool","tool_call_id":"a","content":"rain"}
+  {"role":"tool","tool_call_id":"b","content":"sunny"}
+  {"role":"tool","tool_call_id":"s1","content":"Error: the arguments don't fit the tool's schema: city: expected string"}
+  {"role":"tool","tool_call_id":"s2","content":"Error: the arguments don't fit the tool's schema: city: missing"}
+  {"role":"tool","tool_call_id":"s3","content":"Error: the arguments don't fit the tool's schema: arguments: expected object"}
+  {"role":"tool","tool_call_id":"s4","content":"Error: the arguments don't fit the tool's schema: xs[2]: expected integer; xs[3]: expected integer; unit: not one of the allowed values"}
+  {"role":"tool","tool_call_id":"s5","content":"Error: the arguments don't fit the tool's schema: n: expected integer or null"}
+  {"role":"tool","tool_call_id":"s6","content":"1"}
+  {"role":"tool","tool_call_id":"e1","content":"Error: there is no tool named nosuch"}
+  {"role":"tool","tool_call_id":"e2","content":"Error: type_error(integer,x)"}
+  {"role":"tool","tool_call_id":"e3","content":"Error: the tool failed"}
+  {"role":"tool","tool_call_id":"e4","content":"Error: the tool gave no result"}
+  {"role":"tool","tool_call_id":"e5","content":"{\"t\":21}"}
+  {"role":"tool","tool_call_id":"e6","content":"Error: the arguments don't fit the tool's schema: arguments: expected object"}
+  {"role":"assistant","content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}},{"id":"call_1","type":"function","function":{"name":"temp","arguments":"{}"}}]}
+  {"role":"tool","tool_call_id":"call_0","content":"sunny"}
+  {"role":"tool","tool_call_id":"call_1","content":"{\"t\":21}"}
+max_steps: llm_error(max_steps,2)
+  requests: 2
+throw_passes: stop_now
+bad_result: type_error(tool_result,f(x))
+module_goal: "there"
+  {"role":"tool","tool_call_id":"w1","content":"in module remote"}
+module_tools: "there"
+  {"role":"tool","tool_call_id":"w2","content":"in module remote"}
+  {"role":"tool","tool_call_id":"q1","content":"sunny"}
+history: "Cloudy."
+  {"role":"assistant","content":null,"tool_calls":[{"id":"x1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}]}
+  {"role":"tool","tool_call_id":"x1","content":"rain"}
+response: last
+bad_tool: type_error(tool,foo)
+bad_name: type_error(atom,[w])
+bad_schema: domain_error(json_schema,'not json')
+bad_tools: type_error(list,nope)
+bad_tool_id: type_error(text,1)
+bad_call: type_error(tool_call,x)
+bad_args: type_error(json,f(x))
+bad_steps: type_error(integer,a)

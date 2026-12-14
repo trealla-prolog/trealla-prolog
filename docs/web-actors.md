@@ -97,7 +97,7 @@ Nothing is posted until that's decided.
 
 ## Closing the gaps
 
-Proposed on 2026-12-14 and not built: none of the names below exists yet. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
+Proposed on 2026-12-14. Each item says whether it is built, and what the build changed from the proposal. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
 
 Suggested order:
 
@@ -224,6 +224,18 @@ Step 7 is work, not design.
 - Both are JSON-RPC over HTTP, and MCP also runs over stdio, on `library(http)` and `library(json)`.
 
 ### 5. A tool-calling loop in library(llm)
+
+**Built** 2026-12-14, tested against a scripted server by `tests/misc/llm_tools.pl`. What the build settled:
+
+- A reply with tool calls is `tool_calls([call(Id, Name, Args), ...])`, so `assistant-Reply` is always a valid message. A tool's result goes back as `tool(Id)-Content`.
+- Goals run in `user` unless qualified, or unless Tools is given as `M:Tools`. The caller's module can't be taken, as Trealla qualifies meta-arguments only when a clause is read, and never a list.
+- The schema subset checked is `type` (with a list of types), `enum`, `required`, `properties` and `items`, nested. An integral float such as `3.0` counts as an integer, as in JSON Schema.
+- Only `error(_, _)` from a tool goes back to the model. Any other ball, such as a time limit, passes through `llm_agent/4`. A Result that is neither text nor JSON is the program's mistake and raises `type_error(tool_result, R)`.
+- `max_steps(N)` defaults to 10 and raises `llm_error(max_steps, N)` when reached. A `messages(-All)` option gives the whole conversation, for an agent that keeps it.
+- Building it found that `call(M:G, A...)` in a clause body lost its extra arguments when `G` was unbound at compile time, and with `M1:M2:G`. Both are fixed.
+- To check: llama-server 0.9 takes tool calls by default (`--jinja` is on), and vLLM needs `--enable-auto-tool-choice` with a `--tool-call-parser`. Ollama, LM Studio and hosted services take them by their documentation. No live model was run here: none is installed.
+
+The proposal:
 
 **A `tools(Tools)` option to `llm_chat/3`.**
 - Each tool is `tool(Name, Description, Schema, Goal)`.
