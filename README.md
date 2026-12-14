@@ -2355,7 +2355,8 @@ HTTP 1.1
 
 After SWI-Prolog's libraries of the same names. Text comes back as
 strings, not atoms, unless asked for with *to(atom)*. *http_open/3*
-reads the body as it arrives, a chunked one too. The server serves one
+reads the body as it arrives, a chunked one too, where bad framing
+raises *io_error(read, S)*. The server serves one
 request at a time, unless a handler moves it to a thread of its own,
 and returns only when stopped. A connection whose
 TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given

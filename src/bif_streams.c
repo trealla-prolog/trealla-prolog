@@ -468,7 +468,7 @@ int new_stream(prolog *pl)
 		str->srclen = 0;				// nor read a socket's leftover bytes
 		TPL_free(str->chunk);			// nor decode as its chunked body
 		str->chunk = NULL;
-		str->sock_nb = str->sock_eof = str->sock_error = false;
+		str->sock_nb = str->sock_eof = str->sock_error = str->chunk_bad = false;
 		str->did_getc = false;
 		str->mid_line = false;
 		str->invalid_pending = false;

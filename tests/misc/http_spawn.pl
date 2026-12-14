@@ -1,6 +1,7 @@
 % http_spawn/2 and http_stream_reply/2. A spawned request doesn't hold up the server, and a handler's spawn([])
 % does the same. max_spawned(N) answers one more with 503. A streamed reply reaches the client as it is written,
-% and a client hanging up on one ends its goal quietly. A build without threads prints the same.
+% and a client hanging up on one ends its goal quietly. A spawned thread ended by thread_exit/1 or an abort gives
+% its place back and closes its connection, where it once held both. A build without threads prints the same.
 
 :- use_module(library(http/http_server)).
 :- use_module(library(http/http_open)).
@@ -15,6 +16,9 @@
 :- http_handler(root(events), events, []).
 :- http_handler(root(sevents), events, [spawn([])]).
 :- http_handler(root(gone), gone, [spawn([])]).
+:- http_handler(root(exit), quit, [spawn([])]).
+:- http_handler(root(abort), abort_, [spawn([])]).
+:- http_handler(root(sfast), fast, [spawn([])]).
 
 :- dynamic(port/2).
 :- dynamic(gone_ended/0).
@@ -26,6 +30,8 @@ expected([
 	'drop: spawned',
 	'max_spawned(1): 503, Retry-After 1',
 	'max_spawned(1): waited',
+	'max_spawned(1): thread_exit/1 gave its place back',
+	'max_spawned(1): an abort gave its place back',
 	'events: text/event-stream, no-cache, no length',
 	'events: [data: 1,data: 2,data: 3]',
 	'events spawned: [data: 1,data: 2,data: 3]',
@@ -90,6 +96,8 @@ run :-
 	spawned(a, '/spawned', 'spawn([])'),
 	get(a, '/drop', D), format("drop: ~s~n", [D]),
 	limit,
+	ended('/exit', 'thread_exit/1'),
+	ended('/abort', 'an abort'),
 	events,
 	gone.
 
@@ -114,6 +122,20 @@ limit :-
 	thread_join(T, _),
 	thread_get_message(result, B),
 	format("max_spawned(1): ~s~n", [B]).
+
+% The connection closes without a reply, then a spawned request on b, with max_spawned(1), is served, not refused.
+
+quit(_) :- thread_exit(gave_up).
+
+abort_(_) :- thread_self(Me), thread_signal(Me, abort), sleep(5).
+
+ended(Path, Label) :-
+	url(b, Path, U),
+	catch((http_open(U, S, []), read_string(S, _, _), close(S)), _, true),
+	get(b, '/sfast', B),
+	(	B == "fast" -> format("max_spawned(1): ~w gave its place back~n", [Label])
+	;	format("max_spawned(1): ~w: ~q~n", [Label, B])
+	).
 
 events :-
 	url(a, '/events', U),
