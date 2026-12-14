@@ -1148,8 +1148,6 @@ inline static bool float_fn_1(query *q, pl_flt (*fn)(pl_flt), unsigned how)
 	return true;
 }
 
-static pl_flt erfc_(pl_flt x) { return 1.0 - erf(x); }	// as before, not libm's erfc, so results keep their last digit
-
 static bool bif_iso_exp_1(query *q) { return float_fn_1(q, exp, FN_INF_OVERFLOW); }
 
 static bool bif_iso_sqrt_1(query *q) { return float_fn_1(q, sqrt, FN_INF_OVERFLOW|FN_NOT_NEGATIVE); }
@@ -1529,7 +1527,7 @@ static bool bif_atanh_1(query *q) { return float_fn_1(q, atanh, 0); }
 
 static bool bif_erf_1(query *q) { return float_fn_1(q, erf, 0); }
 
-static bool bif_erfc_1(query *q) { return float_fn_1(q, erfc_, 0); }
+static bool bif_erfc_1(query *q) { return float_fn_1(q, erfc, 0); }
 
 // The magnitude of X with the sign of Y, -0.0 included, where an integer X kept its own sign and bigints and rationals were refused
 

@@ -275,3 +275,5 @@ sinh(1.0e300)=error(evaluation_error(float_overflow),sinh/1)
 cosh(-1.0e300)=error(evaluation_error(float_overflow),cosh/1)
 tanh(1.0e300)='1.0000e+00'
 log10(1.0e300)='3.0000e+02'
+erfc(5.0)='1.5375e-12'
+erfc(10.0)='2.0885e-45'
