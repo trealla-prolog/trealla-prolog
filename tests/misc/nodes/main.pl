@@ -39,6 +39,13 @@ main(BPid) :-
 	unreachable(C),
 	stale_downs(B),
 	unbound_reason(B),
+	spawns(A, B, C),
+	whereis_names(A, B, C),
+	name_links(B),
+	killed_first(B),
+	abandoned(B),
+	spawn_down(B),
+	supervised(B),
 	facts_clean(B),
 	cookie(C),
 	handshakes(B),
@@ -604,6 +611,126 @@ unbound_reason(B) :-
 	actor_send(P, x),
 	down_reason(Ref, unbound_reason_after).
 
+% Step 5: spawns on B, the reply ahead of anything the child sends, so a child that dies at once is heard through its
+% link and its monitor; name(N), trap_exit(true) and thread(true) applied there; a name taken there, a goal unknown
+% there, a cyclic or too big goal, an unreachable node, and node(Self), which spawns here.
+
+spawns(A, B, C) :-
+	actor_self(Me),
+	actor_spawn(actor_send(Me, hello), P1, [node(B)]),
+	(nonvar(P1), P1 = _@B -> say(spawn_pid_names_b, yes) ; say(spawn_pid_names_b, P1)),
+	recv(hello, R1),
+	say(spawned_sends, R1),
+	actor_spawn((actor_send(Me, early), fail), P2, [node(B), link(true)]),
+	recv(early, _),
+	(actor_recv(exit(X2, W2), [timeout(5)]) -> (X2 == P2 -> say(spawn_link_exit, W2) ; say(spawn_link_exit, X2)) ; say(spawn_link_exit, none)),
+	actor_spawn(true, P3, [node(B), monitor(R3)]),
+	(actor_recv(down(R3, X3, W3), [timeout(5)]) -> (X3 == P3 -> say(spawn_monitor_down, W3) ; say(spawn_monitor_down, X3)) ; say(spawn_monitor_down, none)),
+	actor_spawn(spawn_info(Me), P4, [node(B), name(b_spawned), trap_exit(true), thread(true)]),
+	(actor_recv(spawn_info(I), [timeout(5)]) -> say(spawn_options, I) ; say(spawn_options, none)),
+	actor_monitor(P4, R4),
+	actor_exit(P4, kill),
+	down_reason(R4, spawn_thread_killed),
+	e(actor_spawn(true, _, [node(B), name(ctl)]), spawn_name_taken),
+	actor_spawn(no_such_goal, P5, [node(B), monitor(R5)]),
+	(actor_recv(down(R5, P5, exception(error(E5, _))), [timeout(5)]) -> say(spawn_unknown_goal, E5) ; say(spawn_unknown_goal, none)),
+	X = f(X),
+	catch(actor_spawn(g(X), _, [node(B)]), error(type_error(T6, _), _), true),
+	say(spawn_cyclic, T6),
+	big(150000, Big),
+	e(actor_spawn(atom_length(Big, _), _, [node(B)]), spawn_too_big),
+	e(actor_spawn(true, _, [node(C)]), spawn_unreachable),
+	actor_spawn(actor_send(Me, here), P7, [node(A)]),
+	recv(here, _),
+	(nonvar(P7), P7 = _@A -> say(spawn_self_local, yes) ; say(spawn_self_local, P7)).
+
+% actor_whereis/2 by Name@Node: an actor of B as its Pid, a name nobody holds there, this node's own, and C.
+
+whereis_names(A, B, C) :-
+	actor_self(Me),
+	actor_send(ctl@B, ping(Me, w)),
+	recv(pong(CP, w), _),
+	(actor_whereis(ctl@B, W1) -> (W1 == CP -> say(whereis_remote, yes) ; say(whereis_remote, W1)) ; say(whereis_remote, none)),
+	(actor_whereis(nobody@B, _) -> say(whereis_nobody, found) ; say(whereis_nobody, none)),
+	actor_spawn(actor_recv(_), Mine, [name(a_named)]),
+	(actor_whereis(a_named@A, W2) -> (W2 == Mine -> say(whereis_self, yes) ; say(whereis_self, W2)) ; say(whereis_self, none)),
+	actor_send(Mine, stop),
+	e(actor_whereis(x@C, _), whereis_unreachable).
+
+% Links by Name@Node, looked up first: a death heard as the Pid's, a name nobody holds, and an unlink by name.
+
+name_links(B) :-
+	actor_self(Me),
+	b_actor(B, n1, [name(named1)], P1),
+	actor_spawn(linker(Me, named1@B), _, [trap_exit(true)]),
+	recv(linked, _),
+	actor_send(P1, die(boom)),
+	heard(link_by_name),
+	e(actor_link(nobody@B), link_nobody),
+	b_actor(B, n2, [name(named2)], P2),
+	actor_spawn((actor_link(named2@B), actor_unlink(named2@B), actor_send(Me, unlinked), linker_loop(Me)), _, [trap_exit(true)]),
+	recv(unlinked, _),
+	actor_send(P2, die(boom)),
+	(actor_recv(heard(_), [timeout(1)]) -> say(unlinked_by_name, got) ; say(unlinked_by_name, none)).
+
+% A child killed before its first act: its death path sends the reply, ahead of the link's exit. B makes it as its
+% '$node' thread would, for a spawn A's main query has pending, and kills it before it runs.
+
+killed_first(B) :-
+	actor_self(Me),
+	node_connect(B),
+	webnodes:current_conn(B, conn(Name, _, _, _, _, _)),
+	webnodes:next_ref(Ref),
+	task_self(Id),
+	'$task_actor_facts'(Id),
+	assertz(webnodes:pending(Ref, Name, Id, spawn(true, _))),
+	actor_send(ctl@B, kill_first(Me, Ref)),
+	(actor_recv('$node_reply'(Ref, R), [timeout(5)]) -> abstract(R, R1), say(killed_first_reply, R1) ; say(killed_first_reply, none)),
+	(actor_recv(exit(_, W), [timeout(5)]) -> say(killed_first_exit, W) ; say(killed_first_exit, none)).
+
+% A caller killed while its spawn waits behind a busy '$node' thread on B: the child, which traps, is told abandoned.
+
+abandoned(B) :-
+	actor_self(Me),
+	b_busy(B),
+	actor_spawn(actor_spawn(orphan(Me), _, [node(B), link(true), trap_exit(true)]), Caller),
+	wait(0.3),
+	actor_exit(Caller, kill),
+	(actor_recv(orphan_got(W), [timeout(5)]) -> abstract(W, W1), say(abandoned_child, W1) ; say(abandoned_child, none)).
+
+% A node down while a spawn waits behind B's busy '$node' thread: the caller raises, and B makes no child.
+
+spawn_down(B) :-
+	actor_self(Me),
+	b_busy(B),
+	actor_spawn((catch(actor_spawn(actor_recv(_), _, [node(B), name(ghost)]), error(E, _), true), actor_send(Me, spawn_down(E))), _),
+	wait(0.3),
+	node_disconnect(B),
+	(actor_recv(spawn_down(E1), [timeout(5)]) -> say(spawn_node_down, E1) ; say(spawn_node_down, none)),
+	wait(1.5),
+	(actor_whereis(ghost@B, _) -> say(spawn_down_child, made) ; say(spawn_down_child, none)).
+
+% Spawned on B, its first act sends the reply, and then it keeps B's '$node' thread busy for 1.5 s.
+
+b_busy(B) :-
+	actor_spawn((get_time(T0), End is T0 + 1.5, busy_until(End)), _, [node(B)]).
+
+% A supervisor with a child on B: restarted there when it dies, and shut down with the supervisor.
+
+supervised(B) :-
+	supervisor_start([child(victim(none), [node(B)])], Sup),
+	supervisor_children(Sup, [P1-_]),
+	(nonvar(P1), P1 = _@B -> say(supervised_child_on_b, yes) ; say(supervised_child_on_b, P1)),
+	actor_monitor(P1, R1),
+	actor_send(P1, die(boom)),
+	down_reason(R1, supervised_child_died),
+	wait(0.3),
+	supervisor_children(Sup, [P2-_]),
+	(P2 \== P1, P2 = _@B -> say(supervised_restarted_on_b, yes) ; say(supervised_restarted_on_b, P2)),
+	actor_monitor(P2, R2),
+	supervisor_stop(Sup),
+	down_reason(R2, supervised_child_stopped).
+
 % No link, watch or monitor naming another node's actor is left on either side.
 
 facts_clean(B) :-
@@ -665,6 +792,11 @@ await_port(Port, Tries) :-
 
 recv(Pattern, R) :-
 	(actor_recv(Pattern, [timeout(5)]) -> R = got ; R = timeout).
+
+% Waits while this thread's tasks run, which sleep/1 in the main query doesn't let them.
+
+wait(Secs) :-
+	\+ actor_recv('$never_sent', [timeout(Secs)]).
 
 nodedown_since(Label) :-
 	(actor_recv(nodedown(_), [timeout(0)]) -> say(Label, yes) ; say(Label, no)).

@@ -70,6 +70,26 @@ ctl(raw(From, T)) :-
 	webnodes:send_frame(WS, Max, T, ctl),
 	actor_send(From, raw_sent).
 
+% Step 5: a child made for From's pending spawn Ref, as thread '$node' makes one, and killed before it runs.
+
+ctl(kill_first(From, Ref)) :-
+	actors:'$actor_spawn_for'(true, [link(true)], From, Ref, true, Id),
+	actor_exit(Id, kill).
+
+% Goals A spawns here: one that says how it was spawned, and one that tells A the exit it hears.
+
+spawn_info(From) :-
+	actor_self(Me),
+	actor_property(Me, name(N)),
+	actor_property(Me, trap_exit(T)),
+	actor_property(Me, backend(K)),
+	actor_send(From, spawn_info([N, T, K])),
+	actor_recv(_).
+
+orphan(From) :-
+	actor_recv(exit(_, Why)),
+	actor_send(From, orphan_got(Why)).
+
 % A victim answers calls, dies as it is told, and tells A of exit messages if it traps them.
 
 victim(From) :-

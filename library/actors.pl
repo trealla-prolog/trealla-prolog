@@ -59,6 +59,7 @@
 :- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
 :- dynamic('$actor_name'/2).		% Name, Pid
 :- dynamic('$actor_named'/2).		% Pid, Name: the name a Pid holds, for its death to drop
+:- dynamic('$node_owed'/3).		% Pid, Ref, From: a spawn from another node's From, its reply not yet sent
 
 % Each fact naming a Pid goes in after '$task_actor_facts'(Pid) marks it, so
 % a task actor that none names, as most are, dies without the database. Its
@@ -126,7 +127,9 @@ actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
 
 actor_spawn(Goal, Pid, Opts) :-
 	must_be(list, Opts),
-	(	memberchk(thread(true), Opts)
+	(	memberchk(node(N), Opts), '$actor_node'(N, other, actor_spawn/3)
+	->	'$actor_spawn_node'(Goal, Pid, Opts, N)
+	;	memberchk(thread(true), Opts)
 	->	'$actor_spawn_thread'(Goal, Pid, Opts)
 	;	'$actor_spawn_task'(Goal, Pid, Opts)
 	).
@@ -148,16 +151,68 @@ actor_spawn(Goal, Pid, Opts) :-
 
 '$actor_spawn_thread'(Goal, Pid, Opts) :-
 	( var(Pid) -> true ; throw(error(uninstantiation_error(Pid), actor_spawn/3)) ),
+	'$actor_thread_made'(Goal, Id),
+	'$actor_spawn_opts'(Id, Opts),
+	task_send(Id, '$actor_go'),
+	'$actor_pid'(Id, Pid).
+
+'$actor_thread_made'(Goal, Id) :-
 	task_self(Me),
 	'$actor_ref'(Ref),
 	'$set_actors_spawned',
 	thread_create('$actor_thread_body'(Goal, Me, Ref), T, [detached(true), at_exit('$actor_thread_died')]),
 	task_recv('$actor_tid'(Ref, Id), []),
 	'$task_actor_facts'(Id),
-	assertz('$actor_thread'(Id, T)),
-	'$actor_spawn_opts'(Id, Opts),
-	task_send(Id, '$actor_go'),
-	'$actor_pid'(Id, Pid).
+	assertz('$actor_thread'(Id, T)).
+
+% A spawn on another node goes to '$actor_remote'/1, which raises if it can't be made there.
+
+'$actor_spawn_node'(Goal, Pid, Opts, N) :-
+	( var(Pid) -> true ; throw(error(uninstantiation_error(Pid), actor_spawn/3)) ),
+	task_self(Me),
+	'$actor_remote'(spawn(Me, Goal, Opts, N, Pid), N, actor_spawn/3).
+
+% For library(actors/webnodes): Goal spawned for From, an actor on another node, as actor_spawn/3 spawns it with Opts,
+% but linked to From by link(true) and monitored by it with monitor(Ref). The reply Ref is owed to From till the
+% actor's first act or its death path sends it, whichever comes first. Check is called once the facts are in and
+% before the actor runs; if it fails they are taken back, the actor is cancelled, and this fails.
+
+'$actor_spawn_for'(Goal, Opts, From, Ref, Check, Id) :-
+	G = '$actor_spawned'(Ref, From, Goal),
+	(	memberchk(thread(true), Opts)
+	->	'$actor_thread_made'(G, Id),
+		'$actor_for_opts'(Id, Opts, From, Ref, Check),
+		task_send(Id, '$actor_go')
+	;	sig_atomic((
+			'$task_create_actor'('$actor_task_body'(G), Id, _),
+			'$actor_for_opts'(Id, Opts, From, Ref, Check)
+		))
+	).
+
+'$actor_for_opts'(Id, Opts, From, Ref, Check) :-
+	( memberchk(name(N), Opts) -> '$actor_spawn_opts'(Id, [name(N)]) ; true ),
+	'$task_actor_facts'(Id),
+	( memberchk(trap_exit(true), Opts) -> assertz('$actor_trap'(Id)) ; true ),
+	assertz('$node_owed'(Id, Ref, From)),
+	( memberchk(link(true), Opts) -> assertz('$actor_link'(Id, From)) ; true ),
+	( memberchk(monitor(MRef), Opts) -> assertz('$actor_monitor'(Id, MRef, From)) ; true ),
+	(	call(Check)
+	->	true
+	;	retractall('$node_owed'(Id, _, _)),
+		retractall('$actor_link'(Id, From)),
+		retractall('$actor_monitor'(Id, _, From)),
+		'$actor_kind'(Id, K),
+		'$actor_cancel'(K, Id),
+		fail
+	).
+
+% The first act of an actor spawned for another node: the reply, unless its death path has sent it. Signals are held
+% from taking the reply to sending it, so a cancel can't come between and lose it.
+
+'$actor_spawned'(Ref, From, Goal) :-
+	task_self(Me),
+	sig_atomic(( retract('$node_owed'(Me, Ref, From)) -> '$actor_remote_owed'(spawned(Ref, From, Me, now)) ; true )),
+	call(Goal).
 
 '$actor_spawn_opts'(Pid, Opts) :-
 	(	memberchk(name(N), Opts)
@@ -237,6 +292,10 @@ actor_spawn(Goal, Pid, Opts) :-
 	( Noted == true -> '$actor_died_facts'(Me, R0) ; true ).
 
 '$actor_died_facts'(Me, R0) :-
+	(	'$node_name'(_), retract('$node_owed'(Me, Ref, From))		% before any link_exit or down from Me
+	->	'$actor_remote_owed'(spawned(Ref, From, Me, owed))
+	;	true
+	),
 	(	retract('$actor_exit_reason'(Me, Why))
 	->	retractall('$actor_exit_reason'(Me, _)),
 		R = Why
@@ -650,8 +709,23 @@ actor_unregister(Name) :-
 	;	throw(error(existence_error(actor, Name), actor_unregister/1))
 	).
 
+% Name@Node asks Node, which may be this one; another node that can't be
+% reached, or goes down before it answers, raises existence_error(node, Node).
+
 actor_whereis(Name, Pid) :-
-	'$actor_name_arg'(Name, actor_whereis/2),
+	(	nonvar(Name), Name = X@Node
+	->	'$actor_node'(Node, Where, actor_whereis/2),
+		'$actor_name_arg'(X, actor_whereis/2),
+		(	Where == self
+		->	'$actor_whereis'(X, Pid)
+		;	'$actor_remote'(whereis(X@Node, R), Node, actor_whereis/2),
+			R = ok(Pid)
+		)
+	;	'$actor_name_arg'(Name, actor_whereis/2),
+		'$actor_whereis'(Name, Pid)
+	).
+
+'$actor_whereis'(Name, Pid) :-
 	'$actor_name'(Name, P),
 	'$task_alive'(P),
 	'$actor_pid'(P, Pid).
