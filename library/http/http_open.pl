@@ -39,9 +39,10 @@ A reply that is not 2xx throws existence_error(url, URL), or
 permission_error(url, URL) for 401, 403, 405 and 407, with context
 status(Code, Reason), unless status_code/1 is given.
 
-The stream is the connection itself unless the reply was chunked, when
-it is the decoded body in memory. After a 101 Switching Protocols it is
-the connection, for the protocol switched to. Close it when done.
+The stream is the connection itself, so the body can be read as it
+arrives, as Server-Sent Events are; a chunked body is decoded as it is
+read. After a 101 Switching Protocols it is the connection, for the
+protocol switched to. Close it when done.
 */
 
 :- use_module(library(lists)).
@@ -413,8 +414,8 @@ trim(Cs0, Cs) :-
 drop_ws([C|Cs], Out) :- memberchk(C, [' ','\t','\r']), !, drop_ws(Cs, Out).
 drop_ws(Cs, Cs).
 
-% A chunked body is decoded into memory, anything else is read from the
-% connection as it arrives...
+% The body is read from the connection as it arrives, a chunked one decoded
+% as it is read. A build whose sockets can't do that decodes it into memory.
 
 body_stream(S, Method, Code, Fields, Stream, Next) :-
 	(	Code == 101 ->
@@ -423,9 +424,12 @@ body_stream(S, Method, Code, Fields, Stream, Next) :-
 		open_string("", Stream), Next = done
 	;	memberchk(transfer_encoding(TE), Fields),
 		lower_chars(TE, "chunked") ->
-		read_chunks(S, Chunks),
-		(Chunks = [C0|Cs] -> concat_chunks(Cs, C0, Body) ; Body = ""),
-		open_string(Body, Stream), Next = done
+		(	catch('$http_chunked'(S), error(existence_error(procedure, _), _), fail) ->
+			Stream = S, Next = kept
+		;	read_chunks(S, Chunks),
+			(Chunks = [C0|Cs] -> concat_chunks(Cs, C0, Body) ; Body = ""),
+			open_string(Body, Stream), Next = done
+		)
 	;	Stream = S, Next = kept
 	).
 

@@ -11,6 +11,7 @@ extern int tpl_domain_connect(const char *name, bool is_udp);
 
 extern int tpl_accept(stream *str, char **addr, int *port);
 extern void tpl_set_nonblocking(stream *str);
+extern bool tpl_set_chunked(stream *str);
 extern void tpl_set_blocking(stream *str);
 extern void tpl_shutdown_output(stream *str);
 #if defined(_WIN32)

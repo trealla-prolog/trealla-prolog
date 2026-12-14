@@ -466,6 +466,8 @@ int new_stream(prolog *pl)
 		str->at_end_of_file = false;
 		stream_clear_unget(str);
 		str->srclen = 0;				// nor read a socket's leftover bytes
+		TPL_free(str->chunk);			// nor decode as its chunked body
+		str->chunk = NULL;
 		str->sock_nb = str->sock_eof = str->sock_error = false;
 		str->did_getc = false;
 		str->mid_line = false;
@@ -1176,6 +1178,8 @@ void unwind_stream(query *q, int n)
 	TPL_free(str->line_part);
 	str->line_part = NULL;
 	str->line_part_len = 0;
+	TPL_free(str->chunk);
+	str->chunk = NULL;
 	str->is_active = false;
 }
 
@@ -1720,6 +1724,8 @@ bool stream_close(query *q, int n)
 	TPL_free(str->line_part);
 	str->line_part = NULL;
 	str->line_part_len = 0;
+	TPL_free(str->chunk);
+	str->chunk = NULL;
 	TPL_free(str->wbuf);
 	str->wbuf = NULL;
 	str->wbuf_owner = NULL;

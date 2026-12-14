@@ -570,7 +570,7 @@ static void ssl_wait(stream *str, bool for_write)
 
 // One recv() (or tls_read()) into dst: the bytes read, 0 at end of file, or -1 with errno set (EAGAIN when
 // nothing is waiting yet). End of file and errors but EINTR are marked on the stream, as feof()/ferror() would be.
-static int sock_recv(stream *str, char *dst, size_t len)
+static int sock_read(stream *str, char *dst, size_t len)
 {
 	int max = len > INT_MAX ? INT_MAX : (int)len;
 
@@ -622,6 +622,164 @@ static int sock_recv(stream *str, char *dst, size_t len)
 	str->sock_eof = true;
 	return 0;
 #endif
+}
+
+// A chunked HTTP/1.1 body (RFC 9112, 7.1), decoded as it is read: the
+// reads above hand up its data alone, without the chunk sizes, extensions,
+// line ends or trailer, and end of file comes after the last chunk.
+
+enum { CHUNK_SIZE, CHUNK_EXT, CHUNK_DATA, CHUNK_DATA_END, CHUNK_TRAILER, CHUNK_TRAILER_LINE, CHUNK_DONE, CHUNK_BAD };
+
+struct chunk_state_ {
+	char raw[MAX_STREAM_BUFLEN];		// read and not yet decoded, from pos to len
+	size_t pos, len;
+	uint64_t left;						// the chunk's data still to come, or its size so far while that is read
+	int state;
+	bool digits;						// the size has a digit
+};
+
+static int hex_value(unsigned char ch)
+{
+	return ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10;
+}
+
+// Steps through the framing in raw until data is next, the body ends or raw is used up. False if it isn't chunked.
+static bool chunk_frame(struct chunk_state_ *c)
+{
+	while ((c->pos < c->len) && (c->state != CHUNK_DATA) && (c->state != CHUNK_DONE)) {
+		unsigned char ch = c->raw[c->pos++];
+
+		switch (c->state) {
+		case CHUNK_SIZE:
+			if (isxdigit(ch)) {
+				if (c->left > (UINT64_MAX >> 4))
+					return false;
+
+				c->left = c->left * 16 + hex_value(ch);
+				c->digits = true;
+				break;
+			}
+
+			if (!c->digits)
+				return false;
+
+			if (ch != '\n') {
+				if ((ch != '\r') && (ch != ';') && (ch != ' ') && (ch != '\t'))
+					return false;
+
+				c->state = CHUNK_EXT;
+				break;
+			}
+
+			// fall through
+		case CHUNK_EXT:
+			if (ch == '\n')
+				c->state = c->left ? CHUNK_DATA : CHUNK_TRAILER;
+
+			break;
+		case CHUNK_DATA_END:
+			if (ch == '\n') {
+				c->state = CHUNK_SIZE;
+				c->left = 0;
+				c->digits = false;
+			} else if (ch != '\r')
+				return false;
+
+			break;
+		case CHUNK_TRAILER:
+			if (ch == '\n')
+				c->state = CHUNK_DONE;
+			else if (ch != '\r')
+				c->state = CHUNK_TRAILER_LINE;
+
+			break;
+		case CHUNK_TRAILER_LINE:
+			if (ch == '\n')
+				c->state = CHUNK_TRAILER;
+
+			break;
+		}
+	}
+
+	return true;
+}
+
+// As sock_read(), for a chunked body. Framing that is not chunked is an error, EIO, from then on.
+static int chunk_read(stream *str, char *dst, size_t len)
+{
+	struct chunk_state_ *c = str->chunk;
+
+	for (;;) {
+		if ((c->state == CHUNK_BAD) || !chunk_frame(c)) {
+			c->state = CHUNK_BAD;
+			str->sock_error = true;
+			errno = EIO;
+			return -1;
+		}
+
+		if (c->state == CHUNK_DONE) {
+			str->sock_eof = true;
+			return 0;
+		}
+
+		size_t want = len < c->left ? len : (size_t)c->left;
+
+		if ((c->state == CHUNK_DATA) && (c->pos < c->len)) {
+			size_t got = c->len - c->pos < want ? c->len - c->pos : want;
+			memcpy(dst, c->raw + c->pos, got);
+			c->pos += got;
+
+			if (!(c->left -= got))
+				c->state = CHUNK_DATA_END;
+
+			return (int)got;
+		}
+
+		// Data with nothing held is read straight into dst, anything else into raw. A body cut short ends there.
+		if (c->state == CHUNK_DATA) {
+			int got = sock_read(str, dst, want);
+
+			if ((got > 0) && !(c->left -= got))
+				c->state = CHUNK_DATA_END;
+
+			return got;
+		}
+
+		c->pos = c->len = 0;
+		int got = sock_read(str, c->raw, sizeof(c->raw));
+
+		if (got <= 0)
+			return got;
+
+		c->len = got;
+	}
+}
+
+static int sock_recv(stream *str, char *dst, size_t len)
+{
+	return str->chunk ? chunk_read(str, dst, len) : sock_read(str, dst, len);
+}
+
+// From here on str reads as a chunked body, from the bytes it has buffered on: those after a reply's head.
+bool tpl_set_chunked(stream *str)
+{
+	if (!str->is_socket || !str->sock_nb || str->chunk || str->has_unget || (str->srclen > MAX_STREAM_BUFLEN))
+		return false;
+
+	struct chunk_state_ *c = TPL_calloc(1, sizeof(struct chunk_state_));
+
+	if (!c)
+		return false;
+
+	if (str->srclen > 0) {
+		memcpy(c->raw, str->src, str->srclen);
+		c->len = str->srclen;
+	}
+
+	c->state = CHUNK_SIZE;
+	str->srclen = 0;
+	str->chunk = c;
+	return true;
 }
 
 static int sock_getc(stream *str)
