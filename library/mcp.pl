@@ -169,7 +169,7 @@ text_chars(T, Cs) :-
 
 serve_stdio(S) :-
 	current_output(Cur),
-	(user:stream_property(Out, alias(user_output)) -> true ; Out = Cur),
+	(stream_property(Out, alias(user_output)) -> true ; Out = Cur),
 	setup_call_cleanup(
 		(set_stream(user_error, alias(user_output)), set_output(user_error)),
 		once(stdio_loop(S, Out)),
