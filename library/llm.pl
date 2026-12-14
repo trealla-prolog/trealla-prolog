@@ -46,9 +46,9 @@
 %
 % It calls call(Goal, Args, Result) for each, in order, Result being text or a json_chars//1 term for the
 % model. Args not fitting the schema's types, required properties, enums and items, an unknown tool, and a
-% tool that fails or raises an error go back to the model as errors. Its options are llm_chat/3's and
-% max_steps(N), the most requests, 10 by default, after which it raises llm_error(max_steps, N), and
-% messages(-All), the whole conversation ending in assistant-Reply. Goal runs in user unless qualified, or
+% tool that fails, raises an error or gives any other Result go back to the model as errors. Its options are
+% llm_chat/3's and max_steps(N), the most requests, 10 by default, after which it raises llm_error(max_steps, N),
+% and messages(-All), the whole conversation ending in assistant-Reply. Goal runs in user unless qualified, or
 % Tools given as Module:Tools. The server must take tool calls: llama-server does by default (--jinja),
 % as do Ollama, LM Studio and hosted services, and vLLM needs --enable-auto-tool-choice and a --tool-call-parser.
 
@@ -240,7 +240,10 @@ tool_run_(M, Tools, Ctx, Name, Args, Status, Content) :-
 			catch(call(GM:G, Args, Result), error(Err, _), true)
 		->	(	nonvar(Err) -> Status = error(Err), format(string(Content), "Error: ~q", [Err])
 			;	var(Result) -> Status = no_result, Content = "Error: the tool gave no result"
-			;	Status = ok(Result), result_text_(Result, Cs, Ctx), chars_string_(Cs, Content)
+			;	catch(result_text_(Result, Cs, Ctx), error(RErr, _), true),
+				(	var(RErr) -> Status = ok(Result), chars_string_(Cs, Content)
+				;	Status = error(RErr), format(string(Content), "Error: ~q", [RErr])
+				)
 			)
 		;	Status = failed,
 			Content = "Error: the tool failed"

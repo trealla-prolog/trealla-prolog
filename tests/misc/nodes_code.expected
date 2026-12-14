@@ -9,6 +9,7 @@ not_node_code: existence_error(node_code,nowhere)
 not_an_atom: type_error(atom,42)
 variable: instantiation_error
 node_code_elsewhere: permission_error(declare,node_code,nowhere)
+modules_load_each_other: domain_error(acyclic_node_code,cyc_a)
 restricted: permission_error(spawn,option,code)
 old_dialect_spawn: got
 old_dialect_code: existence_error(dialect('tpl-node.2'),'ws://127.0.0.1:3478/node')

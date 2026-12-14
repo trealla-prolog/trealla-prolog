@@ -641,10 +641,23 @@ peer_entry(E, peer(P, Cookie, L)) :-
 
 url_pattern(Pattern, P) :-
 	(	\+ ground(Pattern) -> throw(error(instantiation_error, node_start/1))
-	;	url_chars(Pattern, Cs), memberchk('*', Cs) -> P = glob(Cs)
+	;	url_chars(Pattern, Cs), memberchk('*', Cs) -> glob_lower(Cs, G), P = glob(G)
 	;	normalise_url(Pattern, N) -> P = exact(N)
 	;	throw(error(domain_error(node_url, Pattern), node_start/1))
 	).
+
+% A glob's scheme and host in lower case, as a normalised name has them; its path as it is.
+
+glob_lower(Cs, G) :-
+	(	once(append(Pre, [':','/','/'|Rest], Cs)) -> append(Pre, [':','/','/'], Head0), Tail0 = Rest
+	;	Head0 = [], Tail0 = Cs
+	),
+	(	once(append(Auth, ['/'|Path], Tail0)) -> Tail = ['/'|Path]
+	;	Auth = Tail0, Tail = []
+	),
+	append(Head0, Auth, Head),
+	lower(Head, LHead),
+	append(LHead, Tail, G).
 
 % A restricted peer: names(Names) it may send to, monitor and look up, entry_points(PIs) it may spawn, Name/Arity
 % in user or M:Name/Arity, max_spawns(N) of its spawns alive at once, 16 by default, and max_rate(R), the terms per
@@ -714,9 +727,24 @@ plain_host(HPs, Host) :-
 	).
 
 loopback([l,o,c,a,l,h,o,s,t]).
-loopback(['1','2','7','.'|_]).
+loopback(['1','2','7','.'|Cs]) :- dotted(Cs, 3).
 loopback(['[',':',':','1',']']).
 loopback([':',':','1']).
+
+% Cs is N decimal octets joined by dots, so 127.example.com is no loopback.
+
+dotted(Cs, N) :-
+	(	N =:= 1 -> octet(Cs)
+	;	once(append(O, ['.'|Rest], Cs)), octet(O), N1 is N - 1, dotted(Rest, N1)
+	).
+
+octet(Ds) :-
+	Ds \== [],
+	length(Ds, L),
+	L =< 3,
+	forall(member(D, Ds), (D @>= '0', D @=< '9')),
+	number_chars(N, Ds),
+	N =< 255.
 
 % The host of an accepted connection's peer, as http_server/2 gives it.
 
@@ -795,10 +823,12 @@ close_conn(W, Close) :-
 % Node down: the node_monitor/1 watchers of a connection, and the links and monitors between local actors and the
 % peer's, are taken under the lock in the same step as the connection, so none made on a newer one is touched, and
 % are told after it: nodedown(Node), noconnection for a link, down(Ref, Pid, noconnection) for a monitor, and down to
-% a caller waiting on a spawn or whereis. Each counts in downs/2 first, for send_current/4.
+% a caller waiting on a spawn or whereis. Each counts in downs/2 first, for send_current/4. A restricted peer's
+% spawns not yet made give back their places, as the count makes node_spawn/7 refuse them.
 
 take_down(Name, down(Ws, Links, Downs, Ps)) :-
 	count_down(Name),
+	retractall(spawned_by(Name, pending(_))),
 	take_watchers(Name, Ws),
 	findall(C-Ref, retract(pending(Ref, Name, C, _)), Ps),
 	retractall(abandoned(_, Name, _, _)),
@@ -1225,7 +1255,8 @@ may_reach(X@N, r(Names, _, _, _), Name, Own) :-
 	).
 
 % A spawn from a restricted peer, ok or why not: an entry point, the options allowed, and room under max_spawns, a
-% place in which is held as pending(Ref) till node_spawn/7 has made it.
+% place in which is held as pending(Ref) till node_spawn/7 has made it or node down for the peer, which a spawn still
+% queued then won't outlive, drops it.
 
 may_spawn(Goal, Opts, r(_, PIs, Max, _), Name, Ref, Why) :-
 	(	\+ is_list(Opts) -> Why = domain_error(spawn_options, Opts)
@@ -1475,9 +1506,11 @@ pg_main :-
 	monitor_nodes(true),
 	pg_loop.
 
+% A message that fails or raises is dropped, so no peer's message ends '$pg'.
+
 pg_loop :-
 	actor_recv(M),
-	catch(pg(M), error(_, _), true),
+	(catch(pg(M), error(_, _), true) -> true ; true),
 	pg_loop.
 
 pg('$call'(From, Req)) :- !, (pg_local_call(Req) -> R = ok ; R = error(domain_error(pg_request, Req), '$pg')), actor_reply(From, R).
@@ -1902,7 +1935,8 @@ code_module(X, Ms0, Ms) :-
 
 % code_bundle(+Modules, -Bundle): each module as code(M, Hash, Text), and each module loaded by one of them that isn't
 % a library, dependencies before the modules that load them. A module that isn't node_code/1's, or a file loaded other
-% than by the name of a module that is, raises: a peer finds a module already loaded by its name alone.
+% than by the name of a module that is, raises: a peer finds a module already loaded by its name alone. So do modules
+% that load each other, as each would have to load first on the peer.
 
 code_bundle(Ms, Bundle) :-
 	foldl(bundle_add([]), Ms, [], Rev),
@@ -1910,7 +1944,7 @@ code_bundle(Ms, Bundle) :-
 
 bundle_add(Path, M, Acc0, Acc) :-
 	(	memberchk(code(M, _, _), Acc0) -> Acc = Acc0
-	;	memberchk(M, Path) -> Acc = Acc0
+	;	memberchk(M, Path) -> throw(error(domain_error(acyclic_node_code, M), actor_spawn/3))
 	;	code_text(M, H, Text, _) ->
 		code_deps(M, Text, Ds),
 		foldl(bundle_add([M|Path]), Ds, Acc0, Acc1),
@@ -2201,7 +2235,8 @@ spawn_one(M) :-
 	;	true
 	).
 
-% A spawn with code(Hashes) whose node lacks some is answered need_code(Missing) and not made.
+% A spawn with code(Hashes) whose node lacks some is answered need_code(Missing) and not made. One made for a restricted
+% peer is recorded in spawned_by/2 even if node down took its place first.
 
 node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
 	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(code_missing(Hs, Missing), E0, true)
@@ -2212,7 +2247,10 @@ node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
 	;	catch(actors:'$actor_spawn_for'(Goal, Opts, From, reply(Ref, D0), webnodes:downs_of(Name, D0), Id), E, true) -> true
 	;	E = undone
 	),
-	locked((retract(spawned_by(Name, pending(Ref))), var(E), integer(Id) -> assertz(spawned_by(Name, Id)) ; true)),
+	locked((
+		retractall(spawned_by(Name, pending(Ref))),
+		(var(E), integer(Id), level_of(Name, restricted(_)) -> assertz(spawned_by(Name, Id)) ; true)
+	)),
 	(	var(E) -> true
 	;	E == undone -> true
 	;	E == need_code -> answer(Name, Inc, spawned(Ref), need_code(Missing))

@@ -34,6 +34,9 @@ ups(Want, Got) :-
 	findall(N, (member(_, Want), actor_recv(nodeup(N), [timeout(10)])), Ns),
 	msort(Ns, Got).
 
+% Bad arguments raise, and messages '$pg' can't take, such as a join for another node's actor, are dropped without
+% ending it.
+
 errors :-
 	catch(pg_join(_, 1), error(E1, _), true),
 	say(unbound_group, E1),
@@ -41,7 +44,16 @@ errors :-
 	say(nonground_group, type_error(T2)),
 	b(B),
 	catch(pg_join(g, 1@B), error(E3, _), true),
-	say(remote_pid, E3).
+	say(remote_pid, E3),
+	c(C),
+	actor_self(Me),
+	actor_send('$pg', '$pg_from'(B, join(forged, 5@C, []))),
+	actor_send('$pg', '$pg_from'(B, bogus)),
+	actor_send('$pg', bogus),
+	catch((pg_leave(nothing, Me), R = yes), error(E4, _), R = E4),
+	say(pg_survives_bad_messages, R),
+	pg_members(forged, F),
+	say(forged_join_dropped, F).
 
 % Members on B and C, and one of A's own, seen by all three; C sees B's through the mesh, not through A.
 

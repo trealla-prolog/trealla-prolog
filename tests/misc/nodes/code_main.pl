@@ -8,6 +8,7 @@
 :- use_module('code/clash').
 :- use_module('code/mine').
 :- use_module('code/needs_plain').
+:- use_module('code/cyc_a').
 
 a('ws://127.0.0.1:3475/node').
 b('ws://127.0.0.1:3476/node').
@@ -68,7 +69,9 @@ sender_errors(B) :-
 	spawn_error(true, B, [code(_)], E4),
 	say(variable, E4),
 	catch((node_code(nowhere), E5 = none), error(E5, _), true),
-	say(node_code_elsewhere, E5).
+	say(node_code_elsewhere, E5),
+	spawn_error(cyc_a:a, B, [code(cyc_a)], E6),
+	say(modules_load_each_other, E6).
 
 % C restricts A: a spawn with code is refused, before any text goes.
 

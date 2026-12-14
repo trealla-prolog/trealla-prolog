@@ -234,12 +234,19 @@ expected([
 	'level of gamma trusted',
 	'level of delta restricted(r([],[],16,100))',
 	'level of epsilon none',
+	'pattern WS://Gamma:* name ws://gamma:3462/node yes',
+	'pattern ws://gamma:*/Node name ws://gamma:3462/node no',
+	'pattern ws://gamma:*/Node name ws://gamma:3462/Node yes',
 	'plain ws://127.0.0.1:1/n keys yes cookie yes',
 	'plain ws://localhost:1/n keys yes cookie yes',
 	'plain ws://[::1]:1/n keys yes cookie yes',
 	'plain ws://192.168.50.7:1/n keys yes cookie yes',
 	'plain ws://10.0.0.1:1/n keys no cookie yes',
 	'plain wss://10.0.0.1:1/n keys yes cookie yes',
+	'plain ws://127.1.2.3:1/n keys yes cookie yes',
+	'plain ws://127.example.com:1/n keys no cookie yes',
+	'plain ws://127.0.0.256:1/n keys no cookie yes',
+	'plain ws://127.0.0:1/n keys no cookie yes',
 	'peer host ip(127,0,0,1) yes',
 	'peer host ip(192,168,50,9) yes',
 	'peer host ip(10,0,0,1) no',
@@ -287,6 +294,7 @@ run :-
 	check(deadline, deadline),
 	check(keys, keys),
 	check(levels, levels),
+	check(pattern_case, pattern_case),
 	check(plain, plain),
 	check(trust_options, trust_options),
 	format(atom(Stop), "http://127.0.0.1:~d/stop", [Port]),
@@ -423,13 +431,24 @@ levels :-
 			format("level of ~w ~q~n", [Label, L])
 		)).
 
+% A pattern's scheme and host match in any case, as names have them in lower case; its path as written.
+
+pattern_case :-
+	forall(
+		member(P-N, ['WS://Gamma:*'-'ws://gamma:3462/node', 'ws://gamma:*/Node'-'ws://gamma:3462/node',
+			'ws://gamma:*/Node'-'ws://gamma:3462/Node']),
+		(	webnodes:url_pattern(P, G),
+			(webnodes:url_matches(G, N) -> M = yes ; M = no),
+			format("pattern ~w name ~w ~w~n", [P, N, M])
+		)).
+
 % With peers(...), plain ws:// only to loopback and the hosts ws_hosts names; with a cookie alone, anywhere.
 
 plain :-
 	Keys = keys([], none, [['1','9','2','.','1','6','8','.','5','0','.','*']]),
 	forall(
 		member(U, ['ws://127.0.0.1:1/n', 'ws://localhost:1/n', 'ws://[::1]:1/n', 'ws://192.168.50.7:1/n', 'ws://10.0.0.1:1/n',
-			'wss://10.0.0.1:1/n']),
+			'wss://10.0.0.1:1/n', 'ws://127.1.2.3:1/n', 'ws://127.example.com:1/n', 'ws://127.0.0.256:1/n', 'ws://127.0.0:1/n']),
 		(	(webnodes:transport_allowed(Keys, U) -> K = yes ; K = no),
 			(webnodes:transport_allowed(secret, U) -> C = yes ; C = no),
 			format("plain ~w keys ~w cookie ~w~n", [U, K, C])

@@ -21,13 +21,13 @@ in_order: "Done."
   {"role":"tool","tool_call_id":"e4","content":"Error: the tool gave no result"}
   {"role":"tool","tool_call_id":"e5","content":"{\"t\":21}"}
   {"role":"tool","tool_call_id":"e6","content":"Error: the arguments don't fit the tool's schema: arguments: expected object"}
+  {"role":"tool","tool_call_id":"e7","content":"Error: type_error(tool_result,f(x))"}
   {"role":"assistant","content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}},{"id":"call_1","type":"function","function":{"name":"temp","arguments":"{}"}}]}
   {"role":"tool","tool_call_id":"call_0","content":"sunny"}
   {"role":"tool","tool_call_id":"call_1","content":"{\"t\":21}"}
 max_steps: llm_error(max_steps,2)
   requests: 2
 throw_passes: stop_now
-bad_result: type_error(tool_result,f(x))
 module_goal: "there"
   {"role":"tool","tool_call_id":"w1","content":"in module remote"}
 module_tools: "there"

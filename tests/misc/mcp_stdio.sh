@@ -30,6 +30,7 @@ timeout 60 $TPL -q -f tests/misc/mcp/tools.pl -g "serve_stdio, halt" 2>$ERR <<'I
 {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"boom","arguments":{}}}
 {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"nope","arguments":{}}}
 {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"echo","arguments":{"x":[1,"a"]}}}
+{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"odd","arguments":{}}}
 {"jsonrpc":"2.0","id":13,"method":"ping"}
 {"jsonrpc":"2.0","id":14,"method":"resources/list"}
 {"jsonrpc":"2.0","id":15,"result":{}}

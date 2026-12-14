@@ -90,12 +90,19 @@ no key here peer closed(1008,'no key')
 level of gamma trusted
 level of delta restricted(r([],[],16,100))
 level of epsilon none
+pattern WS://Gamma:* name ws://gamma:3462/node yes
+pattern ws://gamma:*/Node name ws://gamma:3462/node no
+pattern ws://gamma:*/Node name ws://gamma:3462/Node yes
 plain ws://127.0.0.1:1/n keys yes cookie yes
 plain ws://localhost:1/n keys yes cookie yes
 plain ws://[::1]:1/n keys yes cookie yes
 plain ws://192.168.50.7:1/n keys yes cookie yes
 plain ws://10.0.0.1:1/n keys no cookie yes
 plain wss://10.0.0.1:1/n keys yes cookie yes
+plain ws://127.1.2.3:1/n keys yes cookie yes
+plain ws://127.example.com:1/n keys no cookie yes
+plain ws://127.0.0.256:1/n keys no cookie yes
+plain ws://127.0.0:1/n keys no cookie yes
 peer host ip(127,0,0,1) yes
 peer host ip(192,168,50,9) yes
 peer host ip(10,0,0,1) no

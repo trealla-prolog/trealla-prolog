@@ -173,7 +173,7 @@ tests :-
 		(	llm_agent([user-"Bad args"], Tools, _, Os), sent(2) )),
 
 	run(errors, [calls([c("e1", "nosuch", "{}"), c("e2", "boom", "{}"), c("e3", "nope", "{}"), c("e4", "silent", "{}"),
-			c("e5", "temp", "{}"), c("e6", "weather", "not json")]), text("ok")],
+			c("e5", "temp", "{}"), c("e6", "weather", "not json"), c("e7", "bad_result", "{}")]), text("ok")],
 		(	llm_agent([user-"Errors"], Tools, _, Os), sent(2) )),
 
 	run(object_args, [calls([c(none, "weather", obj(pairs([string("city")-string("Paris")]))), c(none, "temp", "")]), text("ok")],
@@ -186,9 +186,6 @@ tests :-
 
 	run(throw_passes, [calls([c("h1", "halting", "{}")])],
 		(	catch(llm_agent([user-"Halt"], Tools, _, Os), E8, true), show(throw_passes, E8) )),
-
-	run(bad_result, [calls([c("b1", "bad_result", "{}")])],
-		(	catch(llm_agent([user-"Bad"], Tools, _, Os), error(E9, _), true), show(bad_result, E9) )),
 
 	run(module_goal, [calls([c("w1", "where", "{}")]), text("there")],
 		(	ask_remote(qualified, R10), show(module_goal, R10), sent(2) )),

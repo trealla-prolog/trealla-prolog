@@ -3029,8 +3029,8 @@ Each call runs as `call(Goal, Args, Result)`, Args being the model's
 arguments as a `json_chars//1` term, in user unless Goal is qualified.
 The model only picks a tool and its arguments, never a goal. Arguments
 that don't fit the schema (types, required properties, enums), an unknown
-tool, and a tool that fails or raises an error go back to the model as
-an error for it to correct. `messages(-All)` gives the whole conversation.
+tool, and a tool that fails, raises an error or gives a Result that is
+neither text nor JSON go back to the model as an error for it to correct. `messages(-All)` gives the whole conversation.
 llama-server takes tool calls by default, as do Ollama, LM Studio and
 hosted services; vLLM needs `--enable-auto-tool-choice`.
 
@@ -3049,8 +3049,9 @@ whole cluster behind one endpoint:
 		'{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}', weather)], []).
 ```
 
-Arguments that don't fit the schema, and a tool that fails or raises an
-error, come back marked `isError` for the model to correct.
+Arguments that don't fit the schema, and a tool that fails, raises an
+error or gives a Result that is neither text nor JSON, come back marked
+`isError` for the model to correct.
 
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),

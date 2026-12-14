@@ -11,8 +11,9 @@
 % http_stop_server/2, for http(Port). Tools are those llm_agent/4 takes, each tool(Name, Description, Schema,
 % Goal), so one list serves both; each call is call(Goal, Args, Result), Args the host's arguments as a
 % json_chars//1 term, checked against Schema first, and Result text or a json_chars//1 term. Goal runs in user
-% unless qualified, or Tools given as Module:Tools. Arguments that don't fit, and a tool that fails or raises an
-% error, give a result marked isError, which the host shows the model; an unknown tool is a protocol error (-32602).
+% unless qualified, or Tools given as Module:Tools. Arguments that don't fit, and a tool that fails, raises an error
+% or gives any other Result, give a result marked isError, which the host shows the model; an unknown tool is a
+% protocol error (-32602).
 % Any other ball ends a stdio server, as it would end the program, and is a 500 over HTTP.
 %
 % A gateway is a trust boundary: its hosts get whatever its tools do, so it serves only the tools listed.
@@ -163,12 +164,16 @@ text_chars(T, Cs) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % stdio
 
+% The protocol goes to the stream user_output names, which gets the alias back after, and the current output too:
+% once, so the cleanup runs as the host closes stdin, not when a choicepoint left is cut.
+
 serve_stdio(S) :-
-	current_output(Out),
+	current_output(Cur),
+	(user:stream_property(Out, alias(user_output)) -> true ; Out = Cur),
 	setup_call_cleanup(
 		(set_stream(user_error, alias(user_output)), set_output(user_error)),
-		stdio_loop(S, Out),
-		(set_stream(Out, alias(user_output)), set_output(Out))).
+		once(stdio_loop(S, Out)),
+		(set_stream(Out, alias(user_output)), set_output(Cur))).
 
 stdio_loop(S, Out) :-
 	read_line_to_string(user_input, L),
@@ -220,7 +225,7 @@ http_request(S, Path, Want, Origins, Request) :-
 		throw(http_reply(forbidden(P)))
 	;	true
 	),
-	(	Want \== none, \+ (memberchk(authorization(A), Request), text_chars(A, Want)) ->
+	(	Want \== none, \+ (memberchk(authorization(A), Request), text_chars(A, Got), same_chars(Got, Want)) ->
 		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
 	;	memberchk(mcp_protocol_version(V), Request), \+ (text_chars(V, Vs), protocol_version(Vs)) ->
 		format("Status: 400 Bad Request~nContent-type: text/plain~n~nunsupported MCP-Protocol-Version~n")
@@ -234,6 +239,16 @@ http_request(S, Path, Want, Origins, Request) :-
 		)
 	;	format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
 	).
+
+% Compares two texts in time that doesn't depend on where they differ.
+
+same_chars(As, Bs) :-
+	length(As, N),
+	length(Bs, N),
+	foldl(xor_char, As, Bs, 0, D),
+	D =:= 0.
+
+xor_char(X, Y, D0, D) :- char_code(X, A), char_code(Y, B), D is D0 \/ xor(A, B).
 
 allowed_origin(O, Origins) :-
 	(	memberchk(O, Origins) -> true

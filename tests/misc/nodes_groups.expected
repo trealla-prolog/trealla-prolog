@@ -4,6 +4,8 @@ c_nodes: ['ws://127.0.0.1:3470/node','ws://127.0.0.1:3471/node']
 unbound_group: instantiation_error
 nonground_group: type_error(ground)
 remote_pid: domain_error(local_actor,1@'ws://127.0.0.1:3471/node')
+pg_survives_bad_messages: yes
+forged_join_dropped: []
 a_planner: ['ws://127.0.0.1:3470/node'-card('plans too',schema),'ws://127.0.0.1:3471/node'-card(plans,schema)]
 a_checker: ['ws://127.0.0.1:3472/node'-card(checks,schema)]
 pids_name_nodes: yes
