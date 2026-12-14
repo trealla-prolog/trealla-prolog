@@ -46,11 +46,14 @@ named_path :-
 	say(default_path_served, S2),
 	node_stop.
 
+% The whole response is read before closing, as a server still writing to a socket closed under it reports an error.
+
 status(Path, Status) :-
 	socket_client_open('127.0.0.1':3463, S, []),
-	format(S, "GET ~a HTTP/1.1\r\nHost: x\r\n\r\n", [Path]),
+	format(S, "GET ~a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", [Path]),
 	flush_output(S),
 	read_line_to_string(S, Line),
+	read_string(S, _, _),
 	close(S),
 	split_string(Line, " ", "", [_, St|_]),
 	atom_string(Status, St).
