@@ -46,6 +46,10 @@ ctl(stale_slots(From)) :-		% as upgrades whose threads couldn't be made would le
 	Past is Now - 1,
 	forall(between(1, 16, I), assertz(webnodes:slot(stale(I), Past))),
 	actor_send(From, stale_slots).
+ctl(downs(From)) :-
+	From = _@Name,
+	webnodes:downs_of(Name, N),
+	actor_send(From, downs(N)).
 ctl(slots(From)) :-
 	findall(R, webnodes:slot(R, _), Rs),
 	length(Rs, N),

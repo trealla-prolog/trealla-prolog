@@ -27,6 +27,8 @@ main(BPid) :-
 	self_aliases,
 	crossing(B),
 	alias_redial(B),
+	alias_known(B),
+	register_rule,
 	slots_reclaimed(B),
 	io_restart(B),
 	mixed_ticks(D),
@@ -358,6 +360,51 @@ alias_redial(B) :-
 	node_demonitor(B),
 	nodes(Ns),
 	say(nodes_after_alias, Ns).
+
+% Step 6: a dial by an alias not yet known, while connected by a dial of this node's: it stops at the challenge,
+% records the alias, and uses the connection, with no node down on either side.
+
+alias_known(B) :-
+	node_disconnect(B),
+	node_connect(B),
+	L = 'ws://localhost:3462/node',
+	retractall(webnodes:dialled_as(L, _)),
+	webnodes:current_conn(B, conn(Name, _, _, _, _, _)),
+	webnodes:downs_of(Name, D0),
+	b_downs(B, BD0),
+	node_connect(L),
+	(webnodes:dialled_as(L, Name) -> say(alias_recorded, yes) ; say(alias_recorded, no)),
+	webnodes:downs_of(Name, D1),
+	b_downs(B, BD1),
+	(D1 == D0, BD1 == BD0 -> say(alias_dial_node_down, none) ; say(alias_dial_node_down, D0-D1/BD0-BD1)),
+	nodes(Ns),
+	say(nodes_after_alias_dial, Ns).
+
+b_downs(B, N) :-
+	actor_self(Me),
+	actor_send(ctl@B, downs(Me)),
+	(actor_recv(downs(N), [timeout(5)]) -> true ; N = none).
+
+% Step 6: an accepted connection with the peer's incarnation the same, where this node dialled the other: replaced if
+% the other was registered before the handshake began, as the peer has given it up, else both dialled at once.
+
+register_rule :-
+	F = 'ws://fake:1/node',
+	Inc = '0123456789abcdef0123456789abcdef',
+	rule_case(F, Inc, before, K1),
+	say(register_given_up, K1),
+	rule_case(F, Inc, after, K2),
+	say(register_dialled_at_once, K2).
+
+rule_case(F, Inc, When, Kind) :-
+	webnodes:locked(webnodes:register(F, Inc, 100, ws1, w1, true, none, _, _, _)),
+	webnodes:conn_seq(F, N),
+	(When == before -> Since = N ; Since is N - 1),
+	webnodes:locked(webnodes:register(F, Inc, 100, ws2, w2, false, Since, _, Reg, _)),
+	functor(Reg, Kind, _),
+	retractall(webnodes:conn(F, _, _, _, _, _)),
+	retractall(webnodes:conn_seq(F, _)),
+	retractall(webnodes:downs(F, _)).
 
 % Handshake slots never given back, as by upgrades whose threads couldn't be made, are taken back after their time.
 

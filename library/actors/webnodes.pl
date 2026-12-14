@@ -48,6 +48,8 @@ unless the peer closed it first.
 :- dynamic(io_task/1).		% the id of the query of thread '$node_io'
 :- dynamic(slot/2).		% Ref, Deadline: an accepted connection in its handshake, taken back after Deadline
 :- dynamic(downs/2).		% Name, N: how many times node down has run for the node Name, kept after node_stop/0
+:- dynamic(registered/1).	% N: how many connections have been registered, counting on
+:- dynamic(conn_seq/2).		% Name, N: the count at which the connection to Name was registered
 :- dynamic(pending/4).		% Ref, Name, Caller, Kind: a spawn(Link, MRef) or whereis by Caller, waiting for Name's answer
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
 :- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
@@ -241,6 +243,8 @@ offered(Request, D) :-
 	!.
 
 accepted(Self, Goal, WS) :-
+	locked(registered_now(Since)),
+	b_setval('$node_since', Since),
 	accept_handshake(WS, Self, R),
 	call(Goal, WS, R).
 
@@ -278,7 +282,8 @@ open_refused(E, _) :- throw(E).
 % U being the URL it dialled; A checks MacC, then that U is one of its own, and sends ack(MacA); C checks MacA. Each
 % MAC is over mac(Role, AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc) written with ~k. A peer claiming one of this
 % node's own URLs as its name is refused, so a node's answer can't be passed back to it as another's. A checks its own
-% names only after MacC, so a peer without the cookie can't learn them.
+% names only after MacC, so a peer without the cookie can't learn them. C, already connected to the incarnation the
+% challenge names, as when it dialled an alias it didn't know, closes with 1000 duplicate and gives refused(known(AName)).
 
 accept_handshake(WS, Self, Result) :-
 	handshake_seconds(Secs),
@@ -314,6 +319,7 @@ connect_steps(WS, self(CName, CInc, CMax, Cookie, Own), U, Deadline, peer(AName,
 	;	unexpected(T)
 	),
 	(memberchk(AName, Own) -> refuse(self) ; true),
+	(conn(AName, AInc, _, _, _, _) -> refuse(known(AName)) ; true),
 	random_hex(16, Nc),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
 	mac(Cookie, connect, Data, MacC),
@@ -370,6 +376,7 @@ close_frame(too_big, 1009, "message too big").
 close_frame(subprotocol, 1002, "tpl-node.1 not agreed").
 close_frame(error(_), 1011, "handshake error").
 close_frame(stopped, 1001, "node stopped").
+close_frame(known(_), 1000, "duplicate").
 
 put(WS, T) :-
 	write_frame(WS, infinite, T, handshake).
@@ -778,18 +785,27 @@ dialler(N) :-
 	(	node(Self, info(_, _, _, Tick, _)) -> catch(dial(N, Self, R), E, R = refused(error(E)))
 	;	R = refused(not_started)
 	),
-	(	R = ok(WS, peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, true, Tick, N)
+	(	R = ok(WS, peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, true, none, Tick, N)
+	;	R = refused(known(Name)) -> locked(known_as(N, Name, Ws)), wake(Ws, ok)
 	;	locked(take_dial(N, Ws)),
 		wake(Ws, R)
 	).
 
-% A connection through its handshake, on its reader's thread: its writer is made, then it is registered by
-% register/9 and its waiters woken. One made as the node stops, or that gets no writer, is closed. D0 is node down's
-% count for the peer once it is registered, so the reader can tell a node down since.
+% A dial that found the peer it reached already connected, its incarnation the same: the URL is recorded as reaching
+% it, and the dial's waiters use that connection.
 
-connection_up(Name, Inc, Max, WS, Dialler, Tick, U) :-
+known_as(U, Name, Ws) :-
+	take_dial(U, Ws),
+	(U \== Name -> retractall(dialled_as(U, _)), assertz(dialled_as(U, Name)) ; true).
+
+% A connection through its handshake, on its reader's thread: its writer is made, then it is registered by
+% register/10 and its waiters woken. One made as the node stops, or that gets no writer, is closed. D0 is node down's
+% count for the peer once it is registered, so the reader can tell a node down since. Since is the count of
+% registrations as an accepted handshake began, or none for a dial.
+
+connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 	(	new_writer(WS, Tick, W) ->
-		locked((register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws), downs_of(Name, D0))),
+		locked((register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws), downs_of(Name, D0))),
 		(Reg == stopped -> wake(Ws, refused(not_started)) ; wake(Ws, ok)),
 		(	Reg == stopped ->
 			catch(task_cancel(W), _, true),
@@ -812,14 +828,17 @@ connection_up(Name, Inc, Max, WS, Dialler, Tick, U) :-
 % means both dialled at once: both sides keep the one dialled by the node whose name is greater in standard order,
 % and close the other with duplicate and no node down, so it is dropped here (duplicate(W)) or replaces the other
 % (duplicate(Old)). Otherwise the peer restarted, or gave the other up as after node_disconnect/1 with its close not
-% yet read here, and the other goes down with node down's rules (replaced). A URL dialled is recorded as reaching
-% the peer, in place of any it reached before.
+% yet read here, and the other goes down with node down's rules (replaced). A dialler holding a connection to the
+% incarnation it reaches stops at the challenge (known_as/3), so one that dialled has given the other up: if this
+% node dialled the other, and registered it before its challenge to this one (Since), the other is given up too, as
+% in both dialling at once it was registered after. A URL dialled is recorded as reaching the peer, in place of any
+% it reached before.
 
-register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws) :-
+register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 	(nonvar(U) -> take_dial(U, Ws) ; Ws = []),
 	(	\+ node(_, _) -> Reg = stopped
 	;	conn(Name, OldInc, _, _, Old, OldDialler) ->
-		(	OldInc == Inc, OldDialler \== Dialler ->
+		(	OldInc == Inc, OldDialler \== Dialler, \+ given_up(Dialler, Name, Since) ->
 			node(self(Me, _, _, _, _), _),
 			(Me @> Name -> Keep = true ; Keep = false),
 			(	Dialler == Keep ->
@@ -835,13 +854,27 @@ register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws) :-
 	),
 	(	Reg == stopped -> true
 	;	Reg == duplicate(W) -> true
-	;	assertz(conn(Name, Inc, Max, WS, W, Dialler))
+	;	assertz(conn(Name, Inc, Max, WS, W, Dialler)),
+		registered_now(N0),
+		N is N0 + 1,
+		retractall(registered(_)),
+		assertz(registered(N)),
+		retractall(conn_seq(Name, _)),
+		assertz(conn_seq(Name, N))
 	),
 	(	nonvar(U), U \== Name, Reg \== stopped ->
 		retractall(dialled_as(U, _)),
 		assertz(dialled_as(U, Name))
 	;	true
 	).
+
+given_up(false, Name, Since) :-
+	integer(Since),
+	conn_seq(Name, N),
+	N =< Since.
+
+registered_now(N) :-
+	(registered(N0) -> N = N0 ; N = 0).
 
 % The reader, the connection's only one: it acts on each term, and after the handshake it never writes. A close, end
 % of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
@@ -1117,7 +1150,8 @@ slot_done(Ref) :-
 
 accepted_conn(Tick, Ref, WS, R) :-
 	locked(slot_done(Ref)),
-	(R = ok(peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, false, Tick, _) ; true).
+	catch(b_getval('$node_since', Since), _, Since = none),
+	(R = ok(peer(Name, Inc, Max)) -> connection_up(Name, Inc, Max, WS, false, Since, Tick, _) ; true).
 
 % Sends, links, monitors and exits...
 

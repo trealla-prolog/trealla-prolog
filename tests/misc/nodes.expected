@@ -50,6 +50,11 @@ alias_send: got
 alias_resend: got
 alias_resend_nodedown: no
 nodes_after_alias: ['ws://127.0.0.1:3462/node']
+alias_recorded: yes
+alias_dial_node_down: none
+nodes_after_alias_dial: ['ws://127.0.0.1:3462/node']
+register_given_up: replaced
+register_dialled_at_once: duplicate
 stale_slots_set: got
 connect_past_stale_slots: succeeded
 slots_after: 0
