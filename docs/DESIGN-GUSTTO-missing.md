@@ -731,7 +731,7 @@ and `shutdown(_)` as normal ends, as OTP does. Stopping a supervisor
 still kills its children without waiting for them, so a named child's
 name can outlast the supervisor's own `down` by a moment.
 
-The rest done 2026-12-10, at Andrew's request. `strategy(S)` takes
+The rest done 2026-12-10, on request. `strategy(S)` takes
 `one_for_one`, `one_for_all` or `rest_for_one`; the children a strategy
 stops start again in their order, but temporary ones, and a restart of
 several counts once against the budget. A death that is not restarted
