@@ -14,6 +14,16 @@ static void copy_term(cell **dst, cell **src)
 	*src += n;
 }
 
+// call(M:G, A...) is compiled only if G, inside any M1:M2:..., is callable: an unbound G's cell can't take the arguments
+
+static bool qualified_goal_callable(cell *c)
+{
+	while (is_interned(c) && (c->val_off == g_colon_s) && (get_arity(c) == 2))
+		c = c + 1 + (c+1)->num_cells;
+
+	return is_callable(c);
+}
+
 static void calln_check(module *m, cell *p1)
 {
 	bool found = false;
@@ -323,7 +333,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		return;
 	}
 
-	if (is_named(*src, g_call_s) && (get_arity((*src)) > 1) && is_callable(c)) {
+	if (is_named(*src, g_call_s) && (get_arity((*src)) > 1) && is_callable(c) && qualified_goal_callable(c)) {
 		cell *src0 = *src;
 		unsigned var_num = cl->num_vars++;
 		uint32_t arity = get_arity((*src)) - 1;
@@ -346,9 +356,9 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		// keeps ':'/2, which bif_iso_qualify_2() already resolves in
 		// the module it names.
 
-		if (is_interned(save_dst) && (save_dst->val_off == g_colon_s)
-			&& (get_arity(save_dst) == 2)) {
-			cell *mod = save_dst + 1;
+		while (is_interned(target) && (target->val_off == g_colon_s)
+			&& (get_arity(target) == 2)) {
+			cell *mod = target + 1;
 			target = mod + mod->num_cells;
 		}
 
@@ -357,12 +367,15 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		while (arity--)
 			copy_term(dst, src);									// Args
 
+		// Each ':' around the goal, and the goal, now ends where the last argument does
+
+		for (cell *t = save_dst; t != target; t = t + 1 + (t+1)->num_cells)
+			t->num_cells = *dst - t;
+
 		target->num_cells = *dst - target;
 
 		if (target == save_dst)
 			calln_check(pr->m, save_dst);
-		else
-			save_dst->num_cells = *dst - save_dst;
 		*dst += copy_cells(*dst, save_dst, save_dst->num_cells);
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
