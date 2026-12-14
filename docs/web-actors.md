@@ -289,6 +289,11 @@ Left out, as in the sketch: a global name registry, shipping code (Web Prolog's 
   - `tick(Secs)`, default 60;
   - `max_message_size(Bytes)`, default 16 MB. `infinite` is refused, as the limit also covers the handshake (Decisions, 4);
   - `alias(URLs)`, further URLs that reach this node.
+- **Behind NAT, port forwarding or a proxy, a node is named by the URL its peers dial.**
+  - A dial by a URL that is neither the node's name nor an alias is refused with 1008 "not this node", as the handshake signs the URL dialled.
+  - An alias only gets a dial accepted. The peer then knows the node by its name and Pids carry the name, so a redial after a drop goes to the name, which may not reach the node from there.
+  - So give the dialled URL as `name(URL)`, with `port(P)` where the node listens, and give the node's other URLs as aliases.
+  - Found 2026-12-14 from the Windows VM, which reaches the Mac at the NAT address 10.0.2.2. The Mac node named `127.0.0.1` refused the dial. Named `10.0.2.2`, it took the dial. Named `127.0.0.1` with `10.0.2.2` as an alias, it took the dial too, but the VM then knew it as `127.0.0.1`, which is the VM's own address.
 - `node_stop/0` stops listening and closes every connection, with node-down rules for each. Actors keep running and keep their Pids. A later `node_start/1` must give the same name, and the refusal after a spawn doesn't apply to it.
 - `node_self(-Name)`, `nodes(-Names)` (connected nodes), `node_connect(+URL)`, `node_disconnect(+Node)`. As built in step 3: `node_self/1` gives the name once one is set, after `node_stop/0` too, as Pids keep it, and fails before; `node_connect/1` succeeds if connected already; `node_disconnect/1` succeeds whether or not there was a connection.
 - `node_monitor(+Node)` sends `nodedown(Node)` when the connection to `Node` goes, or at once if it can't be made. `node_demonitor(+Node)` stops that. As built, `Node` in the message is as the caller gave it, each call makes one that is sent once, as Erlang's `monitor_node/2` does, and `node_demonitor/1` takes back all of the caller's for that `Node`.
@@ -691,6 +696,15 @@ Elsewhere:
 - skynet's time unchanged, for the C flag.
 - ASan on the new test.
 - Windows in the VM, as Windows CI never runs misc.
+  - Run on 2026-12-14 at `b59384c3`, with an x64 `tpl.exe` built without TLS and emulated in the ARM VM.
+  - Set-up:
+    - B, C and D ran in the VM, and `main.pl` drove them from the Mac.
+    - ssh tunnels (3462-3464 to the VM, 3461 back) kept their `127.0.0.1` names.
+    - The tests' SIGSTOP, SIGCONT and SIGKILL became `NtSuspendProcess`, `NtResumeProcess` and `Stop-Process`.
+  - 148 of 149 lines matched.
+    - `items_counted` timed out. All 149,366 items arrived, in order, but counting took 12.6 s against the test's 5 s, at the VM's speed.
+    - The lifecycle goals pass there given `halt`, as tpl on Windows doesn't leave the toplevel at the end of a `NUL` stdin.
+  - Still to run: `wss://`, a native ARM64 build, and two machines on a real network, such as a Raspberry Pi 4 on Linux.
 
 ## Order of work
 
@@ -702,4 +716,4 @@ Each step can be tested alone:
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
-7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM.
+7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done (Testing).
