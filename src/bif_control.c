@@ -199,7 +199,9 @@ static bool bif_iso_call_n(query *q)
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
-	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
+	// M1:M2:Goal names the innermost module, as an extra argument can't go on a ':'
+
+	while (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
 

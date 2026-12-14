@@ -1,0 +1,13 @@
+p1(ok(a))
+p1([x|a])
+p2(ok(a))
+p3(ok(a))
+p4(ok(a))
+p4_retried
+p5(type_error(callable,1))
+p5(instantiation_error)
+p6([y|b])
+p6([y|b])
+p7([z|c])
+p8([z|c])
+p9([z|c])
