@@ -1,0 +1,7 @@
+user_output in a module: same
+modes in a module: [user_input-read,user_output-append]
+again: same
+closed stream's alias: 0
+user after: same
+qualified call: found
+facts in the module: no
