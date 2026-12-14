@@ -227,11 +227,18 @@ spawn(_, Goal, _, C, Method, Kept) :-
 	run_goal(Goal, Reply),
 	respond(Reply, C, Method, spawned, Kept).
 
+% A cleanup, so a thread ended by thread_exit/1 or an abort still uncounts and closes its connection.
+
 spawned(Goal, C, Method, Port) :-
-	(	catch((run_goal(Goal, Reply), respond(Reply, C, Method, spawned, Kept)), E, (quiet_or_report(E), Kept = false)) ->
-		true
-	;	Kept = false
-	),
+	setup_call_cleanup(
+		true,
+		(	catch((run_goal(Goal, Reply), respond(Reply, C, Method, spawned, Kept)), E, (quiet_or_report(E), Kept = false)) ->
+			true
+		;	Kept = false
+		),
+		spawned_done(Port, C, Kept)).
+
+spawned_done(Port, C, Kept) :-
 	ignore(retract('$http_spawned'(Port, C))),
 	(	Kept == true -> true ; catch(close(C), _, true) ).
 
