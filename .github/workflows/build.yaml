@@ -143,6 +143,8 @@
             diff tests/misc/nodes_trust.expected nodes_trust.out
             bash tests/misc/nodes_groups.sh > nodes_groups.out
             diff tests/misc/nodes_groups.expected nodes_groups.out
+            bash tests/misc/nodes_code.sh > nodes_code.out
+            diff tests/misc/nodes_code.expected nodes_code.out
         - name: Tool loop and MCP
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out

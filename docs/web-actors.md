@@ -202,6 +202,19 @@ The proposal:
 
 ### 3. Code on other nodes: sent once, by hash
 
+**Built** 2026-12-14 for trusted peers, as the sandboxed level isn't built, tested by `tests/misc/nodes_code.sh` and, for the dialect, `tests/misc/nodes_handshake.pl`. What the build settled:
+
+- `node_code(Module)` is a directive in Module's own file, after `use_module(library(actors/webnodes))`. It reads and hashes the file as it loads, and raises if the file doesn't declare Module. The hash is SHA-1 in hex, which every build has: it names a version among trusted peers, so it needn't resist collisions made on purpose.
+- `code(Modules)`, a module or a list, goes in a remote spawn's options. Each module they load that isn't a library goes too, dependencies first. A dependency must be `node_code/1`'s and loaded by its module's name (`use_module(helper)`), as the far node finds a module already loaded only by its name. Anything else raises `existence_error(node_code, Spec)` before anything is sent.
+- The spawn carries `code([M-Hash, ...])`. A node lacking some answers `need_code(Missing)`, and the caller sends their texts in one `code(Ref, From, Texts)`, answered by `code_reply(Ref, R)`, and spawns again. Text goes as one quoted atom, as `~k` writes a string as a list about eight times its size.
+- A goal that isn't qualified, or is qualified by user, and that a module sent exports, is sent qualified by that module, as the far node imports a module it is sent nowhere.
+- The far node loads on thread `'$node'`, so a load and the spawns after it go in order. Before loading it checks the hash, that the first term declares the module, and that every term reads with the operators the text declares, exports and imports. This takes the place of dropping a module after a failed load: tpl can neither drop a module loaded from text nor load it again.
+- A node holds one version of a module till it restarts. Another version, or a module of its own that isn't `node_code/1`'s, raises `permission_error(modify, module, M)`, and one whose text failed as it loaded raises that failure again. A text from a peer may be sent on.
+- A restricted peer's spawn with code is refused as any option it may not give is, before any text goes, and a `code` term from it is answered `permission_error(load, code, M)`.
+- Both dialects are offered, and the first the dialling node offers is agreed: tpl-node.2 between two nodes of this build. A peer that speaks only tpl-node.1 can't take code, and the spawn raises `existence_error(dialect('tpl-node.2'), Node)`.
+
+The proposal:
+
 **What can be shipped.**
 - A proposed `node_code(Module)` marks a module as one that may be shipped.
 - It reads and hashes the module's text when the module loads, so what's sent is what's running. A file read again later may differ.
@@ -426,7 +439,7 @@ A visible Pid is made on every spawn.
 ### Upgrade
 
 - The node's handler, at its path, answers 403 to a request with an `Origin` header. Browsers always send one and nodes never do. Probed: the header arrives as `origin(Text)`, and `http_reply(forbidden(_))` refuses the upgrade.
-- It answers 400 before upgrading when the request offers no `tpl-node.1`, since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Both read every `Sec-WebSocket-Protocol` header, as a client may split its offer over several. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
+- It answers 400 before upgrading when the request offers no `tpl-node` dialect it has, tpl-node.2 or tpl-node.1 (Closing the gaps, 3), since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Both read every `Sec-WebSocket-Protocol` header, as a client may split its offer over several. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
 - `max_message_size` is fixed at `ws_open/3` and there's no way to change it after, so the node's limit holds during the handshake too.
 - So, built in step 2, the handshake refuses before parsing it any frame over 4096 bytes (`too_big`, by `'$byte_length'/2`) and any that isn't one handshake term over atoms and numbers (`bad_frame`): `challenge(`, `reply(` or `ack(`, then outside quoted atoms only lower case letters, digits, commas, spaces, `)` and a last `.`, and no backslash or `0'c` that could end a quote where the check doesn't see it end. A peer not yet authenticated then can't add a functor or variable name to the atom table, and its plain atoms stay text (see The atom table, below). Such a frame is still read in full, up to the node's limit, as Decision 4 keeps one limit.
 - The server reads each request within 5 s, not `http_server/2`'s default 60 s. It serves one request at a time, so a silent connection would hold up every other node's.
@@ -524,9 +537,10 @@ As built in step 4:
 | `demonitor(Ref, To)` | `actor_demonitor/1,2`, a watcher's death path | retracts that fact |
 | `down(Ref, Pid, R)` | the target's death path, or the writer | retracts the watcher's `'$actor_watch'/3` and `'$actor_monitor'/3` and, only if they were there, sends `down(Ref, Pid, R)` to it |
 | `spawn(Ref, From, M:Goal, Opts)` | `actor_spawn/3` with `node(N)` | passes it to the `'$node'` thread |
-| `spawned(Ref, ok(Pid)\|error(E))` | the spawned actor, or the writer | records the caller's link and monitor facts from the pending table, then wakes the caller |
+| `spawned(Ref, ok(Pid)\|error(E)\|need_code(Missing))` | the spawned actor, or the writer | records the caller's link and monitor facts from the pending table, then wakes the caller; `need_code` is tpl-node.2's (Closing the gaps, 3) |
 | `whereis(Ref, From, Name)`, `whereis_reply(Ref, Pid\|none)` | `actor_whereis/2`, the writer | look up and answer, or wake the caller |
 | `url(Ref, U)`, `url_reply(Ref, yes\|no)` | a dial stopped at the challenge (step 6), the writer | answer whether `U` is one of this node's own URLs, or wake the dial |
+| `code(Ref, From, Texts)`, `code_reply(Ref, ok\|error(E))` | a spawn with `code(Modules)` answered `need_code`, the writer | tpl-node.2's: pass the texts to the `'$node'` thread to load, then answer, or wake the caller (Closing the gaps, 3) |
 | `tick(Ms)` | the writer | sets the reader's timeout to the longer of its own tick and `Ms` milliseconds, if that changes it |
 
 The reader records before it checks, as `actor_link/1` and `actor_monitor/2` do. Checking first would let a target die in between: its death path would run without the fact, the fact would then stay for ever, and no `link_exit` or `down` would ever go.

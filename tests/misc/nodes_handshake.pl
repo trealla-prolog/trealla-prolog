@@ -185,8 +185,10 @@ expected([
 	'subprotocol mismatch 400',
 	'origin 403',
 	'split offer 101 refused',
+	'offer tpl-node.2 101 tpl-node.2',
+	'offer tpl-node.1 first 101 tpl-node.1',
 	'no subprotocol connect refused(subprotocol)',
-	'no subprotocol peer closed(1002,\'tpl-node.1 not agreed\')',
+	'no subprotocol peer closed(1002,\'tpl-node not agreed\')',
 	'dial http refused(bad_url)',
 	'dial 42 refused(bad_url)',
 	'dial nothing listening refused(connect(_))',
@@ -508,7 +510,8 @@ out_of_order :-
 	say('out of order peer', M).
 
 % Upgrades /node refuses: one offering only another dialect, and one from a browser. One offering tpl-node.1 in a
-% second header is taken, and its handshake then ends with the connection.
+% second header is taken, and its handshake then ends with the connection. Of tpl-node.2 and tpl-node.1, the first the
+% client offers is agreed.
 
 upgrades :-
 	upgrade_status(['Sec-WebSocket-Protocol'='web-prolog'], S1),
@@ -518,15 +521,24 @@ upgrades :-
 	upgrade_status(['Sec-WebSocket-Protocol'='web-prolog', 'Sec-WebSocket-Protocol'='tpl-node.1'], S3),
 	from_a(a(node, R3)),
 	(R3 = refused(_) -> Ended = refused ; Ended = R3),
-	format("split offer ~w ~w~n", [S3, Ended]).
+	format("split offer ~w ~w~n", [S3, Ended]),
+	upgrade_status(['Sec-WebSocket-Protocol'='tpl-node.2'], S4, P4),
+	from_a(a(node, _)),
+	format("offer tpl-node.2 ~w ~s~n", [S4, P4]),
+	upgrade_status(['Sec-WebSocket-Protocol'='tpl-node.1, tpl-node.2'], S5, P5),
+	from_a(a(node, _)),
+	format("offer tpl-node.1 first ~w ~s~n", [S5, P5]).
 
 upgrade_status(Headers, Status) :-
+	upgrade_status(Headers, Status, _).
+
+upgrade_status(Headers, Status, Agreed) :-
 	port(P),
 	format(atom(U), "http://127.0.0.1:~d/node", [P]),
 	findall(request_header(H), member(H, Headers), Extra),
-	http_open(U, S, [status_code(Status), connection('Upgrade'), request_header('Upgrade'=websocket),
-		request_header('Sec-WebSocket-Key'='dGhlIHNhbXBsZSBub25jZQ=='), request_header('Sec-WebSocket-Version'='13')
-		|Extra]),
+	http_open(U, S, [status_code(Status), header(sec_websocket_protocol, Agreed), connection('Upgrade'),
+		request_header('Upgrade'=websocket), request_header('Sec-WebSocket-Key'='dGhlIHNhbXBsZSBub25jZQ=='),
+		request_header('Sec-WebSocket-Version'='13')|Extra]),
 	close(S).
 
 no_subprotocol :-

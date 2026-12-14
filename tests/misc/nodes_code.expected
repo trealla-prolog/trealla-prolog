@@ -1,0 +1,25 @@
+shipped: got- ===>(42,done)
+sent_once: got
+unqualified: got
+loaded_on_b: got-[helper,shipped]-not_imported
+other_version: permission_error(modify,module,clash)
+own_module: permission_error(modify,module,mine)
+dependency_not_node_code: existence_error(node_code,plain)
+not_node_code: existence_error(node_code,nowhere)
+not_an_atom: type_error(atom,42)
+variable: instantiation_error
+node_code_elsewhere: permission_error(declare,node_code,nowhere)
+restricted: permission_error(spawn,option,code)
+old_dialect_spawn: got
+old_dialect_code: existence_error(dialect('tpl-node.2'),'ws://127.0.0.1:3478/node')
+syntax_error: syntax_error
+syntax_error_loaded: no
+wrong_hash: domain_error(node_code_hash)
+other_module: domain_error(module_text,bad3)
+not_first: domain_error(module_text,bad4)
+declared_op: ok
+exported_op: ok
+imported_op: ok
+loaded: ~~>(a,b) 3
+held: ok
+other_version_here: permission_error(modify,module,ops1)

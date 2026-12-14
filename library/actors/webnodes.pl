@@ -13,7 +13,8 @@
 	pg_join/3,
 	pg_leave/2,
 	pg_members/2,
-	pg_groups/1
+	pg_groups/1,
+	node_code/1
 	]).
 
 /** Erlang-style nodes for library(actors), as docs/web-actors.md has them.
@@ -24,8 +25,10 @@ node_start/1, node_stop/0, the registry, dials, a reader per connection,
 the writers on '$node_io', ticks and node down, with sends; links,
 monitors, exits and kills across nodes, and so actor_call/3; and remote
 spawns on thread '$node', actor_whereis/2 and links by Name@Node. From
-Closing the gaps: a key per peer and trust levels (1), and process groups
-with nodeup notices and seeds (2).
+Closing the gaps: a key per peer and trust levels (1), process groups
+with nodeup notices and seeds (2), and code sent to other nodes by hash
+with node_code/1 and the spawn option code(Modules), in the dialect
+tpl-node.2, offered first, with tpl-node.1 still offered (3).
 
 node_start/1 takes cookie(C), every peer trusted under it, or
 peers([peer(Pattern, Cookie, Level), ...]), each peer's key and level by
@@ -76,12 +79,27 @@ unless the peer closed it first.
 :- dynamic(pg_local/3).		% Group, Pid, Card: a member on this node, written by '$pg' alone
 :- dynamic(pg_remote/4).	% Node, Group, Pid, Card: a member on the connected node Node, written by '$pg' alone
 :- dynamic(pg_mon/2).		% Pid, Ref: '$pg''s monitor of a member on this node
+:- dynamic(code_text/4).	% Module, Hash, Text, From: a module that may be sent, its text as it loaded, From file(F) or peer(Name)
+:- dynamic(code_broken/2).	% Module, Error: a module whose text from a peer failed as it loaded, refused till the node restarts
+:- dynamic(loading_code/1).	% Module: while '$node' loads Module's text from a peer
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
 locked(G) :- with_mutex('$webnodes', G).
 
+% The dialects offered and accepted, the first a peer offers being taken: tpl-node.2 adds code/3 and code_reply/2, and
+% need_code(Missing) as a spawn's answer. Tests take tpl-node.2 away.
+
+:- dynamic(dialect/1).
+
+dialect('tpl-node.2').
 dialect('tpl-node.1').
+
+dialects(Ds) :- findall(D, dialect(D), Ds).
+
+% The dialect agreed on WS.
+
+conn_dialect(WS, D) :- catch(ws_property(WS, subprotocol(D)), _, fail).
 
 % How long a handshake has, a dial's upgrade included: ten seconds, as the design has it; tests shorten it.
 
@@ -240,20 +258,21 @@ frame_term(D, T) :-
 % The upgrade...
 
 % upgrade(+Self, :Goal, +Request), the node's HTTP handler: 403 to a request with an Origin header, as only browsers
-% send one, 400 to one not offering tpl-node.1, else the upgrade and the accepting side of the handshake, in a
-% thread of its own, and then call(Goal, WS, Since, Result), Since being the count of registrations as it began.
+% send one, 400 to one offering no tpl-node dialect of this node's, else the upgrade and the accepting side of the
+% handshake, in a thread of its own, and then call(Goal, WS, Since, Result), Since being the count of registrations as
+% it began.
 
 upgrade(Self, Goal, Request) :-
-	dialect(D),
+	dialects(Ds),
 	(	memberchk(origin(_), Request) ->
 		(memberchk(path(P), Request) -> true ; P = '/'),
 		throw(http_reply(forbidden(P)))
-	;	\+ offered(Request, D) ->
-		throw(http_reply(bad_request('tpl-node.1 not offered')))
+	;	\+ (member(D, Ds), offered(Request, D)) ->
+		throw(http_reply(bad_request('tpl-node not offered')))
 	;	Self = self(_, _, Max, _, _),
 		handshake_seconds(Secs),
 		http_upgrade_to_websocket(webnodes:accepted(Self, Goal),
-			[subprotocols([D]), max_message_size(Max), timeout(Secs), guarded(false)], Request)
+			[subprotocols(Ds), max_message_size(Max), timeout(Secs), guarded(false)], Request)
 	).
 
 offered(Request, D) :-
@@ -270,7 +289,7 @@ accepted(Self, Goal, WS) :-
 	(R = ok(_) -> true ; unacked(WS, closed)),
 	call(Goal, WS, Since, R).
 
-% dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no tpl-node.1, and runs the
+% dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no dialect offered, and runs the
 % connecting side of the handshake: ok(WS, Peer) or refused(Why). The upgrade and the handshake have ten seconds
 % together; the TCP connect and a TLS handshake block in C, where no time limit reaches, and one that ends past them
 % is refused(timeout), its socket closed by http_open/3.
@@ -279,15 +298,15 @@ dial(URL, Self, Result) :-
 	handshake_seconds(Secs),
 	get_time(T0),
 	Deadline is T0 + Secs,
-	dialect(D),
+	dialects(Ds),
 	Self = self(_, _, Max, _, _),
 	(	\+ normalise_url(URL, _) -> Result = refused(bad_url)
 	;	normalise_url(URL, NU), Self = self(_, _, _, Keys, _), \+ transport_allowed(Keys, NU) -> Result = refused(insecure)
 	;	text_atom(URL, U),
-		Opts = [subprotocols([D]), max_message_size(Max), timeout(Secs)],
+		Opts = [subprotocols(Ds), max_message_size(Max), timeout(Secs)],
 		catch(call_with_time_limit(Secs, http_open_websocket(U, WS, Opts)), E, true),
 		(	nonvar(E) -> open_refused(E, Result)
-		;	ws_property(WS, subprotocol(D)) ->
+		;	conn_dialect(WS, D), memberchk(D, Ds) ->
 			connect_handshake(WS, Self, U, Deadline, R),
 			(R = ok(Peer) -> Result = ok(WS, Peer) ; Result = R)
 		;	end(WS, subprotocol),
@@ -403,7 +422,7 @@ close_frame(unexpected(_), 1008, "unexpected term").
 close_frame(timeout, 1008, "handshake timeout").
 close_frame(bad_frame, 1008, "bad frame").
 close_frame(too_big, 1009, "message too big").
-close_frame(subprotocol, 1002, "tpl-node.1 not agreed").
+close_frame(subprotocol, 1002, "tpl-node not agreed").
 close_frame(error(_), 1011, "handshake error").
 close_frame(stopped, 1001, "node stopped").
 close_frame(known(_, _), 1000, "duplicate").
@@ -1093,7 +1112,8 @@ unacked(WS, Why) :-
 % of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
 % longer of that and the peer's tick once the peer's first tick(Ms) says what that is. C is c(Name, Inc, Own, D0): the
 % peer's name and incarnation, this node's own URLs, and node down's count for the peer as the connection came up.
-% Level is the peer's, trusted or restricted(R), and a term a restricted peer may not send is refused (allowed/3).
+% Level is the peer's, trusted or restricted(R), and a term a restricted peer may not send is refused (allowed/3). The
+% dialect isn't checked: tpl-node.1 has no term that tpl-node.2 reads otherwise.
 
 reader(Name, Inc, D0, WS, W, Tick, Level) :-
 	(own(Own) -> true ; Own = []),
@@ -1138,7 +1158,8 @@ level_of(Name, Level) :-
 % dropped. It may send to, monitor and look up the names on its list, and the actors it spawned; spawn its entry
 % points, with no options but link(true), monitor(Ref) and trap_exit(true), up to max_spawns at once; and answer,
 % unlink, and end the links and monitors this node made. A refused term is dropped, or answered as the far side
-% expects: noproc to a link or a monitor, permission_error to a spawn or a whereis. It may not exit or kill.
+% expects: noproc to a link or a monitor, permission_error to a spawn, a whereis or code. It may not exit, kill or send
+% code.
 
 allowed(restricted(R), T, C) :-
 	restricted(T, R, C).
@@ -1176,6 +1197,13 @@ restricted(spawn(Ref, From0, Goal, Opts), R, c(Name, Inc, _, _)) :-
 		fail
 	).
 restricted(url(_, _), R, _) :- !, within_rate(R).
+restricted(code(Ref, _, Texts), R, c(Name, Inc, _, _)) :-
+	!,
+	within_rate(R),
+	ground(Ref),
+	(nonvar(Texts), Texts = [T|_], nonvar(T), T = code(M, _, _), atom(M) -> true ; M = code),
+	answer(Name, Inc, code_reply(Ref), error(error(permission_error(load, code, M), actor_spawn/3))),
+	fail.
 restricted(T, _, _) :- answer_term(T).
 
 answer_term(unlink(_, _)).
@@ -1185,6 +1213,7 @@ answer_term(down(_, _, _)).
 answer_term(spawned(_, _)).
 answer_term(whereis_reply(_, _)).
 answer_term(url_reply(_, _)).
+answer_term(code_reply(_, _)).
 
 % A Pid this node holds that the restricted peer may reach: a registered name on its list, or an actor it spawned.
 
@@ -1322,6 +1351,7 @@ control(spawned(Ref, R), c(Name, _, _, D0)) :-
 	(	retract(pending(Ref, Name, Caller, spawn(Link, MRef))) ->
 		(	R = ok(P0), peer_pid(P0, Name, Pid) -> spawn_done(Caller, Ref, Pid, Link, MRef, Name, D0)
 		;	R = error(E), nonvar(E) -> reply(Caller, Ref, error(E))
+		;	R = need_code(Ms), ground(Ms) -> reply(Caller, Ref, need_code(Ms))
 		;	reply(Caller, Ref, down)
 		)
 	;	retract(abandoned(Ref, Name, Caller, spawn(Link, MRef))),
@@ -1355,6 +1385,15 @@ control(url_reply(Ref, R), c(Name, _, _, _)) :-
 	nonvar(R),
 	(	retract(pending(Ref, Name, Caller, url)) -> reply(Caller, Ref, R)
 	;	retract(abandoned(Ref, Name, _, url))
+	).
+control(code(Ref, From0, Texts), c(Name, Inc, _, _)) :-
+	ground(Ref),
+	peer_pid(From0, Name, _),
+	spawn_on_node(load(Name, Inc, Ref, Texts)).
+control(code_reply(Ref, R), c(Name, _, _, _)) :-
+	nonvar(R),
+	(	retract(pending(Ref, Name, Caller, code)) -> reply(Caller, Ref, R)
+	;	retract(abandoned(Ref, Name, _, code))
 	).
 
 % A link or monitor for the peer's actor goes in, under the lock, only if node down hasn't run for the peer since this
@@ -1782,10 +1821,13 @@ remote_exit(Kind, From, X@Node, R) :-
 
 % A spawn on another node: refused if its goal or options are cyclic or too big for the peer; one that can't be made
 % there, or whose node can't be reached or goes down first, raises (Decisions, 3). The reader that takes the reply
-% records the caller's half of a link and a monitor before waking it, so a link_exit that follows finds the link.
+% records the caller's half of a link and a monitor before waking it, so a link_exit that follows finds the link. With
+% code(Modules) it goes as code_spawn/8 has it.
 
-remote_spawn(Me, Goal, Opts, Node, Pid) :-
-	exclude(node_opt, Opts, SOpts),
+remote_spawn(Me, Goal0, Opts, Node, Pid) :-
+	exclude(node_opt, Opts, SOpts0),
+	code_option(SOpts0, Ms, SOpts),
+	(Ms == [] -> Goal = Goal0 ; code_bundle(Ms, Bundle), sent_goal(Goal0, Bundle, Goal)),
 	(acyclic_term(Goal) -> true ; throw(error(type_error(acyclic_term, Goal), actor_spawn/3))),
 	(acyclic_term(SOpts) -> true ; throw(error(type_error(acyclic_term, Opts), actor_spawn/3))),
 	(memberchk(link(true), SOpts) -> Link = true ; Link = false),
@@ -1796,13 +1838,235 @@ remote_spawn(Me, Goal, Opts, Node, Pid) :-
 	),
 	(Link == true -> '$task_actor_facts'(Me) ; true),
 	'$actor_pid'(Me, MeP),
-	request(Node, spawn(Link, MRef), Ref, spawn(Ref, MeP, Goal, SOpts), actor_spawn/3, R),
+	(	Ms == [] -> request(Node, spawn(Link, MRef), Ref, spawn(Ref, MeP, Goal, SOpts), actor_spawn/3, R)
+	;	code_spawn(Node, Link, MRef, MeP, Goal, SOpts, Bundle, R)
+	),
 	(	R = ok(Pid) -> true
 	;	R = error(E) -> throw(E)
 	;	throw(error(existence_error(node, Node), actor_spawn/3))
 	).
 
 node_opt(node(_)).
+
+% Code on other nodes...
+
+% node_code(+Module), a directive in Module's own file: Module may be sent to other nodes by the spawn option
+% code(Module), as the text its file had as it loaded, so what is sent is what runs here. In a text loaded from a peer
+% it does nothing, as that text is recorded as it came, and may be sent on.
+
+node_code(M) :-
+	must_be(atom, M),
+	(	loading_code(M) -> true
+	;	prolog_load_context(file, F), read_file_to_string(F, Text0, []), declares(Text0, M) ->
+		atom_string(Text, Text0),
+		code_hash(Text, H),
+		locked((retractall(code_text(M, _, _, _)), assertz(code_text(M, H, Text, file(F)))))
+	;	code_text(M, _, _, _) -> true
+	;	throw(error(permission_error(declare, node_code, M), node_code/1))
+	).
+
+% The text's first term declares the module M.
+
+declares(Text, M) :-
+	catch(setup_call_cleanup(open_string(Text, S), read_term(S, T, []), close(S)), _, fail),
+	nonvar(T),
+	T = (:- module(M1, _)),
+	M1 == M.
+
+% A text's hash, the SHA-1 of its UTF-8 in lower-case hex, which every build has. It names a version among peers that
+% may send code, all trusted, so it needn't resist collisions made on purpose.
+
+code_hash(Text, H) :-
+	sha_hash(Text, Bytes, [algorithm(sha1)]),
+	bytes_hex(Bytes, H).
+
+% code(Modules) in a spawn's options, an atom or a list of them, every one given taken together.
+
+code_option(Opts, Ms, Rest) :-
+	code_option(Opts, [], Ms0, Rest),
+	reverse(Ms0, Ms).
+
+code_option([], Ms, Ms, []).
+code_option([O|Os], Ms0, Ms, Rest) :-
+	(	nonvar(O), O = code(X) -> code_module(X, Ms0, Ms1), Rest = Rest1
+	;	Ms1 = Ms0, Rest = [O|Rest1]
+	),
+	code_option(Os, Ms1, Ms, Rest1).
+
+code_module(X, Ms0, Ms) :-
+	(	var(X) -> throw(error(instantiation_error, actor_spawn/3))
+	;	atom(X) -> Ms = [X|Ms0]
+	;	is_list(X) -> foldl(code_module, X, Ms0, Ms)
+	;	throw(error(type_error(atom, X), actor_spawn/3))
+	).
+
+% code_bundle(+Modules, -Bundle): each module as code(M, Hash, Text), and each module loaded by one of them that isn't
+% a library, dependencies before the modules that load them. A module that isn't node_code/1's, or a file loaded other
+% than by the name of a module that is, raises: a peer finds a module already loaded by its name alone.
+
+code_bundle(Ms, Bundle) :-
+	foldl(bundle_add([]), Ms, [], Rev),
+	reverse(Rev, Bundle).
+
+bundle_add(Path, M, Acc0, Acc) :-
+	(	memberchk(code(M, _, _), Acc0) -> Acc = Acc0
+	;	memberchk(M, Path) -> Acc = Acc0
+	;	code_text(M, H, Text, _) ->
+		code_deps(M, Text, Ds),
+		foldl(bundle_add([M|Path]), Ds, Acc0, Acc1),
+		Acc = [code(M, H, Text)|Acc1]
+	;	throw(error(existence_error(node_code, M), actor_spawn/3))
+	).
+
+% The modules a module's text loads that aren't libraries, read with the module's operators.
+
+code_deps(M, Text, Ds) :-
+	setup_call_cleanup(open_string(Text, S), text_deps(S, M, Ds0), close(S)),
+	reverse(Ds0, Ds).
+
+text_deps(S, M, Ds) :- text_deps(S, M, [], Ds).
+
+text_deps(S, M, Ds0, Ds) :-
+	catch(M:read_term(S, T, []), _, T = end_of_file),
+	(	T == end_of_file -> Ds = Ds0
+	;	nonvar(T), T = (:- D), nonvar(D), loads(D, Spec) ->
+		(	nonvar(Spec), Spec = library(_) -> Ds1 = Ds0
+		;	atom(Spec), code_text(Spec, _, _, _) -> Ds1 = [Spec|Ds0]
+		;	throw(error(existence_error(node_code, Spec), actor_spawn/3))
+		),
+		text_deps(S, M, Ds1, Ds)
+	;	text_deps(S, M, Ds0, Ds)
+	).
+
+loads(use_module(S), S).
+loads(use_module(S, _), S).
+loads(ensure_loaded(S), S).
+loads(reexport(S), S).
+loads(reexport(S, _), S).
+
+% A goal not qualified, or qualified by user, that a module sent exports is sent qualified by that module, as the far
+% node doesn't import a module it is sent.
+
+sent_goal(Goal0, Bundle, Goal) :-
+	(nonvar(Goal0), Goal0 = user:G -> true ; G = Goal0),
+	(	callable(G), G \= _:_, functor(G, F, A),
+		member(code(M, _, _), Bundle), module_info(M, Es), memberchk(F/A, Es) -> Goal = M:G
+	;	Goal = Goal0
+	).
+
+% code_spawn(+Node, +Link, +MRef, +MeP, +Goal, +Opts, +Bundle, -R): the spawn with code(Hashes), each M-Hash; a node that
+% lacks some answers need_code(Missing), which are sent once, as code(Ref, From, Texts), and the spawn made again. A
+% peer that speaks only tpl-node.1 can't take code, and the spawn raises.
+
+code_spawn(Node, Link, MRef, MeP, Goal, SOpts, Bundle, R) :-
+	connect(Node, C),
+	(	C = ok(conn(_, _, _, WS, _, _)) ->
+		(	conn_dialect(WS, 'tpl-node.2') -> true
+		;	throw(error(existence_error(dialect('tpl-node.2'), Node), actor_spawn/3))
+		),
+		findall(M-H, member(code(M, H, _), Bundle), Hs),
+		Opts = [code(Hs)|SOpts],
+		request(Node, spawn(Link, MRef), Ref0, spawn(Ref0, MeP, Goal, Opts), actor_spawn/3, R0),
+		(	R0 = need_code(Missing) ->
+			code_texts(Missing, Bundle, Texts),
+			request(Node, code, Ref1, code(Ref1, MeP, Texts), actor_spawn/3, R1),
+			(	R1 == ok ->
+				request(Node, spawn(Link, MRef), Ref2, spawn(Ref2, MeP, Goal, Opts), actor_spawn/3, R2),
+				(	R2 = need_code([M1-_|_]) -> R = error(error(existence_error(node_code, M1), actor_spawn/3))
+				;	R = R2
+				)
+			;	R = R1
+			)
+		;	R = R0
+		)
+	;	R = down
+	).
+
+% The texts a peer lacks, which must be the bundle's, in the bundle's order.
+
+code_texts(Missing, Bundle, Texts) :-
+	(	is_list(Missing), forall(member(X, Missing), (X = M-H, memberchk(code(M, H, _), Bundle))) -> true
+	;	throw(error(domain_error(need_code, Missing), actor_spawn/3))
+	),
+	findall(code(M, H, T), (member(code(M, H, T), Bundle), memberchk(M-H, Missing)), Texts).
+
+% On the far node, on thread '$node', so a load and the spawns after it go in order: Hashes, each M-H, as a spawn's
+% code(Hashes) names them, and those this node lacks. A module held at another version, or one this node has of its
+% own, raises, as does one whose text failed: a node holds one version of a module till it restarts.
+
+code_missing(Hs, Missing) :-
+	(	is_list(Hs), forall(member(X, Hs), (nonvar(X), X = M-H, atom(M), valid_hex(H, 40))) -> true
+	;	throw(error(domain_error(code_option, Hs), actor_spawn/3))
+	),
+	findall(M-H, (member(M-H, Hs), \+ code_held(M, H)), Missing).
+
+code_held(M, H) :-
+	(	code_text(M, H, _, _) -> true
+	;	code_broken(M, E) -> throw(E)
+	;	code_text(M, _, _, _) -> throw(error(permission_error(modify, module, M), actor_spawn/3))
+	;	current_module(M), current_predicate(M:_) -> throw(error(permission_error(modify, module, M), actor_spawn/3))
+	;	fail
+	).
+
+% Texts from the trusted peer Name, each code(M, H, Text), loaded in order; ok or error(E) goes back. Each text's hash
+% and syntax are checked before it loads, with the operators it defines and imports, since a module can be neither
+% dropped nor loaded again once its text has loaded. A text loads into a module of its own, imported nowhere.
+
+load_code(Name, Inc, Ref, Texts) :-
+	catch(load_texts(Texts, Name), E, true),
+	(var(E) -> R = ok ; R = error(E)),
+	answer(Name, Inc, code_reply(Ref), R).
+
+load_texts(Texts, Name) :-
+	(	is_list(Texts) -> true
+	;	throw(error(type_error(list, Texts), actor_spawn/3))
+	),
+	forall(member(T, Texts), load_one(T, Name)).
+
+load_one(T, Name) :-
+	(	nonvar(T), T = code(M, H, Text), atom(M), valid_hex(H, 40), atom(Text) -> true
+	;	nonvar(T), T = code(M, _, _), atom(M) -> throw(error(domain_error(node_code_text, M), actor_spawn/3))
+	;	throw(error(domain_error(node_code_text, code), actor_spawn/3))
+	),
+	(	code_held(M, H) -> true
+	;	code_hash(Text, H1),
+		(H1 == H -> true ; throw(error(domain_error(node_code_hash, H), actor_spawn/3))),
+		check_text(M, Text),
+		assertz(loading_code(M)),
+		atom_string(Text, Str),
+		catch(load_text(Str, [module(user)]), E, true),
+		retractall(loading_code(M)),
+		(	var(E) -> locked(assertz(code_text(M, H, Text, peer(Name))))
+		;	assertz(code_broken(M, E)),
+			throw(E)
+		)
+	).
+
+% The text's first term must be its module's declaration, and each term must read: in a scratch module per module
+% name, given the operators the text declares, exports and imports.
+
+check_text(M, Text) :-
+	atom_concat('$node_check_', M, C),
+	(current_module(C) -> true ; '$create_module'(C)),
+	setup_call_cleanup(open_string(Text, S), check_terms(S, C, M, first), close(S)).
+
+check_terms(S, C, M, First) :-
+	catch(C:read_term(S, T, []), error(E, _), throw(error(E, actor_spawn/3))),
+	(	T == end_of_file ->
+		(First == first -> throw(error(domain_error(module_text, M), actor_spawn/3)) ; true)
+	;	First == first ->
+		(	nonvar(T), T = (:- module(M1, Es)), M1 == M, is_list(Es) ->
+			forall((member(O, Es), nonvar(O), O = op(P, Ty, N)), catch(C:op(P, Ty, N), _, true))
+		;	throw(error(domain_error(module_text, M), actor_spawn/3))
+		),
+		check_terms(S, C, M, rest)
+	;	(nonvar(T), T = (:- D), nonvar(D) -> check_directive(D, C) ; true),
+		check_terms(S, C, M, rest)
+	).
+
+check_directive(op(P, T, N), C) :- !, catch(C:op(P, T, N), _, true).
+check_directive(D, C) :- loads(D, Spec), !, catch(C:use_module(Spec), _, true).
+check_directive(_, _).
 
 % Whereis Name@Node: ok(Pid) or none.
 
@@ -1932,14 +2196,28 @@ spawner_loop :-
 	spawner_loop.
 
 spawn_one(M) :-
-	(M = spawn(Name, Inc, D0, Ref, From, Goal, Opts) -> ignore(catch(node_spawn(Name, Inc, D0, Ref, From, Goal, Opts), _, true)) ; true).
+	(	M = spawn(Name, Inc, D0, Ref, From, Goal, Opts) -> ignore(catch(node_spawn(Name, Inc, D0, Ref, From, Goal, Opts), _, true))
+	;	M = load(Name, Inc, Ref, Texts) -> ignore(catch(load_code(Name, Inc, Ref, Texts), _, true))
+	;	true
+	).
 
-node_spawn(Name, Inc, D0, Ref, From, Goal, Opts) :-
-	(	catch(actors:'$actor_spawn_for'(Goal, Opts, From, reply(Ref, D0), webnodes:downs_of(Name, D0), Id), E, true) -> true
+% A spawn with code(Hashes) whose node lacks some is answered need_code(Missing) and not made.
+
+node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
+	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(code_missing(Hs, Missing), E0, true)
+	;	Opts = Opts0, Missing = []
+	),
+	(	nonvar(E0) -> E = E0
+	;	Missing \== [] -> E = need_code
+	;	catch(actors:'$actor_spawn_for'(Goal, Opts, From, reply(Ref, D0), webnodes:downs_of(Name, D0), Id), E, true) -> true
 	;	E = undone
 	),
 	locked((retract(spawned_by(Name, pending(Ref))), var(E), integer(Id) -> assertz(spawned_by(Name, Id)) ; true)),
-	(var(E) -> true ; E == undone -> true ; answer(Name, Inc, spawned(Ref), error(E))).
+	(	var(E) -> true
+	;	E == undone -> true
+	;	E == need_code -> answer(Name, Inc, spawned(Ref), need_code(Missing))
+	;	answer(Name, Inc, spawned(Ref), error(E))
+	).
 
 % send_current(+Name, +Downs, +T, +Context): T sent on the connection to Name if node down has run for it Downs times,
 % as when the caller connected, so a fact node down has taken is never sent; a duplicate, which is no node down, may
