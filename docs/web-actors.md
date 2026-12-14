@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning below is a draft for Andrew (2026-12-14), and nothing in it is posted. The design after it is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts for Andrew (2026-12-14), and nothing in them is posted. The design after them is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -53,6 +53,8 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision for Andrew, and each lists its options.
 
+Closing the gaps, after the positioning, proposes a design for items 1 to 5.
+
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
    - Option: add credentials per peer, and run remote spawns from less-trusted peers through `library(sandbox)`'s `safe_goal/1`, which is already in the tree.
@@ -90,6 +92,100 @@ The decision is open. Options:
 - a Show and tell discussion with the demo.
 
 Any of them is posted only on Andrew's word.
+
+## Closing the gaps
+
+Proposed on 2026-12-14 and not built: none of the names below exists yet. Only code on other nodes (3) adds terms to the node wire.
+
+Suggested order:
+
+1. the tool loop (5), which needs nothing else and makes the demo possible;
+2. trust (1);
+3. process groups (2);
+4. MCP (4);
+5. code on other nodes (3), the largest and the only wire change.
+
+Step 7 is work, not design.
+
+### 1. Trust: a key per peer, and two levels
+
+- **A key per peer, with the handshake unchanged.** Each side learns the other's name before it checks a MAC: C from A's challenge, A from C's reply. So the cookie `mac/4` takes can be looked up by that name.
+  - A proposed `peers([peer(Pattern, Cookie, Level)])` option to `node_start/1` gives a peer, or a pattern of URLs, its key and level.
+  - `cookie(C)` stays, meaning every peer is trusted under one key.
+- **`trusted`** is what every peer gets today: any send, link, exit, kill and spawn.
+- **`restricted`** limits what a peer may do:
+  - it may send to, call, monitor and `actor_whereis/2` only registered names on an allow list;
+  - it may spawn only entry points declared for it;
+  - it may not link, exit or kill.
+- **Refusals.**
+  - A refused spawn or `whereis` answers `permission_error` through the error answers that exist.
+  - A refused send is dropped, as `deliver/3` drops a send to a name that isn't registered.
+- **Names, not Pids.**
+  - Pids are integers inside `Id@Node`, so a peer can guess them. An allow list of names is the boundary that holds.
+  - The cost: a restricted peer given a Pid in a reply can't send to it.
+  - If that's needed, each connection could keep the Pids this node has sent the peer, as capabilities. That means walking every outgoing message.
+- **A third level, later.** It would spawn any goal that `safe_goal/1` (`library(sandbox)`) passes. The check is conservative, so declared entry points come first.
+
+### 2. Discovery: process groups
+
+- **Erlang's `pg` model, not `global`.**
+  - `global` keeps names consistent across the cluster with locks.
+  - `pg` keeps groups that are eventually consistent, which suits agents found by role ("planner", "checker").
+- **A group actor on each node.** It would be registered as `'$pg'`, with these predicates (all proposed):
+  - `pg_join(Group, Pid, Card)`;
+  - `pg_leave(Group, Pid)`;
+  - `pg_members(Group, Members)`.
+- **How members are kept.**
+  - Each node keeps its own members and monitors them.
+  - It tells the group actor on every connected node of each join and leave, over ordinary sends.
+  - A node's members are dropped when it goes down.
+- **One addition to `library(actors/webnodes)`: nodeup notices.**
+  - `node_monitor/1` reports only `nodedown` today.
+  - A subscriber told `nodeup(Node)`, as by Erlang's `net_kernel:monitor_nodes/1`, lets the group actors swap their members when a connection comes up.
+- **Seed nodes.**
+  - A proposed `seeds(URLs)` option to `node_start/1` dials them at start.
+  - Nodes don't connect to their peers' peers, so there are only as many connections as the application makes.
+- **The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4) publishes the same Card as an Agent Card.
+
+### 3. Code on other nodes: sent once, by hash
+
+- **The spawn names its code.**
+  - A proposed `code(Module)` option to a remote spawn carries the hash of Module's source.
+  - A far node without that hash answers the spawn with `need_code(Module, Hash)`.
+  - The caller sends the source once and spawns again, so code doesn't travel with every spawn.
+- **How the source is loaded.**
+  - From a trusted peer, it is consulted into the module.
+  - From a restricted peer, it goes through `safe_load(Module, string(Text))` (`library(sandbox)`), which refuses unsafe clauses and directives. That is Web Prolog's `src_text` approach with the sandbox it needs.
+- **Two versions of one module.** The module is named by its hash, or a different hash is refused, so one sender's version can't overwrite another's while it's in use.
+- **The wire change.** Sending the source and answering it are a new pair of control terms. So this is `tpl-node.2`, with `tpl-node.1` still offered (Co-existing with Web Prolog).
+
+### 4. Bridges: gateways at the edge, MCP first
+
+- **MCP.**
+  - Tools are declared with a proposed `mcp_tool(Name, Description, InputSchema, Goal)`.
+  - They are served over stdio, where the host starts `tpl`, or over HTTP through `http_server/2`.
+  - A tool whose Goal is `actor_call/3` to `Name@Node` lets one MCP endpoint front the whole cluster.
+- **A2A, after MCP.**
+  - an actor per task;
+  - `message/send` as `actor_call/3`;
+  - task states from the actor's life and exit reason;
+  - the group Cards (2) as Agent Cards.
+- **Outside the node wire.**
+  - Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.
+  - Both are JSON-RPC over HTTP, and MCP also runs over stdio, on `library(http)` and `library(json)`.
+
+### 5. A tool-calling loop in library(llm)
+
+- **A `tools(Tools)` option to `llm_chat/3`.** Each tool is `tool(Name, Description, Schema, Goal)`. The reply is text, or the calls the model asked for.
+- **A proposed `llm_agent(Messages, Tools, Reply, Options)` loops:**
+  - run each call;
+  - add its result as a `tool` message, a role `llm_chat/3` already takes;
+  - ask again, until a text reply or `max_steps(N)`.
+  - A tool's error goes back to the model as its result.
+- **The model never writes a goal.** It picks a tool name and gives JSON arguments, and each name maps to a fixed Goal.
+- **A tool's Goal can be `actor_call/3` to another agent**, which is where the pieces meet.
+- **To check:** that each server `library(llm)` names takes the `tools` field.
+- **It doesn't need nodes**, so it can go to main on its own.
 
 ## Design: Erlang-style nodes for library(actors)
 
