@@ -1,0 +1,11 @@
+fast: served while a spawned request waits
+spawned: waited
+spawn([]): waited
+drop: spawned
+max_spawned(1): 503, Retry-After 1
+max_spawned(1): waited
+events: text/event-stream, no-cache, no length
+events: [data: 1,data: 2,data: 3]
+events spawned: [data: 1,data: 2,data: 3]
+events head: ""
+gone: goal ended, server still serves

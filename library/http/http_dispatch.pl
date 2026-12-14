@@ -12,6 +12,9 @@ is called as call(Closure, Request). Options:
 
   * prefix: also handle any path below Path.
   * method(M), methods(Ms): the methods allowed, others get a 405.
+  * spawn(Options): run the handler on a thread of its own, as
+    http_spawn/2 does, Options going to thread_create/3. An atom, which
+    names a thread pool in SWI-Prolog, is taken as [].
   * id(Id): recorded, not otherwise used.
 
 A path gets the handler registered for it, or failing that the prefix
@@ -75,7 +78,11 @@ http_dispatch(Request) :-
 	memberchk(path(Path), Request),
 	(	find_handler(Path, Closure, Options) ->
 		check_method(Request, Path, Options),
-		call(Closure, Request)
+		(	memberchk(spawn(Spawn), Options) ->
+			(is_list(Spawn) -> ThreadOptions = Spawn ; ThreadOptions = []),
+			throw(http_reply(spawn(call(Closure, Request), ThreadOptions)))	% as http_spawn/2 does
+		;	call(Closure, Request)
+		)
 	;	throw(http_reply(not_found(Path)))
 	).
 

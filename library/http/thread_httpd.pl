@@ -1,11 +1,13 @@
-:- module(thread_httpd, [http_server/2, http_stop_server/2, http_switch_protocol/2]).
+:- module(thread_httpd, [http_server/2, http_stop_server/2, http_switch_protocol/2, http_spawn/2, http_stream_reply/2]).
 
 /** HTTP server, after SWI-Prolog's library(http/thread_httpd).
 
 http_server(:Goal, +Options) serves HTTP on port(Port), calling
 Goal(Request) for each request. Unlike SWI-Prolog's it serves one
-request at a time and does not return until http_stop_server/2 is
-called, so it is usually the last thing a program does.
+request at a time, unless a handler moves its request to a thread of
+its own with http_spawn/2, and it does not return until
+http_stop_server/2 is called, so it is usually the last thing a program
+does.
 
 Options:
 
@@ -18,6 +20,9 @@ Options:
     before the first accept, Port being the bound port. If it fails or
     raises an error, the server closes and so does http_server/2. Started
     runs in Goal's module unless qualified.
+  * max_spawned(N): at most N requests on threads of their own from
+    http_spawn/2 at once, 100 by default, or infinite. One more is
+    answered 503 Service Unavailable, with Retry-After: 1.
 
 A client whose TLS handshake fails, such as one sending plain HTTP to
 HTTPS, is dropped, and the server goes on.
@@ -35,8 +40,29 @@ Goal writes a CGI-style reply to current output: header lines, a blank
 line, then the body. Status: Code sets the status, Location: alone makes
 it a 302. Goal may instead throw http_reply(Reply), Reply one of
 not_found(Path), forbidden(Path), moved(URL), moved_temporary(URL),
-see_other(URL), bad_request(Why), method_not_allowed(Method, Path) or
-server_error(Why). Anything else thrown, or Goal failing, is a 500.
+see_other(URL), bad_request(Why), method_not_allowed(Method, Path),
+server_error(Why) or busy (a 503). Anything else thrown, or Goal
+failing, is a 500.
+
+http_spawn(:Goal, +Options), as in SWI-Prolog, moves the rest of the
+request to a thread of its own, so the server goes back to accepting at
+once: a handler that waits, on a model or a long computation, holds up
+no other request. Goal runs as a handler does, its output captured and
+sent as the reply when it ends, and it may call http_stream_reply/2 or
+http_switch_protocol/2. Options go to thread_create/3. Output the
+handler wrote before the call is dropped. Without threads, Goal runs in
+the server's loop. See max_spawned(N) for the limit.
+
+http_stream_reply(:Goal, +Options) replies 200 at once, with any
+headers([Name(Value), ...]) given (Content-Type text/plain unless one
+is), Connection: close and no Content-Length, then calls
+call(Goal, Out) on the connection. What Goal writes to Out goes to the
+client as it is flushed, and the body ends when the server closes the
+connection after Goal, as HTTP/1.1 allows: for Server-Sent Events, say,
+with content_type('text/event-stream'). Errors after the reply has begun
+can't change it, and are reported only if they aren't a client gone
+away. A stream that lasts belongs in http_spawn/2, or it holds up the
+server.
 
 http_switch_protocol(:Goal, +Options), as in SWI-Prolog, hands the
 connection over: the server replies 101 Switching Protocols, with any
@@ -55,12 +81,23 @@ Goal creates.
 
 :- meta_predicate(http_server(1, +)).
 :- meta_predicate(http_switch_protocol(2, +)).
+:- meta_predicate(http_spawn(0, +)).
+:- meta_predicate(http_stream_reply(1, +)).
 
 http_switch_protocol(Goal, Options) :-
 	must_be(list, Options),
 	throw(http_reply(switching_protocols(Goal, Options))).
 
+http_spawn(Goal, Options) :-
+	must_be(list, Options),
+	throw(http_reply(spawn(Goal, Options))).
+
+http_stream_reply(Goal, Options) :-
+	must_be(list, Options),
+	throw(http_reply(stream(Goal, Options))).
+
 :- dynamic('$http_stop'/1).
+:- dynamic('$http_spawned'/2).
 
 http_server(Goal, Options) :-
 	(memberchk(port(Port0), Options) -> any_port(Port0, Port) ; true),
@@ -72,11 +109,12 @@ http_server(Goal, Options) :-
 	;	SockOpts = [], Scheme = http
 	),
 	(memberchk(timeout(T), Options) -> timeout_option(T) ; T = 60),
+	(memberchk(max_spawned(Max), Options) -> max_spawned_option(Max) ; Max = 100),
 	socket_server_open(Port, S, SockOpts),
 	(Port = _:PortNum -> true ; PortNum = Port),
 	print_message(informational, format("Started server at ~a://localhost:~w/", [Scheme, PortNum])),
 	retractall('$http_stop'(PortNum)),
-	setup_call_cleanup(true, (started(Goal, Options, PortNum), accept_loop(S, Goal, Scheme, PortNum, T)), socket_server_close(S)).
+	setup_call_cleanup(true, (started(Goal, Options, PortNum), accept_loop(S, Goal, Scheme, PortNum, T, Max)), socket_server_close(S)).
 
 % Port 0 is left unbound, so socket_server_open/3 binds it to the port the system picks.
 
@@ -101,6 +139,13 @@ timeout_option(T) :-
 	;	throw(error(domain_error(timeout, T), http_server/2))
 	).
 
+max_spawned_option(N) :-
+	(	N == infinite -> true
+	;	integer(N), N >= 0 -> true
+	;	var(N) -> throw(error(instantiation_error, http_server/2))
+	;	throw(error(domain_error(max_spawned, N), http_server/2))
+	).
+
 %% http_stop_server(+Port, +Options)
 %
 % The server on Port stops once the request in hand is done.
@@ -112,24 +157,26 @@ http_stop_server(Port, _) :-
 % An accept that fails is a client whose handshake failed or timed out,
 % such as plain HTTP sent to HTTPS: the next is waited for.
 
-accept_loop(S, Goal, Scheme, Port, T) :-
+accept_loop(S, Goal, Scheme, Port, T, Max) :-
 	(	retract('$http_stop'(Port)) ->
 		true
 	;	( T == infinite -> Opts = [] ; Opts = [timeout(T)] ),
 		(	socket_server_accept(S, Peer, C, Opts) ->
-			serve(C, Peer, Goal, Scheme, Port)
+			serve(C, Peer, Goal, Scheme, Port, Max)
 		;	true
 		),
-		accept_loop(S, Goal, Scheme, Port, T)
+		accept_loop(S, Goal, Scheme, Port, T, Max)
 	).
 
 % A connection handed over by http_switch_protocol/2 is the goal's to
-% close; every other one is closed here. One that times out, or ends
-% before a request, is closed without a word, as a client going quiet is
-% no error of ours.
+% close, and one moved by http_spawn/2 its thread's; every other one is
+% closed here. One that times out, or ends before a request, is closed
+% without a word, as a client going quiet is no error of ours.
 
-serve(C, Peer, Goal, Scheme, Port) :-
-	catch(serve_(C, Peer, Goal, Scheme, Port, Kept), E, (quiet_or_report(E), Kept = false)),
+serve(C, Peer, Goal, Scheme, Port, Max) :-
+	(	catch(serve_(C, Peer, Goal, Scheme, Port, Max, Kept), E, (quiet_or_report(E), Kept = false)) -> true
+	;	Kept = false
+	),
 	(	Kept == true -> true ; catch(close(C), _, true) ).
 
 quiet_or_report(error(timeout_error(read, _), _)) :- !.
@@ -138,34 +185,97 @@ quiet_or_report(E) :- report(E).
 report(E) :-
 	format(user_error, "% http_server: ~q~n", [E]).
 
-serve_(C, Peer, Goal, Scheme, Port, Kept) :-
+serve_(C, Peer, Goal, Scheme, Port, Max, Kept) :-
 	read_line(C, Line),
 	(	Line == end_of_file ->		% closed before a request: no one to answer
 		Kept = false
 	;	read_request(Line, C, Peer, Scheme, Port, Request) ->
 		memberchk(method(Method), Request),
-		run_goal(Goal, Request, Reply),
-		(	Reply = switch(SwitchGoal, Options) ->
-			switch_protocol(C, SwitchGoal, Options, Kept)
-		;	send_reply(C, Method, Reply), Kept = false
-		)
+		run_goal(call(Goal, Request), Reply),
+		respond(Reply, C, Method, loop(Port, Max), Kept)
 	;	send_reply(C, get, reply(400, [], "Bad Request\n")), Kept = false
 	).
+
+% respond(+Reply, +C, +Method, +Where, -Kept): Where is loop(Port, Max) in the server's loop, or spawned on a
+% request's own thread, where a further http_spawn/2 runs in place.
+
+respond(switch(Goal, Options), C, _, _, Kept) :- !,
+	switch_protocol(C, Goal, Options, Kept).
+respond(stream(Goal, Options), C, Method, _, false) :- !,
+	stream_reply(C, Method, Goal, Options).
+respond(spawn(Goal, Options), C, Method, Where, Kept) :- !,
+	spawn(Where, Goal, Options, C, Method, Kept).
+respond(Reply, C, Method, _, false) :-
+	send_reply(C, Method, Reply).
+
+% A spawned request is counted under its connection, which stays open, so unique, until its thread has uncounted it.
+
+spawn(loop(Port, Max), Goal, Options, C, Method, Kept) :-
+	current_prolog_flag(threads, true),
+	!,
+	(	Max \== infinite, findall(x, '$http_spawned'(Port, _), Xs), length(Xs, N), N >= Max ->
+		http_reply(busy, Reply), send_reply(C, Method, Reply), Kept = false
+	;	assertz('$http_spawned'(Port, C)),
+		(catch(thread_create(spawned(Goal, C, Method, Port), _, [detached(true)|Options]), E, true) -> true ; E = failed),
+		(	var(E) -> Kept = true
+		;	retract('$http_spawned'(Port, C)),
+			report(E),
+			http_reply(busy, Reply), send_reply(C, Method, Reply), Kept = false
+		)
+	).
+spawn(_, Goal, _, C, Method, Kept) :-
+	run_goal(Goal, Reply),
+	respond(Reply, C, Method, spawned, Kept).
+
+spawned(Goal, C, Method, Port) :-
+	(	catch((run_goal(Goal, Reply), respond(Reply, C, Method, spawned, Kept)), E, (quiet_or_report(E), Kept = false)) ->
+		true
+	;	Kept = false
+	),
+	ignore(retract('$http_spawned'(Port, C))),
+	(	Kept == true -> true ; catch(close(C), _, true) ).
 
 % 101 and its headers only: no Content-Length and no Connection: close,
 % then the connection is Goal's.
 
 switch_protocol(C, Goal, Options, Kept) :-
-	(	memberchk(headers(Headers), Options) -> true
-	;	memberchk(header(Headers), Options) -> true
-	;	Headers = []
-	),
+	option_headers(Options, Headers),
 	format(C, "HTTP/1.1 101 Switching Protocols\r\n", []),
 	forall((member(H, Headers), field_pair(H, Name, Value)), send_field(C, Name, Value)),
 	format(C, "\r\n", []),
 	flush_output(C),
 	set_stream(C, timeout(infinite)),
 	(	catch(call(Goal, C, C), E, (report(E), fail)) -> Kept = true ; Kept = false ).
+
+option_headers(Options, Headers) :-
+	(	memberchk(headers(Headers), Options) -> true
+	;	memberchk(header(Headers), Options) -> true
+	;	Headers = []
+	).
+
+% 200 and its headers with Connection: close and no length, then the body
+% is what Goal writes, till the server closes the connection.
+
+stream_reply(C, Method, Goal, Options) :-
+	option_headers(Options, Headers),
+	format(C, "HTTP/1.1 200 OK\r\n", []),
+	(memberchk(content_type(_), Headers) -> true ; format(C, "Content-Type: text/plain; charset=UTF-8\r\n", [])),
+	forall(
+		(	member(H, Headers), field_pair(H, Name, Value),
+			\+ memberchk(Name, [content_length, connection, transfer_encoding])
+		),
+		send_field(C, Name, Value)),
+	format(C, "Connection: close\r\n\r\n", []),
+	flush_output(C),
+	(	Method == head -> true
+	;	catch(call(Goal, C), E, (gone_or_report(E, C), fail)) -> catch(flush_output(C), _, true)
+	;	true
+	).
+
+% A write to a client that hung up raises existence_error(stream, C): no error of ours.
+
+gone_or_report(error(existence_error(stream, C0), _), C) :- C0 == C, !.
+gone_or_report(E, _) :- quiet_or_report(E).
 
 % The request...
 
@@ -291,9 +401,9 @@ drop_ws(Cs, Cs).
 
 % Running the goal, its output captured as a CGI reply...
 
-run_goal(Goal, Request, Reply) :-
+run_goal(Goal, Reply) :-
 	catch(
-		(	with_output_to(string(Out), call(Goal, Request)) ->
+		(	with_output_to(string(Out), Goal) ->
 			cgi_reply(Out, Reply)
 		;	Reply = reply(500, [], "Internal Server Error: goal failed\n")
 		),
@@ -302,6 +412,10 @@ run_goal(Goal, Request, Reply) :-
 	).
 
 error_reply(http_reply(switching_protocols(Goal, Options)), switch(Goal, Options)) :-
+	!.
+error_reply(http_reply(spawn(Goal, Options)), spawn(Goal, Options)) :-
+	!.
+error_reply(http_reply(stream(Goal, Options)), stream(Goal, Options)) :-
 	!.
 error_reply(http_reply(R), Reply) :-
 	http_reply(R, Reply),
@@ -323,6 +437,7 @@ http_reply(method_not_allowed(Method, Path), reply(405, [], Body)) :-
 	format(string(Body), "Method Not Allowed: ~w ~s~n", [Method, Path]).
 http_reply(server_error(Why), reply(500, [], Body)) :-
 	format(string(Body), "Internal Server Error: ~w~n", [Why]).
+http_reply(busy, reply(503, [retry_after(1)], "Service Unavailable: busy\n")).
 http_reply(moved(URL), Reply) :- redirect_reply(301, URL, Reply).
 http_reply(moved_temporary(URL), Reply) :- redirect_reply(302, URL, Reply).
 http_reply(see_other(URL), Reply) :- redirect_reply(303, URL, Reply).
@@ -426,4 +541,5 @@ reason(404, "Not Found") :- !.
 reason(405, "Method Not Allowed") :- !.
 reason(500, "Internal Server Error") :- !.
 reason(501, "Not Implemented") :- !.
+reason(503, "Service Unavailable") :- !.
 reason(_, "Unknown").
