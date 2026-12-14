@@ -50,7 +50,7 @@ serve(Key, Request) :-
 
 % The accepting side reports its result, then echoes terms till the far side closes.
 
-accepted(Key, WS, R) :-
+accepted(Key, WS, _, R) :-
 	tell_main(a(Key, R)),
 	(	R = ok(peer(_, _, Max)) -> echo(WS, Max)
 	;	true

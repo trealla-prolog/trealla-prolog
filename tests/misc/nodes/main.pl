@@ -394,7 +394,9 @@ register_rule :-
 	rule_case(F, Inc, before, K1),
 	say(register_given_up, K1),
 	rule_case(F, Inc, after, K2),
-	say(register_dialled_at_once, K2).
+	say(register_dialled_at_once, K2),
+	acked_join(F, Inc, J),
+	say(dial_joins_acceptance, J).
 
 rule_case(F, Inc, When, Kind) :-
 	webnodes:locked(webnodes:register(F, Inc, 100, ws1, w1, true, none, _, _, _)),
@@ -405,6 +407,19 @@ rule_case(F, Inc, When, Kind) :-
 	retractall(webnodes:conn(F, _, _, _, _, _)),
 	retractall(webnodes:conn_seq(F, _)),
 	retractall(webnodes:downs(F, _)).
+
+% Step 6: a dial that stops at the challenge on a handshake acked but not yet registered waits for its registration.
+
+acked_join(F, Inc, [R, Ws1, Ws2, Reg, Left]) :-
+	U = 'ws://fake:2/node',
+	assertz(webnodes:acked(F, Inc, ws3)),
+	assertz(webnodes:dialling(U, [w-r1])),
+	webnodes:locked(webnodes:known_as(U, F, Inc, Ws1, R)),
+	webnodes:locked(webnodes:register(F, Inc, 100, ws3, w3, false, none, _, Reg, Ws2)),
+	(webnodes:acked(_, _, ws3) -> Left = left ; Left = gone),
+	retractall(webnodes:conn(F, _, _, _, _, _)),
+	retractall(webnodes:conn_seq(F, _)),
+	retractall(webnodes:dialled_as(U, _)).
 
 % Handshake slots never given back, as by upgrades whose threads couldn't be made, are taken back after their time.
 
