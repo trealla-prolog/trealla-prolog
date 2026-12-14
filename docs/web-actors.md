@@ -71,7 +71,7 @@ Closing the gaps, after the positioning, proposes a design for items 1 to 5.
    - A Web Actors agent exposed through either becomes reachable from the mainstream agent tools.
    - Without one, the platform is an island.
 5. **A tool-calling loop.** `library(llm)` accepts `tool` messages but has no helper for the loop where a model picks a tool and Prolog runs it. Agents would write that loop themselves today.
-6. **Step 7.** The README and `help/1` entries, and `wss://` on Windows. The `wss://` run between two machines and the Windows VM run are done (Testing). Nothing should be called a platform until it's merged and documented.
+6. **Step 7.** The README and `help/1` entries. The runs are done: `ws://` and `wss://` between two machines and with Windows peers (Testing). Nothing should be called a platform until it's merged and documented.
 
 ### A demo to back it
 
@@ -704,7 +704,15 @@ Elsewhere:
   - 148 of 149 lines matched.
     - `items_counted` timed out. All 149,366 items arrived, in order, but counting took 12.6 s against the test's 5 s, at the VM's speed.
     - The lifecycle goals pass there given `halt`, as tpl on Windows doesn't leave the toplevel at the end of a `NUL` stdin.
-  - Still to run there: `wss://` and a native ARM64 build.
+  - Over `wss://`, also on 2026-12-14:
+    - Build: CI's native `tpl-Windows-ARM64` from `b59384c3`, with OpenSSL, run beside its DLLs.
+    - Set-up: the same tunnels, so every node is at `127.0.0.1` or `localhost`. So `tests/misc/tls_socket_cert.pem` served both sides, and `SSL_CERT_FILE` named it.
+    - The copies:
+      - every URL became `wss://`;
+      - each `node_start/1` got `ssl([certificate_file(F), key_file(K)])`;
+      - the raw-upgrade and port checks opened TLS sockets.
+    - 149 of 149 lines matched, in 46.6 s. Run natively, `items_counted` was in time.
+    - In the VM, a dial without `SSL_CERT_FILE` fails with `ssl_error(certificate_verify_failed, '127.0.0.1':3464)`.
 - Two machines on a real network: the Mac and a Raspberry Pi 4 on Linux.
   - Run on 2026-12-14. The Pi ran Raspberry Pi OS (Debian 13) and CI's `tpl-Linux-ARM64` from `b59384c3`.
   - Set-up:
@@ -733,4 +741,4 @@ Each step can be tested alone:
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
-7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done, and so is a run between two machines over `ws://` and `wss://` (Testing).
+7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The runs are done: the VM's over `ws://` and `wss://`, and two machines' over both (Testing).
