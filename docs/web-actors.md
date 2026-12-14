@@ -30,7 +30,7 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 
 - **An agent is an actor.** It has private state, a mailbox and a goal of its own, and it acts on messages. That is the actor model with a different word.
 - **Agents fail all the time.** A language model times out or returns junk, a host goes away, a tool raises. Erlang's answer is to let the agent crash and have a supervisor restart it, so failure handling isn't written into every agent. Web Actors keeps that answer across machines.
-- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. The `wss://` run that checks this is step 7, not done yet.
+- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. A `wss://` run between two machines has passed (Testing). Proxies are untested.
 - **Prolog is the reasoning, not just the glue.** A language model proposes and Prolog checks: a grammar, a constraint model or a planner accepts or rejects what the model wrote. `samples/gpt` already shows the pattern in small, since the grammar that wrote its training stories judges what the model writes.
 
 ### What an agent gets today
@@ -71,7 +71,7 @@ Closing the gaps, after the positioning, proposes a design for items 1 to 5.
    - A Web Actors agent exposed through either becomes reachable from the mainstream agent tools.
    - Without one, the platform is an island.
 5. **A tool-calling loop.** `library(llm)` accepts `tool` messages but has no helper for the loop where a model picks a tool and Prolog runs it. Agents would write that loop themselves today.
-6. **Step 7.** The `wss://` run, the README and `help/1` entries, and the Windows VM run. Nothing should be called a platform until it's merged and documented.
+6. **Step 7.** The README and `help/1` entries, and `wss://` on Windows. The `wss://` run between two machines and the Windows VM run are done (Testing). Nothing should be called a platform until it's merged and documented.
 
 ### A demo to back it
 
@@ -671,7 +671,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 
 ## Testing
 
-`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` and, with tests/misc's certificate, `wss://`. It covers:
+`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` only. A `wss://` run inside it, with tests/misc's certificate, isn't built yet: the `wss://` run below used copies of its files. It covers:
 
 - **Messages:** sends and `actor_call/3` both ways; `Name@Node` sends and `actor_whereis/2`; a cyclic message refused; a message over the peer's limit raised at the sender, with the connection kept; heavy traffic both ways for longer than `tick(2)`.
 - **Spawns:** a remote spawn with `link(true)` and with `monitor(Ref)`; a spawned actor that sends at once, whose reply arrives first; a spawned actor killed before its first act, whose reply still arrives first; a caller that dies during the spawn, whose child gets `abandoned`.
@@ -704,7 +704,7 @@ Elsewhere:
   - 148 of 149 lines matched.
     - `items_counted` timed out. All 149,366 items arrived, in order, but counting took 12.6 s against the test's 5 s, at the VM's speed.
     - The lifecycle goals pass there given `halt`, as tpl on Windows doesn't leave the toplevel at the end of a `NUL` stdin.
-  - Still to run: `wss://` and a native ARM64 build.
+  - Still to run there: `wss://` and a native ARM64 build.
 - Two machines on a real network: the Mac and a Raspberry Pi 4 on Linux.
   - Run on 2026-12-14. The Pi ran Raspberry Pi OS (Debian 13) and CI's `tpl-Linux-ARM64` from `b59384c3`.
   - Set-up:
@@ -714,6 +714,14 @@ Elsewhere:
     - SIGSTOP, SIGCONT and SIGKILL went to B over ssh.
   - 149 of 149 lines matched, twice, in about 37 s each.
   - The Mac's firewall was on and let the Pi dial a node there.
+  - Over `wss://` the same day:
+    - A throwaway test CA signed a certificate for each side's addresses, two for the Pi and one for the Mac.
+    - Each node got `ssl([certificate_file(F), key_file(K)])`.
+    - Nodes check a peer's certificate against OpenSSL's default store, so each side ran with `SSL_CERT_FILE` naming the test CA. The client checks an IP host against the certificate's IP names.
+    - Every node URL in the copies became `wss://`, A's own `localhost` forms included, as a node's own URLs take its scheme.
+    - The raw-upgrade checks opened TLS sockets (`ssl(true)`, `cacert(CA)`). The silent connection stayed plain TCP.
+    - 149 of 149 lines matched, in 37.5 s.
+    - Without the test CA, a dial fails with `ssl_error(certificate_verify_failed, '192.168.50.2':3464)`.
 
 ## Order of work
 
@@ -725,4 +733,4 @@ Each step can be tested alone:
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
-7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done, and so is a run between two machines (Testing).
+7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done, and so is a run between two machines over `ws://` and `wss://` (Testing).
