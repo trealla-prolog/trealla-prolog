@@ -18,7 +18,7 @@ Trinity's Web Prolog, as read here, is built around people. Someone works at a s
 
 Web Actors is built around programs. Agents run for a long time, talk to other agents rather than to a person, and fail and recover without anyone watching. Its design follows from that instead:
 
-- Code is installed on each node, as in Erlang.
+- Code is installed on each node, as in Erlang, until code loading (Closing the gaps, 3) is built.
 - The cluster is trusted, and a shared cookie admits a node.
 - Failure is handled by links, monitors and supervisors, and a lost node is reported to every actor that watched across it.
 
@@ -30,7 +30,7 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 
 - **An agent is an actor.** It has private state, a mailbox and a goal of its own, and it acts on messages. That is the actor model with a different word.
 - **Agents fail all the time.** A language model times out or returns junk, a host goes away, a tool raises. Erlang's answer is to let the agent crash and have a supervisor restart it, so failure handling isn't written into every agent. Web Actors keeps that answer across machines.
-- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they use the same ports, proxies and TLS as other web traffic.
+- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. The `wss://` run that checks this is step 7, not done yet.
 - **Prolog is the reasoning, not just the glue.** A language model proposes and Prolog checks: a grammar, a constraint model or a planner accepts or rejects what the model wrote. `samples/gpt` already shows the pattern in small, since the grammar that wrote its training stories judges what the model writes.
 
 ### What an agent gets today
@@ -41,11 +41,13 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 | Request and reply | `actor_call/3,4`, `actor_reply/2`; `gen_server` and `gen_statem` for agents with explicit states |
 | Failure handling | links, monitors, `actor_exit/2`, supervisors, `node_monitor/1` |
 | Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)` |
-| Safe connections | a handshake with cookie-keyed MACs over the URL dialled; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
+| Connections | a handshake with cookie-keyed MACs over the URL dialled, which guards only the handshake, so frames after it need `wss://`; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
 | Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings |
 | Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
 | Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
 | Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |
+
+The location and connection rows, and `node_monitor/1`, are on branch `nodes`, not merged.
 
 A node that dies or is cut off gives `noconnection` to every link and monitor across it, and `nodedown` to `node_monitor/1` holders, as in Erlang.
 
@@ -95,7 +97,7 @@ Nothing is posted until that's decided.
 
 ## Closing the gaps
 
-Proposed on 2026-12-14 and not built: none of the names below exists yet. Only code on other nodes (3) adds terms to the node wire.
+Proposed on 2026-12-14 and not built: none of the names below exists yet. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
 
 Suggested order:
 
@@ -107,85 +109,143 @@ Suggested order:
 
 Step 7 is work, not design.
 
-### 1. Trust: a key per peer, and two levels
+### 1. Trust: a key per peer, and levels
 
-- **A key per peer, with the handshake unchanged.** Each side learns the other's name before it checks a MAC: C from A's challenge, A from C's reply. So the cookie `mac/4` takes can be looked up by that name.
-  - A proposed `peers([peer(Pattern, Cookie, Level)])` option to `node_start/1` gives a peer, or a pattern of URLs, its key and level.
-  - `cookie(C)` stays, meaning every peer is trusted under one key.
-- **`trusted`** is what every peer gets today: any send, link, exit, kill and spawn.
-- **`restricted`** limits what a peer may do:
-  - it may send to, call, monitor and `actor_whereis/2` only registered names on an allow list;
-  - it may spawn only entry points declared for it;
-  - it may not link, exit or kill.
-- **Refusals.**
-  - A refused spawn or `whereis` answers `permission_error` through the error answers that exist.
-  - A refused send is dropped, as `deliver/3` drops a send to a name that isn't registered.
-- **Names, not Pids.**
-  - Pids are integers inside `Id@Node`, so a peer can guess them. An allow list of names is the boundary that holds.
-  - The cost: a restricted peer given a Pid in a reply can't send to it.
-  - If that's needed, each connection could keep the Pids this node has sent the peer, as capabilities. That means walking every outgoing message.
-- **A third level, later.** It would spawn any goal that `safe_goal/1` (`library(sandbox)`) passes. The check is conservative, so declared entry points come first.
+**What holds already.** Every control term's sender goes through `peer_pid/3`, which ties it to the connection's own peer, so a peer can't act as another node's actor. The levels below build on that.
+
+**Only over `wss://`.**
+- The MACs cover the handshake, not the frames after it.
+- Over `ws://`, anyone on the network path can read those frames or inject control terms, so no level means what it says there.
+- Proposed: `ws://` only from loopback, or from networks a node is told to trust, and `wss://` for every other peer.
+
+**A key per peer, with the handshake unchanged.**
+- Each side learns the other's name before it checks a MAC: C from A's challenge, A from C's reply. So the cookie `mac/4` takes can be looked up by that name.
+- That ties the key to the claimed name. A relay still fails, as the MAC covers the URL dialled.
+- A proposed `peers([peer(Pattern, Cookie, Level)])` option to `node_start/1` gives a peer, or a pattern of URLs, its key and level.
+- `cookie(C)` stays, meaning every peer is trusted under one key.
+- A pattern's key is identity for a group, not for a peer: anyone holding it can claim any name the pattern matches. Identity per peer needs an entry per peer.
+- A refuses a name it has no key for exactly as it refuses a bad MAC. Otherwise a prober would learn which peers are configured, much as A today checks its own names only after the MAC.
+
+**`trusted`** is what every peer gets today: any send, link, exit, kill and spawn.
+
+**`restricted`** limits what a peer may do:
+- It may send to, call, monitor and `actor_whereis/2` only registered names on an allow list.
+- It may spawn only entry points declared for it. `link(true)` and `monitor(Ref)` are allowed on such a spawn, as they join only the actor it spawned.
+- It may not start a link, or send exit or kill. Links this node started still get `link_exit`, which `'$actor_link_exit'/3` applies only to a link that exists.
+- It may not ship code (3); that is the sandboxed level's.
+- It has limits of its own: a proposed `max_spawns(N)` for its live spawns and a rate for its sends, as it could otherwise flood the node. `max_message_size` already bounds one message.
+
+**Refusals.**
+- A refused spawn or `whereis` answers `permission_error` through the error answers that exist.
+- A refused send is dropped, as `deliver/3` drops a send to a name that isn't registered.
+
+**Names, not Pids.**
+- Pids are integers inside `Id@Node`, so a peer can guess them. An allow list of names is the boundary that holds.
+- The cost: a restricted peer given a Pid in a reply can't send to it.
+- If that's needed, each connection could keep the Pids this node has sent the peer, as capabilities. That means walking every outgoing message.
+
+**`sandboxed`, later.**
+- It is a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and ship code (3).
+- The check is conservative, so declared entry points come first.
 
 ### 2. Discovery: process groups
 
-- **Erlang's `pg` model, not `global`.**
-  - `global` keeps names consistent across the cluster with locks.
-  - `pg` keeps groups that are eventually consistent, which suits agents found by role ("planner", "checker").
-- **A group actor on each node.** It would be registered as `'$pg'`, with these predicates (all proposed):
-  - `pg_join(Group, Pid, Card)`;
-  - `pg_leave(Group, Pid)`;
-  - `pg_members(Group, Members)`.
-- **How members are kept.**
-  - Each node keeps its own members and monitors them.
-  - It tells the group actor on every connected node of each join and leave, over ordinary sends.
-  - A node's members are dropped when it goes down.
-- **One addition to `library(actors/webnodes)`: nodeup notices.**
-  - `node_monitor/1` reports only `nodedown` today.
-  - A subscriber told `nodeup(Node)`, as by Erlang's `net_kernel:monitor_nodes/1`, lets the group actors swap their members when a connection comes up.
-- **Seed nodes.**
-  - A proposed `seeds(URLs)` option to `node_start/1` dials them at start.
-  - Nodes don't connect to their peers' peers, so there are only as many connections as the application makes.
-- **The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4) publishes the same Card as an Agent Card.
+**Erlang's `pg` model, not `global`.**
+- `global` keeps names consistent across the cluster with locks.
+- `pg` keeps groups that are eventually consistent, which suits agents found by role ("planner", "checker").
+
+**A group actor on each node.** It would be registered as `'$pg'`, with these predicates (all proposed):
+- `pg_join(Group, Pid, Card)`;
+- `pg_leave(Group, Pid)`;
+- `pg_members(Group, Members)`.
+
+**How members are kept.**
+- Each node keeps its own members and monitors them. It tells the group actor on every connected node of each join and leave, over ordinary sends.
+- A node's members are dropped when it goes down.
+- An ordinary send doesn't say which node it came from, so the reader hands `'$pg'` the connection's name with each message. A join is kept only for Pids of that node, as `peer_pid/3` checks a control term's sender.
+- A restricted peer reaches `'$pg'` only if its allow list names it.
+
+**One addition to `library(actors/webnodes)`: nodeup notices.**
+- `node_monitor/1` reports only `nodedown` today.
+- A subscriber told `nodeup(Node)`, as by Erlang's `net_kernel:monitor_nodes/1`, lets the group actors swap their members when a connection comes up.
+
+**Seeds and a full mesh.**
+- A proposed `seeds(URLs)` option to `node_start/1` dials them at start.
+- On connecting to a seed, a node asks the seed's `'$pg'` for its `nodes/1` and dials each one. So the cluster is a full mesh, as Erlang's is.
+- Without that, two nodes that dial only the seed never learn of each other's members, since a node tells others only of its own.
+- Sends already dial on demand (`remote_send/2` calls `connect/2`), so the mesh costs connections, not code. It suits tens of nodes, not thousands.
+
+**The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4) publishes the same Card as an Agent Card.
 
 ### 3. Code on other nodes: sent once, by hash
 
-- **The spawn names its code.**
-  - A proposed `code(Module)` option to a remote spawn carries the hash of Module's source.
-  - A far node without that hash answers the spawn with `need_code(Module, Hash)`.
-  - The caller sends the source once and spawns again, so code doesn't travel with every spawn.
-- **How the source is loaded.**
-  - From a trusted peer, it is consulted into the module.
-  - From a restricted peer, it goes through `safe_load(Module, string(Text))` (`library(sandbox)`), which refuses unsafe clauses and directives. That is Web Prolog's `src_text` approach with the sandbox it needs.
-- **Two versions of one module.** The module is named by its hash, or a different hash is refused, so one sender's version can't overwrite another's while it's in use.
-- **The wire change.** Sending the source and answering it are a new pair of control terms. So this is `tpl-node.2`, with `tpl-node.1` still offered (Co-existing with Web Prolog).
+**What can be shipped.**
+- A proposed `node_code(Module)` marks a module as one that may be shipped.
+- It reads and hashes the module's text when the module loads, so what's sent is what's running. A file read again later may differ.
+
+**The spawn names its code.**
+- A proposed `code(Module)` option to a remote spawn carries that hash.
+- A far node without it answers the spawn with `need_code(Missing)`, listing every module the spawn needs and the node lacks, each with its hash. That covers the module's dependencies that aren't libraries.
+- The caller sends their text once and spawns again, so code doesn't travel with every spawn.
+
+**How it is loaded.**
+- From a trusted peer, the text is consulted into the module.
+- From a sandboxed peer, it goes through `safe_load(Module, string(Text))` (`library(sandbox)`), which refuses unsafe clauses and directives. That is Web Prolog's `src_text` approach with the sandbox it needs.
+- From a restricted peer it is refused (1).
+- A hash counts as present only once its whole text has loaded. On a refusal or an error the module is dropped, as `safe_load/2` leaves what it loaded before a refusal.
+
+**One version per module.**
+- A node holds one version of a module. Text with a different hash is refused until that module is unloaded or the node restarts, so one sender's version can't overwrite another's while it's in use.
+- Naming each version's module by its hash was considered and dropped: it breaks code that names its own module (`M:G`, `use_module/1` of a sibling).
+- Old versions are never unloaded on their own, so this keeps at most one per module.
+
+**The wire change.** Sending the text and answering it are a new pair of control terms. So this is `tpl-node.2`, with `tpl-node.1` still offered (Co-existing with Web Prolog).
 
 ### 4. Bridges: gateways at the edge, MCP first
 
-- **MCP.**
-  - Tools are declared with a proposed `mcp_tool(Name, Description, InputSchema, Goal)`.
-  - They are served over stdio, where the host starts `tpl`, or over HTTP through `http_server/2`.
-  - A tool whose Goal is `actor_call/3` to `Name@Node` lets one MCP endpoint front the whole cluster.
-- **A2A, after MCP.**
-  - an actor per task;
-  - `message/send` as `actor_call/3`;
-  - task states from the actor's life and exit reason;
-  - the group Cards (2) as Agent Cards.
-- **Outside the node wire.**
-  - Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.
-  - Both are JSON-RPC over HTTP, and MCP also runs over stdio, on `library(http)` and `library(json)`.
+**A gateway is a trust boundary.**
+- Its clients get whatever its tools do, on trusted nodes.
+- Over HTTP it listens on localhost unless it is given a token for clients to present (proposed).
+- Its tools are declared as a restricted peer's entry points are (1).
+
+**MCP.**
+- Tools are declared with a proposed `mcp_tool(Name, Description, InputSchema, Goal)`.
+- They are served over stdio, where the host starts `tpl`, or over HTTP through `http_server/2`.
+- Over stdio, stdout carries the protocol, so `user_output` goes to stderr: an actor writing to it would otherwise corrupt the stream.
+- A tool whose Goal is `actor_call/3` to `Name@Node` lets one MCP endpoint front the whole cluster.
+
+**A2A, after MCP.**
+- A task's id names the actor running it. `message/send` starts or continues it, `tasks/get` reads its state, and cancelling it is `actor_exit/2`.
+- One `actor_call/3` per task would block for as long as the task runs.
+- The group Cards (2) are published as Agent Cards.
+
+**Outside the node wire.**
+- Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.
+- Both are JSON-RPC over HTTP, and MCP also runs over stdio, on `library(http)` and `library(json)`.
 
 ### 5. A tool-calling loop in library(llm)
 
-- **A `tools(Tools)` option to `llm_chat/3`.** Each tool is `tool(Name, Description, Schema, Goal)`. The reply is text, or the calls the model asked for.
-- **A proposed `llm_agent(Messages, Tools, Reply, Options)` loops:**
-  - run each call;
-  - add its result as a `tool` message, a role `llm_chat/3` already takes;
-  - ask again, until a text reply or `max_steps(N)`.
-  - A tool's error goes back to the model as its result.
-- **The model never writes a goal.** It picks a tool name and gives JSON arguments, and each name maps to a fixed Goal.
-- **A tool's Goal can be `actor_call/3` to another agent**, which is where the pieces meet.
-- **To check:** that each server `library(llm)` names takes the `tools` field.
-- **It doesn't need nodes**, so it can go to main on its own.
+**A `tools(Tools)` option to `llm_chat/3`.**
+- Each tool is `tool(Name, Description, Schema, Goal)`.
+- The reply is text, or the calls the model asked for.
+
+**How a tool runs.**
+- Goal is called as `call(Goal, Args, Result)`: Args is the model's arguments as a `json_chars//1` term, and Result is text or JSON for the model.
+- A server needn't hold the model to Schema, so Args are checked first, for the schema's required properties and their types (a subset of JSON Schema). A mismatch goes back to the model as an error, as a tool's own error does.
+
+**A proposed `llm_agent(Messages, Tools, Reply, Options)` loops:**
+- run each call;
+- add its result as a `tool` message, a role `llm_chat/3` already takes;
+- ask again, until a text reply or `max_steps(N)`.
+- Several calls in one reply run one at a time, in order. Running them at once can come later, for tools that are `actor_call/3`.
+
+**The model never writes a goal.** It picks a tool name and gives JSON arguments, and each name maps to a fixed Goal.
+
+**A tool's Goal can be `actor_call/3` to another agent**, which is where the pieces meet.
+
+**To check:** that each server `library(llm)` names takes the `tools` field.
+
+**It doesn't need nodes**, so it can go to main on its own.
 
 ## Design: Erlang-style nodes for library(actors)
 
