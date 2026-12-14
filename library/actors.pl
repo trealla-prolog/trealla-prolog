@@ -55,7 +55,7 @@
 :- dynamic('$actor_link'/2).		% when A dies, tell B
 :- dynamic('$actor_monitor'/3).	% Target, Ref, Watcher
 :- dynamic('$actor_watch'/3).		% Watcher, Target, Ref: the monitors a watcher holds
-:- dynamic('$actor_exit_reason'/2).	% why a cancelled actor dies, first one wins
+:- dynamic('$actor_exit_reason'/2).	% why an actor dies once an exit signal has reached it, first one wins
 :- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
 :- dynamic('$actor_name'/2).		% Name, Pid
 :- dynamic('$actor_named'/2).		% Pid, Name: the name a Pid holds, for its death to drop
@@ -224,8 +224,10 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_status_reason'(exited(cancelled), cancelled) :- '$thread_cancelled', !.
 '$actor_status_reason'(S, S).
 
-% The one death path. A cancel from a link carries its reason in a fact,
-% which is taken however the actor ended, so none is left behind. Links
+% The one death path. An exit signal that kills carries its reason in a
+% fact, which is taken however the actor ended, so none is left behind, and
+% is why it died even if its goal ended first, as an actor that exits itself
+% has not waited since and so has not yet been cancelled. Links
 % come in pairs, so with no Me-Other fact there is nothing to do, and a link
 % or monitor made from now on finds Me down and answers noproc itself. With
 % no mark, no fact names Me.
@@ -237,7 +239,7 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_died_facts'(Me, R0) :-
 	(	retract('$actor_exit_reason'(Me, Why))
 	->	retractall('$actor_exit_reason'(Me, _)),
-		( R0 == cancelled -> R = Why ; R = R0 )
+		R = Why
 	;	R = R0
 	),
 	retractall('$actor_thread'(Me, _)),
@@ -248,30 +250,52 @@ actor_spawn(Goal, Pid, Opts) :-
 			findall(Other, retract('$actor_link'(Me, Other)), Others),
 			retractall('$actor_link'(_, Me))
 		)),
-		forall(member(Other, Others), '$actor_signal'(Other, Me, R))
+		forall(member(Other, Others), '$actor_link_died'(Other, Me, R))
 	;	true
 	),
 	(	'$actor_watch'(Me, _, _)
-	->	forall(retract('$actor_watch'(Me, T, Ref)), retractall('$actor_monitor'(T, Ref, Me)))
+	->	forall(retract('$actor_watch'(Me, T, Ref)), '$actor_unwatched'(T, Ref, Me))
 	;	true
 	),
 	(	'$actor_monitor'(Me, _, _)
 	->	'$actor_pid'(Me, P),
-		forall(
-			retract('$actor_monitor'(Me, Ref, W)),
-			( retractall('$actor_watch'(W, Me, Ref)), actor_send(W, down(Ref, P, R)) )
-		)
+		forall(retract('$actor_monitor'(Me, Ref, W)), '$actor_tell_down'(W, Ref, Me, P, R))
 	;	true
 	).
+
+% A linked actor on another node, a watch of one there and a watcher there each get a control term, which a death
+% path's '$actor_remote_owed'/1 hands to the connection's writer: it neither raises nor waits. Each is one goal for
+% forall/2, as a conjunction there is compiled at each call.
+
+'$actor_link_died'(Other, Me, R) :-
+	(	integer(Other) -> '$actor_signal'(Other, Me, R)
+	;	'$actor_remote_owed'(link_exit(Me, Other, R))
+	).
+
+'$actor_unwatched'(T, Ref, Me) :-
+	retractall('$actor_monitor'(T, Ref, Me)),
+	( integer(T) -> true ; '$actor_remote_owed'(demonitor(Ref, T)) ).
+
+'$actor_tell_down'(W, Ref, Me, P, R) :-
+	(	integer(W) -> retractall('$actor_watch'(W, Me, Ref)), actor_send(W, down(Ref, P, R))
+	;	'$actor_remote_owed'(down(Ref, Me, W, R))
+	).
+
+'$actor_remote_owed'(Op) :-
+	catch('$actor_remote'(Op), error(_, _), true).
 
 % An exit signal: a message to a trapping actor, or to a query that is not
 % one of ours; nothing for a normal end; otherwise the actor dies with it.
 % To is a task id and From may be one; the message names From as users see it.
 
 '$actor_signal'(To, From, R) :-
-	(	'$actor_traps'(To) -> '$actor_pid'(From, F), actor_send(To, exit(F, R))
-	;	R == true -> true
-	;	'$actor_kill'(To, From, R)
+	(	integer(To)
+	->	(	'$actor_traps'(To) -> '$actor_pid'(From, F), actor_send(To, exit(F, R))
+		;	R == true -> true
+		;	'$actor_kill'(To, From, R)
+		)
+	;	To = _@Node,
+		'$actor_remote'(exit(From, To, R), Node, actor_exit/2)
 	).
 
 '$actor_traps'(Pid) :- '$actor_trap'(Pid), !.
@@ -286,7 +310,10 @@ actor_spawn(Goal, Pid, Opts) :-
 % If the victim has gone meanwhile nothing will, so it is taken back.
 
 '$actor_kill'(To, From, R) :-
-	(	'$actor_kind'(To, Kind)
+	(	\+ integer(To)
+	->	To = _@Node,
+		'$actor_remote'(kill(From, To, R), Node, actor_exit/2)
+	;	'$actor_kind'(To, Kind)
 	->	( '$actor_exit_reason'(To, _) -> true ; '$task_actor_facts'(To), assertz('$actor_exit_reason'(To, R)) ),
 		(	'$task_alive'(To)
 		->	'$actor_cancel'(Kind, To)
@@ -303,10 +330,17 @@ actor_spawn(Goal, Pid, Opts) :-
 % down is noticed by whichever side retracts the link first, so once: as
 % exit(Pid, noproc) for a caller that traps, and as an existence error for
 % one that does not, as Erlang's link/1 does. As in Erlang, links are a set.
+% A link to another node's actor goes to '$actor_remote'/1, and one already
+% down there answers noproc as an exit signal, as Erlang's does.
 
 actor_link(P) :-
-	'$actor_resolve'(P, Pid, actor_link/1),
+	'$actor_target'(P, Pid, actor_link/1),
 	task_self(Me),
+	(	integer(Pid) -> '$actor_link_here'(Me, Pid)
+	;	Pid = _@Node, '$actor_remote'(link(Me, Pid), Node, actor_link/1)
+	).
+
+'$actor_link_here'(Me, Pid) :-
 	(	sig_atomic('$actor_link_new'(Me, Pid))
 	->	(	'$task_alive'(Pid)
 		->	true
@@ -335,10 +369,27 @@ actor_link(P) :-
 	assertz('$actor_link'(Me, Pid)),
 	assertz('$actor_link'(Pid, Me)).
 
+% A link between local Me and T on another node is held on each node by its own actor's fact alone. True if the link
+% is new.
+
+'$actor_link_to'(Me, T) :-
+	sig_atomic((
+		current_prolog_flag(threads, true)
+	->	with_mutex('$actor_links', '$actor_link_one'(Me, T))
+	;	'$actor_link_one'(Me, T)
+	)).
+
+'$actor_link_one'(Me, T) :-
+	\+ '$actor_link'(Me, T),
+	'$task_actor_facts'(Me),
+	assertz('$actor_link'(Me, T)).
+
 actor_unlink(P) :-
-	'$actor_resolve'(P, Pid, actor_unlink/1),
+	'$actor_target'(P, Pid, actor_unlink/1),
 	task_self(Me),
-	sig_atomic((retractall('$actor_link'(Me, Pid)), retractall('$actor_link'(Pid, Me)))).
+	(	integer(Pid) -> sig_atomic((retractall('$actor_link'(Me, Pid)), retractall('$actor_link'(Pid, Me))))
+	;	Pid = _@Node, '$actor_remote'(unlink(Me, Pid), Node, actor_unlink/1)
+	).
 
 % One-way, and each call makes a new one. A monitor of an actor that is
 % already down answers down(Ref, Pid, noproc) at once. The watch goes in
@@ -346,19 +397,23 @@ actor_unlink(P) :-
 % which takes both, cannot leave the watch behind.
 
 actor_monitor(P, Ref) :-
-	'$actor_resolve'(P, Pid, actor_monitor/2),
+	'$actor_target'(P, Pid, actor_monitor/2),
 	task_self(Me),
 	'$actor_ref'(Ref),
 	'$task_actor_facts'(Me),
-	'$task_actor_facts'(Pid),
-	sig_atomic((assertz('$actor_watch'(Me, Pid, Ref)), assertz('$actor_monitor'(Pid, Ref, Me)))),
-	(	'$task_alive'(Pid)
-	->	true
-	;	retract('$actor_monitor'(Pid, Ref, Me))
-	->	retractall('$actor_watch'(Me, Pid, Ref)),
-		'$actor_pid'(Pid, P1),
-		actor_send(Me, down(Ref, P1, noproc))
-	;	retractall('$actor_watch'(Me, Pid, Ref))
+	(	integer(Pid)
+	->	'$task_actor_facts'(Pid),
+		sig_atomic((assertz('$actor_watch'(Me, Pid, Ref)), assertz('$actor_monitor'(Pid, Ref, Me)))),
+		(	'$task_alive'(Pid)
+		->	true
+		;	retract('$actor_monitor'(Pid, Ref, Me))
+		->	retractall('$actor_watch'(Me, Pid, Ref)),
+			'$actor_pid'(Pid, P1),
+			actor_send(Me, down(Ref, P1, noproc))
+		;	retractall('$actor_watch'(Me, Pid, Ref))
+		)
+	;	Pid = _@Node,
+		'$actor_remote'(monitor(Me, Pid, Ref), Node, actor_monitor/2)
 	).
 
 actor_demonitor(Ref) :- actor_demonitor(Ref, []).
@@ -366,10 +421,58 @@ actor_demonitor(Ref) :- actor_demonitor(Ref, []).
 actor_demonitor(Ref, Opts) :-
 	must_be(list, Opts),
 	task_self(Me),
-	sig_atomic((
-		forall(retract('$actor_watch'(Me, T, Ref)), retractall('$actor_monitor'(T, Ref, Me)))
-	)),
+	(	'$node_name'(_)		% else no watch is remote
+	->	sig_atomic(forall(retract('$actor_watch'(Me, T, Ref)), '$actor_unwatched'(T, Ref, Me)))
+	;	sig_atomic(forall(retract('$actor_watch'(Me, T, Ref)), retractall('$actor_monitor'(T, Ref, Me))))
+	),
 	( memberchk(flush, Opts) -> ignore(task_recv(down(Ref, _, _), [timeout(0)])) ; true ).
+
+% For library(actors/webnodes): a watch of T on another node; and the facts kept for the reader of a connection,
+% which acts for From, an actor on the other node. A link or monitor is recorded before Pid is checked, as
+% actor_link/1 and actor_monitor/2 do, and each fails, with nothing left recorded, if Pid has gone.
+
+'$actor_watch_add'(Me, T, Ref) :-
+	sig_atomic((assertz('$actor_watch'(Me, T, Ref)), assertz('$actor_monitor'(T, Ref, Me)))).
+
+'$actor_link_from'(Pid, From) :-
+	(	'$actor_link_to'(Pid, From)
+	->	(	'$task_alive'(Pid) -> true
+		;	retract('$actor_link'(Pid, From)) -> fail
+		;	true
+		)
+	;	true
+	).
+
+'$actor_monitor_from'(Pid, Ref, From) :-
+	'$task_actor_facts'(Pid),
+	assertz('$actor_monitor'(Pid, Ref, From)),
+	(	'$task_alive'(Pid) -> true
+	;	retract('$actor_monitor'(Pid, Ref, From)) -> fail
+	;	true
+	).
+
+% A link_exit from T on another node, applied only if the link is still there, so actor_unlink/1 takes effect at once.
+
+'$actor_link_exit'(Pid, T, R) :-
+	( retract('$actor_link'(Pid, T)) -> '$actor_signal'(Pid, T, R) ; true ).
+
+% A down for a watch of T on another node, sent only if the watch is still there. The watcher is told the target as
+% it was watched, as Erlang names a monitor's {Name, Node}.
+
+'$actor_down'(Ref, T, R) :-
+	(	retract('$actor_watch'(W, T, Ref))
+	->	retractall('$actor_monitor'(T, Ref, W)),
+		catch(task_send(W, down(Ref, T, R)), error(_, _), true)
+	;	true
+	).
+
+% Node down: the links and watches of local actors on actors of Node, as L-Pid and W-Ref-Pid, and the monitors of
+% Node's actors on local ones, taken in one step with the connection.
+
+'$actor_node_facts'(Node, Links, Downs) :-
+	findall(L-(X@Node), retract('$actor_link'(L, X@Node)), Links),
+	findall(W-Ref-(X@Node), (retract('$actor_watch'(W, X@Node, Ref)), retractall('$actor_monitor'(X@Node, Ref, W))), Downs),
+	retractall('$actor_monitor'(_, _, _@Node)).
 
 % Refs are '$ref'(Me, N) with N counted in Me's own global variables, which
 % are per task and per thread, so a fresh one needs no lock. Me is the Pid
@@ -382,7 +485,7 @@ actor_demonitor(Ref, Opts) :-
 	nb_setval('$actor_ref_seq', N).
 
 % Any Pid a user may give to the task id kept internally: an integer, a
-% name, or either at this node. No other node can be reached yet.
+% name, or either at this node; existence_error(node, Node) for another.
 
 '$actor_resolve'(P, Pid, Ctx) :-
 	(	integer(P) -> Pid = P
@@ -391,6 +494,20 @@ actor_demonitor(Ref, Opts) :-
 	;	P = X@Node
 	->	(	'$actor_node'(Node, self, Ctx) -> '$actor_resolve_here'(X, P, Pid, Ctx)
 		;	throw(error(existence_error(node, Node), Ctx))
+		)
+	;	throw(error(type_error(integer, P), Ctx))
+	).
+
+% As '$actor_resolve'/3, but an actor on another node is X@Node as given, X a task id or a name.
+
+'$actor_target'(P, Pid, Ctx) :-
+	(	integer(P) -> Pid = P
+	;	var(P) -> throw(error(instantiation_error, Ctx))
+	;	atom(P) -> '$actor_lookup'(P, P, Pid, Ctx)
+	;	P = X@Node
+	->	'$actor_node'(Node, Where, Ctx),
+		(	Where == self -> '$actor_resolve_here'(X, P, Pid, Ctx)
+		;	'$actor_remote_target'(X, P, Ctx), Pid = P
 		)
 	;	throw(error(type_error(integer, P), Ctx))
 	).
@@ -417,9 +534,17 @@ actor_demonitor(Ref, Opts) :-
 
 '$actor_node'(Node, Where, Ctx) :-
 	(	var(Node) -> throw(error(instantiation_error, Ctx))
-	;	'$node_name'(Self) -> ( Node == Self -> Where = self ; Where = other )
+	;	'$node_name'(Self) -> ( Node == Self -> Where = self ; '$actor_own_url'(Node) -> Where = self ; Where = other )
 	;	throw(error(existence_error(node, Node), Ctx))
 	).
+
+% Another of this node's URLs, such as an alias, localhost or its name not normalised, as library(actors/webnodes)
+% knows them.
+
+'$actor_own_url'(Node) :-
+	predicate_property('$actor_remote'(_), number_of_clauses(N)),
+	N > 0,
+	'$actor_remote'(own(Node)).
 
 % Only an actor this library spawned can stop trapping: anything else
 % cannot be made to die, so it traps whatever it asks for.
@@ -443,7 +568,7 @@ actor_flag(F, B) :-
 % an exit signal as from a linked death.
 
 actor_exit(P, Reason) :-
-	'$actor_resolve'(P, Pid, actor_exit/2),
+	'$actor_target'(P, Pid, actor_exit/2),
 	( var(Reason) -> throw(error(instantiation_error, actor_exit/2)) ; true ),
 	task_self(Me),
 	(	Reason == kill
@@ -460,7 +585,7 @@ actor_exit(P, Reason) :-
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
-	'$actor_resolve'(P, Id, actor_call/4),
+	'$actor_target'(P, Id, actor_call/4),
 	'$actor_pid'(Id, Pid),
 	(	Timeout == infinite -> Opts = []
 	;	number(Timeout) -> Opts = [timeout(Timeout)]
@@ -737,7 +862,7 @@ supervisor_start_child(Sup, Spec, Pid) :-
 	( R = ok(Pid0) -> Pid = Pid0 ; R = error(E), throw(E) ).
 
 supervisor_terminate_child(Sup, Child) :-
-	'$actor_resolve'(Child, Id, supervisor_terminate_child/2),
+	'$actor_target'(Child, Id, supervisor_terminate_child/2),
 	'$actor_pid'(Id, Pid),		% as the children list holds them
 	actor_call(Sup, '$sup_terminate_child'(Pid), R, infinite),
 	( R == ok -> true ; throw(error(existence_error(supervisor_child, Child), supervisor_terminate_child/2)) ).
@@ -955,7 +1080,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 		;	actor_exit(Pid, kill),
 			actor_recv(down(Ref, Pid, _))
 		)
-	;	'$actor_resolve'(Pid, To, supervisor/2),
+	;	'$actor_target'(Pid, To, supervisor/2),
 		task_self(Me),
 		'$actor_kill'(To, Me, shutdown),
 		actor_recv(down(Ref, Pid, _))

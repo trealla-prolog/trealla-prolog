@@ -96,7 +96,7 @@ gen_server_reply(From, Reply) :- actor_reply(From, Reply).
 gen_server_stop(Server) :- gen_server_stop(Server, true, infinite).
 
 gen_server_stop(Server, Reason, Timeout) :-
-	actors:'$actor_resolve'(Server, Id, gen_server_stop/3),
+	actors:'$actor_target'(Server, Id, gen_server_stop/3),
 	'$actor_pid'(Id, Pid),
 	'$gs_check_timeout'(Timeout, gen_server_stop/3),
 	( Timeout == infinite -> Opts = [] ; Opts = [timeout(Timeout)] ),

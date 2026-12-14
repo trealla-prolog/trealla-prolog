@@ -98,7 +98,7 @@ gen_statem_reply(From, Reply) :- actor_reply(From, Reply).
 gen_statem_stop(Server) :- gen_statem_stop(Server, true, infinite).
 
 gen_statem_stop(Server, Reason, Timeout) :-
-	actors:'$actor_resolve'(Server, Id, gen_statem_stop/3),
+	actors:'$actor_target'(Server, Id, gen_statem_stop/3),
 	'$actor_pid'(Id, Pid),
 	'$sm_check_time'(Timeout, gen_statem_stop/3),
 	( Timeout == infinite -> Opts = [] ; Opts = [timeout(Timeout)] ),

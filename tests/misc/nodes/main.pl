@@ -1,5 +1,6 @@
 % Node A of tests/misc/nodes.sh, at ws://127.0.0.1:3461/node with tick(2). It drives B (nodes/peer.pl, port 3462), C
-% (port 3463, another cookie) and D (port 3464, tick(30)), and is given B's process id to stop and kill it.
+% (port 3463, another cookie) and D (port 3464, tick(30)), and is given B's process id to stop and kill it. Pids are
+% printed as pid@Node, as task ids vary.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -29,6 +30,14 @@ main(BPid) :-
 	slots_reclaimed(B),
 	io_restart(B),
 	mixed_ticks(D),
+	calls(A, B),
+	monitors(B),
+	links(B),
+	signals(B),
+	peer_links(B),
+	disconnect_down(B),
+	unreachable(C),
+	facts_clean(B),
 	cookie(C),
 	handshakes(B),
 	silent(B),
@@ -251,10 +260,16 @@ killed(B, BPid) :-
 	recv(pong(_, 9), R1),
 	say(connects_after_continue, R1),
 	node_monitor(B),
+	b_actor(B, k1, [], P),
+	actor_spawn(linker(Me, P), _, [trap_exit(true)]),
+	recv(linked, _),
+	actor_monitor(P, Ref),
 	format(atom(Kill), "kill -9 ~d", [BPid]),
 	shell(Kill),
 	recv(nodedown(B), R2),
 	say(killed_peer_nodedown, R2),
+	heard(killed_link),
+	down_reason(Ref, killed_monitor),
 	actor_send(ctl@B, x),
 	say(send_to_killed_peer, dropped),
 	nodes(Ns),
@@ -266,6 +281,11 @@ self_aliases :-
 	actor_self(Id@_),
 	actor_send(Id@'ws://localhost:3461/node', alias(1)),
 	actor_send(Id@'WS://127.0.0.1:3461/node/', alias(2)),
+	actor_spawn(actor_recv(_), P2),
+	P2 = Id2@_,
+	actor_monitor(Id2@'ws://localhost:3461/node', Ref),
+	actor_exit(Id2@'ws://localhost:3461/node', boom),
+	down_reason(Ref, self_alias_monitor_exit),
 	(	actor_recv(alias(1), [timeout(2)]), actor_recv(alias(2), [timeout(2)]) -> say(self_by_alias, got)
 	;	say(self_by_alias, lost)
 	),
@@ -365,6 +385,237 @@ mixed_ticks(D) :-
 	nodes(Ns),
 	(memberchk(D, Ns) -> say(mixed_ticks_connected, yes) ; say(mixed_ticks_connected, no)),
 	node_disconnect(D).
+
+% Step 4: calls across nodes, both ways, by Pid and by name; a callee that ignores the call, dies during it, has gone,
+% or is a name nobody holds.
+
+calls(A, B) :-
+	actor_self(Me),
+	b_actor(B, c1, [], P),
+	c(call_by_pid, P, hello, 2),
+	c(call_by_name, srv@B, hi, 2),
+	c(call_ignored, P, ignore, 0.5),
+	c(call_dies, P, die(boom), 2),
+	c(call_dead, P, hello, 2),
+	c(call_nobody, nobody@B, hello, 2),
+	actor_spawn(served, _, [name(asrv)]),
+	actor_send(ctl@B, call(Me, asrv@A, ping)),
+	(actor_recv(b_called(R), [timeout(5)]) -> say(call_from_b, R) ; say(call_from_b, timeout)).
+
+c(Label, P, Req, Secs) :-
+	catch((actor_call(P, Req, Reply, Secs) -> R = Reply ; R = failed), error(E, _), R = E),
+	abstract(R, R1),
+	say(Label, R1).
+
+served :-
+	actor_recv(M),
+	(M = '$call'(F, Req) -> actor_reply(F, got(Req)) ; true),
+	served.
+
+% Monitors of B's actors: a death's reason and Pid, one already gone, a name nobody holds, a demonitor before the
+% death, and a kill through a trap.
+
+monitors(B) :-
+	b_actor(B, m1, [], P1),
+	actor_monitor(P1, R1),
+	actor_send(P1, die(boom)),
+	(	actor_recv(down(R1, D1, W1), [timeout(5)]) ->
+		say(monitor_down, W1),
+		(D1 == P1 -> say(down_names_pid, yes) ; say(down_names_pid, D1))
+	;	say(monitor_down, none)
+	),
+	actor_monitor(P1, R2),
+	down_reason(R2, monitor_gone),
+	actor_monitor(nobody@B, R3),
+	(actor_recv(down(R3, D3, W3), [timeout(5)]) -> say(monitor_nobody, D3-W3) ; say(monitor_nobody, none)),
+	b_actor(B, m2, [], P2),
+	actor_monitor(P2, R4),
+	actor_demonitor(R4),
+	actor_send(P2, die(boom)),
+	(actor_recv(down(R4, _, _), [timeout(1)]) -> say(demonitored_down, got) ; say(demonitored_down, none)),
+	b_actor(B, m3, [trap_exit(true)], P3),
+	actor_monitor(P3, R5),
+	actor_exit(P3, kill),
+	down_reason(R5, monitor_kill_trapping).
+
+% Links to B's actors: a death heard by an actor that traps and fatal to one that doesn't; one already gone, so noproc
+% either way; an unlink before the death; and a normal end, heard only by an actor that traps.
+
+links(B) :-
+	actor_self(Me),
+	b_actor(B, l1, [], P1),
+	actor_spawn(linker(Me, P1), _, [trap_exit(true)]),
+	recv(linked, _),
+	actor_send(P1, die(boom)),
+	heard(link_trapped),
+	b_actor(B, l2, [], P2),
+	actor_spawn((actor_link(P2), actor_send(Me, linked), actor_recv(_)), L2),
+	actor_monitor(L2, RL2),
+	recv(linked, _),
+	actor_send(P2, die(boom)),
+	down_reason(RL2, link_kills),
+	actor_spawn(linker(Me, P1), _, [trap_exit(true)]),
+	recv(linked, _),
+	heard(link_gone_trapped),
+	actor_spawn((actor_link(P1), actor_recv(_)), L4),
+	actor_monitor(L4, RL4),
+	down_reason(RL4, link_gone_kills),
+	b_actor(B, l3, [], P3),
+	actor_spawn((actor_link(P3), actor_unlink(P3), linker_loop(Me)), _, [trap_exit(true)]),
+	sleep(0.2),
+	actor_send(P3, die(boom)),
+	(actor_recv(heard(_), [timeout(1)]) -> say(unlinked_exit, got) ; say(unlinked_exit, none)),
+	b_actor(B, l4, [], P4),
+	actor_spawn(linker(Me, P4), _, [trap_exit(true)]),
+	recv(linked, _),
+	actor_spawn((actor_link(P4), actor_send(Me, linked), actor_recv(_)), L6),
+	recv(linked, _),
+	actor_send(P4, die(true)),
+	heard(normal_end_trapped),
+	(actor_alive(L6) -> say(normal_end_survived, yes) ; say(normal_end_survived, no)),
+	actor_send(L6, stop).
+
+linker(Me, P) :-
+	actor_link(P),
+	actor_send(Me, linked),
+	linker_loop(Me).
+
+linker_loop(Me) :-
+	actor_recv(M),
+	actor_send(Me, heard(M)),
+	linker_loop(Me).
+
+% Exit signals to B's actors: a message to one that traps, fatal to one that doesn't, by Pid and by name, a normal
+% one ignored, and a reason that is cyclic or too big for B refused.
+
+signals(B) :-
+	b_actor(B, s1, [trap_exit(true)], P1),
+	actor_exit(P1, shutdown),
+	(actor_recv(victim_got(E), [timeout(5)]) -> abstract(E, E1), say(exit_trapped, E1) ; say(exit_trapped, none)),
+	actor_send(P1, die(true)),
+	b_actor(B, s2, [], P2),
+	actor_monitor(P2, R2),
+	actor_exit(P2, shutdown),
+	down_reason(R2, exit_kills),
+	b_actor(B, s3, [name(victim3)], _),
+	actor_monitor(victim3@B, R3),
+	actor_exit(victim3@B, boom),
+	down_reason(R3, exit_by_name),
+	b_actor(B, s4, [], P4),
+	actor_monitor(P4, R4),
+	actor_exit(P4, true),
+	(actor_recv(down(R4, _, _), [timeout(1)]) -> say(normal_exit_ignored, no) ; say(normal_exit_ignored, yes)),
+	X = f(X),
+	e(actor_exit(P4, X), exit_cyclic),
+	big(150000, Big),
+	e(actor_exit(P4, Big), exit_too_big),
+	actor_send(P4, die(true)),
+	down_reason(R4, after_refused_exits).
+
+% B's watcher links to and monitors an actor of A: a death's reason, a cyclic ball, which throw/1 cuts at the cycle
+% (no death reason can be cyclic, as assertz/1 refuses one too), and a reason too big for B, sent as too_big.
+
+peer_links(B) :-
+	peer_death(B, die(boom), peer_heard_death),
+	peer_death(B, die_cyclic, peer_heard_cyclic_ball),
+	peer_death(B, die_big, peer_heard_too_big).
+
+peer_death(B, How, Label) :-
+	actor_self(Me),
+	actor_spawn(a_victim, P),
+	actor_send(ctl@B, watch(Me, P)),
+	recv(watching(_), _),
+	actor_send(P, How),
+	b_heard(2, Label).
+
+a_victim :-
+	actor_recv(M),
+	(	M = die(R) -> die(R)
+	;	M = die_cyclic -> X = f(X), throw(X)
+	;	M = die_big -> big(150000, Big), throw(Big)
+	;	a_victim
+	).
+
+die(true) :- !.
+die(R) :- actor_self(Me), actor_exit(Me, R).
+
+% node_disconnect/1: links and monitors both ways get noconnection, B's told after it dials A again.
+
+disconnect_down(B) :-
+	actor_self(Me),
+	b_actor(B, d1, [], P1),
+	actor_spawn(linker(Me, P1), _, [trap_exit(true)]),
+	recv(linked, _),
+	actor_monitor(P1, R1),
+	actor_spawn(a_victim, P2),
+	actor_send(ctl@B, watch(Me, P2)),
+	recv(watching(_), _),
+	node_disconnect(B),
+	heard(disconnect_link),
+	down_reason(R1, disconnect_monitor),
+	b_heard(2, peer_heard_disconnect),
+	actor_send(P1, die(true)),
+	actor_send(P2, die(true)).
+
+% A node that refuses the handshake (C, another cookie): a link gives noconnection, heard or fatal, and a monitor
+% answers it.
+
+unreachable(C) :-
+	actor_self(Me),
+	X = 1@C,
+	actor_spawn(linker(Me, X), _, [trap_exit(true)]),
+	recv(linked, _),
+	heard(unreachable_link_trapped),
+	actor_spawn((actor_link(X), actor_recv(_)), L),
+	actor_monitor(L, RL),
+	down_reason(RL, unreachable_link_kills),
+	actor_monitor(X, R),
+	down_reason(R, unreachable_monitor).
+
+% No link, watch or monitor naming another node's actor is left on either side.
+
+facts_clean(B) :-
+	actor_self(Me),
+	sleep(0.5),
+	remote_facts(NA),
+	say(facts_left_on_a, NA),
+	actor_send(ctl@B, facts(Me)),
+	(actor_recv(b_facts(NB), [timeout(5)]) -> say(facts_left_on_b, NB) ; say(facts_left_on_b, timeout)).
+
+remote_facts(L-W-M) :-
+	findall(x, (actors:'$actor_link'(_, P), nonvar(P), P = _@_), Ls), length(Ls, L),
+	findall(x, (actors:'$actor_watch'(_, P, _), nonvar(P), P = _@_), Ws), length(Ws, W),
+	findall(x, (actors:'$actor_monitor'(P, _, Q), (nonvar(P), P = _@_ ; nonvar(Q), Q = _@_)), Ms), length(Ms, M).
+
+b_actor(B, Kind, Opts, P) :-
+	actor_self(Me),
+	actor_send(ctl@B, spawn(Me, Kind, Opts)),
+	(actor_recv(spawned(Kind, P), [timeout(5)]) -> true ; say(no_b_actor, Kind), halt(1)).
+
+heard(Label) :-
+	(actor_recv(heard(M), [timeout(5)]) -> abstract(M, M1), say(Label, M1) ; say(Label, none)).
+
+down_reason(Ref, Label) :-
+	(actor_recv(down(Ref, _, W), [timeout(5)]) -> abstract(W, W1), say(Label, W1) ; say(Label, none)).
+
+b_heard(N, Label) :-
+	findall(H, (between(1, N, _), actor_recv(b_heard(H0), [timeout(5)]), abstract(H0, H)), Hs),
+	msort(Hs, Sorted),
+	say(Label, Sorted).
+
+big(N, Big) :-
+	length(L, N),
+	maplist(=(a), L),
+	atom_chars(Big, L).
+
+% Pids as pid@Node, as task ids vary.
+
+abstract(T0, T) :-
+	(	var(T0) -> T = T0
+	;	T0 = X@N, integer(X) -> T = pid@N
+	;	compound(T0) -> T0 =.. [F|As0], maplist(abstract, As0, As), T =.. [F|As]
+	;	T = T0
+	).
 
 % Helpers...
 

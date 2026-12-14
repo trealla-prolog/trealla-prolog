@@ -1,8 +1,9 @@
 #!/bin/sh
 
-# Nodes of library(actors/webnodes) as separate processes, step 3 of docs/actors-nodes-design.md: node_start/1 and
-# node_stop/0, dials, readers, writers, ticks and node down, with sends only. Node A (nodes/main.pl, port 3461) drives
-# B (nodes/peer.pl, port 3462), C (port 3463, another cookie) and D (port 3464, tick(30)), each a tpl of its own.
+# Nodes of library(actors/webnodes) as separate processes, steps 3 and 4 of docs/actors-nodes-design.md: node_start/1
+# and node_stop/0, dials, readers, writers, ticks and node down, with sends, calls, links, monitors and exit signals.
+# Node A (nodes/main.pl, port 3461) drives B (nodes/peer.pl, port 3462), C (port 3463, another cookie) and D (port
+# 3464, tick(30)), each a tpl of its own.
 # Where there are no threads it passes by printing the expected output, as the runners have no skip status.
 
 TPL=${TPL:-./tpl}
