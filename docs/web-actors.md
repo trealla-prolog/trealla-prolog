@@ -704,7 +704,16 @@ Elsewhere:
   - 148 of 149 lines matched.
     - `items_counted` timed out. All 149,366 items arrived, in order, but counting took 12.6 s against the test's 5 s, at the VM's speed.
     - The lifecycle goals pass there given `halt`, as tpl on Windows doesn't leave the toplevel at the end of a `NUL` stdin.
-  - Still to run: `wss://`, a native ARM64 build, and two machines on a real network, such as a Raspberry Pi 4 on Linux.
+  - Still to run: `wss://` and a native ARM64 build.
+- Two machines on a real network: the Mac and a Raspberry Pi 4 on Linux.
+  - Run on 2026-12-14. The Pi ran Raspberry Pi OS (Debian 13) and CI's `tpl-Linux-ARM64` from `b59384c3`.
+  - Set-up:
+    - B, C and D ran on the Pi, and `main.pl` drove them from the Mac over a direct cable: A at `ws://192.168.50.1:3461/node`, the peers at `ws://192.168.50.2:3462-3464/node`.
+    - The test files were copied with those addresses, and no tunnels were used.
+    - B's Wi-Fi URL, `ws://192.168.1.121:3462/node`, was given as its alias. It stood in for the `localhost` URL the alias tests dial, so they reached B by a second real route.
+    - SIGSTOP, SIGCONT and SIGKILL went to B over ssh.
+  - 149 of 149 lines matched, twice, in about 37 s each.
+  - The Mac's firewall was on and let the Pi dial a node there.
 
 ## Order of work
 
@@ -716,4 +725,4 @@ Each step can be tested alone:
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
-7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done (Testing).
+7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The VM's `ws://` run is done, and so is a run between two machines (Testing).
