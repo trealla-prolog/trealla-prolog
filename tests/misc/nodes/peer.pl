@@ -70,11 +70,24 @@ ctl(raw(From, T)) :-
 	webnodes:send_frame(WS, Max, T, ctl),
 	actor_send(From, raw_sent).
 
-% Step 5: a child made for From's pending spawn Ref, as thread '$node' makes one, and killed before it runs.
+% Step 5: a child made for From's pending spawn Ref, as thread '$node' makes one, and killed before it runs; one whose
+% reply carries a node down count gone by, which sends after it; and '$node' held busy till A releases it.
 
-ctl(kill_first(From, Ref)) :-
-	actors:'$actor_spawn_for'(true, [link(true)], From, Ref, true, Id),
+ctl(kill_first(From, Ref, MRef)) :-
+	From = _@Name,
+	webnodes:downs_of(Name, D0),
+	actors:'$actor_spawn_for'(true, [link(true), monitor(MRef)], From, reply(Ref, D0), true, Id),
 	actor_exit(Id, kill).
+ctl(stale_reply(From, Ref)) :-
+	From = _@Name,
+	webnodes:downs_of(Name, D0),
+	Stale is D0 - 1,
+	actors:'$actor_spawn_for'(actor_send(From, stale_ran), [], From, reply(Ref, Stale), true, _).
+ctl(hold(From)) :-
+	assertz(held),
+	actor_send(From, held).
+ctl(release) :-
+	retractall(held).
 
 % Goals A spawns here: one that says how it was spawned, and one that tells A the exit it hears.
 
@@ -147,6 +160,12 @@ crosser(From, At) :-
 busy_until(End) :-
 	get_time(Now),
 	(Now >= End -> true ; busy_until(End)).
+
+:- dynamic(held/0).
+
+busy_held(End) :-
+	get_time(Now),
+	(held, Now < End -> busy_held(End) ; true).
 
 sink(N) :-
 	actor_recv(M),

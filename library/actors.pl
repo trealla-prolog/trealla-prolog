@@ -59,7 +59,7 @@
 :- dynamic('$actor_reason'/2).		% how a thread actor's goal ended
 :- dynamic('$actor_name'/2).		% Name, Pid
 :- dynamic('$actor_named'/2).		% Pid, Name: the name a Pid holds, for its death to drop
-:- dynamic('$node_owed'/3).		% Pid, Ref, From: a spawn from another node's From, its reply not yet sent
+:- dynamic('$node_owed'/3).		% Pid, Tag, From: a spawn from another node's From, its reply not yet sent
 
 % Each fact naming a Pid goes in after '$task_actor_facts'(Pid) marks it, so
 % a task actor that none names, as most are, dies without the database. Its
@@ -173,45 +173,49 @@ actor_spawn(Goal, Pid, Opts) :-
 	'$actor_remote'(spawn(Me, Goal, Opts, N, Pid), N, actor_spawn/3).
 
 % For library(actors/webnodes): Goal spawned for From, an actor on another node, as actor_spawn/3 spawns it with Opts,
-% but linked to From by link(true) and monitored by it with monitor(Ref). The reply Ref is owed to From till the
-% actor's first act or its death path sends it, whichever comes first. Check is called once the facts are in and
-% before the actor runs; if it fails they are taken back, the actor is cancelled, and this fails.
+% but linked to From by link(true) and monitored by it with monitor(Ref). Tag, the hook's own, is owed to From till
+% the actor's first act or its death path hands it back, whichever comes first. Check is called once the facts are in
+% and before the actor runs; if it fails they are taken back, the actor is cancelled, and this fails. The name goes in
+% last, so nothing can reach a thread actor by it before its facts are; a name already held takes them back too, and
+% raises. A thread actor killed by its name before '$actor_go' has had its death path, which sent the reply.
 
-'$actor_spawn_for'(Goal, Opts, From, Ref, Check, Id) :-
-	G = '$actor_spawned'(Ref, From, Goal),
+'$actor_spawn_for'(Goal, Opts, From, Tag, Check, Id) :-
+	G = '$actor_spawned'(Tag, From, Goal),
 	(	memberchk(thread(true), Opts)
 	->	'$actor_thread_made'(G, Id),
-		'$actor_for_opts'(Id, Opts, From, Ref, Check),
-		task_send(Id, '$actor_go')
+		'$actor_for_opts'(Id, Opts, From, Tag, Check),
+		catch(task_send(Id, '$actor_go'), error(existence_error(_, _), _), true)
 	;	sig_atomic((
 			'$task_create_actor'('$actor_task_body'(G), Id, _),
-			'$actor_for_opts'(Id, Opts, From, Ref, Check)
+			'$actor_for_opts'(Id, Opts, From, Tag, Check)
 		))
 	).
 
-'$actor_for_opts'(Id, Opts, From, Ref, Check) :-
-	( memberchk(name(N), Opts) -> '$actor_spawn_opts'(Id, [name(N)]) ; true ),
+'$actor_for_opts'(Id, Opts, From, Tag, Check) :-
 	'$task_actor_facts'(Id),
 	( memberchk(trap_exit(true), Opts) -> assertz('$actor_trap'(Id)) ; true ),
-	assertz('$node_owed'(Id, Ref, From)),
+	assertz('$node_owed'(Id, Tag, From)),
 	( memberchk(link(true), Opts) -> assertz('$actor_link'(Id, From)) ; true ),
 	( memberchk(monitor(MRef), Opts) -> assertz('$actor_monitor'(Id, MRef, From)) ; true ),
-	(	call(Check)
-	->	true
-	;	retractall('$node_owed'(Id, _, _)),
-		retractall('$actor_link'(Id, From)),
-		retractall('$actor_monitor'(Id, _, From)),
-		'$actor_kind'(Id, K),
-		'$actor_cancel'(K, Id),
-		fail
+	( call(Check) -> true ; '$actor_for_undo'(Id, From), fail ),
+	(	memberchk(name(N), Opts)
+	->	catch(actor_register(N, Id), E, ('$actor_for_undo'(Id, From), throw(E)))
+	;	true
 	).
+
+'$actor_for_undo'(Id, From) :-
+	retractall('$node_owed'(Id, _, _)),
+	retractall('$actor_link'(Id, From)),
+	retractall('$actor_monitor'(Id, _, From)),
+	'$actor_kind'(Id, K),
+	'$actor_cancel'(K, Id).
 
 % The first act of an actor spawned for another node: the reply, unless its death path has sent it. Signals are held
 % from taking the reply to sending it, so a cancel can't come between and lose it.
 
-'$actor_spawned'(Ref, From, Goal) :-
+'$actor_spawned'(Tag, From, Goal) :-
 	task_self(Me),
-	sig_atomic(( retract('$node_owed'(Me, Ref, From)) -> '$actor_remote_owed'(spawned(Ref, From, Me, now)) ; true )),
+	sig_atomic(( retract('$node_owed'(Me, Tag, From)) -> '$actor_remote_owed'(spawned(Tag, From, Me, now)) ; true )),
 	call(Goal).
 
 '$actor_spawn_opts'(Pid, Opts) :-
@@ -292,8 +296,8 @@ actor_spawn(Goal, Pid, Opts) :-
 	( Noted == true -> '$actor_died_facts'(Me, R0) ; true ).
 
 '$actor_died_facts'(Me, R0) :-
-	(	'$node_name'(_), retract('$node_owed'(Me, Ref, From))		% before any link_exit or down from Me
-	->	'$actor_remote_owed'(spawned(Ref, From, Me, owed))
+	(	'$node_name'(_), retract('$node_owed'(Me, Tag, From))		% before any link_exit or down from Me
+	->	'$actor_remote_owed'(spawned(Tag, From, Me, owed))
 	;	true
 	),
 	(	retract('$actor_exit_reason'(Me, Why))

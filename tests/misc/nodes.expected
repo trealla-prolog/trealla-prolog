@@ -106,6 +106,8 @@ spawn_options: [b_spawned,true,thread]
 spawn_thread_killed: killed
 spawn_name_taken: permission_error(create,actor_name,ctl)
 spawn_unknown_goal: existence_error(procedure,no_such_goal/0)
+spawn_number_goal: type_error(callable,42)
+spawn_var_goal: instantiation_error
 spawn_cyclic: acyclic_term
 spawn_too_big: resource_error(max_message_size)
 spawn_unreachable: existence_error(node,'ws://127.0.0.1:3463/node')
@@ -119,7 +121,12 @@ link_nobody: existence_error(actor,nobody@'ws://127.0.0.1:3462/node')
 unlinked_by_name: none
 killed_first_reply: ok(pid@'ws://127.0.0.1:3462/node')
 killed_first_exit: killed
+killed_first_down: killed
+stale_reply: dropped
 abandoned_child: abandoned
+spawn_cut_short: time_limit
+cut_short_child: abandoned
+cut_short_left: no_reply-no_link
 spawn_node_down: existence_error(node,'ws://127.0.0.1:3462/node')
 spawn_down_child: none
 supervised_child_on_b: yes
