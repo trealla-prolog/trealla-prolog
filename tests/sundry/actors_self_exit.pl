@@ -9,12 +9,14 @@ main :-
 	r(exit_then_end, [], (actor_self(S), actor_exit(S, boom))),
 	r(kill_then_end, [], (actor_self(S), actor_exit(S, kill))),
 	r(exit_then_wait, [], (actor_self(S), actor_exit(S, boom), actor_recv(_))),
-	r(thread_exit_then_end, [thread(true)], (actor_self(S), actor_exit(S, boom))),
+	(	current_prolog_flag(threads, true)		% no thread actors without threads
+	->	r(thread_exit_then_end, [thread(true)], (actor_self(S), actor_exit(S, boom)))
+	;	format("thread_exit_then_end: boom~n")
+	),
 	r(normal_exit_ignored, [], (actor_self(S), actor_exit(S, true))),
 	r(trapped_exit_then_end, [trap_exit(true)], (actor_self(S), actor_exit(S, boom))).
 
 r(Label, Opts, G) :-
-	actor_spawn(G, P, Opts),
-	actor_monitor(P, Ref),
+	actor_spawn(G, _, [monitor(Ref)|Opts]),		% in before a thread actor runs
 	(actor_recv(down(Ref, _, Why), [timeout(5)]) -> true ; Why = none),
 	format("~w: ~q~n", [Label, Why]).

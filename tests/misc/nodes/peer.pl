@@ -52,7 +52,7 @@ ctl(slots(From)) :-
 	actor_send(From, slots(N)).
 
 % Step 4: actors of B for A to call, monitor, link to and signal, a watcher of B's on an actor of A, a call from B to
-% A, and how many facts B holds about other nodes' actors.
+% A, how many facts B holds about other nodes' actors, and a term written to A as given.
 
 ctl(spawn(From, Kind, Opts)) :-
 	actor_spawn(victim(From), P, Opts),
@@ -64,6 +64,11 @@ ctl(call(From, P, Req)) :-
 ctl(facts(From)) :-
 	remote_facts(N),
 	actor_send(From, b_facts(N)).
+ctl(raw(From, T)) :-
+	From = _@A,
+	webnodes:conn(A, _, Max, WS, _, _),
+	webnodes:send_frame(WS, Max, T, ctl),
+	actor_send(From, raw_sent).
 
 % A victim answers calls, dies as it is told, and tells A of exit messages if it traps them.
 

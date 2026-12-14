@@ -94,6 +94,10 @@ peer_heard_disconnect: [down(pid@'ws://127.0.0.1:3461/node',noconnection),exit(p
 unreachable_link_trapped: exit(pid@'ws://127.0.0.1:3463/node',noconnection)
 unreachable_link_kills: noconnection
 unreachable_monitor: noconnection
+stale_sent: no
+fresh_sent: yes
+unbound_reason: ignored
+unbound_reason_after: true
 facts_left_on_a: 0-0-0
 facts_left_on_b: 0-0-0
 wrong_cookie: existence_error(node,'ws://127.0.0.1:3463/node')-closed(1008,'bad signature')

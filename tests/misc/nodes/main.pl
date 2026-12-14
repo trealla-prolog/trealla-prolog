@@ -37,6 +37,8 @@ main(BPid) :-
 	peer_links(B),
 	disconnect_down(B),
 	unreachable(C),
+	stale_downs(B),
+	unbound_reason(B),
 	facts_clean(B),
 	cookie(C),
 	handshakes(B),
@@ -461,8 +463,8 @@ links(B) :-
 	actor_monitor(L4, RL4),
 	down_reason(RL4, link_gone_kills),
 	b_actor(B, l3, [], P3),
-	actor_spawn((actor_link(P3), actor_unlink(P3), linker_loop(Me)), _, [trap_exit(true)]),
-	sleep(0.2),
+	actor_spawn((actor_link(P3), actor_unlink(P3), actor_send(Me, unlinked), linker_loop(Me)), _, [trap_exit(true)]),
+	recv(unlinked, _),
 	actor_send(P3, die(boom)),
 	(actor_recv(heard(_), [timeout(1)]) -> say(unlinked_exit, got) ; say(unlinked_exit, none)),
 	b_actor(B, l4, [], P4),
@@ -571,6 +573,36 @@ unreachable(C) :-
 	down_reason(RL, unreachable_link_kills),
 	actor_monitor(X, R),
 	down_reason(R, unreachable_monitor).
+
+% Step 4's review: a link or monitor recorded before a node down isn't sent once the node is dialled again, though
+% the peer's incarnation is the same; one recorded after is.
+
+stale_downs(B) :-
+	node_connect(B),
+	webnodes:current_conn(B, conn(Name, _, _, _, _, _)),
+	webnodes:downs_of(Name, D0),
+	node_disconnect(B),
+	node_connect(B),
+	(webnodes:send_current(Name, D0, tick(1), test) -> say(stale_sent, yes) ; say(stale_sent, no)),
+	webnodes:downs_of(Name, D1),
+	(webnodes:send_current(Name, D1, tick(1), test) -> say(fresh_sent, yes) ; say(fresh_sent, no)).
+
+% An exit or kill from the peer with an unbound reason is ignored, as actor_exit/2 refuses one.
+
+unbound_reason(B) :-
+	actor_self(Me),
+	actor_spawn(actor_recv(_), P),
+	actor_monitor(P, Ref),
+	actor_send(ctl@B, raw(Me, exit(1@B, P, _))),
+	recv(raw_sent, _),
+	actor_send(ctl@B, raw(Me, kill(1@B, P, _))),
+	recv(raw_sent, _),
+	(	actor_recv(down(Ref, _, W), [timeout(0.5)]) ->
+		(var(W) -> say(unbound_reason, died_unbound) ; say(unbound_reason, W))
+	;	say(unbound_reason, ignored)
+	),
+	actor_send(P, x),
+	down_reason(Ref, unbound_reason_after).
 
 % No link, watch or monitor naming another node's actor is left on either side.
 

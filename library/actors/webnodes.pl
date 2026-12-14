@@ -47,6 +47,7 @@ unless the peer closed it first.
 :- dynamic(watcher/3).		% Name, Task, Node: a node_monitor/1, Node as Task gave it
 :- dynamic(io_task/1).		% the id of the query of thread '$node_io'
 :- dynamic(slot/2).		% Ref, Deadline: an accepted connection in its handshake, taken back after Deadline
+:- dynamic(downs/2).		% Name, N: how many times node down has run for the node Name, kept after node_stop/0
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
@@ -610,11 +611,23 @@ close_conn(W, Close) :-
 % Node down: the node_monitor/1 watchers of a connection, and the links and monitors between local actors and the
 % peer's, are taken under the lock in the same step as the connection, so none made on a newer one is touched, and
 % are told after it: nodedown(Node), noconnection for a link, and down(Ref, Pid, noconnection) for a monitor. Pending
-% spawns come in step 5.
+% spawns come in step 5. Each counts in downs/2 first, for send_current/4.
 
 take_down(Name, down(Ws, Links, Downs)) :-
+	count_down(Name),
 	take_watchers(Name, Ws),
 	actors:'$actor_node_facts'(Name, Links, Downs).
+
+% The new count goes in before the old comes out, so downs_of/2, read without the lock, never sees none.
+
+count_down(Name) :-
+	downs_of(Name, N0),
+	N is N0 + 1,
+	assertz(downs(Name, N)),
+	ignore(retract(downs(Name, N0))).
+
+downs_of(Name, N) :-
+	(downs(Name, N0) -> N = N0 ; N = 0).
 
 take_watchers(Name, Ws) :-
 	findall(T-Node, retract(watcher(Name, T, Node)), Ws).
@@ -780,7 +793,7 @@ connection_up(Name, Inc, Max, WS, Dialler, Tick, U) :-
 				close_conn(Drop, close(1000, "duplicate"))
 			;	true
 			),
-			reader(Name, Max, WS, W, Tick)
+			reader(Name, Inc, WS, W, Tick)
 		)
 	;	(nonvar(U) -> locked(take_dial(U, Ws)), wake(Ws, refused(no_writer)) ; true),
 		end(WS, error(no_writer))
@@ -824,13 +837,13 @@ register(Name, Inc, Max, WS, W, Dialler, U, Reg, Ws) :-
 
 % The reader, the connection's only one: it acts on each term, and after the handshake it never writes. A close, end
 % of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
-% longer of that and the peer's tick once the peer's first tick(Ms) says what that is. C is c(Name, Own, W, Max): the
-% peer's name, this node's own URLs, the connection's writer and the peer's limit.
+% longer of that and the peer's tick once the peer's first tick(Ms) says what that is. C is c(Name, Inc, Own): the
+% peer's name and incarnation, and this node's own URLs.
 
-reader(Name, Max, WS, W, Tick) :-
+reader(Name, Inc, WS, W, Tick) :-
 	(own(Own) -> true ; Own = []),
 	catch(set_stream(WS, timeout(Tick)), _, true),
-	catch(read_loop(WS, c(Name, Own, W, Max), Tick, Tick, Why), E, Why = error(E)),
+	catch(read_loop(WS, c(Name, Inc, Own), Tick, Tick, Why), E, Why = error(E)),
 	conn_ended(Name, WS, W, Why).
 
 read_loop(WS, C, Tick, Wait, Why) :-
@@ -841,7 +854,7 @@ read_loop(WS, C, Tick, Wait, Why) :-
 	;	Why = M
 	).
 
-act(send(To, Msg), c(_, Own, _, _), _, _, Wait, Wait) :- !, deliver(To, Msg, Own).
+act(send(To, Msg), c(_, _, Own), _, _, Wait, Wait) :- !, deliver(To, Msg, Own).
 act(tick(Ms), _, WS, Tick, Wait, Wait1) :-
 	!,
 	(	integer(Ms), Ms > 0, Wait1 is max(Tick, Ms / 1000), Wait1 =\= Wait ->
@@ -881,39 +894,49 @@ peer_pid(Id@_, Name, Id@Name) :-
 	integer(Id).
 
 % Control terms, each from the peer's actor From on this node's To. A link or a monitor is recorded before To is
-% checked; if To has gone, the writer answers noproc, as the reader never writes. A link_exit or a down is applied
-% only if its link or watch is still there.
+% checked; if To has gone, a writer answers noproc (answer/4), as the reader never writes. A link_exit or a down is
+% applied only if its link or watch is still there. A reason from the peer must be bound, as actor_exit/2's is.
 
-control(link(From0, To), c(Name, Own, W, Max)) :-
+control(link(From0, To), c(Name, Inc, Own)) :-
 	peer_pid(From0, Name, From),
 	(	here_id(To, Own, Pid), actors:'$actor_link_from'(Pid, From) -> true
-	;	give(W, Max, link_exit(To, From), noproc)
+	;	answer(Name, Inc, link_exit(To, From), noproc)
 	).
-control(unlink(From0, To), c(Name, Own, _, _)) :-
+control(unlink(From0, To), c(Name, _, Own)) :-
 	peer_pid(From0, Name, From),
 	here_id(To, Own, Pid),
 	retractall(actors:'$actor_link'(Pid, From)).
-control(link_exit(From0, To, R), c(Name, Own, _, _)) :-
+control(link_exit(From0, To, R), c(Name, _, Own)) :-
+	nonvar(R),
 	peer_pid(From0, Name, From),
 	here_id(To, Own, Pid),
 	actors:'$actor_link_exit'(Pid, From, R).
-control(exit(From0, To, R), c(Name, Own, _, _)) :-
+control(exit(From0, To, R), c(Name, _, Own)) :-
+	nonvar(R),
 	peer_pid(From0, Name, From),
 	here(To, Own, Pid),
 	actors:'$actor_signal'(Pid, From, R).
-control(kill(From0, To, R), c(Name, Own, _, _)) :-
+control(kill(From0, To, R), c(Name, _, Own)) :-
+	nonvar(R),
 	peer_pid(From0, Name, From),
 	here(To, Own, Pid),
 	actors:'$actor_kill'(Pid, From, R).
-control(monitor(Ref, From0, To), c(Name, Own, W, Max)) :-
+control(monitor(Ref, From0, To), c(Name, Inc, Own)) :-
 	peer_pid(From0, Name, From),
 	(	here(To, Own, Pid), actors:'$actor_monitor_from'(Pid, Ref, From) -> true
-	;	give(W, Max, down(Ref, To), noproc)
+	;	answer(Name, Inc, down(Ref, To), noproc)
 	).
-control(demonitor(Ref, _), c(Name, _, _, _)) :-
+control(demonitor(Ref, _), c(Name, _, _)) :-
 	retractall(actors:'$actor_monitor'(_, Ref, _@Name)).
-control(down(Ref, _, R), c(Name, _, _, _)) :-
+control(down(Ref, _, R), c(Name, _, _)) :-
+	nonvar(R),
 	actors:'$actor_down'(Ref, _@Name, R).
+
+% A noproc goes on the peer's connection, which after a duplicate is no longer this reader's, whose writer has
+% stopped, and only to the incarnation that asked; with no such connection node down takes the asker's fact.
+
+answer(Name, Inc, Make, R) :-
+	(conn(Name, Inc, Max, _, W, _) -> give(W, Max, Make, R) ; true).
 
 % The reader closes without the close handshake, as a writer parked on a full socket holds the write turn. Node
 % down's rules run only if this connection was still the registered one.
@@ -1078,19 +1101,20 @@ remote_send(X@Node, Msg) :-
 	;	throw(error(type_error(acyclic_term, Msg), actor_send/2))
 	).
 
-% A link: recorded, then sent on the connection if it is still to the incarnation dialled. One that can't be made
-% gives Me noconnection, as Erlang's does, and a remote actor already gone answers noproc through the peer's writer.
-% A link by Name@Node waits for step 5, which can look the name up first.
+% A link: recorded, then sent if no node down has run for the peer since it connected. One that can't be made gives
+% Me noconnection, as Erlang's does, and a remote actor already gone answers noproc through the peer's writer. A link
+% by Name@Node waits for step 5, which can look the name up first.
 
 remote_link(Me, P) :-
 	P = X@Node,
 	(integer(X) -> true ; throw(error(domain_error(remote_pid, P), actor_link/1))),
 	connect(Node, R),
-	(	R = ok(conn(Name, Inc, _, _, _, _)) ->
+	(	R = ok(conn(Name, _, _, _, _, _)) ->
+		downs_of(Name, D),
 		T = X@Name,
 		(	actors:'$actor_link_to'(Me, T) ->
 			'$actor_pid'(Me, MeP),
-			(	send_current(Name, Inc, link(MeP, T), actor_link/1) -> true
+			(	send_current(Name, D, link(MeP, T), actor_link/1) -> true
 			;	retract(actors:'$actor_link'(Me, T)) -> actors:'$actor_signal'(Me, T, noconnection)
 			;	true
 			)
@@ -1102,11 +1126,12 @@ remote_link(Me, P) :-
 remote_unlink(Me, P) :-
 	P = X@Node,
 	(integer(X) -> true ; throw(error(domain_error(remote_pid, P), actor_unlink/1))),
-	(	current_conn(Node, conn(Name, Inc, _, _, _, _)) ->
+	(	current_conn(Node, conn(Name, _, _, _, _, _)) ->
+		downs_of(Name, D),
 		T = X@Name,
 		sig_atomic(retractall(actors:'$actor_link'(Me, T))),
 		'$actor_pid'(Me, MeP),
-		ignore(send_current(Name, Inc, unlink(MeP, T), actor_unlink/1))
+		ignore(send_current(Name, D, unlink(MeP, T), actor_unlink/1))
 	;	sig_atomic(retractall(actors:'$actor_link'(Me, P)))		% no connection: node down has taken it
 	).
 
@@ -1115,11 +1140,12 @@ remote_unlink(Me, P) :-
 remote_monitor(Me, P, Ref) :-
 	P = X@Node,
 	connect(Node, R),
-	(	R = ok(conn(Name, Inc, _, _, _, _)) ->
+	(	R = ok(conn(Name, _, _, _, _, _)) ->
+		downs_of(Name, D),
 		T = X@Name,
 		actors:'$actor_watch_add'(Me, T, Ref),
 		'$actor_pid'(Me, MeP),
-		(	send_current(Name, Inc, monitor(Ref, MeP, T), actor_monitor/2) -> true
+		(	send_current(Name, D, monitor(Ref, MeP, T), actor_monitor/2) -> true
 		;	actors:'$actor_down'(Ref, T, noconnection)
 		)
 	;	catch(task_send(Me, down(Ref, P, noconnection)), error(_, _), true)
@@ -1138,11 +1164,14 @@ remote_exit(Kind, From, X@Node, R) :-
 	;	true
 	).
 
-% send_current(+Name, +Inc, +T, +Context): T sent on the connection to Name if it is still to incarnation Inc, which
-% after a duplicate is another connection; fails if there is none, and node down has run or will run for the facts.
+% send_current(+Name, +Downs, +T, +Context): T sent on the connection to Name if node down has run for it Downs times,
+% as when the caller connected, so a fact node down has taken is never sent; a duplicate, which is no node down, may
+% have swapped the connection. Fails otherwise, and node down has run or will run for the facts. Incarnations can't
+% tell, as a node_disconnect/1 and a dial again reach the same one.
 
-send_current(Name, Inc, T, Ctx) :-
-	conn(Name, Inc, Max, WS, _, _),
+send_current(Name, Downs, T, Ctx) :-
+	conn(Name, _, Max, WS, _, _),
+	downs_of(Name, Downs),
 	!,
 	catch(send_frame(WS, Max, T, Ctx), E, send_failed(E)).
 

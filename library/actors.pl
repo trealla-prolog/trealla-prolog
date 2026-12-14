@@ -264,8 +264,8 @@ actor_spawn(Goal, Pid, Opts) :-
 	).
 
 % A linked actor on another node, a watch of one there and a watcher there each get a control term, which a death
-% path's '$actor_remote_owed'/1 hands to the connection's writer: it neither raises nor waits. Each is one goal for
-% forall/2, as a conjunction there is compiled at each call.
+% path's '$actor_remote_owed'/1 hands to the connection's writer: it neither raises, fails nor waits, as forall/2
+% would stop at a failure. Each is one goal for forall/2, as a conjunction there is compiled at each call.
 
 '$actor_link_died'(Other, Me, R) :-
 	(	integer(Other) -> '$actor_signal'(Other, Me, R)
@@ -282,7 +282,7 @@ actor_spawn(Goal, Pid, Opts) :-
 	).
 
 '$actor_remote_owed'(Op) :-
-	catch('$actor_remote'(Op), error(_, _), true).
+	( catch('$actor_remote'(Op), error(_, _), true) -> true ; true ).
 
 % An exit signal: a message to a trapping actor, or to a query that is not
 % one of ours; nothing for a normal end; otherwise the actor dies with it.
