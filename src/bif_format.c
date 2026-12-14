@@ -95,7 +95,7 @@ static cell *get_next_cell(query *q, list_reader_t *fmt, bool *is_var, pl_ctx *c
 {
 	*is_var = false;
 
-	if (fmt->src)
+	if (fmt->src || !fmt->p)
 		return NULL;
 
 	if (!is_list(fmt->p)) {
@@ -309,6 +309,11 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			if (is_var) {
 				TPL_free(tmpbuf);
 				return throw_error(q, p2, p2_ctx, "instantiation_error", "atom");
+			}
+
+			if (!c) {
+				TPL_free(tmpbuf);
+				return throw_error(q, make_nil(), p2_ctx, "domain_error", "non_empty_list");
 			}
 
 			FMT_EVAL(p1, c);
@@ -872,6 +877,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				pl_ctx h_ctx = q->latest_ctx;
 
 				if (!parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx)) {
+					TPL_free(tmpbuf);
 					clear_write_options(q);
 					return true;
 				}

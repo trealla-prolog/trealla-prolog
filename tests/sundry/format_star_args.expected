@@ -1,0 +1,5 @@
+star_format1: raised error(domain_error(non_empty_list,[]),format/1)
+star_empty: raised error(domain_error(non_empty_list,[]),format/2)
+star_short: raised error(domain_error(non_empty_list,[]),format/2)
+star_sink: raised error(domain_error(non_empty_list,[]),format/3)
+bad_W_opt: raised error(domain_error(write_option,bogus),format/2)
