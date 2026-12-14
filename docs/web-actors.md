@@ -111,6 +111,19 @@ Step 7 is work, not design.
 
 ### 1. Trust: a key per peer, and levels
 
+**Built** 2026-12-14 except the sandboxed level, tested by `tests/misc/nodes_handshake.pl` and `tests/misc/nodes_trust.sh`. What the build settled:
+
+- `node_start/1` takes `peers([peer(Pattern, Cookie, Level), ...])`. Pattern is a node URL, normalised, or text with `*` for any run of characters, matched against the normalised name. The first entry that matches gives the key and level. With `peers(...)`, `cookie(C)` is optional: given, it is the key of every other peer, trusted; left out, every other peer is refused.
+- Level is `trusted` or `restricted(Opts)`, with `names(Names)`, `entry_points(PIs)` (`Name/Arity` in `user`, or `M:Name/Arity`), `max_spawns(N)`, 16 by default, and `max_rate(R)`, 100 terms a second by default. The rate counts the terms a peer starts (sends, links, monitors, lookups, spawns, URL checks), not its answers. It is a token bucket per connection that holds one second's worth, and a term past it is dropped.
+- Added to the proposal: a restricted peer may also send to and monitor the actors it spawned, so an entry point can be talked to. Those Pids are the only capabilities kept.
+- A spawn from a restricted peer may carry only `link(true)`, `monitor(Ref)` and `trap_exit(true)`. `name(N)` is refused, as it could take a name on the allow list, and so is `thread(true)`. A refused spawn raises `permission_error(spawn, entry_point, PI)`, `permission_error(spawn, option, O)` or `resource_error(max_spawns)` on the caller.
+- A refused `whereis` answers `permission_error(access, actor, Name)` in `whereis_reply`'s place for a Pid. That is the one new answer form, and an older tpl-node.1 node reads it as `none`. A refused link answers `noproc`, and a refused monitor `down` with `noproc`.
+- The dialler, with no key for the name in the challenge, refuses with `no_key` and closes with 1008 "no key". It has nothing to hide, as it chose to dial.
+- With `peers(...)`, plain `ws://` is allowed only with a loopback host (`localhost`, `127.*`, `::1`) or one `ws_hosts(Patterns)` names, each a host with `*`. A dial elsewhere gives `refused(insecure)`, and the accepting side answers 403 before the upgrade. With `cookie(C)` alone nothing changes, as before.
+- Building it found that `cookie(f(x))` raised `existence_error(procedure, string/1)`. It now raises `type_error(atom, f(x))`.
+
+The proposal:
+
 **What holds already.** Every control term's sender goes through `peer_pid/3`, which ties it to the connection's own peer, so a peer can't act as another node's actor. The levels below build on that.
 
 **Only over `wss://`.**

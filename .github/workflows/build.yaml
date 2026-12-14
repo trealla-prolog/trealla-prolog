@@ -139,6 +139,8 @@
           run: |
             bash tests/misc/nodes.sh > nodes.out
             diff tests/misc/nodes.expected nodes.out
+            bash tests/misc/nodes_trust.sh > nodes_trust.out
+            diff tests/misc/nodes_trust.expected nodes_trust.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

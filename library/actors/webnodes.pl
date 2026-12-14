@@ -17,12 +17,20 @@ its writer and reader, the upgrade's checks and the handshake;
 node_start/1, node_stop/0, the registry, dials, a reader per connection,
 the writers on '$node_io', ticks and node down, with sends; links,
 monitors, exits and kills across nodes, and so actor_call/3; and remote
-spawns on thread '$node', actor_whereis/2 and links by Name@Node.
+spawns on thread '$node', actor_whereis/2 and links by Name@Node. From
+Closing the gaps: a key per peer and trust levels (1).
 
-A node's own side of a handshake is self(Name, Inc, Max, Cookie, Own):
+node_start/1 takes cookie(C), every peer trusted under it, or
+peers([peer(Pattern, Cookie, Level), ...]), each peer's key and level by
+its name, the first whose Pattern matches; with cookie(C) too, that is
+any other peer's. Level is trusted or restricted(Opts), Opts names(Ns),
+entry_points(PIs), max_spawns(N) and max_rate(R) (allowed/3). With
+peers(...), plain ws:// is only for loopback and ws_hosts(Patterns).
+
+A node's own side of a handshake is self(Name, Inc, Max, Keys, Own):
 its normalised name, its incarnation (incarnation/1), its
-max_message_size in bytes, its cookie, and Own, the normalised URLs that
-reach it (own_urls/6). A handshake gives ok(peer(Name, Inc, Max)), or
+max_message_size in bytes, its keys, a cookie or keys/3 (peer_key/4),
+and Own, the normalised URLs that reach it (own_urls/6). A handshake gives ok(peer(Name, Inc, Max)), or
 refused(Why) with the WebSocket closed, after a close frame saying why
 unless the peer closed it first.
 */
@@ -56,6 +64,7 @@ unless the peer closed it first.
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
 :- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
 :- dynamic(spawns_held/1).	% Spawns: those for thread '$node' while it starts, newest first
+:- dynamic(spawned_by/2).	% Name, Id: a spawn for the restricted peer Name, its task Id, or pending(Ref) till it is made
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
@@ -262,6 +271,7 @@ dial(URL, Self, Result) :-
 	dialect(D),
 	Self = self(_, _, Max, _, _),
 	(	\+ normalise_url(URL, _) -> Result = refused(bad_url)
+	;	normalise_url(URL, NU), Self = self(_, _, _, Keys, _), \+ transport_allowed(Keys, NU) -> Result = refused(insecure)
 	;	text_atom(URL, U),
 		Opts = [subprotocols([D]), max_message_size(Max), timeout(Secs)],
 		catch(call_with_time_limit(Secs, http_open_websocket(U, WS, Opts)), E, true),
@@ -287,7 +297,8 @@ open_refused(E, _) :- throw(E).
 % names only after MacC, so a peer without the cookie can't learn them. C, already connected to the incarnation the
 % challenge names, or with a handshake from it acked, as when it dialled an alias it didn't know or both dialled at
 % once, closes with 1000 duplicate and gives refused(known(AName, AInc)). A marks its handshake acked before the ack,
-% so C sees it before A's peer can register the other side.
+% so C sees it before A's peer can register the other side. Each side takes the key for the other's name (peer_key/4):
+% A refuses a name it has no key for as it refuses a bad MAC, so a prober learns nothing of its peers.
 
 accept_handshake(WS, Self, Result) :-
 	handshake_seconds(Secs),
@@ -295,7 +306,7 @@ accept_handshake(WS, Self, Result) :-
 	Deadline is T0 + Secs,
 	handshake(WS, Deadline, accept_steps(WS, Self, Deadline), Result).
 
-accept_steps(WS, self(AName, AInc, AMax, Cookie, Own), Deadline, peer(CName, CInc, CMax)) :-
+accept_steps(WS, self(AName, AInc, AMax, Keys, Own), Deadline, peer(CName, CInc, CMax)) :-
 	random_hex(16, Na),
 	put(WS, challenge(AName, AInc, AMax, Na)),
 	get(WS, Deadline, T),
@@ -304,6 +315,7 @@ accept_steps(WS, self(AName, AInc, AMax, Cookie, Own), Deadline, peer(CName, CIn
 		true
 	;	unexpected(T)
 	),
+	(peer_key(Keys, CName, Cookie, _) -> true ; refuse(bad_mac)),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
 	mac(Cookie, connect, Data, Want),
 	(same_mac(MacC, Want) -> true ; refuse(bad_mac)),
@@ -316,7 +328,7 @@ accept_steps(WS, self(AName, AInc, AMax, Cookie, Own), Deadline, peer(CName, CIn
 connect_handshake(WS, Self, U, Deadline, Result) :-
 	handshake(WS, Deadline, connect_steps(WS, Self, U, Deadline), Result).
 
-connect_steps(WS, self(CName, CInc, CMax, Cookie, Own), U, Deadline, peer(AName, AInc, AMax)) :-
+connect_steps(WS, self(CName, CInc, CMax, Keys, Own), U, Deadline, peer(AName, AInc, AMax)) :-
 	get(WS, Deadline, T),
 	(	T = challenge(AName, AInc, AMax, Na),
 		valid_name(AName), valid_hex(AInc, 32), valid_max(AMax), valid_hex(Na, 32) ->
@@ -325,6 +337,7 @@ connect_steps(WS, self(CName, CInc, CMax, Cookie, Own), U, Deadline, peer(AName,
 	),
 	(memberchk(AName, Own) -> refuse(self) ; true),
 	((conn(AName, AInc, _, _, _, _) ; acked(AName, AInc, _)) -> refuse(known(AName, AInc)) ; true),
+	(peer_key(Keys, AName, Cookie, _) -> true ; refuse(no_key)),
 	random_hex(16, Nc),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
 	mac(Cookie, connect, Data, MacC),
@@ -372,6 +385,7 @@ end(WS, Why) :-
 	catch(close(WS), _, true).
 
 close_frame(bad_mac, 1008, "bad signature").
+close_frame(no_key, 1008, "no key").
 close_frame(not_this_node(_), 1008, "not this node").
 close_frame(self, 1008, "own name").
 close_frame(unexpected(_), 1008, "unexpected term").
@@ -472,13 +486,13 @@ xor_or(X, Y, D0, D) :- D is D0 \/ xor(X, Y).
 node_start(Opts) :-
 	must_be(list, Opts),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), node_start/1))),
-	start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL),
+	start_options(Opts, Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL),
 	(	'$node_name'(Old) -> (Old == Name -> true ; throw(error(permission_error(modify, node, Name), node_start/1)))
 	;	'$actors_spawned' -> throw(error(permission_error(create, node, Name), node_start/1))
 	;	true
 	),
 	locked(reserve_start(Name)),
-	catch(start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL), E, (locked(retractall(starting)), throw(E))).
+	catch(start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL), E, (locked(retractall(starting)), throw(E))).
 
 % One start at a time: another while a node is up or starting is refused.
 
@@ -487,7 +501,7 @@ reserve_start(Name) :-
 	;	assertz(starting)
 	).
 
-start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
+start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 	incarnation(Inc),
 	start_io,
 	task_self(Me),
@@ -506,7 +520,7 @@ start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
 				retractall(slot(_, _)),
 				retractall(own(_)),
 				assertz(own(Own)),
-				assertz(node(self(Name, Inc, Max, Cookie, Own), info(Port, Scheme, Path, Tick, T)))
+				assertz(node(self(Name, Inc, Max, Keys, Own), info(Port, Scheme, Path, Tick, T)))
 			)),
 			task_send(S, '$node_go'(Ref, go))
 		;	task_send(S, '$node_go'(Ref, stop)),
@@ -515,11 +529,22 @@ start_node(Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
 		)
 	).
 
-start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
-	(	memberchk(cookie(Cookie), Opts) ->
-		((atom(Cookie) ; string(Cookie)) -> true ; must_be(atom, Cookie))
+start_options(Opts, Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
+	(	memberchk(peers(Ps0), Opts) ->
+		must_be(list, Ps0),
+		maplist(peer_entry, Ps0, Ps)
+	;	Ps = none
+	),
+	(	memberchk(cookie(Cookie), Opts) -> cookie_arg(Cookie), Default = cookie(Cookie)
+	;	Ps \== none -> Default = none
 	;	throw(error(existence_error(option, cookie), node_start/1))
 	),
+	(	memberchk(ws_hosts(Hs), Opts) ->
+		must_be(list, Hs),
+		maplist(host_pattern, Hs, HPs)
+	;	HPs = []
+	),
+	(Ps == none -> Default = cookie(Keys) ; Keys = keys(Ps, Default, HPs)),
 	(	memberchk(ssl(SSL), Opts) -> must_be(list, SSL), Scheme = wss
 	;	SSL = none, Scheme = ws
 	),
@@ -558,6 +583,112 @@ start_options(Opts, Name, Max, Cookie, Own, Port, Scheme, Path, Tick, SSL) :-
 	),
 	(memberchk(alias(Aliases), Opts) -> must_be(list, Aliases) ; Aliases = []),
 	own_urls(Name, Aliases, Scheme, Port, Path, Own).
+
+cookie_arg(Cookie) :-
+	((atom(Cookie) ; '$string'(Cookie)) -> true ; must_be(atom, Cookie)).
+
+% Trust...
+
+% A node's keys: a cookie, every peer trusted under it, or keys(Peers, Default, WsHosts) from peers(Peers): each
+% peer(Pattern, Cookie, Level), the first whose Pattern matches a peer's name giving its key and level, then
+% Default, cookie(C) for any other peer, trusted, or none. Pattern is a node URL, normalised, or text with * for any
+% run of characters, matched against the normalised name. Level is trusted, or restricted(Opts) (allowed/3).
+
+peer_entry(E, peer(P, Cookie, L)) :-
+	(	nonvar(E), E = peer(Pattern, Cookie, Level) -> true
+	;	throw(error(type_error(peer, E), node_start/1))
+	),
+	url_pattern(Pattern, P),
+	cookie_arg(Cookie),
+	level(Level, L).
+
+url_pattern(Pattern, P) :-
+	(	\+ ground(Pattern) -> throw(error(instantiation_error, node_start/1))
+	;	url_chars(Pattern, Cs), memberchk('*', Cs) -> P = glob(Cs)
+	;	normalise_url(Pattern, N) -> P = exact(N)
+	;	throw(error(domain_error(node_url, Pattern), node_start/1))
+	).
+
+% A restricted peer: names(Names) it may send to, monitor and look up, entry_points(PIs) it may spawn, Name/Arity
+% in user or M:Name/Arity, max_spawns(N) of its spawns alive at once, 16 by default, and max_rate(R), the terms per
+% second it may start, 100 by default.
+
+level(L, _) :- var(L), !, throw(error(instantiation_error, node_start/1)).
+level(trusted, trusted) :- !.
+level(restricted(Opts), restricted(r(Names, PIs, MaxSpawns, Rate))) :-
+	!,
+	must_be(list, Opts),
+	forall(member(O, Opts), (restricted_opt(O) -> true ; throw(error(domain_error(restricted_option, O), node_start/1)))),
+	(memberchk(names(Names), Opts) -> true ; Names = []),
+	(memberchk(entry_points(PIs), Opts) -> true ; PIs = []),
+	(memberchk(max_spawns(MaxSpawns), Opts) -> true ; MaxSpawns = 16),
+	(memberchk(max_rate(Rate), Opts) -> true ; Rate = 100).
+level(L, _) :- throw(error(domain_error(peer_level, L), node_start/1)).
+
+restricted_opt(names(Ns)) :- is_list(Ns), maplist(atom, Ns).
+restricted_opt(entry_points(PIs)) :- is_list(PIs), maplist(entry_pi, PIs).
+restricted_opt(max_spawns(N)) :- integer(N), N >= 0.
+restricted_opt(max_rate(R)) :- number(R), R > 0.
+
+entry_pi(M:N/A) :- !, atom(M), atom(N), integer(A), A >= 0.
+entry_pi(N/A) :- atom(N), integer(A), A >= 0.
+
+host_pattern(H, P) :-
+	(	\+ ground(H) -> throw(error(instantiation_error, node_start/1))
+	;	url_chars(H, Cs) -> lower(Cs, P)
+	;	throw(error(domain_error(host, H), node_start/1))
+	).
+
+% peer_key(+Keys, +Name, -Cookie, -Level): the key and level for the peer named Name; fails if there is none.
+
+peer_key(keys(Ps, Default, _), Name, Cookie, Level) :-
+	!,
+	(	member(peer(P, C, L), Ps), url_matches(P, Name) -> Cookie = C, Level = L
+	;	Default = cookie(Cookie), Level = trusted
+	).
+peer_key(Cookie, _, Cookie, trusted).
+
+url_matches(exact(U), Name) :- U == Name.
+url_matches(glob(Cs), Name) :- atom_chars(Name, Ns), glob(Cs, Ns), !.
+
+glob([], []).
+glob(['*'|Ps], Ns) :- !, (glob(Ps, Ns) ; Ns = [_|Ns1], glob(['*'|Ps], Ns1)).
+glob([C|Ps], [C|Ns]) :- glob(Ps, Ns).
+
+% With peers(...), the MACs guard only the handshake, so a ws:// connection is allowed only with a loopback host or one
+% ws_hosts(Patterns) names, each matched as peer patterns are; wss:// with any. With a cookie alone, any.
+
+transport_allowed(keys(_, _, HPs), URL) :-
+	!,
+	atom_chars(URL, Cs),
+	(	append([w,s,s,':'|_], _, Cs) -> true
+	;	once(append(_, [':','/','/'|Rest], Cs)),
+		(once(append(Auth, ['/'|_], Rest)) -> true ; Auth = Rest),
+		host_port(Auth, Host, _),
+		plain_host(HPs, Host)
+	).
+transport_allowed(_, _).
+
+% A host, as characters, allowed plain ws://.
+
+plain_host(HPs, Host) :-
+	(	loopback(Host) -> true
+	;	member(P, HPs), glob(P, Host) -> true
+	).
+
+loopback([l,o,c,a,l,h,o,s,t]).
+loopback(['1','2','7','.'|_]).
+loopback(['[',':',':','1',']']).
+loopback([':',':','1']).
+
+% The host of an accepted connection's peer, as http_server/2 gives it.
+
+peer_host(Request, Host) :-
+	memberchk(peer(P), Request),
+	(	P = ip(A, B, C, D) -> format(atom(H), "~d.~d.~d.~d", [A, B, C, D]), atom_chars(H, Host)
+	;	P = Addr:_ -> text_chars(Addr, Host0), lower(Host0, Host)
+	;	text_chars(P, Host0), lower(Host0, Host)
+	).
 
 % The port a URL gives, if it gives one.
 
@@ -853,7 +984,8 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 				close_conn(Drop, close(1000, "duplicate"))
 			;	true
 			),
-			reader(Name, Inc, D0, WS, W, Tick)
+			level_of(Name, Level),
+			reader(Name, Inc, D0, WS, W, Tick, Level)
 		)
 	;	(nonvar(U) -> locked(take_dial(U, Ws)) ; locked(take_acked(WS, Ws))),
 		wake(Ws, refused(no_writer)),
@@ -926,32 +1058,153 @@ unacked(WS, Why) :-
 % of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
 % longer of that and the peer's tick once the peer's first tick(Ms) says what that is. C is c(Name, Inc, Own, D0): the
 % peer's name and incarnation, this node's own URLs, and node down's count for the peer as the connection came up.
+% Level is the peer's, trusted or restricted(R), and a term a restricted peer may not send is refused (allowed/3).
 
-reader(Name, Inc, D0, WS, W, Tick) :-
+reader(Name, Inc, D0, WS, W, Tick, Level) :-
 	(own(Own) -> true ; Own = []),
 	catch(set_stream(WS, timeout(Tick)), _, true),
-	catch(read_loop(WS, c(Name, Inc, Own, D0), Tick, Tick, Why), E, Why = error(E)),
+	catch(read_loop(WS, c(Name, Inc, Own, D0), Level, Tick, Tick, Why), E, Why = error(E)),
 	conn_ended(Name, WS, W, Why).
 
-read_loop(WS, C, Tick, Wait, Why) :-
+read_loop(WS, C, Level, Tick, Wait, Why) :-
 	catch(read_frame(WS, M), E, M = error(E)),
 	(	M = term(T) ->
-		act(T, C, WS, Tick, Wait, Wait1),
-		read_loop(WS, C, Tick, Wait1, Why)
+		act(T, C, Level, WS, Tick, Wait, Wait1),
+		read_loop(WS, C, Level, Tick, Wait1, Why)
 	;	Why = M
 	).
 
-act(send(To, Msg), c(_, _, Own, _), _, _, Wait, Wait) :- !, deliver(To, Msg, Own).
-act(tick(Ms), _, WS, Tick, Wait, Wait1) :-
+act(tick(Ms), _, _, WS, Tick, Wait, Wait1) :-
 	!,
 	(	integer(Ms), Ms > 0, Wait1 is max(Tick, Ms / 1000), Wait1 =\= Wait ->
 		catch(set_stream(WS, timeout(Wait1)), _, true)
 	;	Wait1 = Wait
 	).
-act(T, C, _, _, Wait, Wait) :-
+act(T, C, Level, _, _, Wait, Wait) :-
+	(Level == trusted -> true ; catch(allowed(Level, T, C), error(_, _), fail)),
+	!,
+	act_on(T, C).
+act(_, _, _, _, _, Wait, Wait).
+
+act_on(send(To, Msg), c(_, _, Own, _)) :- !, deliver(To, Msg, Own).
+act_on(T, C) :-
 	catch(control(T, C), error(_, _), true),
 	!.
-act(_, _, _, _, Wait, Wait).		% what a later dialect might send
+act_on(_, _).		% what a later dialect might send
+
+% The level of the peer named Name, as its key gave it.
+
+level_of(Name, Level) :-
+	(	node(self(_, _, _, Keys, _), _), peer_key(Keys, Name, _, L) -> Level = L
+	;	Level = trusted
+	).
+
+% allowed(+Level, +T, +C): what a restricted peer may send. A term it starts counts against its rate, past which it is
+% dropped. It may send to, monitor and look up the names on its list, and the actors it spawned; spawn its entry
+% points, with no options but link(true), monitor(Ref) and trap_exit(true), up to max_spawns at once; and answer,
+% unlink, and end the links and monitors this node made. A refused term is dropped, or answered as the far side
+% expects: noproc to a link or a monitor, permission_error to a spawn or a whereis. It may not exit or kill.
+
+allowed(restricted(R), T, C) :-
+	restricted(T, R, C).
+
+restricted(send(To, _), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own).
+restricted(link(From0, To), R, c(Name, Inc, _, _)) :-
+	!,
+	within_rate(R),
+	peer_pid(From0, Name, From),
+	answer(Name, Inc, link_exit(To, From), noproc),
+	fail.
+restricted(monitor(Ref, _, To), R, c(Name, Inc, Own, _)) :-
+	!,
+	within_rate(R),
+	(	may_reach(To, R, Name, Own) -> true
+	;	answer(Name, Inc, down(Ref, To), noproc),
+		fail
+	).
+restricted(whereis(Ref, _, X), R, c(Name, Inc, _, _)) :-
+	!,
+	within_rate(R),
+	R = r(Names, _, _, _),
+	(	atom(X), memberchk(X, Names) -> true
+	;	answer(Name, Inc, whereis_reply(Ref), error(error(permission_error(access, actor, X), actor_whereis/2))),
+		fail
+	).
+restricted(spawn(Ref, From0, Goal, Opts), R, c(Name, Inc, _, _)) :-
+	!,
+	within_rate(R),
+	ground(Ref),
+	peer_pid(From0, Name, _),
+	may_spawn(Goal, Opts, R, Name, Ref, Why),
+	(	Why == ok -> true
+	;	answer(Name, Inc, spawned(Ref), error(error(Why, actor_spawn/3))),
+		fail
+	).
+restricted(url(_, _), R, _) :- !, within_rate(R).
+restricted(T, _, _) :- answer_term(T).
+
+answer_term(unlink(_, _)).
+answer_term(link_exit(_, _, _)).
+answer_term(demonitor(_, _)).
+answer_term(down(_, _, _)).
+answer_term(spawned(_, _)).
+answer_term(whereis_reply(_, _)).
+answer_term(url_reply(_, _)).
+
+% A Pid this node holds that the restricted peer may reach: a registered name on its list, or an actor it spawned.
+
+may_reach(X@N, r(Names, _, _, _), Name, Own) :-
+	atom(N),
+	memberchk(N, Own),
+	(	atom(X) -> memberchk(X, Names)
+	;	integer(X), spawned_by(Name, X)
+	).
+
+% A spawn from a restricted peer, ok or why not: an entry point, the options allowed, and room under max_spawns, a
+% place in which is held as pending(Ref) till node_spawn/7 has made it.
+
+may_spawn(Goal, Opts, r(_, PIs, Max, _), Name, Ref, Why) :-
+	(	\+ is_list(Opts) -> Why = domain_error(spawn_options, Opts)
+	;	member(O, Opts), \+ spawn_opt(O) -> Why = permission_error(spawn, option, O)
+	;	\+ goal_pi(Goal, _) -> Why = type_error(callable, Goal)
+	;	goal_pi(Goal, PI), \+ entry_point(PI, PIs) -> Why = permission_error(spawn, entry_point, PI)
+	;	locked(spawn_room(Name, Ref, Max)) -> Why = ok
+	;	Why = resource_error(max_spawns)
+	).
+
+spawn_opt(O) :- var(O), !, fail.
+spawn_opt(link(true)).
+spawn_opt(monitor(R)) :- ground(R).
+spawn_opt(trap_exit(true)).
+
+goal_pi(Goal, PI) :-
+	(nonvar(Goal), Goal = M:G -> true ; M = user, G = Goal),
+	atom(M),
+	callable(G),
+	G \= _:_,
+	functor(G, F, A),
+	(M == user -> PI = F/A ; PI = M:F/A).
+
+entry_point(PI, PIs) :- memberchk(PI, PIs), !.
+entry_point(F/A, PIs) :- memberchk(user:F/A, PIs).
+
+spawn_room(Name, Ref, Max) :-
+	forall((spawned_by(Name, Id), integer(Id), \+ '$task_alive'(Id)), retract(spawned_by(Name, Id))),
+	findall(x, spawned_by(Name, _), Xs),
+	length(Xs, N),
+	N < Max,
+	assertz(spawned_by(Name, pending(Ref))).
+
+% A token bucket per reader, R terms a second and as many at once.
+
+within_rate(r(_, _, _, Rate)) :-
+	'$monotonic_time'(Now),
+	(nb_current('$node_rate', B0-T0) -> true ; B0 = Rate, T0 = Now),
+	B1 is min(Rate, B0 + (Now - T0) * Rate),
+	(	B1 >= 1 -> B is B1 - 1, nb_setval('$node_rate', B-Now)
+	;	nb_setval('$node_rate', B1-Now),
+		fail
+	).
 
 % A send to this node: to a task id, or to a name, dropped if nobody holds it, as Erlang's {Name, Node} ! Msg is. One
 % naming another node is dropped too.
@@ -1024,7 +1277,8 @@ control(spawn(Ref, From0, Goal, Opts), c(Name, Inc, _, D0)) :-
 	ground(Ref),
 	peer_pid(From0, Name, From),
 	(	is_list(Opts), (memberchk(monitor(MRef), Opts) -> ground(MRef) ; true) ->
-		catch(spawn_on_node(spawn(Name, Inc, D0, Ref, From, Goal, Opts)), E, answer(Name, Inc, spawned(Ref), error(E)))
+		catch(spawn_on_node(spawn(Name, Inc, D0, Ref, From, Goal, Opts)), E,
+			(locked(retractall(spawned_by(Name, pending(Ref)))), answer(Name, Inc, spawned(Ref), error(E))))
 	;	answer(Name, Inc, spawned(Ref), error(error(domain_error(spawn_options, Opts), actor_spawn/3)))
 	).
 control(spawned(Ref, R), c(Name, _, _, D0)) :-
@@ -1049,7 +1303,10 @@ control(whereis(Ref, _, X), c(Name, Inc, _, _)) :-
 control(whereis_reply(Ref, R0), c(Name, _, _, _)) :-
 	nonvar(R0),
 	(	retract(pending(Ref, Name, Caller, whereis)) ->
-		(peer_pid(R0, Name, P) -> R = ok(P) ; R = none),
+		(	peer_pid(R0, Name, P) -> R = ok(P)
+		;	R0 = error(E), nonvar(E) -> R = error(E)
+		;	R = none
+		),
 		reply(Caller, Ref, R)
 	;	retract(abandoned(Ref, Name, _, whereis))
 	).
@@ -1167,6 +1424,7 @@ request(Request) :-
 serve(Self, Path, Tick, Request) :-
 	memberchk(path(P), Request),
 	(same_path(P, Path) -> true ; throw(http_reply(not_found(P)))),
+	(plain_allowed(Self, Request) -> true ; throw(http_reply(forbidden(P)))),
 	next_ref(Ref),
 	(	locked(take_slot(Ref)) ->
 		catch(upgrade(Self, webnodes:accepted_conn(Tick, Ref), Request), E, true),
@@ -1177,6 +1435,13 @@ serve(Self, Path, Tick, Request) :-
 		)
 	;	unavailable("too many handshakes")
 	).
+
+plain_allowed(self(_, _, _, keys(_, _, HPs), _), Request) :-
+	node(_, info(_, ws, _, _, _)),
+	!,
+	catch(peer_host(Request, Host), _, fail),
+	plain_host(HPs, Host).
+plain_allowed(_, _).
 
 unavailable(Why) :-
 	format("Status: 503 Service Unavailable~n~n~s~n", [Why]).
@@ -1253,6 +1518,7 @@ remote_link(Me, P) :-
 	;	lookup(Me, X, Node, actor_link/1, R),
 		(	R = ok(Pid) -> link_pid(Me, Pid)
 		;	R == none -> throw(error(existence_error(actor, P), actor_link/1))
+		;	R = error(E) -> throw(E)
 		;	actors:'$actor_signal'(Me, P, noconnection)
 		)
 	).
@@ -1282,6 +1548,7 @@ remote_unlink(Me, P) :-
 	;	lookup(Me, X, Node, actor_unlink/1, R),
 		(	R = ok(Pid) -> unlink_pid(Me, Pid)
 		;	R == none -> throw(error(existence_error(actor, P), actor_unlink/1))
+		;	R = error(E) -> throw(E)
 		;	true
 		)
 	).
@@ -1357,7 +1624,10 @@ node_opt(node(_)).
 remote_whereis(X, Node, R) :-
 	task_self(Me),
 	lookup(Me, X, Node, actor_whereis/2, R0),
-	(R0 == down -> throw(error(existence_error(node, Node), actor_whereis/2)) ; R = R0).
+	(	R0 == down -> throw(error(existence_error(node, Node), actor_whereis/2))
+	;	R0 = error(E) -> throw(E)
+	;	R = R0
+	).
 
 lookup(Me, X, Node, Ctx, R) :-
 	'$actor_pid'(Me, MeP),
@@ -1480,8 +1750,11 @@ spawn_one(M) :-
 	(M = spawn(Name, Inc, D0, Ref, From, Goal, Opts) -> ignore(catch(node_spawn(Name, Inc, D0, Ref, From, Goal, Opts), _, true)) ; true).
 
 node_spawn(Name, Inc, D0, Ref, From, Goal, Opts) :-
-	catch(actors:'$actor_spawn_for'(Goal, Opts, From, reply(Ref, D0), webnodes:downs_of(Name, D0), _), E, true),
-	(var(E) -> true ; answer(Name, Inc, spawned(Ref), error(E))).
+	(	catch(actors:'$actor_spawn_for'(Goal, Opts, From, reply(Ref, D0), webnodes:downs_of(Name, D0), Id), E, true) -> true
+	;	E = undone
+	),
+	locked((retract(spawned_by(Name, pending(Ref))), var(E), integer(Id) -> assertz(spawned_by(Name, Id)) ; true)),
+	(var(E) -> true ; E == undone -> true ; answer(Name, Inc, spawned(Ref), error(E))).
 
 % send_current(+Name, +Downs, +T, +Context): T sent on the connection to Name if node down has run for it Downs times,
 % as when the caller connected, so a fact node down has taken is never sent; a duplicate, which is no node down, may

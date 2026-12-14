@@ -1,5 +1,6 @@
 % library(actors/webnodes)' dialect and handshake in one process over a loopback WebSocket, step 2 of
-% docs/web-actors.md: URLs, terms both ways, the writer's refusals, and each way a handshake is refused.
+% docs/web-actors.md: URLs, terms both ways, the writer's refusals, and each way a handshake is refused; and keys per
+% peer with plain ws:// limited to loopback and named hosts (Closing the gaps, 1).
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(http/thread_httpd)).
@@ -16,6 +17,7 @@
 :- http_handler(root(node), serve(node), []).
 :- http_handler(root(small), serve(small), []).
 :- http_handler(root(inf), serve(inf), []).
+:- http_handler(root(keyed), serve(keyed), []).
 :- http_handler(root(relay), http_upgrade_to_websocket(relay, [subprotocols(['tpl-node.1']), guarded(false)]), []).
 :- http_handler(root(badack), http_upgrade_to_websocket(badack, [subprotocols(['tpl-node.1']), guarded(false)]), []).
 :- http_handler(root(plain), http_upgrade_to_websocket(plain, [guarded(false)]), []).
@@ -32,6 +34,8 @@ url(Path, URL) :-
 endpoint(node, 'ws://alpha:3461/node', 16777216, secret).
 endpoint(small, 'ws://alpha:3461/small', 1000, secret).
 endpoint(inf, 'ws://alpha:3461/inf', infinite, secret).
+endpoint(keyed, 'ws://alpha:3461/keyed', 16777216, keys([peer(exact('ws://gamma:3462/node'), k1, trusted),
+	peer(glob([w,s,:,/,/,d,e,l,t,a,:,*]), k2, restricted(r([], [], 16, 100)))], none, [])).
 
 self(Key, self(Name, Inc, Max, Cookie, Own)) :-
 	endpoint(Key, Name, Max, Cookie),
@@ -40,9 +44,12 @@ self(Key, self(Name, Inc, Max, Cookie, Own)) :-
 	webnodes:incarnation(Inc),
 	webnodes:own_urls(Name, [], ws, P, Path, Own).
 
-gamma(Cookie, self('ws://gamma:3462/node', Inc, 16777216, Cookie, Own)) :-
+gamma(Cookie, Self) :-
+	named('ws://gamma:3462/node', 3462, Cookie, Self).
+
+named(Name, Port, Cookie, self(Name, Inc, 16777216, Cookie, Own)) :-
 	webnodes:incarnation(Inc),
-	webnodes:own_urls('ws://gamma:3462/node', [], ws, 3462, '/node', Own).
+	webnodes:own_urls(Name, [], ws, Port, '/node', Own).
 
 serve(Key, Request) :-
 	self_of(Key, Self),
@@ -211,7 +218,40 @@ expected([
 	'silent accept refused(timeout)',
 	'silent within the deadline',
 	'trickle accept refused(timeout)',
-	'trickle within the deadline'
+	'trickle within the deadline',
+	'key by name connect ws://alpha:3461/keyed',
+	'key by name accept ws://gamma:3462/node',
+	'key by pattern connect ws://alpha:3461/keyed',
+	'key by pattern accept ws://delta:3463/node',
+	'no key for the name connect refused(closed(1008,\'bad signature\'))',
+	'no key for the name accept refused(bad_mac)',
+	'wrong key connect refused(closed(1008,\'bad signature\'))',
+	'wrong key accept refused(bad_mac)',
+	'no key here connect refused(no_key)',
+	'no key here peer closed(1008,\'no key\')',
+	'level of gamma trusted',
+	'level of delta restricted(r([],[],16,100))',
+	'level of epsilon none',
+	'plain ws://127.0.0.1:1/n keys yes cookie yes',
+	'plain ws://localhost:1/n keys yes cookie yes',
+	'plain ws://[::1]:1/n keys yes cookie yes',
+	'plain ws://192.168.50.7:1/n keys yes cookie yes',
+	'plain ws://10.0.0.1:1/n keys no cookie yes',
+	'plain wss://10.0.0.1:1/n keys yes cookie yes',
+	'peer host ip(127,0,0,1) yes',
+	'peer host ip(192,168,50,9) yes',
+	'peer host ip(10,0,0,1) no',
+	'dial plain to another host refused(insecure)',
+	'option peers(foo) type_error(list,foo)',
+	'option peers([foo]) type_error(peer,foo)',
+	'option peers([peer(nope,k,trusted)]) domain_error(node_url,nope)',
+	'option peers([peer(ws://h:1/n,k,admin)]) domain_error(peer_level,admin)',
+	'option peers([peer(ws://h:1/n,k,restricted([bogus]))]) domain_error(restricted_option,bogus)',
+	'option peers([peer(ws://h:1/n,k,restricted([max_spawns(-1)]))]) domain_error(restricted_option,max_spawns(-1))',
+	'option peers([peer(ws://h:1/n,k,restricted(x))]) type_error(list,x)',
+	'option peers([peer(ws://h:*,f(x),trusted)]) type_error(atom,f(x))',
+	'option cookie(f(x)) type_error(atom,f(x))',
+	'option ws_hosts([_]) instantiation_error'
 ]).
 
 main :-
@@ -243,6 +283,10 @@ run :-
 	check(dials, dials),
 	check(raw_frames, raw_frames),
 	check(deadline, deadline),
+	check(keys, keys),
+	check(levels, levels),
+	check(plain, plain),
+	check(trust_options, trust_options),
 	format(atom(Stop), "http://127.0.0.1:~d/stop", [Port]),
 	http_open(Stop, S, []), close(S),
 	thread_join(T).
@@ -335,6 +379,82 @@ infinite :-
 	echoed(WS, Max, L, Back),
 	(Back == L -> format("infinite echoed~n") ; format("infinite came back different~n")),
 	close(WS).
+
+% Keys per peer...
+
+% /keyed knows gamma by k1 and any delta by k2, and nobody else: a name it has no key for is refused as a wrong key is.
+
+keys :-
+	url(keyed, U),
+	keyed('key by name', U, 'ws://gamma:3462/node', 3462, k1),
+	keyed('key by pattern', U, 'ws://delta:3463/node', 3463, k2),
+	keyed('no key for the name', U, 'ws://epsilon:3464/node', 3464, k1),
+	keyed('wrong key', U, 'ws://gamma:3462/node', 3462, k9),
+	gamma(keys([], none, []), Self),
+	url(node, U2),
+	webnodes:dial(U2, Self, R),
+	say('no key here connect', R),
+	from_a(a(node, RA)),
+	(RA = refused(closed(C, T)) -> say('no key here peer', closed(C, T)) ; say('no key here peer', RA)).
+
+keyed(Label, U, Name, Port, Key) :-
+	named(Name, Port, Key, Self),
+	webnodes:dial(U, Self, R),
+	from_a(a(keyed, RA)),
+	(	R = ok(WS, peer(AName, _, _)) ->
+		format("~w connect ~w~n", [Label, AName]),
+		RA = ok(peer(CName, _, _)),
+		format("~w accept ~w~n", [Label, CName]),
+		close(WS)
+	;	format(atom(C), "~w connect", [Label]),
+		say(C, R),
+		format(atom(A), "~w accept", [Label]),
+		say(A, RA)
+	).
+
+levels :-
+	self_of(keyed, self(_, _, _, Keys, _)),
+	forall(
+		member(N, [gamma-'ws://gamma:3462/node', delta-'ws://delta:3463/node', epsilon-'ws://epsilon:3464/node']),
+		(	N = Label-Name,
+			(webnodes:peer_key(Keys, Name, _, L) -> true ; L = none),
+			format("level of ~w ~q~n", [Label, L])
+		)).
+
+% With peers(...), plain ws:// only to loopback and the hosts ws_hosts names; with a cookie alone, anywhere.
+
+plain :-
+	Keys = keys([], none, [['1','9','2','.','1','6','8','.','5','0','.','*']]),
+	forall(
+		member(U, ['ws://127.0.0.1:1/n', 'ws://localhost:1/n', 'ws://[::1]:1/n', 'ws://192.168.50.7:1/n', 'ws://10.0.0.1:1/n',
+			'wss://10.0.0.1:1/n']),
+		(	(webnodes:transport_allowed(Keys, U) -> K = yes ; K = no),
+			(webnodes:transport_allowed(secret, U) -> C = yes ; C = no),
+			format("plain ~w keys ~w cookie ~w~n", [U, K, C])
+		)),
+	forall(
+		member(P, [ip(127,0,0,1), ip(192,168,50,9), ip(10,0,0,1)]),
+		(	Keys = keys(_, _, HPs),
+			webnodes:peer_host([peer(P)], H),
+			(webnodes:plain_host(HPs, H) -> A = yes ; A = no),
+			format("peer host ~q ~w~n", [P, A])
+		)),
+	gamma(Keys, Self),
+	webnodes:dial('ws://10.0.0.1:3461/node', Self, R),
+	say('dial plain to another host', R).
+
+trust_options :-
+	forall(
+		member(O, [peers(foo), peers([foo]), peers([peer(nope, k, trusted)]), peers([peer('ws://h:1/n', k, admin)]),
+			peers([peer('ws://h:1/n', k, restricted([bogus]))]), peers([peer('ws://h:1/n', k, restricted([max_spawns(-1)]))]),
+			peers([peer('ws://h:1/n', k, restricted(x))]), peers([peer('ws://h:*', f(x), trusted)])]),
+		(	catch(webnodes:start_options([port(1), O], _, _, _, _, _, _, _, _, _), error(E, _), true),
+			format("option ~w ~q~n", [O, E])
+		)),
+	catch(webnodes:start_options([port(1), cookie(f(x))], _, _, _, _, _, _, _, _, _), error(E1, _), true),
+	format("option cookie(f(x)) ~q~n", [E1]),
+	catch(webnodes:start_options([port(1), cookie(c), ws_hosts([_])], _, _, _, _, _, _, _, _, _), error(E2, _), true),
+	format("option ws_hosts([_]) ~q~n", [E2]).
 
 % Refusals...
 

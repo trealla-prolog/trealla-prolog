@@ -75,3 +75,36 @@ silent accept refused(timeout)
 silent within the deadline
 trickle accept refused(timeout)
 trickle within the deadline
+key by name connect ws://alpha:3461/keyed
+key by name accept ws://gamma:3462/node
+key by pattern connect ws://alpha:3461/keyed
+key by pattern accept ws://delta:3463/node
+no key for the name connect refused(closed(1008,'bad signature'))
+no key for the name accept refused(bad_mac)
+wrong key connect refused(closed(1008,'bad signature'))
+wrong key accept refused(bad_mac)
+no key here connect refused(no_key)
+no key here peer closed(1008,'no key')
+level of gamma trusted
+level of delta restricted(r([],[],16,100))
+level of epsilon none
+plain ws://127.0.0.1:1/n keys yes cookie yes
+plain ws://localhost:1/n keys yes cookie yes
+plain ws://[::1]:1/n keys yes cookie yes
+plain ws://192.168.50.7:1/n keys yes cookie yes
+plain ws://10.0.0.1:1/n keys no cookie yes
+plain wss://10.0.0.1:1/n keys yes cookie yes
+peer host ip(127,0,0,1) yes
+peer host ip(192,168,50,9) yes
+peer host ip(10,0,0,1) no
+dial plain to another host refused(insecure)
+option peers(foo) type_error(list,foo)
+option peers([foo]) type_error(peer,foo)
+option peers([peer(nope,k,trusted)]) domain_error(node_url,nope)
+option peers([peer(ws://h:1/n,k,admin)]) domain_error(peer_level,admin)
+option peers([peer(ws://h:1/n,k,restricted([bogus]))]) domain_error(restricted_option,bogus)
+option peers([peer(ws://h:1/n,k,restricted([max_spawns(-1)]))]) domain_error(restricted_option,max_spawns(-1))
+option peers([peer(ws://h:1/n,k,restricted(x))]) type_error(list,x)
+option peers([peer(ws://h:*,f(x),trusted)]) type_error(atom,f(x))
+option cookie(f(x)) type_error(atom,f(x))
+option ws_hosts([_]) instantiation_error
