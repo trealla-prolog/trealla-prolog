@@ -22,7 +22,7 @@ Web Actors is built around programs. Agents run for a long time, talk to other a
 - The cluster is trusted, and a shared cookie admits a node.
 - Failure is handled by links, monitors and supervisors, and a lost node is reported to every actor that watched across it.
 
-So the two meet the same web from different ends and need not compete. Both write Pids as `Id@URL`, and interop is neither a goal nor ruled out (Co-existing with Web Prolog, below). One possible meeting point is a person in a Trinity notebook driving a cluster of Web Actors.
+So the two meet the same web from different ends and need not compete. The door stays open to working with Trinity at the protocol level later. Both write Pids as `Id@URL`, a connection agrees its dialect by subprotocol, and nothing here closes that off (Co-existing with Web Prolog, below). One possible meeting point is a person in a Trinity notebook driving a cluster of Web Actors.
 
 The line should be drawn by audience, not by how capable each is. Lager's own writing may pitch Web Prolog at agents too, so read how he describes it before drawing the line in public.
 
@@ -586,7 +586,7 @@ Web Prolog compatibility is neither a goal of a first version nor ruled out, and
 - A connecting node offers the subprotocols it speaks, and the far node takes the first it also speaks; the connection records which.
 - An adapter for Web Prolog's dialect would translate what is mechanical: `down/3`'s argument order, `noproc` for `no_process`, `noconnection` for `connection_closed`. Links only approximate. Trapping exits across the boundary is not the same, and the differences would be documented.
 - What would close the door, and is avoided: a Pid shape other than `Id@URL`, a wire with no version, one meaning of `X@Node` for every node, and an encoding built into `actors.pl`.
-- If both sides later agree a shared protocol, it becomes `tpl-node.2` or another dialect, and older nodes keep working.
+- If both sides later agree a shared protocol, it becomes a dialect of its own, offered next to `tpl-node`'s versions, and older nodes keep working. `tpl-node.2` is the next version of tpl's own dialect (Closing the gaps, 3).
 
 Web Prolog's wire format hasn't been read for this design, so how hard an adapter would be is still unknown.
 
