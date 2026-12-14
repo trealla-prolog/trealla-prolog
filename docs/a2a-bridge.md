@@ -1,15 +1,19 @@
 # An A2A bridge for Trealla Web Actors
 
-A draft, 2026-12-15. Nothing in it is built. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
+A draft, 2026-12-15, revised the same day. Nothing in it is built. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
 
-It was written against A2A 1.0.0, as published at a2a-protocol.org on the day. Points the spec leaves unclear are listed at the end.
+It was written against A2A 1.0.0. That version was released on 2026-03-12, and 1.0.1 followed on 2026-05-26. The prose spec at a2a-protocol.org contradicts itself in places, so the wire format was checked against two other sources:
+- `a2a.proto`, which the spec names as normative;
+- the JSON-RPC code of the official Python SDK, a2a-python, as of its release 1.4.1, which speaks protocol 1.0.
+
+*Spec points* at the end lists what those sources settled.
 
 ## A2A in brief
 
 ### What it is
 
 - A2A (Agent2Agent) is an open protocol for one agent to hand work to another. Either side can be built on any framework, and neither sees the other's prompts, tools or memory.
-- Google started it in 2025 and gave it to the Linux Foundation. It is now part of the Agentic AI Foundation, under the Apache 2.0 licence. Version 1.0.0 follows 0.3.0, 0.2.6 and 0.1.0.
+- Google started it in 2025 and gave it to the Linux Foundation. It is now part of the Agentic AI Foundation, under the Apache 2.0 licence.
 - **Relation to MCP.** MCP connects an agent to tools and data. A2A connects agents to each other. They are complementary: an A2A agent may use MCP inside.
   - An MCP tool is a typed function: a name, a JSON Schema for its arguments and one result.
   - An A2A agent is a peer that takes messages and runs tasks. Those tasks can take minutes, ask questions back, stream partial results and be cancelled.
@@ -22,13 +26,17 @@ It was written against A2A 1.0.0, as published at a2a-protocol.org on the day. P
 
 - **Three standard bindings carry the same operations**, each named in an Agent Card by its `protocolBinding` string:
   - JSON-RPC 2.0 over HTTP(S): `JSONRPC`;
-  - gRPC: `GRPC`, defined by `a2a.proto`, which is the normative source;
+  - gRPC: `GRPC`, defined by `a2a.proto`;
   - HTTP+JSON, a REST style: `HTTP+JSON`.
 - **Choosing one.** An agent must declare every binding it supports, and all of them must behave alike. A client takes the first declared binding it supports. The spec makes no single binding mandatory.
 - **Streaming** is Server-Sent Events (`text/event-stream`) in the two HTTP bindings.
-- **Version header.** A client sends `A2A-Version: 1.0`, Major.Minor only. An empty header means 0.3. An agent answers a version it doesn't support with `VersionNotSupportedError`.
+- **Version header.** A client sends `A2A-Version: 1.0`, Major.Minor only. An empty header means 0.3.
+  - An agent answers a version it doesn't support with `VersionNotSupportedError`.
   - An agent may serve several versions, one per interface entry in its card.
-  - So a 1.0-only agent refuses 0.3 clients that send no header, which is most of them today.
+- **What the Python SDK does with versions.**
+  - Its clients send `A2A-Version: 1.0`, unless one is built by hand on a bare HTTP client.
+  - Its server refuses a request with no header as 0.3, unless it was built with 0.3 compatibility, which is off by default.
+- **0.3 and 1.0 differ throughout.** The method names, enum spellings, part shapes and card layout all changed. Serving 0.3 means a second encoder and decoder, not aliases.
 
 ### The Agent Card
 
@@ -63,8 +71,8 @@ It was written against A2A 1.0.0, as published at a2a-protocol.org on the day. P
   - `url`, a file by reference;
   - `data`, any JSON value.
 
-  It may also have `mediaType`, `filename` and `metadata`. In 0.3 these were three kinds of part told apart by a `kind` field.
-- **A Task** has `id` (made by the server) and `status`, both required. Its `contextId`, `artifacts`, `history` and `metadata` are optional.
+  The member present says which kind it is; there is no `kind` field, as there was in 0.3. A part may also have `mediaType`, `filename` and `metadata`.
+- **A Task** has `id` (made by the server) and `status`, both required. Its `contextId`, `artifacts`, `history` and `metadata` are optional. The proto has no `extensions` on a task, though *What's new in v1* lists one.
 - **A status** is `state`, an optional `message` and a `timestamp` (ISO 8601 UTC, in milliseconds).
 - **States** fall into three kinds:
 
@@ -74,24 +82,25 @@ It was written against A2A 1.0.0, as published at a2a-protocol.org on the day. P
 | `TASK_STATE_INPUT_REQUIRED`, `TASK_STATE_AUTH_REQUIRED` | interrupted: the agent waits for the client |
 | `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_CANCELED`, `TASK_STATE_REJECTED` | terminal |
 
-- **An Artifact** is a task's output, apart from its conversation. It has `artifactId` and `parts` (at least one), and optionally `name`, `description` and `metadata`.
+- **An Artifact** is a task's output, apart from its conversation. It has `artifactId` and `parts` (at least one), and optionally `name`, `description`, `metadata` and `extensions`.
 - **A context** (`contextId`) groups the tasks and messages of one conversation.
   - The agent may make one when the client gives none, and then returns it.
   - A client continues a task by sending a message with that task's `taskId`. The agent infers the `contextId` from it, and refuses one that doesn't match.
-  - A client can't choose the `taskId` of a new task.
+  - A client can't choose the `taskId` of a new task. A `taskId` naming no task gets `TaskNotFoundError`.
   - A task in a terminal state takes no more messages (`UnsupportedOperationError`). One in another state may, at the agent's choice. `INPUT_REQUIRED` is the usual case.
+  - A follow-up to a finished task is therefore a new task in the same context, which may name the old one in `referenceTaskIds`.
 
 ### Operations
 
-Names are 1.0's. The HTTP+JSON paths are given for the same operations.
+Names are 1.0's, and over JSON-RPC they are the `method` strings exactly. The HTTP+JSON paths are given for the same operations.
 
 | Operation | 0.3 name | HTTP+JSON | Does |
 |---|---|---|---|
 | `SendMessage` | `message/send` | `POST /message:send` | starts or continues a task; the result is `{"task": ...}` or `{"message": ...}` |
 | `SendStreamingMessage` | `message/stream` | `POST /message:stream` | the same, as an SSE stream |
-| `GetTask` | `tasks/get` | `GET /tasks/{id}` | a task's state, with `historyLength` |
-| `ListTasks` | (new) | `GET /tasks` | filtered by context and state, paged by `pageToken` |
-| `CancelTask` | `tasks/cancel` | `POST /tasks/{id}:cancel` | asks for cancellation |
+| `GetTask` | `tasks/get` | `GET /tasks/{id}` | a task, with `historyLength` |
+| `ListTasks` | (new) | `GET /tasks` | `{tasks, nextPageToken, pageSize, totalSize}`, filtered by context and state |
+| `CancelTask` | `tasks/cancel` | `POST /tasks/{id}:cancel` | asks for cancellation; the result is the task |
 | `SubscribeToTask` | `tasks/resubscribe` | `POST /tasks/{id}:subscribe` | a stream for an existing task, starting with the task |
 | `Create/Get/List/DeleteTaskPushNotificationConfig` | `tasks/pushNotificationConfig/*` | `/tasks/{id}/pushNotificationConfigs` | webhooks |
 | `GetExtendedAgentCard` | `agent/getAuthenticatedExtendedCard` | `GET /extendedAgentCard` | the card for an authenticated caller |
@@ -105,27 +114,32 @@ Names are 1.0's. The HTTP+JSON paths are given for the same operations.
   - `task`;
   - `message`;
   - `statusUpdate` (`taskId`, `contextId`, `status`);
-  - `artifactUpdate` (`taskId`, `contextId`, `artifact`, `append`, `lastChunk`).
+  - `artifactUpdate` (`taskId`, `contextId`, `artifact`, `append`, `lastChunk`). There is no index: a client matches chunks by `artifactId`.
 
-  A task's stream starts with the task and closes when the task ends. Over JSON-RPC, each `data:` line is a JSON-RPC response with the request's `id`.
+  A task's stream starts with the task and closes when the task ends; closing is the only end marker, as 1.0 dropped 0.3's `final` flag.
+  - Over JSON-RPC each `data:` line is a whole JSON-RPC response with the request's `id`, its `result` the event.
+  - An error during a stream goes as an SSE event named `error`, holding a JSON-RPC error.
 - **Push notifications.** The agent POSTs the same events, as `application/a2a+json`, to a client's webhook, with the credentials the client registered.
   - It should refuse private, loopback and link-local addresses.
   - It should retry with backoff.
 - **Errors** are in the JSON-RPC range -32001 to -32099, each with a gRPC and an HTTP equivalent:
 
-| Error | Code | Meaning |
+| Error | Code | Reason |
 |---|---|---|
-| `TaskNotFoundError` | -32001 | no such task |
-| `TaskNotCancelableError` | -32002 | the task can't be cancelled |
-| `PushNotificationNotSupportedError` | -32003 | webhooks aren't supported |
-| `UnsupportedOperationError` | -32004 | the operation isn't supported |
-| `ContentTypeNotSupportedError` | -32005 | the content type isn't supported |
-| `InvalidAgentResponseError` | -32006 | the agent's response is invalid |
-| `ExtendedAgentCardNotConfiguredError` | -32007 | no extended card is set up |
-| `ExtensionSupportRequiredError` | -32008 | the request needs an extension |
-| `VersionNotSupportedError` | -32009 | the A2A version isn't supported |
+| `TaskNotFoundError` | -32001 | `TASK_NOT_FOUND` |
+| `TaskNotCancelableError` | -32002 | `TASK_NOT_CANCELABLE` |
+| `PushNotificationNotSupportedError` | -32003 | `PUSH_NOTIFICATION_NOT_SUPPORTED` |
+| `UnsupportedOperationError` | -32004 | `UNSUPPORTED_OPERATION` |
+| `ContentTypeNotSupportedError` | -32005 | `CONTENT_TYPE_NOT_SUPPORTED` |
+| `InvalidAgentResponseError` | -32006 | `INVALID_AGENT_RESPONSE` |
+| `ExtendedAgentCardNotConfiguredError` | -32007 | `EXTENDED_AGENT_CARD_NOT_CONFIGURED` |
+| `ExtensionSupportRequiredError` | -32008 | `EXTENSION_SUPPORT_REQUIRED` |
+| `VersionNotSupportedError` | -32009 | `VERSION_NOT_SUPPORTED` |
 
-  Each carries a `google.rpc.ErrorInfo` with a `reason` such as `TASK_NOT_FOUND` and the domain `a2a-protocol.org`.
+  - JSON-RPC's own codes (-32700, -32600, -32601, -32602 and -32603) keep their meanings.
+  - An error's `data` is a list holding a `google.rpc.ErrorInfo`: `{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": ..., "domain": "a2a-protocol.org", "metadata": {...}}`.
+  - A JSON-RPC error goes back with HTTP status 200.
+  - The reasons for -32003 and -32005 to -32008 follow the pattern of the others; the SDK's table wasn't read for them.
 - **Security.**
   - HTTPS is required in production.
   - A card's `securitySchemes` may name an API key, HTTP auth (such as bearer), OAuth2 (authorization code with PKCE, client credentials, device code), OpenID Connect or mTLS.
@@ -148,41 +162,108 @@ Each task maps onto an actor:
 |---|---|
 | a task | an actor spawned for it, running the agent's goal |
 | `taskId` | an opaque random id (128 bits, hex), mapped to the Pid in a table |
-| `contextId` | an id the bridge makes, or the client's; the actors of one context can share its history |
+| `contextId` | an id the bridge makes, or the client's; the bridge keeps the context's history (*Conversations*) |
 | `SendMessage`, new task | spawn the task actor, then wait for a terminal or interrupted state, or return at once with `returnImmediately` |
-| `SendMessage` with a `taskId` | send the message to the task's actor, which is waiting in `actor_recv/1` |
+| `SendMessage` with a `taskId` | send the message to the task's actor, which is waiting in `a2a_ask/2` |
 | `TASK_STATE_WORKING` | the actor is running |
 | `TASK_STATE_INPUT_REQUIRED` | the actor asked a question and waits for the reply |
 | `TASK_STATE_COMPLETED` | the goal succeeded, with its final message |
 | `TASK_STATE_FAILED` | the goal failed or raised, with the error as text |
 | `TASK_STATE_CANCELED` | `CancelTask` sent `actor_exit/2`, and the actor ended |
-| `TASK_STATE_REJECTED` | the agent refused the task before working on it |
+| `TASK_STATE_REJECTED` | the goal called `a2a_reject/1` |
 | an artifact | a result the actor emitted while running |
 | `GetTask`, `ListTasks` | read from the bridge's table, which outlives the actor |
 | streaming | the actor's status and artifact events, written as SSE |
 
-- **Where task state lives.** The bridge keeps the table, not the actor. The actor sends the bridge its state changes and artifacts, and the bridge monitors it, so a crash becomes `TASK_STATE_FAILED`.
-  - Finished tasks stay, up to a count or an age, so `GetTask` can still answer after the actor has gone.
+- **Where task state lives.** A bridge actor keeps the table, not the task actors.
+  - Each task actor sends the bridge its state changes and artifacts.
+  - The bridge monitors each task actor, so a crash becomes `TASK_STATE_FAILED`.
+  - Finished tasks stay, up to a count or an age, so `GetTask` can still answer after the actor has gone. Asking the actor instead would fail once it had ended.
 - **Why not the Pid as the task id?** A Pid names a node URL and an integer.
   - That leaks the cluster's layout.
   - It is guessable.
   - It would let a client address actors it was never given.
-- **Where a task runs.** On a thread of the bridge's own by default. The agent's goal may spawn further actors with `node(N)` across the cluster, so one A2A endpoint can front a whole Web Actors cluster.
+- **The goal may reach further.** It may spawn further actors with `node(N)` across the cluster, so one A2A endpoint can front a whole Web Actors cluster.
+
+### Threads and requests
+
+**What's there now:**
+- **`http_server/2` serves one request at a time.** Its `workers(N)` option is accepted and ignored. A handler's output is captured whole and sent with a `Content-Length`, and then the connection is closed.
+- **Actors share their thread.** They are tasks by default, sharing a thread cooperatively. A thread blocked in an accept, in `thread_join/2` or in a blocking call runs none of its tasks.
+  - Probed: an actor on the main thread never answered `actor_call/3` while the main thread waited in `thread_join/2`.
+- **A plain thread can `actor_call/3` an actor on another thread.** Probed: it got its reply. So HTTP handler threads can talk to the bridge actor.
+
+**What the bridge needs:**
+- **A blocking `SendMessage` waits.** It is A2A's default, and it waits until the task finishes or asks a question, which for a model with tools takes minutes. Served in the server's loop, it would hold up every other request: other clients, and the `GetTask` or `CancelTask` meant for the very task it waits on.
+- **A stream stays open** for as long as its task runs.
+- **A model call blocks its thread** until the model answers, and a tool may too.
+
+**The design:**
+- **The bridge actor** owns the task table and runs on a thread of its own (`thread(true)`), as `library(actors/webnodes)` keeps `'$node'` apart.
+- **Each task actor** also gets a thread of its own, since a model call or a tool can block. `max_tasks(N)` caps them.
+- **Short operations are answered in the server's loop:** the card, `GetTask`, `ListTasks` and `CancelTask`. Each is an `actor_call/3` to the bridge, which answers from its table at once.
+- **Long ones leave the loop:** `SendMessage` without `returnImmediately`, `SendStreamingMessage` and `SubscribeToTask`. There are two ways to let them:
+  - **Option: `workers(N)` in `http_server/2`,** a pool of threads, as SWI-Prolog's server has.
+    - It would be opt-in, with today's single loop as the default.
+    - It helps every server, `library(mcp)`'s HTTP side included, where one slow tool call holds up the rest today.
+    - But each long request still holds a worker, so N waiting clients stall the server again.
+    - Handlers written for one request at a time may meet races.
+  - **Option: SWI-Prolog's `http_spawn(:Goal, +Options)`,** from its `library(http/http_spawn)`.
+    - A handler moves the rest of its request to a thread of its own, and the loop goes back to accepting at once.
+    - Goal's output is captured and sent when it ends, as now.
+    - It costs a thread only for the requests that ask for one.
+    - In builds without threads, Goal runs in place, as handlers do now.
+  - **Suggested:** `http_spawn/2`. `workers(N)` can come later, on its own.
+- **Streams need the reply to go out while Goal runs**, which capture can't do. So there would be a 200 counterpart of `http_switch_protocol/2`, `http_stream_reply(:Goal, +Options)` (a proposed name).
+  - It writes the status line and the given headers, with `Connection: close` and no `Content-Length`, then calls `call(Goal, Out)` on the connection.
+  - The body ends when the connection closes, which HTTP/1.1 allows.
+  - Inside an `http_spawn/2` Goal, it streams from that thread.
+  - SWI-Prolog streams through a chunked CGI stream that sends each flush. Trealla's capture has no such stream, and its server closes every connection after one reply anyway.
+- **`max_waiting(N)`** caps the requests on threads of their own. More get HTTP 503 with `Retry-After`.
+
+### Terms
+
+How A2A's objects look to Prolog, on both sides of the bridge.
+
+- **JSON values** are `json_chars//1` terms of `library(json)`, as `library(llm)` and `library(mcp)` use them.
+- **A part** is one of these:
+  - `text(String)`;
+  - `data(JSON)`;
+  - `url(URL, Opts)`, a file by reference;
+  - `raw(Bytes, Opts)`, Bytes a list of byte values, sent as base64.
+
+  Opts may hold `media_type(T)`, `filename(F)` and `metadata(JSON)`. `text/2` and `data/2` take the same options as their second argument.
+- **A string where parts are expected** means `[text(String)]`.
+- **States** are the atoms `submitted`, `working`, `input_required`, `auth_required`, `completed`, `failed`, `canceled` and `rejected`. They are `TASK_STATE_*` on the wire.
+- **Roles** are `user` and `agent`.
+- **On the calling side**, a reply is one of these:
+  - `task(Id, ContextId, State, Info)`. Info is a list that may hold `message(Parts)` (the status message), `artifacts(As)` and `history(Ms)`.
+    - Each artifact is `artifact(Id, Name, Parts)`.
+    - Each history entry is `message(Role, Parts)`.
+  - `message(Parts, Info)`, for an agent that answers without a task.
 
 ### Serving: what the agent writes
 
-Two forms, both served by one predicate:
+There are two forms, both served by one predicate.
 
-1. **Model plus tools, no code.** The agent is `llm_agent/4` with a tool list, the same list `mcp_serve/3` takes.
-   - Each message's text parts become a user message.
-   - The reply becomes the task's final message.
-   - The model's tool calls run as in `llm_agent/4`.
-   - Each tool can also appear as a skill on the card.
-2. **A goal per task.** `call(Goal, Message)` runs in the task's actor, Message being the first message as a Prolog term. The goal uses a small set of calls into the bridge:
-   - `a2a_status(Text)`: a working-state update with a message;
-   - `a2a_artifact(Name, Parts)`: emit an artifact;
-   - `a2a_ask(Text, Reply)`: move to `TASK_STATE_INPUT_REQUIRED` and wait for the client's next message;
-   - the goal's success, with `a2a_reply(Parts)` called last, completes the task. Failure or an error fails it.
+**1. Model plus tools, no code.** The agent is `llm_agent/4` with a tool list, the same list `mcp_serve/3` takes.
+- Each message's text parts become a user message.
+- The reply becomes the task's final message.
+- The model's tool calls run as in `llm_agent/4`.
+- Each tool can also appear as a skill on the card.
+
+**2. A goal per task.** `call(Goal, Parts)` runs in the task's actor, Parts being the first message's. The goal uses a small set of calls into the bridge:
+- `a2a_status(Parts)`: stays `working`, with a status message;
+- `a2a_artifact(Name, Parts)`: emits an artifact;
+- `a2a_artifact(Name, Parts, Opts)`, with `append(true)` and `last_chunk(true)`: sends an artifact in chunks;
+- `a2a_ask(Parts, Reply)`: moves the task to `input_required`, waits for the client's next message, and gives its parts as Reply;
+- `a2a_task(Id, ContextId)`: the task's ids;
+- `a2a_reply(Parts)`: the final message;
+- `a2a_reject(Parts)`: refuses the task, which ends `rejected`.
+
+How the task ends:
+- The goal succeeds: `completed`, with the message from `a2a_reply/1`, if it called it.
+- It fails or raises: `failed`, with the error as text.
 
 The proposed entry point mirrors `mcp_serve/3`:
 
@@ -194,7 +275,29 @@ The proposed entry point mirrors `mcp_serve/3`:
   - `path(Path)`, the JSON-RPC endpoint (`/a2a` by default);
   - `token(Token)`: as in `mcp_serve/3`, bind every address and require `Authorization: Bearer Token`. Without it, bind 127.0.0.1 only;
   - `ssl(SSL)` and `timeout(Secs)`;
-  - `max_tasks(N)` and `keep(N, Secs)` for finished tasks.
+  - `max_tasks(N)` and `max_waiting(N)`;
+  - `keep(N, Secs)` for finished tasks and idle contexts.
+
+### Conversations
+
+**The goal form** handles several turns with `a2a_ask/2`: the task stays open in `input_required` between turns. A context is only an id it can read with `a2a_task/2`.
+
+**The model-plus-tools form** needs a choice about what a follow-up message does:
+- **Option: a task per turn.**
+  - Each message gets a reply, and its task completes.
+  - A later message in the same `contextId`, without a `taskId`, starts a new task. That task's model call carries the context's history, which the bridge keeps.
+  - This fits A2A's rule that a finished task takes no more messages.
+- **Option: a task per conversation.** It is left in `input_required` after each reply, and every later message continues it. Then no conversation ever ends, and the table can only drop one by age.
+- **Suggested:** a task per turn.
+  - The history kept is the user and agent turns, not the tool calls.
+  - It is capped in turns, kept per caller, and dropped with the context by `keep/2`.
+
+**A tool that needs a person.** An option `ask(true)` could give the model a built-in tool, `ask_user`. Calling it would move the task to `input_required`, and the next message's text would become the tool's result. That can come later.
+
+**Task or message.** A2A lets an agent answer with a bare message and no task.
+- **Option: always a task.** Then `GetTask` works for every reply, and artifacts have a home.
+- **Option: a message for the model-plus-tools form,** which is lighter.
+- **Suggested:** always a task. Clients must handle both anyway.
 
 ### The card
 
@@ -203,7 +306,7 @@ The card is a Prolog term, made JSON when served:
 	card(Name, Description, Version, Skills, Options)
 
 - Each skill is `skill(Id, Name, Description, Tags, Examples)`.
-- `supportedInterfaces` comes from the server's own URL and bindings.
+- `supportedInterfaces` comes from the server's own URL, the binding `JSONRPC` and `protocolVersion` `1.0`.
 - `capabilities` comes from what's built: `streaming` once SSE is.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
 - **From tools.** With the `tools(...)` form, each tool can give a skill: its name as `id`, its description, and tags given in Options.
@@ -216,17 +319,21 @@ The card is a Prolog term, made JSON when served:
 ### Calling: remote agents as actors and tools
 
 - `a2a_card(URL, Card)` fetches and checks a remote card, honouring its `ETag`.
-- `a2a_send(URL, Message, Result, Options)` makes one blocking `SendMessage`. Result is `task(...)` or `message(...)`.
+- `a2a_send(URL, Parts, Reply, Options)` makes one blocking `SendMessage`. Reply is as in *Terms*. Options include `context(Id)`, `task(Id)` and `token(T)`.
 - `a2a_get/3` and `a2a_cancel/3` map onto `GetTask` and `CancelTask`.
-- **As an actor:** `a2a_actor(URL, Pid)` spawns a proxy, and `actor_call(Pid, Text, Reply)` runs a task to its end. An `INPUT_REQUIRED` state comes back as `ask(Text)` for the caller to answer.
+- **As an actor:** `a2a_actor(URL, Pid)` spawns a proxy, and `actor_call(Pid, Parts, Reply)` runs a task to its end.
+  - An `input_required` state comes back as `ask(Parts)`, for the caller to answer with another call.
   - Remote A2A agents then join a Web Actors system like any other actor: monitored, linked, and found through groups.
-- **As a tool:** `a2a_tool(URL, Tool)` builds a `tool(Name, Description, Schema, Goal)` from the remote card, with the schema `{"message": string}`. `llm_agent/4` can then delegate to it, and `mcp_serve/3` can offer it to an MCP host.
+- **As a tool:** `a2a_tool(URL, Tool)` builds a `tool(Name, Description, Schema, Goal)` from the remote card, with the schema `{"message": string}`.
+  - `llm_agent/4` can then delegate to it.
+  - `mcp_serve/3` can offer it to an MCP host.
+- **Streams from other servers.** Most of them send SSE chunked, which `http_open/3` reads whole before returning. So the calling side uses blocking `SendMessage` until streaming reads are built (*What Trealla lacks*, 3).
 
 ### Trust
 
 - **A gateway is a trust boundary,** as `library(mcp)` is. Its clients get whatever its agent does, on trusted nodes.
 - **What it binds.** It listens on loopback unless given a token. It wants HTTPS (`ssl(...)`) whenever it listens beyond loopback.
-- **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks apart, as the spec asks.
+- **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks.
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
 - **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
@@ -236,68 +343,115 @@ The card is a Prolog term, made JSON when served:
 **Has:**
 - `http_server/2`, and the JSON-RPC handling and `Origin` and token checks of `library(mcp)`;
 - `library(json)`, and the schema checks and tool runner of `library(llm)`;
-- actors, monitors, process groups and nodes;
+- actors on tasks or threads, monitors, process groups and nodes;
 - `uuid/1`, `crypto_n_random_bytes/2`, `sha_hash/3`, `hmac_sha/4`, `base64/3` and `get_time/1`.
 
-**Lacks:**
-1. **Streaming replies from `http_server/2`.** A handler's output is captured whole and sent with a `Content-Length` (`thread_httpd.pl`), so it can't stream SSE.
-   - `http_switch_protocol/2` already hands a handler the raw connection after a 101.
-   - A variant that answers 200 with given headers, then hands over the connection, would serve SSE in a few lines.
-2. **Streaming reads in `http_open/3`.** A chunked body is read into memory whole before the caller sees it, so a client can't follow an SSE stream as it arrives.
-   - A chunk-decoding stream would fix that.
-   - Until then, the client side can call `SendMessage` with `returnImmediately` and poll `GetTask`.
-3. **Public-key signatures for signed cards.** Trealla has hashes and HMACs but no ES256 or RSA signing. Options:
+**Lacks**, the first three in `library(http)` alone:
+1. **Requests that wait without holding up the server:** `http_spawn/2` (*Threads and requests*).
+2. **Replies that stream:** `http_stream_reply/2`, a 200 counterpart of `http_switch_protocol/2`, which already hands a handler the raw connection after a 101.
+3. **Reads that stream.** `http_open/3` reads a chunked body whole before the caller sees it. A body without chunking and without a `Content-Length` it already hands over as it arrives.
+   - So a Trealla client could follow a Trealla server's stream once item 2 is built, but not most other servers' streams, which are chunked.
+   - A stream that decodes chunks as they are read may need C.
+4. **Public-key signatures for signed cards.** Trealla has hashes and HMACs but no ES256 or RSA signing. Options:
    - a C builtin over OpenSSL's EVP signing calls, in TLS builds only, named as SWI-Prolog's `library(crypto)` names them (`ecdsa_sign/4`);
    - the FFI to libcrypto;
    - sign the card outside tpl and serve it as given.
-4. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. A small predicate in Prolog.
-5. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover clients that matter.
+5. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. A small predicate in Prolog.
+6. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover the clients that matter.
+
+## Testing
+
+**In the tree**, in `make misc`, as `tests/misc/mcp_http.sh` does for MCP:
+- A shell test starts a tpl server, and a tpl client posts JSON-RPC to it through `http_open/3`.
+- The model-plus-tools form uses a stub model server, as `llm_tools.pl` does.
+- Cases:
+  - each method, and each error code the bridge raises;
+  - a missing or unsupported `A2A-Version`;
+  - multi-turn through `a2a_ask/2`, and through a context's history;
+  - `CancelTask` during a long task;
+  - a crashing goal, which must end `failed`;
+  - tasks kept apart per caller;
+  - `GetTask` answered while a blocking `SendMessage` waits;
+  - a stream read to its end.
+
+**By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
+- **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
+- **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
+- **The calling side** is checked against a sample agent of the Python SDK.
 
 ## Order of work
 
-1. **The server, JSON-RPC binding.**
-   - `SendMessage` (blocking and `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
+**On main**, since they touch only `library(http)` and serve more than A2A. `library(mcp)`'s HTTP server on `nodes` can use the first at the next merge.
+1. `http_spawn/2`.
+2. `http_stream_reply/2`.
+3. Streaming reads of chunked bodies in `http_open/3`.
+
+**On `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
+
+4. **`library(a2a)`'s server over JSON-RPC:**
+   - the bridge actor and its table;
+   - `SendMessage` (blocking, and with `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
    - the card at the well-known path;
-   - bearer tokens;
-   - both agent forms, with `a2a_ask/2` for multi-turn tasks.
-   - Tested as `mcp_http.sh` is: a misc test posting JSON-RPC to a local server through `http_open/3`, with a stub model server for the `tools(...)` form as `llm_tools.pl` has.
-2. **Streaming:** the 200-and-hand-over change to `thread_httpd`, then `SendStreamingMessage` and `SubscribeToTask`.
-3. **The client side:** `a2a_card/2`, `a2a_send/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1.
-4. **Later, each on its own:** the HTTP+JSON binding (the same handlers behind other paths), push notifications, the extended card, signed cards.
+   - bearer tokens and the version check;
+   - both agent forms, with `a2a_ask/2` and a context's history;
+   - the tests in the tree, then the TCK at the `must` level.
+5. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`.
+6. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 4, then against the Python SDK's sample agent.
+7. **Later, each on its own:**
+   - the HTTP+JSON binding (the same handlers behind other paths);
+   - push notifications;
+   - the extended card;
+   - signed cards, with JCS and signing done on main first.
 
 ## Decisions
 
 1. **Which versions.**
-   - Option: 1.0 only, and say so: 0.3 clients without a version header get `VersionNotSupportedError`.
-   - Option: also a 0.3 interface. It has other method names (`message/send`), `kind` fields, lower-case enums and other part shapes, so it is a second encoder and decoder, not aliases.
-   - Suggested: 1.0 only at first.
+   - Option: 1.0 only. Clients sending no version header get `VersionNotSupportedError`, as the Python SDK's server does by default.
+   - Option: also a 0.3 interface, a second encoder and decoder.
+   - Suggested: 1.0 only. Accept `1.0` and `1.0` with a patch number; refuse other minors, as the spec asks, though the SDK's server checks only the major.
 2. **Binding first.**
    - Option: JSON-RPC, which reuses `library(mcp)`'s request handling.
    - Option: HTTP+JSON, which needs no envelope.
    - Suggested: JSON-RPC.
-3. **One agent per gateway, or many.**
+3. **Requests that wait** (*Threads and requests*).
+   - Option: `workers(N)` in `http_server/2`.
+   - Option: `http_spawn/2`.
+   - Suggested: `http_spawn/2`.
+4. **A thread per task.**
+   - Option: each task actor gets its own thread, capped by `max_tasks(N)`.
+   - Option: task actors share the bridge's thread, which one model call would then block for all of them.
+   - Suggested: a thread per task.
+5. **Follow-ups in the model-plus-tools form** (*Conversations*).
+   - Option: a task per turn, with the context's history.
+   - Option: a task per conversation.
+   - Suggested: a task per turn.
+6. **Task or message** for replies (*Conversations*). Suggested: always a task.
+7. **One agent per gateway, or many.**
    - Option: one agent per gateway, its skills drawn from groups.
    - Option: an agent per tenant or path.
    - Suggested: one per gateway.
-4. **Task state.**
-   - Option: a table in the bridge, kept by events from the actor and its monitor.
-   - Option: ask the actor each time, which fails once it has ended.
-   - Suggested: the table.
-5. **Finished tasks.**
+8. **Finished tasks and idle contexts.**
    - Option: in memory, with a cap and an age.
    - Option: on disk, as SQLite, so they survive a restart.
    - Suggested: in memory first.
-6. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla lacks*, 3, when they're wanted.
-7. **Where it lives.**
-   - Option: a new `library(a2a)`, beside `library(mcp)` and on the same footing: it needs neither nodes nor actors' remote parts for a single-node agent.
-   - Option: inside `library(actors/webnodes)`.
-   - Suggested: `library(a2a)`.
+9. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla lacks*, 4, when they're wanted.
+10. **Where it lives.**
+    - Option: a new `library(a2a)`, beside `library(mcp)`.
+    - Option: inside `library(actors/webnodes)`.
+    - Suggested: `library(a2a)`, on `nodes`, with its `library(http)` groundwork on main.
 
-## To confirm in the spec
+## Spec points
 
-- Whether any binding is mandatory. Section 5 says only that an agent declares what it supports.
-- The JSON-RPC method string style. Section 9.1 says PascalCase, as in the table above, but one example in 9.3 uses `category/action`.
-- How errors are encoded over HTTP+JSON: `google.rpc.Status` as JSON, which *What's new in v1* says, or `application/problem+json`, as one example in section 6 shows.
-- Whether Task has an `extensions` field, which *What's new* lists and the task table in section 4 doesn't.
-- Whether an artifact update has an `index` field, which some examples show and the table in section 4 doesn't.
-- The release date of 1.0.0.
+**Settled by `a2a.proto` and the Python SDK**, where the prose spec contradicts itself:
+- **Method names.** JSON-RPC method names are the PascalCase operation names (`SendMessage`). One example in the spec's section 9.3 shows `category/action`. The SDK's 1.0 server accepts only the PascalCase names unless built with 0.3 compatibility.
+- **Version header.** Clients send `A2A-Version: 1.0`. The spec's examples in sections 9.2, 10.2, 11.2 and 14.2.1 show `0.3`, and the one in 6.4 answers `0.5` with a list holding only `0.3`; all are stale.
+- **`SendMessage`'s result** is wrapped, as `{"task": ...}` or `{"message": ...}`. `GetTask` and `CancelTask` return a bare task.
+- **Enums** are spelt as in the proto: `TASK_STATE_COMPLETED`, `ROLE_USER`. The spec's prose still says "input-required" in places.
+  - The SDK reads an unknown enum value as `..._UNSPECIFIED`.
+  - The bridge refuses one instead, with -32602.
+- **Fields.** A task has no `extensions` field, and an artifact update has no `index`.
+- **Errors** over JSON-RPC go with HTTP 200, with `data` as a list holding one `google.rpc.ErrorInfo`.
+
+**Still open:**
+- How errors are encoded over HTTP+JSON. *What's new in v1* says `google.rpc.Status` as JSON, but one example in section 6 shows `application/problem+json`. It matters only when that binding is built.
+- Which backward-compatible card fields the SDK adds when it serves a card, as 0.3 clients may look for them. That matters only if 0.3 is served.
