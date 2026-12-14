@@ -3,7 +3,8 @@ https: [line1,line2,line3]
 task: [line1,line2,line3]
 split, extension, trailer: 'éA\n0123456789'
 big: 2000 characters
-bad framing: hello
+bad framing: hello, then io_error, io_error
+bad framing in a task: hello, then io_error, io_error
 cut short: hellowor
 kept open: hello
 http_get: 'via http_get\n'

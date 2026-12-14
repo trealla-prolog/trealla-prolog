@@ -870,6 +870,7 @@ struct stream_ {
 	bool sock_nb:1;						// a non-blocking socket, read by recv() into srcbuf, see tpl_set_nonblocking()
 	bool sock_eof:1;					// ... which found end of file, as feof() would
 	bool sock_error:1;					// ... or an error, EAGAIN with nothing waiting among them, as ferror() would
+	bool chunk_bad:1;					// its chunked body's framing was bad, so reads raise io_error, see chunk_read()
 	bool is_string:1;					// reads from sb, has no FILE
 	bool str_eof:1;
 	bool is_engine:1;

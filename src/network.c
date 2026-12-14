@@ -704,7 +704,8 @@ static bool chunk_frame(struct chunk_state_ *c)
 	return true;
 }
 
-// As sock_read(), for a chunked body. Framing that is not chunked is an error, EIO, from then on.
+// As sock_read(), for a chunked body. Framing that is not chunked fails every read from then on as interrupted,
+// which every reader, a task's too, reports through throw_read_timeout(): chunk_bad makes that io_error(read, S).
 static int chunk_read(stream *str, char *dst, size_t len)
 {
 	struct chunk_state_ *c = str->chunk;
@@ -712,8 +713,8 @@ static int chunk_read(stream *str, char *dst, size_t len)
 	for (;;) {
 		if ((c->state == CHUNK_BAD) || !chunk_frame(c)) {
 			c->state = CHUNK_BAD;
-			str->sock_error = true;
-			errno = EIO;
+			str->chunk_bad = true;
+			errno = EINTR;
 			return -1;
 		}
 

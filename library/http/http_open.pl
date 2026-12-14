@@ -41,8 +41,9 @@ status(Code, Reason), unless status_code/1 is given.
 
 The stream is the connection itself, so the body can be read as it
 arrives, as Server-Sent Events are; a chunked body is decoded as it is
-read. After a 101 Switching Protocols it is the connection, for the
-protocol switched to. Close it when done.
+read, and framing that isn't chunked makes each read from there raise
+io_error(read, Stream). After a 101 Switching Protocols it is the
+connection, for the protocol switched to. Close it when done.
 */
 
 :- use_module(library(lists)).

@@ -1,7 +1,8 @@
 % http_open/3 decodes a chunked body as it is read, so each chunk reaches the caller as it arrives: over HTTP and
 % HTTPS, and from a task. Chunk extensions, trailers, a character split across chunks and a chunk bigger than a
-% read are decoded; the body ends after the last chunk though the connection stays open, and framing that isn't
-% chunked, or a connection closed early, ends it there. A build without threads or TLS prints the same.
+% read are decoded; the body ends after the last chunk though the connection stays open, or where a connection
+% closed early cuts it short. Once framing isn't chunked every read raises io_error(read, S), a task's too, where
+% a task's read once retried for ever. A build without threads or TLS prints the same.
 
 :- use_module(library(http/http_open)).
 :- use_module(library(http/http_client)).
@@ -16,7 +17,8 @@ expected([
 	'task: [line1,line2,line3]',
 	'split, extension, trailer: \'éA\\n0123456789\'',
 	'big: 2000 characters',
-	'bad framing: hello',
+	'bad framing: hello, then io_error, io_error',
+	'bad framing in a task: hello, then io_error, io_error',
 	'cut short: hellowor',
 	'kept open: hello',
 	'http_get: \'via http_get\\n\''
@@ -57,7 +59,8 @@ lines(H, [H, "6\r\nline1\n\r\n", await, "6\r\nline2\n\r\n", await, "6\r\nline3\n
 replies(H, [L, L, L,
 	[H, bytes([0'1,13,10,0xC3,13,10]), bytes([0'3,0';,0'e,0'=,0'1,13,10,0xA9,0'A,10,13,10]), "A\r\n0123456789\r\n", "0\r\nTrailer: x\r\n\r\n"],
 	[H, "7D0\r\n", Big, "\r\n0\r\n\r\n"],
-	[H, "5\r\nhello\r\nzz\r\nworld\r\n"],
+	[H, "6\r\nhello\n\r\nzz\r\nworld\r\n"],
+	[H, "6\r\nhello\n\r\nzz\r\nworld\r\n"],
 	[H, "5\r\nhello\r\n", "5\r\nwor"],
 	[H, "5\r\nhello\r\n0\r\n\r\n", await],
 	[H, "4\r\nvia \r\n9\r\nhttp_get\n\r\n0\r\n\r\n"]
@@ -79,7 +82,9 @@ run :-
 	actor_recv(lines(Ls3)), format("task: ~w~n", [Ls3]),
 	body(U, B4), show('split, extension, trailer', B4),
 	body(U, B5), string_length(B5, N5), format("big: ~d characters~n", [N5]),
-	body(U, B6), show('bad framing', B6),
+	bad_framing(U, B6), format("bad framing: ~w~n", [B6]),
+	actor_spawn((bad_framing(U, B), actor_send(Me, bad(B))), _, []),
+	actor_recv(bad(B6t)), format("bad framing in a task: ~w~n", [B6t]),
 	body(U, B7), show('cut short', B7),
 	body(U, B8), thread_send_message(go, go), show('kept open', B8),
 	http_get(U, B9, []), show(http_get, B9),
@@ -118,3 +123,16 @@ body(U, B) :-
 	http_open(U, S, []),
 	read_string(S, _, B),
 	close(S).
+
+% The line before the bad framing, then what a bulk read and a character read each raise.
+
+bad_framing(U, Out) :-
+	http_open(U, S, []),
+	read_line_to_string(S, L),
+	read_error(read_string(S, _, _), E1),
+	read_error(get_char(S, _), E2),
+	close(S),
+	format(atom(Out), "~s, then ~w, ~w", [L, E1, E2]).
+
+read_error(G, E) :-
+	catch((G, E = none), error(E0, _), (E0 = io_error(read, _) -> E = io_error ; E = E0)).
