@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts for Andrew (2026-12-14), and nothing in them is posted. The design after them is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The design after them is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -14,7 +14,7 @@ The positioning and Closing the gaps below are drafts for Andrew (2026-12-14), a
 
 ### Two platforms, two audiences
 
-Trinity's Web Prolog, as Andrew reads it, is built around people. Someone works at a shell or a notebook in a browser and talks to Prolog on the web. Its design follows from that: it ships source to the far side (`src_text`) and sandboxes the goals it runs.
+Trinity's Web Prolog, as read here, is built around people. Someone works at a shell or a notebook in a browser and talks to Prolog on the web. Its design follows from that: it ships source to the far side (`src_text`) and sandboxes the goals it runs.
 
 Web Actors is built around programs. Agents run for a long time, talk to other agents rather than to a person, and fail and recover without anyone watching. Its design follows from that instead:
 
@@ -51,7 +51,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 ### What the claim still needs
 
-Each of these is a decision for Andrew, and each lists its options.
+Each of these is a decision still to make, and each lists its options.
 
 Closing the gaps, after the positioning, proposes a design for items 1 to 5.
 
@@ -91,7 +91,7 @@ The decision is open. Options:
 - a site page;
 - a Show and tell discussion with the demo.
 
-Any of them is posted only on Andrew's word.
+Nothing is posted until that's decided.
 
 ## Closing the gaps
 
@@ -191,7 +191,7 @@ Step 7 is work, not design.
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: steps 1 to 6 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 6 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. Andrew settled the six questions it left open the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
+**Status: steps 1 to 6 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 6 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. The six questions it left open were settled the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
 
 **In one line:** a Prolog library, `library(actors/webnodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
@@ -207,7 +207,7 @@ Probing and reading the code found these, each covered below:
 - **Ticks and replies get a thread of their own.** Task actors aren't time-sliced by default, so a busy actor on the ticks' thread would get its node dropped.
 - **Two values in C.** "Is a node up, and what's its name?" is asked on every spawn. A dynamic fact takes the module lock when threads run, which is what abf350a4 took off the spawn path. `bb_get/2` costs 125-180 ns here.
 - **`library(http/thread_httpd)` needs a started hook**, so `node_start/1` can report a port already in use. `node_stop/0` has to wake the accept, since `http_stop_server/2` takes effect only at the next connection.
-- **Cyclic terms are not accepted** (Andrew, 2026-12-13). `~k` writes `X = f(X)` as `f(...)`, which reads back as `f('...')` with no error.
+- **Cyclic terms are not accepted** (decided 2026-12-13). `~k` writes `X = f(X)` as `f(...)`, which reads back as `f('...')` with no error.
 - **The sketch's "To settle" items are decided** below, and so are six questions the design raised (Decisions).
 
 ## Scope
@@ -550,7 +550,7 @@ These are found by scanning `'$actor_link'(L, _@Node)`, `'$actor_monitor'(_@Node
 
 ## Decisions
 
-Six questions the design left open, settled by Andrew on 2026-12-13, who took the recommendation each time. Each keeps the options it had, for a later review.
+Six questions the design left open, settled on 2026-12-13 with the recommendation each time. Each keeps the options it had, for a later review.
 
 1. **The default cookie.**
    - Options: read a cookie file and create it, random and readable only by the user, if it's missing, as Erlang does with `~/.erlang.cookie`; or require `cookie(C)`.
