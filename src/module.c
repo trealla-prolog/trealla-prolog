@@ -2696,6 +2696,33 @@ static void mark_tail_positions(cell *body)
 	}
 }
 
+// The tail calls process_cell() and mark_tail_positions() mark, for a clause entering the database with its marks
+// cleared: asserted, it is not processed again unless it has text goals. The cells that reach the clause's end are
+// the body and each last argument down from it.
+
+static void mark_tail_cells(clause *cl)
+{
+	cell *body = get_body(cl->cells);
+
+	if (!body)
+		return;
+
+	for (cell *c = body; is_interned(c); ) {
+		if ((!is_builtin(c) && !is_evaluable(c)) || is_named(c, g_call_s))
+			c->flags |= FLAG_INTERNED_TAIL_CALL;
+
+		unsigned arity = get_arity(c);
+
+		if (!arity)
+			break;
+
+		for (c++; --arity; )
+			c += c->num_cells;
+	}
+
+	mark_tail_positions(body);
+}
+
 void process_clause(module *m, clause *cl)
 {
 	cl->is_unique = false;
@@ -2795,7 +2822,7 @@ bool module_dump_term(module* m, cell *p1)
 			printf(", '%s'", C_STR(q, tmp));
 
 		if (is_var(tmp))
-			printf(", local=%d, temp=%d, anon=%d", is_local(tmp), is_temporary(tmp), is_anon(tmp));
+			printf(", temp=%d, anon=%d", is_temporary(tmp), is_anon(tmp));
 
 		if (is_ref(tmp))
 			printf(", slot=%u, ctx=%u", tmp->var_num, tmp->val_ctx);
@@ -2975,7 +3002,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	if (is_cstring(c))
 		convert_owned_to_literal(m, c);
 
-	// An asserted clause keeps the marks process_clause() gave the term it copies, which a text goal never had
+	// A text goal never had what process_clause() looks up, so such a clause is processed again once it is in
 
 	cell *body = get_body(p1);
 	bool reprocess = body && intern_body_goals(m, body) && !consulting;
@@ -3068,6 +3095,8 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	r->cl.cells[p1->num_cells] = (cell){0};
 	r->cl.cells[p1->num_cells].tag = TAG_END;
 	r->cl.num_vars = num_vars;
+	reset_clause_marks(&r->cl);
+	mark_tail_cells(&r->cl);
 	head_signatures(pr, get_head(r->cl.cells), r->cl.arg_sig);
 	r->cl.is_purgeable = clause_is_purgeable(r->cl.cells);
 	r->cl.is_touch_tracked = pr->is_dynamic;

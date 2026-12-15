@@ -140,6 +140,47 @@ static bool bif_findnsols_ge_2(query *q)
 	return true;
 }
 
+// The queue's solutions as a list, each copied with fresh variables, and the queue dropped. The copy follows no ref
+// (q->noderef): see deep_copy() in heap.c. NULL if out of memory.
+
+static cell *queue_to_list(query *q)
+{
+	pl_idx num_cells = queuen_used(q), cycles_cnt;
+	const pl_idx solns_cells = num_cells;
+	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
+	cell *solns = take_queuen(q);
+	drop_queuen(q);
+
+	if (!solns_cells) {
+		free_solns(solns, 0);
+		TPL_free(cycles);
+		return make_nil();
+	}
+
+	bool ok = init_tmp_heap(q) != NULL;
+
+	for (cell *c = solns; ok && num_cells; num_cells -= c->num_cells, c += c->num_cells) {
+		cell *tmp = alloc_tmp(q, 1);
+
+		if (!(ok = tmp != NULL))
+			break;
+
+		make_instr(tmp, g_dot_s, NULL, 2, 0);
+		q->noderef = true;
+		ok = copy_term_to_tmp(q, c, q->st.cur_ctx, false) != NULL;
+		q->noderef = false;
+	}
+
+	cell *l = ok ? end_list(q) : NULL;
+	free_solns(solns, solns_cells);
+
+	if (l && !close_queued_cycles(q, cycles, cycles_cnt, l))
+		l = NULL;
+
+	TPL_free(cycles);
+	return l;
+}
+
 static bool bif_findnsols_4(query *q)
 {
 	GET_FIRST_ARG(p0,any);
@@ -228,32 +269,8 @@ static bool bif_findnsols_4(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q), cycles_cnt;
-	const pl_idx solns_cells = num_cells;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *solns = take_queuen(q);
-	drop_queuen(q);
-
-	// Now grab matching solutions with fresh variables for each...
-
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
-
-	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
-		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-		make_instr(tmp, g_dot_s, NULL, 2, 0);
-		q->noderef = true;
-		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
-		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-	}
-
-	cell *l = end_list(q);
-	free_solns(solns, solns_cells);
-	CHECKED(l, TPL_free(cycles));
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -303,32 +320,8 @@ static bool bif_iso_findall_3(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q), cycles_cnt;
-	const pl_idx solns_cells = num_cells;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *solns = take_queuen(q);
-	drop_queuen(q);
-
-	// Now grab matching solutions with fresh variables for each...
-
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
-
-	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
-		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-		make_instr(tmp, g_dot_s, NULL, 2, 0);
-		q->noderef = true;
-		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
-		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-	}
-
-	cell *l = end_list(q);
-	free_solns(solns, solns_cells);
-	CHECKED(l, TPL_free(cycles));
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -392,15 +385,19 @@ static enum trial trial_unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ct
 	if (!push_choice(q) || q->did_throw)
 		return TRIAL_THREW;
 
+	const bool was_hooked = q->run_hook;			// pending from an earlier unify(), whose binding stays
+	const pl_idx was_tp = q->before_hook_tp;
+	q->run_hook = false;
 	const bool ok = unify(q, p1, p1_ctx, p2, p2_ctx);
 	const bool hooked = q->run_hook;
-	q->run_hook = false;
 
 	if (q->did_throw)								// unwinding to the catcher took the bindings and this choice
 		return TRIAL_THREW;
 
 	undo_me(q);
 	drop_choice(q);
+	q->run_hook = was_hooked;
+	q->before_hook_tp = was_tp;
 	return hooked ? TRIAL_HOOKED : ok ? TRIAL_UNIFIES : TRIAL_APART;
 }
 
@@ -513,6 +510,13 @@ static bool bif_iso_notunifiable_2(query *q)
 
 bool bif_iso_unify_2(query *q)
 {
+	if ((q->st.instr->flags & FLAG_INTERNED_FIRST_VARS)
+		&& ((q->flags.occurs_check != OCCURS_CHECK_FALSE) || q->sto_watch)) {
+		GET_FIRST_RAW_ARG(p1,any);
+		GET_NEXT_RAW_ARG(p2,any);
+		return unify_literal(q, p1, p1_ctx, p2, p2_ctx);
+	}
+
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 	return unify(q, p1, p1_ctx, p2, p2_ctx);
@@ -1581,27 +1585,6 @@ static const char *find_bytes(const char *hay, size_t haylen, const char *needle
 	return NULL;
 }
 
-// Each unify() starts afresh, dropping a hook the one before flagged, so a builtin binding several variables notes the
-// first hook and puts it back once all are bound: the hook then sees every binding from that one on.
-
-typedef struct { pl_idx tp; bool hooked; } hook_mark;
-
-static inline void note_hook(query *q, hook_mark *h)
-{
-	if (q->run_hook && !h->hooked) {
-		h->hooked = true;
-		h->tp = q->before_hook_tp;
-	}
-}
-
-static inline void keep_hook(query *q, const hook_mark *h)
-{
-	if (h->hooked) {
-		q->run_hook = true;
-		q->before_hook_tp = h->tp;
-	}
-}
-
 static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx, cell *p5)
 {
 	if (!q->retry) {
@@ -1635,16 +1618,12 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	// The scan works in bytes, these three count characters.
 
 	cell tmp;
-	hook_mark h = {0};
 	make_int(&tmp, substrlen_utf8(src, off));
 	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	note_hook(q, &h);
 	make_int(&tmp, substrlen_utf8(s, len));
 	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	note_hook(q, &h);
 	make_int(&tmp, substrlen_utf8(src2 + len, after));
 	unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	keep_hook(q, &h);
 	return true;
 }
 
@@ -1738,7 +1717,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 			q->st.v1 = i;
 			q->st.v2 = j + 1;
 			CHECKED(push_choice(q));
-			hook_mark h = {0};
 			cell tmp;
 			size_t before = i;
 			make_int(&tmp, before);
@@ -1751,7 +1729,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
-			note_hook(q, &h);
 			size_t len = j;
 			make_int(&tmp, len);
 			cell *c3 = shared ? deref(q, p3, p3_ctx) : p3;
@@ -1762,7 +1739,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
-			note_hook(q, &h);
 			size_t after = (len_p1 - before) - len;
 			make_int(&tmp, after);
 			cell *c4 = shared ? deref(q, p4, p4_ctx) : p4;
@@ -1773,7 +1749,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
-			note_hook(q, &h);
 			size_t ipos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i);
 			size_t jpos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i + j);
 
@@ -1783,7 +1758,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 			if (is_atom(c5) && !CMP_STRING_TO_CSTRN(q, c5, C_STR(q, &tmp), C_STRLEN(q, &tmp))) {
 				unshare_cell(&tmp);
-				keep_hook(q, &h);
 
 				if (fixed) {
 					drop_choice(q);
@@ -1803,7 +1777,6 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 			}
 
 			unshare_cell(&tmp);
-			keep_hook(q, &h);
 
 			if (fixed) {
 				drop_choice(q);
@@ -1877,14 +1850,9 @@ static bool do_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (!ok || same)
 		return ok;
 
-	hook_mark h = {0};
-	note_hook(q, &h);
 	CHECKED(make_concat_piece(q, &tmp, p3, s3, off, len3-off, strings));
 	ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
-
-	if (ok)
-		keep_hook(q, &h);
 
 	return ok;
 }
@@ -3457,43 +3425,11 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 	return true;
 }
 
-static cell *convert_to_list(query *q, cell *c, pl_idx num_cells)
-{
-	if ((!num_cells || !c->num_cells)) {
-		cell *c = alloc_tmp(q, 1);
-		if (!c) return c;
-		make_atom(c, g_nil_s);
-		return c;
-	}
-
-	allocate_list(q, c);
-	num_cells -= c->num_cells;
-	c += c->num_cells;
-
-	while (num_cells > 0) {
-		append_list(q, c);
-		num_cells -= c->num_cells;
-		c += c->num_cells;
-	}
-
-	// This function is only ever called on a queue which
-	// already has a safe_copy done, so the end_list below
-	// can do an unsafe copy.
-
-	return end_list_unsafe(q);
-}
-
 static bool bif_sys_list_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	pl_idx cycles_cnt;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *l = convert_to_list(q, q->queues[q->st.qnum].queue, q->queues[q->st.qnum].qp);
-	CHECKED(l, TPL_free(cycles));
-	drop_queuen(q);
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 }
 
@@ -7947,6 +7883,29 @@ static bool bif_sys_det_length_rundown_2(query *q)
 	return unify(q, xp1, xp1_ctx, save_l, q->st.cur_ctx);
 }
 
+// '$memberchk'(E, List, Tail): Tail is [] when found, or List's open tail. A hook that an element's unification wakes
+// may refuse it, so Tail is then the list from that element and '$memberchk_hooked'(E, Tail) runs next, to try it and
+// the rest as once(member/2) would.
+
+static bool memberchk_hooked(query *q, cell *l, pl_ctx l_ctx, cell *p3, pl_ctx p3_ctx)
+{
+	undo_me(q);
+	drop_choice(q);
+	CHECKED(unify(q, p3, p3_ctx, l, l_ctx));
+	GET_RAW_ARG(1,e);
+	GET_RAW_ARG(3,t);
+	cell *tmp = alloc_heap(q, 2+e->num_cells+t->num_cells);
+	CHECKED(tmp);
+	make_instr(tmp, new_atom(q->pl, "$memberchk_hooked"), NULL, 2, e->num_cells+t->num_cells);
+	pl_idx n = 1;
+	n += dup_cells_by_ref(tmp+n, e, e_ctx, e->num_cells);
+	n += dup_cells_by_ref(tmp+n, t, t_ctx, t->num_cells);
+	make_call(q, tmp+n);
+	q->noskip = true;
+	q->st.instr = tmp;
+	return true;
+}
+
 static bool bif_sys_memberchk_3(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -7961,6 +7920,9 @@ static bool bif_sys_memberchk_3(query *q)
 		pl_ctx h_ctx = q->latest_ctx;
 
 		if (unify(q, p1, p1_ctx, h, h_ctx)) {
+			if (q->run_hook)
+				return memberchk_hooked(q, p2, p2_ctx, p3, p3_ctx);
+
 			drop_choice(q);
 			unify(q, p3, p3_ctx, make_nil(), q->st.cur_ctx);
 			return true;
@@ -7975,8 +7937,10 @@ static bool bif_sys_memberchk_3(query *q)
 	if (is_nil(p2))
 		return false;
 
-	unify(q, p3, p3_ctx, p2, p2_ctx);
-	return true;
+	if (!is_var(p2))
+		return throw_error(q, p2, p2_ctx, "type_error", "list");
+
+	return unify(q, p3, p3_ctx, p2, p2_ctx);
 }
 
 bool bif_sys_make_string_2(query *q)

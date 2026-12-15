@@ -160,10 +160,6 @@ inline static cell *get_queuen(query *q)
 // outlives the query. Order matters: unshare only AFTER end_list() has
 // taken its refs, or the last one drops to zero and the list gets
 // built over freed strbufs.
-//
-// NB. not every queue works this way: bif_sys_list_1() converts with an
-// explicitly unsafe copy that TRANSFERS ownership to the new list, so
-// that path must keep freeing the buffer raw via drop_queuen().
 
 inline static void free_solns(cell *solns, pl_idx num_cells)
 {

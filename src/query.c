@@ -1930,6 +1930,9 @@ void undo_me(query *q)
 		memset(e, 0, sizeof(slot));
 		c->val_attrs = tr->attrs;
 	}
+
+	if (q->st.tp <= q->before_hook_tp)
+		q->run_hook = false;
 }
 
 static void try_me(query *q, unsigned num_vars)
@@ -2183,8 +2186,12 @@ static void commit_frame(query *q, bool head_has_vars)
 	bool is_det = !head_has_vars && cl->is_unique
 		&& !q->st.pr->is_var_in_head && !q->st.pr->is_var_in_first_arg
 		&& !q->st.pr->is_var_in_idx2_arg;
-	bool last_match = is_det || cl->is_first_cut || !has_next_key(q)
-		|| (is_next_cut(q->st.instr) && cl->is_fact);
+
+	// A hook woken by the head match runs after this and may fail, so only is_det and has_next_key(), which judge the
+	// goal as called, may drop the clause choice before it has.
+
+	bool last_match = is_det || !has_next_key(q)
+		|| (!q->run_hook && (cl->is_first_cut || (is_next_cut(q->st.instr) && cl->is_fact)));
 	bool tco = false;
 	const bool tail = last_match && is_tail_call(q->st.instr);
 	const bool vetoed = tail && q->no_tco;
@@ -3498,6 +3505,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 
 		cell *tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 		CHECKED(tmp);
+		unmark_body(tmp);
 		c = tmp;
 		cell *head = get_head(c);
 		const cell *c_body = get_logical_body(c);
@@ -3618,6 +3626,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		} else {
 			tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 			CHECKED(tmp);
+			unmark_body(tmp);
 		}
 
 		cell *head = get_head(tmp);

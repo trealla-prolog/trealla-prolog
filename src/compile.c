@@ -632,6 +632,103 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 	copy_term(dst, src);
 }
 
+// Counts each variable's cells in [c, end) into cnt, which has room for n.
+
+static void count_vars(const cell *c, const cell *end, unsigned *cnt, unsigned n)
+{
+	for (; c < end; c++) {
+		if (is_var(c) && !is_ref(c) && (c->var_num < n))
+			cnt[c->var_num]++;
+	}
+}
+
+// A clause's marks hold for its own cells in their places, and one asserted from data brings those of wherever its
+// cells were (a fact's argument, another clause's body), so they are cleared as it enters the database. Then the
+// head's are set: a variable met once there cannot be in the goal argument it meets, so unify_head() binds it
+// unchecked.
+
+void reset_clause_marks(clause *cl)
+{
+	for (cell *c = cl->cells; !is_end(c); c++) {
+		if (is_var(c))
+			c->flags &= ~FLAG_VAR_FIRST;
+		else if (is_interned(c))
+			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL | FLAG_INTERNED_NEXT_CUT);
+	}
+
+	const unsigned n = cl->num_vars;
+	unsigned local[64], *cnt = n <= 64 ? local : TPL_calloc(n, sizeof(unsigned));
+
+	if (!cnt)
+		return;
+
+	memset(cnt, 0, sizeof(unsigned) * n);
+	cell *h = get_head(cl->cells), *end = h + h->num_cells;
+	count_vars(h, end, cnt, n);
+
+	for (cell *c = h; c < end; c++) {
+		if (is_var(c) && !is_ref(c) && (c->var_num < n) && (cnt[c->var_num] == 1))
+			c->flags |= FLAG_VAR_FIRST;
+	}
+
+	if (cnt != local)
+		TPL_free(cnt);
+}
+
+// The same for a compiled =/2: a variable at its first occurrence in the clause, met once in the goal, cannot be in
+// what that goal unifies it with. The compiled goals are laid out in the order they run, after the head.
+
+static void mark_first_unifies(clause *cl)
+{
+	const unsigned n = cl->num_vars;
+	uint8_t *seen = TPL_calloc(n ? n : 1, 1);
+	unsigned *cnt = TPL_calloc(n ? n : 1, sizeof(unsigned));
+
+	if (!seen || !cnt) {
+		TPL_free(seen);
+		TPL_free(cnt);
+		return;
+	}
+
+	const cell *h = get_head(cl->cells);
+
+	for (const cell *c = h; c < h + h->num_cells; c++) {
+		if (is_var(c) && !is_ref(c) && (c->var_num < n))
+			seen[c->var_num] = 1;
+	}
+
+	for (cell *instr = cl->alt; !is_end(instr); instr += instr->num_cells) {
+		cell *end = instr + instr->num_cells;
+		const bool unify = is_builtin(instr) && instr->bif_ptr && (instr->bif_ptr->fn == bif_iso_unify_2)
+			&& (get_arity(instr) == 2);
+
+		if (unify)
+			count_vars(instr + 1, end, cnt, n);
+
+		for (cell *c = instr + 1; c < end; c++) {
+			if (!is_var(c) || is_ref(c) || (c->var_num >= n))
+				continue;
+
+			c->flags &= ~FLAG_VAR_FIRST;
+
+			if (unify && !seen[c->var_num] && (cnt[c->var_num] == 1)) {
+				c->flags |= FLAG_VAR_FIRST;
+				instr->flags |= FLAG_INTERNED_FIRST_VARS;
+			}
+		}
+
+		for (cell *c = instr + 1; c < end; c++) {
+			if (is_var(c) && !is_ref(c) && (c->var_num < n)) {
+				seen[c->var_num] = 1;
+				cnt[c->var_num] = 0;
+			}
+		}
+	}
+
+	TPL_free(seen);
+	TPL_free(cnt);
+}
+
 void compile_clause(predicate *pr, clause *cl, cell *body)
 {
 	if (cl->alt)
@@ -658,4 +755,6 @@ void compile_clause(predicate *pr, clause *cl, cell *body)
 
 	if (alt)
 		cl->alt = alt;
+
+	mark_first_unifies(cl);
 }

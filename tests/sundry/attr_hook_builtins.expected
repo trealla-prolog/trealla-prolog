@@ -1,0 +1,17 @@
+memberchk_wakes: woke(a) 
+memberchk_skips: b
+memberchk_none: none
+memberchk_elem: unbound
+memberchk_dif: b
+memberchk_det: b-true
+memberchk_partial: extended
+memberchk_tail_refuses: no
+memberchk_improper: type_error(list,b)
+memberchk_hooked_improper: type_error(list,b)
+clause_wakes: woke(a) 
+clause_skips: b
+clause_all: [b]
+functor_name: woke(g) 
+functor_arity: refused
+functor_both: woke(g) woke(1) 
+retractall_hooked: []
