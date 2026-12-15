@@ -145,7 +145,7 @@
             diff tests/misc/nodes_groups.expected nodes_groups.out
             bash tests/misc/nodes_code.sh > nodes_code.out
             diff tests/misc/nodes_code.expected nodes_code.out
-        - name: Tool loop and MCP
+        - name: Tool loop, MCP and A2A
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out
             diff tests/misc/llm_tools.expected llm_tools.out
@@ -153,6 +153,8 @@
             diff tests/misc/mcp_stdio.expected mcp_stdio.out
             bash tests/misc/mcp_http.sh > mcp_http.out
             diff tests/misc/mcp_http.expected mcp_http.out
+            bash tests/misc/a2a_http.sh > a2a_http.out
+            diff tests/misc/a2a_http.expected a2a_http.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

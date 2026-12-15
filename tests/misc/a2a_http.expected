@@ -1,0 +1,110 @@
+error: instantiation_error
+error: domain_error(a2a_transport,tcp)
+error: type_error(integer,x)
+error: domain_error(a2a_agent,nope)
+error: type_error(list,nope)
+error: domain_error(max_tasks,0)
+error: type_error(a2a_card,nope)
+error: type_error(pair,nope)
+error: type_error(tool,bad)
+outside a task: existence_error(a2a_task,self)
+card: 200 {"name":"tester","description":"Runs test tasks","supportedInterfaces":[{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"provider":{"url":"https:\/\/example.org","organization":"Example"},"version":"1.2.3","capabilities":{"streaming":false,"pushNotifications":false},"defaultInputModes":["text\/plain"],"defaultOutputModes":["text\/plain"],"skills":[{"id":"echo","name":"Echo","description":"Says it back","tags":["test"],"examples":["echo hi"]}]}
+cache: max-age=300
+card again: 304
+card posted: 405 GET only
+card with tokens: {"securitySchemes":{"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}},"securityRequirements":[{"schemes":{"bearer":{"list":[]}}}]}
+card from tools: [{"id":"weather","name":"weather","description":"Weather in a city","tags":[]}]
+no_version: error -32009 Version not supported: this agent speaks A2A 1.0 (VERSION_NOT_SUPPORTED)
+version_0_3: error -32009 Version not supported: this agent speaks A2A 1.0 (VERSION_NOT_SUPPORTED)
+version_1_1: error -32009 Version not supported: this agent speaks A2A 1.0 (VERSION_NOT_SUPPORTED)
+version_1_0_2: error -32001 Task not found (TASK_NOT_FOUND)
+parse_error: error -32700 Parse error
+no_jsonrpc: error -32600 Invalid Request
+batch: error -32600 Invalid Request
+no_method: error -32601 Method not found
+bad_params: error -32602 params must be an object
+SendStreamingMessage: error -32004 Streaming is not supported (UNSUPPORTED_OPERATION)
+SubscribeToTask: error -32004 Streaming is not supported (UNSUPPORTED_OPERATION)
+CreateTaskPushNotificationConfig: error -32003 Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
+GetExtendedAgentCard: error -32007 No extended agent card (EXTENDED_AGENT_CARD_NOT_CONFIGURED)
+no_id: error -32602 id must be a non-empty string
+get: 405 POST only
+wrong path: 404 Not Found: /other
+evil origin: 403 Forbidden: /a2a
+local_origin: COMPLETED "hi", history 2, artifacts none
+two_contents: error -32602 A part must hold one of text, raw, url and data
+bad_base64: error -32602 raw must be base64
+agent_role: error -32602 role must be ROLE_USER
+no_parts: error -32602 parts must be a non-empty list
+echo: COMPLETED "hello", history 2, artifacts none
+timestamp: ok
+ids: COMPLETED "ids of 32 and 32", history 2, artifacts none
+return_immediately: SUBMITTED "-", history 1, artifacts none
+later: COMPLETED "later", history 2, artifacts none
+crash: FAILED "boom", history 2, artifacts none
+fail: FAILED "The task's goal failed", history 2, artifacts none
+reject: REJECTED "Not today", history 2, artifacts none
+bad_reply: FAILED "error(type_error(text,foo(bar)),a2a_reply/1)", history 2, artifacts none
+artifacts: COMPLETED "done", history 3, artifacts report (A report): part 1, part 2; numbers: data [1,2]
+data: COMPLETED "{"x":[1,true]}", history 2, artifacts none
+raw: COMPLETED "4 bytes", history 2, artifacts copy: raw AP+AQQ==
+history_length_1: COMPLETED "history", history 1, artifacts none
+ask: INPUT_REQUIRED "Your name?", history 2, artifacts none
+answer: COMPLETED "Hello, Ada", history 4, artifacts none
+after_end: error -32004 The task has ended (UNSUPPORTED_OPERATION)
+unknown_task: error -32001 Task not found (TASK_NOT_FOUND)
+wrong_context: error -32602 contextId does not match the task's
+answer_now: WORKING "-", history 3, artifacts none
+history_0: COMPLETED "Hello, Ada", history 0, artifacts none
+history_1: COMPLETED "Hello, Ada", history 1, artifacts none
+history_negative: error -32602 historyLength must be an integer from 0
+history_all: COMPLETED "Hello, Ada", history 4, artifacts none
+while_held: WORKING "-", history 1, artifacts none
+held: COMPLETED "released", history 2, artifacts none
+cancel: CANCELED "-", history 1, artifacts none
+cleanup ran: true
+cancel_again: error -32002 The task has ended (TASK_NOT_CANCELABLE)
+cancel_unknown: error -32001 Task not found (TASK_NOT_FOUND)
+cancel_asking: CANCELED "-", history 2, artifacts none
+all: 17 of 17, page 50, next "": [CANCELED,CANCELED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,FAILED,REJECTED,FAILED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED]
+page_1: 2 of 17, page 2, next "2": [CANCELED,CANCELED]
+page_2: 2 of 17, page 2, next "4": [COMPLETED,COMPLETED]
+canceled: 2 of 2, page 50, next "": [CANCELED,CANCELED]
+canceled_by_number: 2 of 2, page 50, next "": [CANCELED,CANCELED]
+unspecified: 1 of 17, page 1, next "1": [CANCELED]
+future: 0 of 0, page 50, next "": []
+past: 1 of 17, page 1, next "1": [CANCELED]
+no_context: 0 of 0, page 50, next "": []
+page_size_0: error -32602 pageSize must be an integer from 1 to 100
+bad_token: error -32602 Invalid pageToken
+bad_status: error -32602 Unknown status
+bad_time: error -32602 Invalid statusTimestampAfter
+with artifacts: 2
+no_token: HTTP 401 unauthorized
+
+wrong_token: HTTP 401 unauthorized
+
+caller_a: COMPLETED "a", history 2, artifacts none
+b_gets_a: error -32001 Task not found (TASK_NOT_FOUND)
+b_lists: 0 of 0, page 50, next "": []
+a_lists: 1 of 1, page 50, next "": [COMPLETED]
+holding: SUBMITTED "-", history 1, artifacts none
+max_tasks: HTTP 503 Too many tasks
+
+after_release: COMPLETED "b", history 2, artifacts none
+too large: 413 request too large
+no length: HTTP/1.1 411 Length Required
+asking: INPUT_REQUIRED "Your name?", history 2, artifacts none
+ask_timed_out: FAILED "No reply came within 1 seconds", history 3, artifacts none
+turn_1: COMPLETED "Sunny in Paris.", history 2, artifacts none
+turn_2: COMPLETED "You asked about Paris.", history 2, artifacts none
+new_context: COMPLETED "Hi.", history 2, artifacts none
+model saw: [system,user]
+model saw: [system,user,assistant,tool]
+model saw: [system,user,assistant,user]
+model saw: [system,user]
+url_part: error -32005 This agent takes text and data parts only (CONTENT_TYPE_NOT_SUPPORTED)
+data_part: COMPLETED "no script left", history 2, artifacts none
+model saw: [system,user]
+cancel_stalled: CANCELED "-", history 1, artifacts none
+stopped: [true,true,true,true]

@@ -1141,6 +1141,8 @@ Files, networking and the system:
 	             tool calls run by llm_agent/4, grammar and JSON-schema replies,
 	             embeddings
 	mcp          the same tools served to MCP hosts over stdio or HTTP: mcp_serve/3
+	a2a          a goal or a model with tools served to A2A (Agent2Agent) clients
+	             over JSON-RPC: a2a_serve/3, a2a_ask/2, a2a_artifact/2,3 ...
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
 	             closure; needs libsqlite3
 	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
@@ -3089,6 +3091,32 @@ whole cluster behind one endpoint:
 Arguments that don't fit the schema, and a tool that fails, raises an
 error or gives a Result that is neither text nor JSON, come back marked
 `isError` for the model to correct.
+
+*library(a2a)* serves an agent to A2A (Agent2Agent) clients, such as
+other agent frameworks, with *a2a_serve(http(Port), Agent, Options)*: its
+Agent Card at `/.well-known/agent-card.json`, and A2A 1.0's JSON-RPC
+methods `SendMessage`, `GetTask`, `ListTasks` and `CancelTask` on `/a2a`.
+Each task is an actor on a thread of its own, so it needs threads. Agent
+is `tools(Model, Tools)`, the tools *llm_agent/4* takes and Model its
+options, each message a task with the turns before it in its context as
+history, or `goal(Goal)`, called as `call(Goal, Parts)` for each task,
+which may ask the client and wait for the answer:
+
+```prolog
+	greet(_) :- a2a_ask("Your name?", [text(Name)|_]), format(string(S), "Hello, ~s", [Name]), a2a_reply(S).
+
+	main :- a2a_serve(http(9999), goal(greet), [card(card(greeter, "Greets you", '1.0.0', [], []))]).
+```
+
+Parts are `text(String)`, `data(JSON)`, `url(URL, Opts)` and
+`raw(Bytes, Opts)`. Goal reports with *a2a_status/1*, *a2a_artifact/2,3*
+and *a2a_reply/1*, refuses with *a2a_reject/1*, and fails the task if it
+fails or raises. A SendMessage that waits for its task moves to a thread
+of its own, so the server goes on answering, and *CancelTask* kills the
+task's actor. As with MCP it listens on 127.0.0.1 only unless given
+`token(Token)`, or `tokens([Token-Caller, ...])` to keep callers' tasks
+apart, and `max_tasks/1`, `max_body/1` and `ask_timeout/1` bound what
+clients can hold.
 
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),

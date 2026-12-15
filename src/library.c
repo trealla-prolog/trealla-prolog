@@ -77,6 +77,8 @@ extern unsigned char library_sockets_pl[];
 extern unsigned int library_sockets_pl_len;
 extern unsigned char library_json_pl[];
 extern unsigned int library_json_pl_len;
+extern unsigned char library_a2a_pl[];
+extern unsigned int library_a2a_pl_len;
 extern unsigned char library_abnf_pl[];
 extern unsigned int library_abnf_pl_len;
 extern unsigned char library_raylib_pl[];
@@ -171,6 +173,7 @@ library g_libs[] = {
 	 {"tftp", library_tftp_pl, &library_tftp_pl_len},
 	 {"tabling", library_tabling_pl, &library_tabling_pl_len},
 	 {"tables", library_tables_pl, &library_tables_pl_len},
+	 {"a2a", library_a2a_pl, &library_a2a_pl_len},
 	 {"abnf", library_abnf_pl, &library_abnf_pl_len},
 	 {"aggregate", library_aggregate_pl, &library_aggregate_pl_len},
 	 {"arithmetic", library_arithmetic_pl, &library_arithmetic_pl_len},

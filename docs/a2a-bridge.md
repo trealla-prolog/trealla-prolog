@@ -211,10 +211,11 @@ Each task maps onto an actor:
 ### How a waiting request hears from its task
 
 A request on a thread of its own waits for its task to change: a blocking `SendMessage` until the task is terminal or interrupted, a stream for every event.
-- It asks the bridge for the task's events after the last one it has seen, as `events(TaskId, Seen)`, with `actor_call/4`.
-- The bridge answers at once if there are newer ones. If not, it holds the call's `From` and answers it with `actor_reply/2` when the task next changes, or with `idle` after 15 seconds of nothing.
+- Each task counts its changes. A blocking `SendMessage` asks the bridge `wait(TaskId, Seen)` with `actor_call/4`, Seen being the count its message left. Built in step 1.
+- The bridge answers at once with the task if it has changed since and is terminal or interrupted. If not, it holds the call's `From` and answers it with `actor_reply/2` when it is, or with `idle` after 15 seconds.
   - `actor_call/3` alone won't do: it gives up after 5 seconds, and a task runs for minutes.
   - The caller's own timeout, a minute, only guards against a bridge that has gone.
+- A stream, in step 2, is to ask the same way for the events after the last one it has seen, and be answered at the next.
 - On `idle`:
   - a blocking `SendMessage` asks again;
   - a stream writes an SSE comment, `: keep-alive`, then asks again.
@@ -234,7 +235,7 @@ A request on a thread of its own waits for its task to change: a blocking `SendM
   - Any other reason is an exit signal, which an actor that traps exits gets as a message and may ignore.
   - A thread actor ends through `thread_cancel/1`, and a blocking read gives way to that, so a task inside a model call or a tool stops too.
   - Probed: a killed thread actor ended at once, and its goal's `setup_call_cleanup/3` cleanup ran. One sharing a thread as a task got no cleanup, one more reason for a thread per task.
-- The task turns `canceled` when the bridge sees the actor's `down` message. `CancelTask` waits for that, up to a few seconds, then returns the task in whatever state it has.
+- The task turns `canceled` when the bridge sees the actor's `down` message. `CancelTask` waits for that, up to 2 seconds, then returns the task in whatever state it has.
 - A task already in a terminal state gets `TaskNotCancelableError`.
 
 ### Tasks waiting for a reply
@@ -287,7 +288,7 @@ How the task ends:
 - The goal succeeds: `completed`, with the message from `a2a_reply/1`, if it called it.
 - It fails or raises: `failed`, with the error as text.
 
-The proposed entry point mirrors `mcp_serve/3`:
+The entry point mirrors `mcp_serve/3`:
 
 	a2a_serve(http(Port), Agent, Options)
 
@@ -295,12 +296,16 @@ The proposed entry point mirrors `mcp_serve/3`:
 - **Options** include:
   - `card(Card)`;
   - `path(Path)`, the JSON-RPC endpoint (`/a2a` by default);
+  - `url(URL)`, the endpoint the card names, if not the request's own scheme, host and port;
   - `token(Token)`: as in `mcp_serve/3`, bind every address and require `Authorization: Bearer Token`. Without it, bind 127.0.0.1 only;
-  - `ssl(SSL)` and `timeout(Secs)`;
+  - `tokens([Token-Caller, ...])`, a caller per token (*Trust*);
+  - `origins(Origins)`, as in `mcp_serve/3`;
+  - `ssl(SSL)`, `timeout(Secs)` and `started(Goal)`;
   - `max_tasks(N)`, and `max_spawned(N)` for `http_server/2` (*Threads it takes*);
   - `max_body(Bytes)` (*Trust*);
   - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
-  - `keep(N, Secs)` for finished tasks and idle contexts.
+  - `keep(N, Secs)` for finished tasks and idle contexts;
+  - `turns(N)`, the turns of a context kept as history (*Conversations*).
 
 ### Conversations
 
@@ -314,7 +319,7 @@ The proposed entry point mirrors `mcp_serve/3`:
 - **Option: a task per conversation.** It is left in `input_required` after each reply, and every later message continues it. Then no conversation ever ends, and the table can only drop one by age.
 - **Suggested:** a task per turn.
   - The history kept is the user and agent turns, not the tool calls.
-  - It is capped in turns, kept per caller, and dropped with the context by `keep/2`.
+  - It is capped at `turns(N)` turns, 20 unless given, kept per caller, and dropped with the context by `keep/2`.
 
 **A tool that needs a person.** An option `ask(true)` could give the model a built-in tool, `ask_user`. Calling it would move the task to `input_required`, and the next message's text would become the tool's result. That can come later.
 
@@ -333,8 +338,9 @@ The card is a Prolog term, made JSON when served:
 - `supportedInterfaces` comes from the server's own URL, the binding `JSONRPC` and `protocolVersion` `1.0`.
 - `capabilities` comes from what's built: `streaming` once SSE is.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
-- **From tools.** With the `tools(...)` form, each tool can give a skill: its name as `id`, its description, and tags given in Options.
+- **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
   - The tool's JSON Schema has no field to go in. Options: put it in the skill's description, or accept `data` parts that fit it and say so in the description.
+  - Built so far: neither. A `data` part reaches the model as JSON text, and the model decides what to do with it.
 - **From groups.** `docs/web-actors.md` (gap 2) has each group member carry a Card term, and says the bridge would publish it as an Agent Card. Two ways to do that:
   - Option: one gateway is one agent, its skills drawn from the members of chosen groups. A task is routed to a member by skill, through `actor_call/3`.
   - Option: one agent card per member, using A2A's `tenant` or a path per agent under one host.
@@ -362,7 +368,7 @@ The card is a Prolog term, made JSON when served:
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
 - **Request size.** File parts come base64 inside the JSON body, and `http_read_data/3` reads a body whole.
   - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 10 MB unless given, gets 413 unread, and one without a `Content-Length` gets 411.
-  - A client still sending may see a reset rather than the 413, as such a body is too big to read and drop.
+  - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 413. One sending more may still see a reset.
   - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
@@ -386,7 +392,7 @@ The card is a Prolog term, made JSON when served:
 
 ## Testing
 
-**In the tree**, in `make misc`, as `tests/misc/mcp_http.sh` does for MCP:
+**In the tree**, in `make misc`, as `tests/misc/mcp_http.sh` does for MCP. Step 1's are in `tests/misc/a2a_http.sh`, all but the streams:
 - A shell test starts a tpl server, and a tpl client posts JSON-RPC to it through `http_open/3`.
 - The model-plus-tools form uses a stub model server, as `llm_tools.pl` does.
 - Cases:
@@ -417,7 +423,7 @@ The card is a Prolog term, made JSON when served:
 
 **To do, on `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
 
-1. **`library(a2a)`'s server over JSON-RPC:**
+1. **`library(a2a)`'s server over JSON-RPC.** Built, but for the TCK, which needs uv:
    - the bridge actor and its table;
    - `SendMessage` (blocking, and with `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
    - the card at the well-known path;

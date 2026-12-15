@@ -1,0 +1,1112 @@
+:- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_reply/1,
+	a2a_reject/1]).
+
+% Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC binding; see docs/a2a-bridge.md
+%
+%	greet(_) :- a2a_ask("Your name?", [text(Name)|_]), format(string(S), "Hello, ~s", [Name]), a2a_reply(S).
+%
+%	main :- a2a_serve(http(9999), goal(greet), [card(card(greeter, "Greets you", '1.0.0', [], []))]).
+%
+% a2a_serve(http(Port), +Agent, +Options) serves Agent till http_stop_server/2: its Agent Card at
+% /.well-known/agent-card.json, and SendMessage, GetTask, ListTasks and CancelTask POSTed to path(Path), '/a2a' by
+% default. Each task runs in an actor with a thread of its own, so it needs threads. Agent is one of:
+%
+%	goal(Goal)		call(Goal, Parts) runs each task, Parts the first message's. Goal succeeding completes the
+%				task, with the message given to a2a_reply/1 if any; failing or raising fails it, the error as text.
+%	tools(Model, Tools)	llm_agent/4 with Tools, as mcp_serve/3 takes them, and Model its options, where system(Text)
+%				is a system prompt. Each message is a task of its own: its text and data parts are the user's
+%				turn, the model's reply the task's message, and the turns before it in its context the history.
+%
+% Goal and Tools run in user unless qualified, or Agent given as Module:Agent. Inside a task, Goal may call:
+%
+%	a2a_status(+Parts)		stays working, with Parts as its status message
+%	a2a_artifact(+Name, +Parts)	emits an artifact; a2a_artifact/3 also takes append(true), adding Parts to the
+%					artifact last emitted as Name, and description(Text)
+%	a2a_ask(+Parts, -Reply)		moves to input_required and waits for the client's next message, giving its parts:
+%					at most ask_timeout(Secs), after which the task fails
+%	a2a_task(-Id, -ContextId)	the task's ids, as strings
+%	a2a_reply(+Parts)		the message the task completes with
+%	a2a_reject(+Parts)		ends the task rejected, with Parts as its message
+%
+% Parts are a list of text(String), data(JSON), url(URL, Opts) and raw(Bytes, Opts), Bytes a string of byte values,
+% sent as base64, and Opts holding media_type(Type), filename(Name) and metadata(JSON); text/2 and data/2 take Opts
+% as well. JSON is a json_chars//1 term, and text where parts are expected is [text(Text)].
+%
+% Options:
+%
+%	card(card(Name, Description, Version, Skills, Opts))	each skill skill(Id, Name, Description, Tags, Examples), and
+%			Opts holding provider(Organization, URL), documentation_url(URL), icon_url(URL), input_modes(Types) and
+%			output_modes(Types), ["text/plain"] unless given. Without it the card is tpl's, with a skill for each
+%			tool, or one for the goal.
+%	url(URL)		the endpoint the card names, else the request's scheme, host and port, and Path
+%	token(Token)	every request but the card's must present Authorization: Bearer Token, and the server listens on
+%			every address, not 127.0.0.1 only; tokens([Token-Caller, ...]) gives each caller a token of its own, and
+%			tasks and contexts of its own
+%	origins(Origins)	as for mcp_serve/3: a request whose Origin header is neither loopback nor listed gets 403
+%	max_tasks(N)	at most N tasks running, 100 unless given; a message that would start one more gets 503
+%	max_body(Bytes)	a larger request gets 413, its body unread, and one with no Content-Length 411; 10 MB unless given
+%	ask_timeout(Secs)	how long a2a_ask/2 waits, 3600 unless given, or infinite
+%	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of them for at most Secs, and contexts
+%			idle that long dropped; keep(1000, 3600) unless given
+%	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given
+%	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
+%
+% A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. A SendMessage that waits for its task, as it
+% does unless configuration.returnImmediately, moves to a thread of its own with http_spawn/2, so it holds up no
+% other request; the others are answered in the server's loop. SendStreamingMessage and SubscribeToTask get
+% UnsupportedOperationError, the push notification methods PushNotificationNotSupportedError, and
+% GetExtendedAgentCard ExtendedAgentCardNotConfiguredError.
+%
+% A gateway is a trust boundary: its clients get whatever its agent does.
+
+:- use_module(library(lists)).
+:- use_module(library(assoc)).
+:- use_module(library(json)).
+:- use_module(library(llm)).
+:- use_module(library(mcp)).
+:- use_module(library(actors)).
+:- use_module(library(gen_server)).
+:- use_module(library(http/thread_httpd)).
+:- use_module(library(http/http_client)).
+
+a2a_serve(Transport, MAgent, Options) :-
+	Ctx = a2a_serve/3,
+	must_be(list, Options),
+	(	var(Transport) -> throw(error(instantiation_error, Ctx))
+	;	Transport = http(Port) -> must_be(integer, Port)
+	;	throw(error(domain_error(a2a_transport, Transport), Ctx))
+	),
+	strip_module(MAgent, M0, Agent0),
+	(atom(M0) -> M = M0 ; M = user),
+	agent(Agent0, M, Ctx, Agent),
+	(memberchk(path(P0), Options) -> llm:text_(P0, Path, Ctx) ; Path = "/a2a"),
+	(memberchk(url(U0), Options) -> llm:text_(U0, Url, Ctx) ; Url = none),
+	auth(Options, Ctx, Want),
+	(Want == none -> Bind = '127.0.0.1':Port ; Bind = Port),
+	(	memberchk(origins(Os0), Options) -> must_be(list, Os0), maplist(mcp:lower_text(Ctx), Os0, Origins)
+	;	Origins = []
+	),
+	int_option(max_tasks, Options, 1, 100, MaxTasks),
+	int_option(max_body, Options, 0, 10485760, MaxBody),
+	int_option(turns, Options, 0, 20, Turns),
+	(	memberchk(ask_timeout(AskT), Options) ->
+		(	AskT == infinite -> true
+		;	number(AskT), AskT > 0 -> true
+		;	var(AskT) -> throw(error(instantiation_error, Ctx))
+		;	throw(error(domain_error(ask_timeout, AskT), Ctx))
+		)
+	;	AskT = 3600
+	),
+	(	memberchk(keep(KeepN, KeepS), Options) ->
+		must_be(integer, KeepN), must_be(number, KeepS),
+		(KeepN >= 1, KeepS >= 0 -> true ; throw(error(domain_error(keep, keep(KeepN, KeepS)), Ctx)))
+	;	KeepN = 1000, KeepS = 3600
+	),
+	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
+	card_json(C0, Want, Ctx, CardUrl, CardJ),
+	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
+	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
+	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns), B, [thread(true)]),
+	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
+	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form),
+	setup_call_cleanup(true,
+		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
+		catch(gen_server_stop(B, true, 10), _, true)).
+
+agent(A, _, Ctx, _) :- var(A), !, throw(error(instantiation_error, Ctx)).
+agent(goal(G), M, _, goal(M:G)) :- !, must_be(callable, G).
+agent(tools(Model, Tools0), M, Ctx, tools(TM, Opts, System, Tools)) :-
+	!,
+	must_be(list, Model),
+	strip_module(M:Tools0, TM, Tools),
+	must_be(list, Tools),
+	maplist(mcp:listed(Ctx), Tools, _),
+	(	select(system(S), Model, Opts) -> llm:text_(S, System, Ctx)
+	;	Opts = Model, System = none
+	).
+agent(A, _, Ctx, _) :- throw(error(domain_error(a2a_agent, A), Ctx)).
+
+% none, or the Authorization headers taken, each "Bearer Token"-Caller.
+
+auth(Os, Ctx, Want) :-
+	(	memberchk(tokens(Ts), Os) -> must_be(list, Ts), maplist(token_pair(Ctx), Ts, Want)
+	;	memberchk(token(T), Os) -> token_pair(Ctx, T-default, P), Want = [P]
+	;	Want = none
+	).
+
+token_pair(Ctx, P, Header-Caller) :-
+	(	nonvar(P), P = T-Caller -> must_be(ground, Caller)
+	;	throw(error(type_error(pair, P), Ctx))
+	),
+	llm:text_(T, Ts, Ctx),
+	append("Bearer ", Ts, Header).
+
+int_option(Name, Os, Min, Default, V) :-
+	functor(O, Name, 1),
+	(	memberchk(O, Os) -> arg(1, O, V),
+		must_be(integer, V),
+		(V >= Min -> true ; throw(error(domain_error(Name, V), a2a_serve/3)))
+	;	V = Default
+	).
+
+passed(_, ssl(X), ssl(X)).
+passed(_, timeout(X), timeout(X)).
+passed(_, max_spawned(X), max_spawned(X)).
+passed(M, started(G), started(Q)) :- (nonvar(G), G = _:_ -> Q = G ; Q = M:G).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% The card, as a json_chars//1 term with Url unbound till a request names the server
+
+default_card(goal(_), card(tpl, "A Trealla Prolog agent", V, [skill(agent, "Agent", "Takes a task", [], [])], [])) :-
+	tpl_version(V).
+default_card(tools(_, _, _, Tools), card(tpl, "A Trealla Prolog agent", V, Skills, [])) :-
+	tpl_version(V),
+	findall(skill(N, N, D, [], []), member(tool(N, D, _, _), Tools), Skills).
+
+tpl_version(V) :-
+	(	current_prolog_flag(version_data, trealla(A, B, C, _)) -> format(chars(V), "~d.~d.~d", [A, B, C])
+	;	V = "0"
+	).
+
+card_json(C, Want, Ctx, Url, pairs(Fs)) :-
+	(	nonvar(C), C = card(Name, Desc, Version, Skills, Os) -> true
+	;	throw(error(type_error(a2a_card, C), Ctx))
+	),
+	llm:text_(Name, N, Ctx),
+	llm:text_(Desc, D, Ctx),
+	llm:text_(Version, V, Ctx),
+	must_be(list, Skills),
+	maplist(skill_json(Ctx), Skills, SJs),
+	must_be(list, Os),
+	(	memberchk(provider(Org, PUrl), Os) -> llm:text_(Org, Og, Ctx), llm:text_(PUrl, Pu, Ctx),
+		Provider = [string("provider")-pairs([string("url")-string(Pu), string("organization")-string(Og)])]
+	;	Provider = []
+	),
+	opt_text(documentation_url, "documentationUrl", Os, Ctx, Doc),
+	opt_text(icon_url, "iconUrl", Os, Ctx, Icon),
+	modes(input_modes, Os, Ctx, In),
+	modes(output_modes, Os, Ctx, Out),
+	(	Want == none -> Security = []
+	;	Security = [
+			string("securitySchemes")-pairs([string("bearer")-
+				pairs([string("httpAuthSecurityScheme")-pairs([string("scheme")-string("Bearer")])])]),
+			string("securityRequirements")-list([pairs([string("schemes")-
+				pairs([string("bearer")-pairs([string("list")-list([])])])])])]
+	),
+	Interface = pairs([string("url")-string(Url), string("protocolBinding")-string("JSONRPC"),
+		string("protocolVersion")-string("1.0")]),
+	Caps = pairs([string("streaming")-boolean(false), string("pushNotifications")-boolean(false)]),
+	append([[string("name")-string(N), string("description")-string(D),
+		string("supportedInterfaces")-list([Interface])], Provider, [string("version")-string(V)], Doc,
+		[string("capabilities")-Caps], Security, [string("defaultInputModes")-In, string("defaultOutputModes")-Out,
+		string("skills")-list(SJs)], Icon], Fs).
+
+skill_json(Ctx, S, pairs(Fs)) :-
+	(	nonvar(S), S = skill(Id, Name, Desc, Tags, Examples) -> true
+	;	throw(error(type_error(a2a_skill, S), Ctx))
+	),
+	llm:text_(Id, I, Ctx),
+	llm:text_(Name, N, Ctx),
+	llm:text_(Desc, D, Ctx),
+	texts(Tags, Ctx, Ts),
+	texts(Examples, Ctx, Es),
+	(Es == [] -> EF = [] ; EF = [string("examples")-list(Es)]),
+	append([string("id")-string(I), string("name")-string(N), string("description")-string(D),
+		string("tags")-list(Ts)], EF, Fs).
+
+texts(L, Ctx, Js) :-
+	must_be(list, L),
+	findall(string(Cs), (member(T, L), llm:text_(T, Cs, Ctx)), Js).
+
+opt_text(Name, Key, Os, Ctx, F) :-
+	functor(O, Name, 1),
+	(	memberchk(O, Os) -> arg(1, O, T), llm:text_(T, Cs, Ctx), F = [string(Key)-string(Cs)]
+	;	F = []
+	).
+
+modes(Name, Os, Ctx, list(Js)) :-
+	functor(O, Name, 1),
+	(memberchk(O, Os) -> arg(1, O, L) ; L = ["text/plain"]),
+	texts(L, Ctx, Js).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% HTTP
+
+http_request(Srv, Request) :-
+	Srv = srv(_, Path, Want, Origins, MaxBody, _, _, _),
+	memberchk(path(P0), Request),
+	mcp:text_chars(P0, P),
+	memberchk(method(Method), Request),
+	(caller(Want, Request, C) -> Auth = ok(C) ; Auth = none),
+	(memberchk(content_length(L), Request), integer(L) -> Len = L ; Len = none),
+	(	P == "/.well-known/agent-card.json" -> card_reply(Srv, Method, Request)
+	;	P \== Path -> throw(http_reply(not_found(P0)))
+	;	memberchk(origin(O), Request), \+ (mcp:lower_text(a2a_serve/3, O, LO), mcp:allowed_origin(LO, Origins)) ->
+		throw(http_reply(forbidden(P0)))
+	;	Auth == none ->
+		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
+	;	Method \== post ->
+		format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
+	;	Len == none ->
+		format("Status: 411 Length Required~nContent-type: text/plain~n~nContent-Length required~n")
+	;	Len > MaxBody ->
+		drain(Request, Len),
+		format("Status: 413 Content Too Large~nContent-type: text/plain~n~nrequest too large~n")
+	;	Auth = ok(Caller),
+		http_read_data(Request, Body0, [to(chars)]),
+		mcp:utf8_chars(Body0, Body),
+		rpc(Srv, Caller, Request, Body)
+	).
+
+% Up to 1 MB of a body refused is read and dropped first, as http_server/2 does before a 503: a socket closed with
+% input unread is reset, and the client could lose the reply to it.
+
+drain(Request, Len) :-
+	memberchk(input(S), Request),
+	N is min(Len, 1048576),
+	catch((set_stream(S, timeout(0.5)), '$bread'(S, N, _)), _, true).
+
+caller(none, _, local) :- !.
+caller(Want, Request, Caller) :-
+	memberchk(authorization(A), Request),
+	mcp:text_chars(A, Got),
+	member(W-Caller, Want),
+	mcp:same_chars(Got, W),
+	!.
+
+card_reply(Srv, Method, Request) :-
+	(	\+ memberchk(Method, [get, head]) ->
+		format("Status: 405 Method Not Allowed~nAllow: GET~nContent-type: text/plain~n~nGET only~n")
+	;	Srv = srv(_, Path, _, _, _, Card, Url0, _),
+		endpoint(Url0, Path, Request, Url),
+		copy_term(Card, card(Url, J)),
+		once(phrase(json_chars(J), Cs)),
+		(catch(crypto_data_hash(Cs, H, [algorithm(sha256)]), _, fail) -> true ; H = "0"),
+		append(["\"", H, "\""], Tag),
+		(	memberchk(if_none_match(V), Request), mcp:text_chars(V, Vs), Vs == Tag ->
+			format("Status: 304 Not Modified~nETag: ~s~nCache-Control: max-age=300~n~n", [Tag])
+		;	format("Content-type: application/json~nETag: ~s~nCache-Control: max-age=300~n~n~s", [Tag, Cs])
+		)
+	).
+
+endpoint(Url0, Path, Request, Url) :-
+	(	Url0 \== none -> Url = Url0
+	;	memberchk(protocol(Scheme), Request),
+		memberchk(host(H), Request),
+		memberchk(port(Port), Request),
+		mcp:text_chars(H, Hs),
+		format(chars(Url), "~w://~s:~w~s", [Scheme, Hs, Port, Path])
+	).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% JSON-RPC
+
+rpc(Srv, Caller, Request, Body) :-
+	(	catch(phrase(json_chars(J), Body), _, fail) ->
+		(	J = pairs(Ps), memberchk(string("jsonrpc")-string("2.0"), Ps), memberchk(string("id")-Id, Ps), id(Id),
+			memberchk(string("method")-string(Method), Ps) ->
+			(memberchk(string("params")-Params, Ps) -> true ; Params = pairs([])),
+			catch(rpc_call(Srv, Caller, Request, Id, Method, Params), a2a_error(Code, Msg), reply(error(Id, Code, Msg)))
+		;	(J = pairs(Ps), memberchk(string("id")-Id0, Ps), id(Id0) -> Id = Id0 ; Id = null),
+			reply(error(Id, -32600, "Invalid Request"))
+		)
+	;	reply(error(null, -32700, "Parse error"))
+	).
+
+id(string(_)).
+id(number(_)).
+id(null).
+
+rpc_call(Srv, Caller, Request, Id, Method, Params) :-
+	(	memberchk(a2a_version(V), Request), mcp:text_chars(V, Vs), version_1_0(Vs) -> true
+	;	throw(a2a_error(-32009, "Version not supported: this agent speaks A2A 1.0"))
+	),
+	(Params = pairs(Ps) -> true ; bad("params must be an object")),
+	method(Method, Srv, Caller, Id, Ps).
+
+% 1.0, or 1.0 with a patch number
+
+version_1_0(Vs) :-
+	append("1.0", Rest, Vs),
+	(Rest == [] -> true ; Rest = ['.'|Ds], Ds \== [], maplist(mcp:digit, Ds)).
+
+method("SendMessage", Srv, Caller, Id, Ps) :-
+	!,
+	send_params(Srv, Ps, Msg, HL, Now),
+	(	Now == true -> bridge(Srv, send(Caller, Msg), R), answer(R, Id, HL, send)
+	;	http_spawn(send_wait(Srv, Caller, Id, Msg, HL), [])
+	).
+method("GetTask", Srv, Caller, Id, Ps) :-
+	!,
+	task_param(Ps, TId),
+	history_length(Ps, HL),
+	bridge(Srv, get(Caller, TId), R),
+	answer(R, Id, HL, get).
+method("ListTasks", Srv, Caller, Id, Ps) :-
+	!,
+	(	memberchk(string("contextId")-C, Ps), C \== null -> (C = string(Ctx0) -> true ; bad("contextId must be a string"))
+	;	Ctx0 = []
+	),
+	(Ctx0 == [] -> Ctx = none ; Ctx = Ctx0),
+	(	memberchk(string("status")-S, Ps), S \== null -> (state_in(S, State) -> true ; bad("Unknown status"))
+	;	State = none
+	),
+	(	memberchk(string("pageSize")-N, Ps), N \== null ->
+		(	N = number(Size), integer(Size), Size >= 1, Size =< 100 -> true
+		;	bad("pageSize must be an integer from 1 to 100")
+		)
+	;	Size = 50
+	),
+	(	memberchk(string("pageToken")-T, Ps), T \== null, T \== string([]) ->
+		(	T = string(Tok), catch(number_chars(Off, Tok), _, fail), integer(Off), Off >= 0 -> true
+		;	bad("Invalid pageToken")
+		)
+	;	Off = 0
+	),
+	history_length(Ps, HL),
+	(	memberchk(string("statusTimestampAfter")-A, Ps), A \== null ->
+		(A = string(As), iso_parse(As, After) -> true ; bad("Invalid statusTimestampAfter"))
+	;	After = none
+	),
+	(	memberchk(string("includeArtifacts")-I, Ps), I \== null ->
+		(I = boolean(Arts) -> true ; bad("includeArtifacts must be a boolean"))
+	;	Arts = false
+	),
+	bridge(Srv, list(Caller, Ctx, State, After, Off, Size, Arts), tasks(Total, Snaps)),
+	maplist(task_json(HL), Snaps, Js),
+	Next is Off + Size,
+	(Next < Total -> number_chars(Next, NTok) ; NTok = []),
+	reply(result(Id, pairs([string("tasks")-list(Js), string("nextPageToken")-string(NTok),
+		string("pageSize")-number(Size), string("totalSize")-number(Total)]))).
+method("CancelTask", Srv, Caller, Id, Ps) :-
+	!,
+	task_param(Ps, TId),
+	bridge(Srv, cancel(Caller, TId), R),
+	answer(R, Id, none, get).
+method(M, _, _, _, _) :-
+	memberchk(M, ["SendStreamingMessage", "SubscribeToTask"]),
+	!,
+	throw(a2a_error(-32004, "Streaming is not supported")).
+method(M, _, _, _, _) :-
+	memberchk(M, ["CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
+		"ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig"]),
+	!,
+	throw(a2a_error(-32003, "Push notifications are not supported")).
+method("GetExtendedAgentCard", _, _, _, _) :-
+	!,
+	throw(a2a_error(-32007, "No extended agent card")).
+method(_, _, _, _, _) :-
+	throw(a2a_error(-32601, "Method not found")).
+
+% A blocking SendMessage, on a thread of its own: it asks the bridge again each time it hears idle.
+
+send_wait(Srv, Caller, Id, Msg, HL) :-
+	catch(send_wait_(Srv, Caller, Id, Msg, HL), a2a_error(Code, M), reply(error(Id, Code, M))).
+
+send_wait_(Srv, Caller, Id, Msg, HL) :-
+	bridge(Srv, send(Caller, Msg), R),
+	(	R = sent(snap(TId, _, _, _, _, _, _), Seq) ->
+		settled(Srv, Caller, TId, Seq, Snap),
+		answer(sent(Snap, Seq), Id, HL, send)
+	;	answer(R, Id, HL, send)
+	).
+
+settled(Srv, Caller, TId, Seq, Snap) :-
+	bridge(Srv, wait(Caller, TId, Seq), R),
+	(	R = settled(Snap0) -> Snap = Snap0
+	;	R == idle -> settled(Srv, Caller, TId, Seq, Snap)
+	;	R = error(Code, M) -> throw(a2a_error(Code, M))
+	).
+
+% The bridge answers at once but for wait, which it answers within 15 seconds, and cancel, within 2.
+
+bridge(srv(B, _, _, _, _, _, _, _), Req, R) :-
+	actor_call(B, Req, R, 60).
+
+answer(sent(Snap, _), Id, HL, send) :- !, task_json(HL, Snap, J), reply(result(Id, pairs([string("task")-J]))).
+answer(task(Snap), Id, HL, get) :- !, task_json(HL, Snap, J), reply(result(Id, J)).
+answer(busy, _, _, _) :-
+	!,
+	format("Status: 503 Service Unavailable~nRetry-After: 1~nContent-type: text/plain~n~nToo many tasks~n").
+answer(error(Code, M), Id, _, _) :- reply(error(Id, Code, M)).
+
+reply(R) :-
+	reply_json(R, J),
+	once(phrase(json_chars(J), Cs)),
+	format("Content-type: application/json~n~n~s", [Cs]).
+
+reply_json(result(Id, R), pairs([string("jsonrpc")-string("2.0"), string("id")-Id, string("result")-R])).
+reply_json(error(Id, Code, Msg), pairs([string("jsonrpc")-string("2.0"), string("id")-Id, string("error")-pairs(Fs)])) :-
+	E = [string("code")-number(Code), string("message")-string(Msg)],
+	(	reason(Code, Reason) ->
+		Info = pairs([string("@type")-string("type.googleapis.com/google.rpc.ErrorInfo"),
+			string("reason")-string(Reason), string("domain")-string("a2a-protocol.org"),
+			string("metadata")-pairs([])]),
+		append(E, [string("data")-list([Info])], Fs)
+	;	Fs = E
+	).
+
+reason(-32001, "TASK_NOT_FOUND").
+reason(-32002, "TASK_NOT_CANCELABLE").
+reason(-32003, "PUSH_NOTIFICATION_NOT_SUPPORTED").
+reason(-32004, "UNSUPPORTED_OPERATION").
+reason(-32005, "CONTENT_TYPE_NOT_SUPPORTED").
+reason(-32006, "INVALID_AGENT_RESPONSE").
+reason(-32007, "EXTENDED_AGENT_CARD_NOT_CONFIGURED").
+reason(-32008, "EXTENSION_SUPPORT_REQUIRED").
+reason(-32009, "VERSION_NOT_SUPPORTED").
+
+bad(Msg) :- throw(a2a_error(-32602, Msg)).
+
+task_param(Ps, TId) :-
+	(memberchk(string("id")-string(TId), Ps), TId \== [] -> true ; bad("id must be a non-empty string")).
+
+history_length(Ps, HL) :-
+	(	memberchk(string("historyLength")-H, Ps), H \== null ->
+		(H = number(HL), integer(HL), HL >= 0 -> true ; bad("historyLength must be an integer from 0"))
+	;	HL = none
+	).
+
+send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
+	(memberchk(string("message")-pairs(Ms), Ps) -> true ; bad("message must be an object")),
+	(memberchk(string("messageId")-string(MId), Ms), MId \== [] -> true ; bad("messageId must be a non-empty string")),
+	(memberchk(string("role")-string("ROLE_USER"), Ms) -> true ; bad("role must be ROLE_USER")),
+	(	memberchk(string("parts")-list(PJs), Ms), PJs \== [] -> maplist(part_in, PJs, Parts)
+	;	bad("parts must be a non-empty list")
+	),
+	(	Srv = srv(_, _, _, _, _, _, _, tools), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
+		throw(a2a_error(-32005, "This agent takes text and data parts only"))
+	;	true
+	),
+	opt_id("contextId", Ms, Ctx),
+	opt_id("taskId", Ms, TId),
+	(	memberchk(string("configuration")-pairs(Cs), Ps) ->
+		history_length(Cs, HL),
+		(	memberchk(string("returnImmediately")-R, Cs), R \== null ->
+			(R = boolean(Now) -> true ; bad("returnImmediately must be a boolean"))
+		;	Now = false
+		)
+	;	HL = none, Now = false
+	).
+
+opt_id(Key, Ms, V) :-
+	(	memberchk(string(Key)-J, Ms), J \== null ->
+		(J = string(Cs) -> true ; format(chars(E), "~s must be a string", [Key]), bad(E)),
+		(Cs == [] -> V = none ; V = Cs)
+	;	V = none
+	).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% The bridge: a gen_server on a thread of its own, holding the tables
+%
+% st(Conf, Tasks, Contexts, Waiters, Live, Finished, NextPrune):
+%	Tasks		Id -> t(Id, Ctx, Caller, Actor, State, Status, Time, ArtsR, HistR, Seq, Cancel), Actor a(Pid, Ref)
+%			till it ends, then none; ArtsR and HistR newest first; Seq counts its changes
+%	Contexts	Caller-Ctx -> cx(TurnsR, LastUsed), the turns of tools(Model, Tools), newest first
+%	Waiters		w(Deadline, Id, From, wait(Seen) or cancel), the calls held
+%	Live		live(Ref, Pid, Id), a task actor running; one whose task is terminal is ending, and doesn't count
+%			against max_tasks(N)
+%	Finished	End-Id, oldest first
+
+bridge(init(Conf, st(Conf, Tasks, Ctxs, [], [], [], Next))) :-
+	empty_assoc(Tasks),
+	empty_assoc(Ctxs),
+	get_time(Now),
+	Next is Now + 60.
+bridge(call(Req, From, S0, Result)) :-
+	get_time(Now),
+	(	catch(request(Req, From, Now, S0, S1, Reply), E, (internal(E), fail)) -> true
+	;	S1 = S0, Reply = error(-32603, "Internal error")
+	),
+	settle(Now, S1, S, T),
+	(Reply == noreply -> Result = noreply(S, T) ; Result = reply(Reply, S, T)).
+bridge(info(Msg, S0, noreply(S, T))) :-
+	get_time(Now),
+	(catch(info(Msg, Now, S0, S1), E, (internal(E), fail)) -> true ; S1 = S0),
+	settle(Now, S1, S, T).
+bridge(terminate(_, st(_, _, _, _, Live, _, _))) :-
+	forall(member(live(_, Pid, _), Live), catch(actor_exit(Pid, kill), _, true)).
+
+internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
+
+request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
+	!,
+	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
+	Conf = bc(Agent, Max, AskT, _, _, _),
+	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
+	length(Xs, N),
+	(	N >= Max -> S = S0, Reply = busy
+	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
+		new_id(Id),
+		actor_self(B),
+		task_goal(Agent, B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs, Goal),
+		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
+			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false),
+			put_assoc(Id, Tasks0, T, Tasks),
+			S = st(Conf, Tasks, Ctxs, W, [live(Ref, Pid, Id)|Live], Fin, NP),
+			snap(T, Snap),
+			Reply = sent(Snap, 1)
+		;	S = S0, Reply = error(-32603, "Could not start the task")
+		)
+	).
+request(send(Caller, msg(MId, Parts, Ctx0, TId)), _, Now, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	task_of(S0, Caller, TId, t(_, Ctx, _, Actor, State, _, _, ArtsR, HistR, Seq, Cancel)),
+		(	Ctx0 \== none, Ctx0 \== Ctx -> S = S0, Reply = error(-32602, "contextId does not match the task's")
+		;	terminal(State) -> S = S0, Reply = error(-32004, "The task has ended")
+		;	State \== input_required -> S = S0, Reply = error(-32004, "The task is not waiting for input")
+		;	Actor = a(Pid, _),
+			maplist(user_part, Parts, UParts),
+			actor_send(Pid, '$a2a_input'(UParts)),
+			Seq1 is Seq + 1,
+			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, [message(MId, user, Parts)|HistR], Seq1, Cancel),
+			put_task(T, S0, S),
+			snap(T, Snap),
+			Reply = sent(Snap, Seq1)
+		)
+	).
+request(get(Caller, TId), _, _, S, S, Reply) :-
+	!,
+	(task_of(S, Caller, TId, T) -> snap(T, Snap), Reply = task(Snap) ; Reply = error(-32001, "Task not found")).
+request(list(Caller, Ctx, State, After, Off, Size, Arts), _, _, S, S, tasks(Total, Snaps)) :-
+	!,
+	S = st(_, Tasks, _, _, _, _, _),
+	assoc_to_values(Tasks, Ts),
+	findall(Time-T,
+		(	member(T, Ts),
+			T = t(_, C, Caller, _, St, _, Time, _, _, _, _),
+			(Ctx == none -> true ; C == Ctx),
+			(State == none -> true ; St == State),
+			(After == none -> true ; Time >= After)
+		),
+		Ps),
+	keysort(Ps, Asc),
+	reverse(Asc, Desc),
+	length(Desc, Total),
+	length(Skip, Off),
+	(append(Skip, Rest, Desc) -> true ; Rest = []),
+	(length(Page, Size), append(Page, _, Rest) -> true ; Page = Rest),
+	findall(Snap, (member(_-T, Page), snap(T, Snap0), list_snap(Arts, Snap0, Snap)), Snaps).
+request(cancel(Caller, TId), From, Now, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	task_of(S0, Caller, TId, T0),
+		T0 = t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, _),
+		(	terminal(State) -> S = S0, Reply = error(-32002, "The task has ended")
+		;	Actor = a(Pid, _),
+			catch(actor_exit(Pid, kill), _, true),
+			put_task(t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, true), S0, S1),
+			D is Now + 2,
+			S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
+			S = st(Conf, Tasks, Ctxs, [w(D, TId, From, cancel)|W], Live, Fin, NP),
+			Reply = noreply
+		)
+	).
+request(wait(Caller, TId, Seen), From, Now, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	D is Now + 15,
+		S0 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
+		S = st(Conf, Tasks, Ctxs, [w(D, TId, From, wait(Seen))|W], Live, Fin, NP),
+		Reply = noreply
+	).
+
+task_of(st(_, Tasks, _, _, _, _, _), Caller, Id, T) :-
+	get_assoc(Id, Tasks, T),
+	arg(3, T, Caller).
+
+put_task(T, st(Conf, Tasks0, Ctxs, W, Live, Fin, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
+	arg(1, T, Id),
+	put_assoc(Id, Tasks0, T, Tasks).
+
+% The goal of a task's actor, and for tools(Model, Tools) the context touched.
+
+task_goal(goal(G), B, Id, Ctx, _, Parts, AskT, _, Ctxs, Ctxs, task_run(B, Id, Ctx, AskT, call(G, UParts))) :-
+	maplist(user_part, Parts, UParts).
+task_goal(tools(M, Opts, System, Tools), B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs, Goal) :-
+	(get_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, _)) -> true ; TurnsR = []),
+	put_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, Now), Ctxs),
+	reverse(TurnsR, Turns),
+	parts_text(Parts, Text),
+	Goal = task_run(B, Id, Ctx, AskT, tools_turn(B, Id, M, Opts, System, Tools, Turns, Text)).
+
+info('$a2a'(Id, Ev), Now, S0, S) :-
+	!,
+	(	S0 = st(_, Tasks, _, _, _, _, _), get_assoc(Id, Tasks, T0) -> event(Ev, Now, T0, S0, S)
+	;	S = S0
+	).
+info(down(Ref, _, Why), Now, S0, S) :-
+	!,
+	S0 = st(Conf, Tasks, Ctxs, W, Live0, Fin, NP),
+	(	select(live(Ref, _, Id), Live0, Live) ->
+		S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
+		(	get_assoc(Id, Tasks, t(_, Ctx, C, _, State, Status, Time, ArtsR, HistR, Seq, Cancel)) ->
+			(	terminal(State) -> put_task(t(Id, Ctx, C, none, State, Status, Time, ArtsR, HistR, Seq, Cancel), S1, S)
+			;	Cancel == true ->
+				Seq1 is Seq + 1,
+				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel), S1, S2),
+				finished(Id, Now, S2, S)
+			;	format(chars(Cs), "The task ended without an answer: ~q", [Why]),
+				agent_message(Cs, Msg),
+				Seq1 is Seq + 1,
+				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel), S1, S2),
+				finished(Id, Now, S2, S)
+			)
+		;	S = S1
+		)
+	;	S = S0
+	).
+info(_, _, S, S).
+
+event(_, _, t(_, _, _, _, State, _, _, _, _, _, _), S, S) :-
+	terminal(State),
+	!.
+event(status(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel), S0, S) :-
+	!,
+	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
+	Seq1 is Seq + 1,
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel), S0, S).
+event(artifact(AId, Name, Desc, Parts, Append), _, t(Id, Ctx, C, A, State, St, Time, ArtsR0, HistR, Seq, Cancel), S0, S) :-
+	!,
+	(	Append == true, append(Newer, [art(AId, N, D, Ps0)|Older], ArtsR0) ->
+		append(Ps0, Parts, Ps),
+		append(Newer, [art(AId, N, D, Ps)|Older], ArtsR)
+	;	ArtsR = [art(AId, Name, Desc, Parts)|ArtsR0]
+	),
+	Seq1 is Seq + 1,
+	put_task(t(Id, Ctx, C, A, State, St, Time, ArtsR, HistR, Seq1, Cancel), S0, S).
+event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _), S0, S) :-
+	!,
+	S0 = st(Conf, Tasks, Ctxs0, W, Live, Fin, NP),
+	Conf = bc(_, _, _, _, _, Max),
+	(get_assoc(C-Ctx, Ctxs0, cx(TurnsR0, _)) -> true ; TurnsR0 = []),
+	Max2 is 2 * Max,
+	(length(TurnsR1, Max2), append(TurnsR1, _, [assistant-Reply, user-User|TurnsR0]) -> true ; TurnsR1 = [assistant-Reply, user-User|TurnsR0]),
+	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs),
+	S = st(Conf, Tasks, Ctxs, W, Live, Fin, NP).
+event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel), S0, S) :-
+	!,
+	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
+	Seq1 is Seq + 1,
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel), S0, S1),
+	finished(Id, Now, S1, S).
+event(_, _, _, S, S).
+
+% A task in a terminal state goes on the finished list, from which the oldest beyond keep(N, _) are dropped.
+
+finished(Id, Now, st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
+	Conf = bc(_, _, _, KeepN, _, _),
+	append(Fin0, [Now-Id], Fin1),
+	length(Fin1, N),
+	Drop is max(0, N - KeepN),
+	length(Old, Drop),
+	append(Old, Fin, Fin1),
+	foldl(drop_task, Old, Tasks0, Tasks).
+
+drop_task(_-Id, Tasks0, Tasks) :-
+	(del_assoc(Id, Tasks0, _, Tasks1) -> Tasks = Tasks1 ; Tasks = Tasks0).
+
+% After each message: the held calls that can be answered are, those finished tasks and idle contexts older than
+% keep(_, Secs) are dropped once a minute, and T is how long the bridge may wait for its next message.
+
+settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, W, Live, Fin, NP), T) :-
+	held(W0, Now, Tasks0, W),
+	(	Now >= NP0 ->
+		Conf = bc(_, _, _, _, KeepS, _),
+		Cut is Now - KeepS,
+		old_tasks(Fin0, Cut, Old, Fin),
+		foldl(drop_task, Old, Tasks0, Tasks),
+		assoc_to_list(Ctxs0, Cxs0),
+		exclude(idle_context(Cut), Cxs0, Cxs),
+		list_to_assoc(Cxs, Ctxs),
+		NP is Now + 60
+	;	Tasks = Tasks0, Ctxs = Ctxs0, Fin = Fin0, NP = NP0
+	),
+	foldl(earliest, W, NP, D),
+	T is max(0, D - Now).
+
+old_tasks([End-Id|Fin0], Cut, [End-Id|Old], Fin) :- End < Cut, !, old_tasks(Fin0, Cut, Old, Fin).
+old_tasks(Fin, _, [], Fin).
+
+idle_context(Cut, _-cx(_, Last)) :- Last < Cut.
+
+earliest(w(D, _, _, _), D0, D1) :- D1 is min(D0, D).
+
+held([], _, _, []).
+held([W|Ws], Now, Tasks, Kept) :-
+	W = w(D, Id, From, Kind),
+	(	\+ get_assoc(Id, Tasks, _) -> actor_reply(From, error(-32001, "Task not found")), Kept = Kept1
+	;	get_assoc(Id, Tasks, T), answered(Kind, T, D, Now, Reply) -> actor_reply(From, Reply), Kept = Kept1
+	;	Kept = [W|Kept1]
+	),
+	held(Ws, Now, Tasks, Kept1).
+
+% A wait is answered once the task has changed since Seen and is terminal or waiting for input, and a cancel once
+% the task is terminal; each when its time is up, otherwise.
+
+answered(wait(Seen), T, D, Now, R) :-
+	T = t(_, _, _, _, State, _, _, _, _, Seq, _),
+	(	Seq > Seen, (terminal(State) ; State == input_required) -> snap(T, Snap), R = settled(Snap)
+	;	Now >= D -> R = idle
+	).
+answered(cancel, T, D, Now, task(Snap)) :-
+	arg(5, T, State),
+	(terminal(State) ; Now >= D),
+	!,
+	snap(T, Snap).
+
+terminal(completed).
+terminal(failed).
+terminal(canceled).
+terminal(rejected).
+
+snap(t(Id, Ctx, _, _, State, Status, Time, ArtsR, HistR, _, _), snap(Id, Ctx, State, Status, Time, Arts, Hist)) :-
+	reverse(ArtsR, Arts),
+	reverse(HistR, Hist).
+
+list_snap(true, Snap, Snap).
+list_snap(false, snap(Id, Ctx, State, Status, Time, _, Hist), snap(Id, Ctx, State, Status, Time, [], Hist)).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Task actors, each on a thread of its own, telling the bridge each change as '$a2a'(Id, Event)
+
+task_run(B, Id, Ctx, AskT, Goal) :-
+	nb_setval('$a2a_task', t(B, Id, Ctx, AskT)),
+	nb_setval('$a2a_reply', none),
+	nb_setval('$a2a_names', []),
+	actor_send(B, '$a2a'(Id, status(working, none))),
+	(catch(Goal, E, true) -> true ; E = '$a2a_failed'),
+	outcome(E, AskT, Done),
+	actor_send(B, '$a2a'(Id, Done)).
+
+% A cancel unwinds the task, so it is thrown on.
+
+outcome(E, _, done(completed, R)) :- var(E), !, nb_getval('$a2a_reply', R).
+outcome(E, _, _) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !, throw(E).
+outcome('$a2a_reject'(Msg), _, done(rejected, Msg)) :- !.
+outcome('$a2a_failed', _, done(failed, Msg)) :- !, agent_message("The task's goal failed", Msg).
+outcome('$a2a_no_reply', AskT, done(failed, Msg)) :-
+	!,
+	format(chars(Cs), "No reply came within ~w seconds", [AskT]),
+	agent_message(Cs, Msg).
+outcome(E, _, done(failed, Msg)) :-
+	format(chars(Cs), "~q", [E]),
+	agent_message(Cs, Msg).
+
+tools_turn(B, Id, M, Opts, System, Tools, Turns, Text) :-
+	(System == none -> Ms0 = Turns ; Ms0 = [system-System|Turns]),
+	append(Ms0, [user-Text], Ms),
+	llm_agent(Ms, M:Tools, Reply0, Opts),
+	mcp:text_chars(Reply0, Reply),
+	actor_send(B, '$a2a'(Id, turn(Text, Reply))),
+	a2a_reply(Reply).
+
+in_task(T, Ctx) :-
+	(	catch(nb_getval('$a2a_task', T0), _, fail), nonvar(T0), T0 = t(_, _, _, _) -> T = T0
+	;	throw(error(existence_error(a2a_task, self), Ctx))
+	).
+
+a2a_status(P) :-
+	Ctx = a2a_status/1,
+	in_task(t(B, Id, _, _), Ctx),
+	parts_message(P, Ctx, Msg),
+	actor_send(B, '$a2a'(Id, status(working, Msg))).
+
+a2a_artifact(Name, Parts) :- a2a_artifact(Name, Parts, []).
+
+a2a_artifact(Name, P, Opts) :-
+	Ctx = a2a_artifact/3,
+	in_task(t(B, Id, _, _), Ctx),
+	llm:text_(Name, N, Ctx),
+	parts_(P, Parts, Ctx),
+	must_be(list, Opts),
+	(memberchk(description(D0), Opts) -> llm:text_(D0, D, Ctx) ; D = none),
+	nb_getval('$a2a_names', Names0),
+	(	memberchk(append(true), Opts), memberchk(N-AId0, Names0) -> AId = AId0, Append = true
+	;	new_id(AId),
+		Append = false,
+		(select(N-_, Names0, Names1) -> true ; Names1 = Names0),
+		nb_setval('$a2a_names', [N-AId|Names1])
+	),
+	actor_send(B, '$a2a'(Id, artifact(AId, N, D, Parts, Append))).
+
+a2a_ask(P, Reply) :-
+	Ctx = a2a_ask/2,
+	in_task(t(B, Id, _, AskT), Ctx),
+	parts_message(P, Ctx, Msg),
+	actor_send(B, '$a2a'(Id, status(input_required, Msg))),
+	(AskT == infinite -> Opts = [] ; Opts = [timeout(AskT)]),
+	(	actor_recv('$a2a_input'(R), Opts) -> Reply = R
+	;	throw('$a2a_no_reply')
+	).
+
+a2a_task(Id, Ctx) :-
+	in_task(t(_, Id0, Ctx0, _), a2a_task/2),
+	Id = Id0,
+	Ctx = Ctx0.
+
+a2a_reply(P) :-
+	Ctx = a2a_reply/1,
+	in_task(_, Ctx),
+	parts_message(P, Ctx, Msg),
+	nb_setval('$a2a_reply', Msg).
+
+a2a_reject(P) :-
+	Ctx = a2a_reject/1,
+	in_task(_, Ctx),
+	parts_message(P, Ctx, Msg),
+	throw('$a2a_reject'(Msg)).
+
+parts_message(P, Ctx, message(MId, agent, Parts)) :-
+	parts_(P, Parts, Ctx),
+	new_id(MId).
+
+agent_message(Cs, message(MId, agent, [text(Cs, [])])) :-
+	new_id(MId).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Parts, kept as text(Cs, Opts), data(JSON, Opts), url(Cs, Opts) and raw(Bytes, Opts)
+
+parts_(P, _, Ctx) :- var(P), !, throw(error(instantiation_error, Ctx)).
+parts_(P, Parts, Ctx) :-
+	(	P = [_|_], maplist(compound, P) -> maplist(part_(Ctx), P, Parts)
+	;	llm:text_(P, Cs, Ctx), Parts = [text(Cs, [])]
+	).
+
+part_(Ctx, P, _) :- var(P), !, throw(error(instantiation_error, Ctx)).
+part_(Ctx, text(T), text(Cs, [])) :- !, llm:text_(T, Cs, Ctx).
+part_(Ctx, text(T, O), text(Cs, Os)) :- !, llm:text_(T, Cs, Ctx), part_opts(O, Ctx, Os).
+part_(Ctx, data(J), data(J, [])) :- !, json_(J, Ctx).
+part_(Ctx, data(J, O), data(J, Os)) :- !, json_(J, Ctx), part_opts(O, Ctx, Os).
+part_(Ctx, url(U, O), url(Cs, Os)) :- !, llm:text_(U, Cs, Ctx), part_opts(O, Ctx, Os).
+part_(Ctx, raw(B, O), raw(Cs, Os)) :-
+	!,
+	llm:text_(B, Cs, Ctx),
+	(maplist(byte_char, Cs) -> true ; throw(error(type_error(bytes, B), Ctx))),
+	part_opts(O, Ctx, Os).
+part_(Ctx, P, _) :- throw(error(type_error(a2a_part, P), Ctx)).
+
+byte_char(C) :- char_code(C, B), B < 256.
+
+part_opts(O, Ctx, Os) :-
+	must_be(list, O),
+	maplist(part_opt(Ctx), O, Os).
+
+part_opt(Ctx, O, _) :- var(O), !, throw(error(instantiation_error, Ctx)).
+part_opt(Ctx, media_type(T), media_type(Cs)) :- !, llm:text_(T, Cs, Ctx).
+part_opt(Ctx, filename(T), filename(Cs)) :- !, llm:text_(T, Cs, Ctx).
+part_opt(Ctx, metadata(J), metadata(J)) :- !, (nonvar(J), J = pairs(_), json_(J, Ctx) -> true ; throw(error(type_error(json_object, J), Ctx))).
+part_opt(Ctx, O, _) :- throw(error(domain_error(a2a_part_option, O), Ctx)).
+
+json_(J, Ctx) :- (json_term(J) -> true ; throw(error(type_error(json, J), Ctx))).
+
+json_term(J) :- var(J), !, fail.
+json_term(pairs(Ps)) :- !, is_list(Ps), maplist(json_pair, Ps).
+json_term(list(Js)) :- !, is_list(Js), maplist(json_term, Js).
+json_term(string(Cs)) :- !, llm:text_chars_(Cs, _).
+json_term(number(N)) :- !, number(N).
+json_term(boolean(B)) :- !, (B == true ; B == false).
+json_term(null).
+
+json_pair(K-V) :- nonvar(K), K = string(Cs), llm:text_chars_(Cs, _), json_term(V).
+
+% As the goal sees them: text/1 and data/1 without options.
+
+user_part(text(Cs, []), text(Cs)) :- !.
+user_part(data(J, []), data(J)) :- !.
+user_part(P, P).
+
+% The text a model gets: text parts, and data parts as JSON, a line each.
+
+parts_text(Parts, Text) :-
+	findall(Cs, (member(P, Parts), part_text(P, Cs)), Css),
+	lines(Css, Text).
+
+part_text(text(Cs, _), Cs).
+part_text(data(J, _), Cs) :- once(phrase(json_chars(J), Cs)).
+
+lines([], []).
+lines([L], L) :- !.
+lines([L|Ls], Text) :- lines(Ls, T), append(L, ['\n'|T], Text).
+
+part_in(pairs(Ps), Part) :-
+	!,
+	findall(K-V, (member(string(K)-V, Ps), memberchk(K, ["text", "raw", "url", "data"])), Content),
+	(Content = [K-V] -> true ; bad("A part must hold one of text, raw, url and data")),
+	findall(O, (member(F, Ps), opt_in(F, O)), Os),
+	content(K, V, Os, Part).
+part_in(_, _) :- bad("A part must be an object").
+
+opt_in(string("mediaType")-string(Cs), media_type(Cs)).
+opt_in(string("filename")-string(Cs), filename(Cs)).
+opt_in(string("metadata")-pairs(Ps), metadata(pairs(Ps))).
+
+content("text", string(Cs), Os, text(Cs, Os)) :- !.
+content("url", string(Cs), Os, url(Cs, Os)) :- !.
+content("raw", string(B64), Os, raw(Bs, Os)) :- !, (b64_decode(B64, Bs) -> true ; bad("raw must be base64")).
+content("data", J, Os, data(J, Os)) :- !.
+content(K, _, _, _) :- format(chars(M), "~s must be a string", [K]), bad(M).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% A2A's JSON
+
+task_json(HL, snap(Id, Ctx, State, Status, Time, Arts, Hist), pairs(Fs)) :-
+	state_name(State, SN),
+	iso_time(Time, TS),
+	(Status == none -> SFs = [] ; message_json(Id, Ctx, Status, MJ), SFs = [string("message")-MJ]),
+	append([string("state")-string(SN)|SFs], [string("timestamp")-string(TS)], StFs),
+	(Arts == [] -> AFs = [] ; maplist(artifact_json, Arts, AJs), AFs = [string("artifacts")-list(AJs)]),
+	(	HL == none -> H = Hist
+	;	length(Hist, N), Skip is max(0, N - HL), length(Pre, Skip), append(Pre, H, Hist)
+	),
+	(H == [] -> HFs = [] ; maplist(message_json(Id, Ctx), H, HJs), HFs = [string("history")-list(HJs)]),
+	append([[string("id")-string(Id), string("contextId")-string(Ctx), string("status")-pairs(StFs)], AFs, HFs], Fs).
+
+message_json(Id, Ctx, message(MId, Role, Parts), pairs([string("messageId")-string(MId), string("contextId")-string(Ctx),
+		string("taskId")-string(Id), string("role")-string(R), string("parts")-list(Js)])) :-
+	(Role == user -> R = "ROLE_USER" ; R = "ROLE_AGENT"),
+	maplist(part_json, Parts, Js).
+
+artifact_json(art(AId, Name, Desc, Parts), pairs(Fs)) :-
+	(Name == none -> NFs = [] ; NFs = [string("name")-string(Name)]),
+	(Desc == none -> DFs = [] ; DFs = [string("description")-string(Desc)]),
+	maplist(part_json, Parts, Js),
+	append([[string("artifactId")-string(AId)], NFs, DFs, [string("parts")-list(Js)]], Fs).
+
+part_json(text(Cs, Os), pairs([string("text")-string(Cs)|Fs])) :- opts_json(Os, Fs).
+part_json(data(J, Os), pairs([string("data")-J|Fs])) :- opts_json(Os, Fs).
+part_json(url(Cs, Os), pairs([string("url")-string(Cs)|Fs])) :- opts_json(Os, Fs).
+part_json(raw(Bs, Os), pairs([string("raw")-string(B64)|Fs])) :- b64_encode(Bs, B64), opts_json(Os, Fs).
+
+opts_json(Os, Fs) :- findall(F, (member(O, Os), opt_in(F, O)), Fs).
+
+state_name(submitted, "TASK_STATE_SUBMITTED").
+state_name(working, "TASK_STATE_WORKING").
+state_name(input_required, "TASK_STATE_INPUT_REQUIRED").
+state_name(auth_required, "TASK_STATE_AUTH_REQUIRED").
+state_name(completed, "TASK_STATE_COMPLETED").
+state_name(failed, "TASK_STATE_FAILED").
+state_name(canceled, "TASK_STATE_CANCELED").
+state_name(rejected, "TASK_STATE_REJECTED").
+
+% A state asked for, by name or by the proto's number; unspecified is none.
+
+state_in(string("TASK_STATE_UNSPECIFIED"), none) :- !.
+state_in(number(0), none) :- !.
+state_in(string(Cs), State) :- state_name(State, Cs), !.
+state_in(number(N), State) :- integer(N), nth1(N, [submitted, working, completed, failed, canceled, input_required, rejected, auth_required], State).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Ids, times and base64
+
+% 128 random bits, as hex.
+
+new_id(Cs) :-
+	crypto_n_random_bytes(16, Bs),
+	hex_of(Bs, Cs).
+
+hex_of([], []).
+hex_of([B|Bs], [H, L|Cs]) :-
+	Hi is B >> 4,
+	Lo is B /\ 15,
+	hex_digit(Hi, H),
+	hex_digit(Lo, L),
+	hex_of(Bs, Cs).
+
+hex_digit(N, C) :- (N < 10 -> K is 0'0 + N ; K is 0'a + N - 10), char_code(C, K).
+
+% ISO 8601 in UTC, to the millisecond, as A2A's timestamps are.
+
+iso_time(T, Cs) :-
+	S is truncate(T),
+	Ms is truncate((T - S) * 1000),
+	posix_gmtime(S, TM),
+	posix_strftime("%Y-%m-%dT%H:%M:%S", Ds, TM),
+	format(chars(Cs), "~s.~|~`0t~d~3+Z", [Ds, Ms]).
+
+% RFC 3339 back to seconds since the epoch.
+
+iso_parse(Cs, T) :- phrase(iso(T), Cs).
+
+iso(T) -->
+	digits(4, Y), "-", digits(2, Mo), "-", digits(2, D), [Sep], { memberchk(Sep, ['T', t, ' ']) },
+	digits(2, H), ":", digits(2, Mi), ":", digits(2, S), fraction(F), zone(Z),
+	{ Mo >= 1, Mo =< 12, D >= 1, D =< 31, H =< 23, Mi =< 59, S =< 60 },
+	{ days_from_civil(Y, Mo, D, Days), T is Days * 86400 + H * 3600 + Mi * 60 + S + F - Z }.
+
+digits(N, V) --> { length(Ds, N) }, Ds, { maplist(mcp:digit, Ds), number_chars(V, Ds) }.
+
+fraction(F) --> ".", !, fraction_digits(Ds), { Ds \== [], number_chars(F, ['0', '.'|Ds]) }.
+fraction(0) --> [].
+
+fraction_digits([D|Ds]) --> [D], { mcp:digit(D) }, !, fraction_digits(Ds).
+fraction_digits([]) --> [].
+
+zone(0) --> [Z], { memberchk(Z, ['Z', z]) }, !.
+zone(Z) --> "+", !, offset(Z).
+zone(Z) --> "-", offset(Z0), { Z is -Z0 }.
+
+offset(Z) --> digits(2, H), ":", digits(2, M), { Z is H * 3600 + M * 60 }.
+
+days_from_civil(Y0, M, D, Days) :-
+	(M =< 2 -> Y is Y0 - 1 ; Y = Y0),
+	Era is Y div 400,
+	Yoe is Y - Era * 400,
+	Mp is (M + 9) mod 12,
+	Doy is (153 * Mp + 2) // 5 + D - 1,
+	Doe is Yoe * 365 + Yoe // 4 - Yoe // 100 + Doy,
+	Days is Era * 146097 + Doe - 719468.
+
+% base64/3 encodes text as UTF-8, so bytes have their own: in, the standard or URL-safe alphabet, padded or not.
+
+b64_encode(Cs, Out) :-
+	maplist(char_code, Cs, Bs),
+	b64e(Bs, Out).
+
+b64e([], []).
+b64e([A], [W, X, '=', '=']) :- !, N is A << 16, b64_4(N, W, X, _, _).
+b64e([A, B], [W, X, Y, '=']) :- !, N is (A << 16) \/ (B << 8), b64_4(N, W, X, Y, _).
+b64e([A, B, C|Bs], [W, X, Y, Z|Out]) :- N is (A << 16) \/ (B << 8) \/ C, b64_4(N, W, X, Y, Z), b64e(Bs, Out).
+
+b64_4(N, W, X, Y, Z) :-
+	I is N >> 18, b64_char(I, W),
+	J is (N >> 12) /\ 63, b64_char(J, X),
+	K is (N >> 6) /\ 63, b64_char(K, Y),
+	L is N /\ 63, b64_char(L, Z).
+
+b64_char(I, C) :-
+	(	I < 26 -> K is 0'A + I
+	;	I < 52 -> K is 0'a + I - 26
+	;	I < 62 -> K is 0'0 + I - 52
+	;	I =:= 62 -> K = 0'+
+	;	K = 0'/
+	),
+	char_code(C, K).
+
+b64_decode(In, Out) :-
+	(append(Cs, ['=', '='], In) -> true ; append(Cs, ['='], In) -> true ; Cs = In),
+	maplist(b64_value, Cs, Vs),
+	b64d(Vs, Bs),
+	maplist(code_char, Bs, Out).
+
+code_char(B, C) :- char_code(C, B).
+
+b64_value(C, V) :-
+	char_code(C, K),
+	(	K >= 0'A, K =< 0'Z -> V is K - 0'A
+	;	K >= 0'a, K =< 0'z -> V is K - 0'a + 26
+	;	K >= 0'0, K =< 0'9 -> V is K - 0'0 + 52
+	;	(K =:= 0'+ ; K =:= 0'-) -> V = 62
+	;	(K =:= 0'/ ; K =:= 0'_) -> V = 63
+	).
+
+b64d([], []).
+b64d([A, B], [X]) :- !, X is ((A << 2) \/ (B >> 4)) /\ 255.
+b64d([A, B, C], [X, Y]) :- !, N is (A << 12) \/ (B << 6) \/ C, X is N >> 10, Y is (N >> 2) /\ 255.
+b64d([A, B, C, D|Vs], [X, Y, Z|Bs]) :-
+	N is (A << 18) \/ (B << 12) \/ (C << 6) \/ D,
+	X is N >> 16,
+	Y is (N >> 8) /\ 255,
+	Z is N /\ 255,
+	b64d(Vs, Bs).
