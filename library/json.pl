@@ -79,30 +79,105 @@ json_object([Pair|Pairs]) -->
     That's a logically equivalent and equally clean representation to the lagged argument. However, it leaves
     choice points, while using the lagged argument doesn't. For more info, watch: https://youtu.be/FZLofckPu4A?t=1737
     */
-json_members([], Key-Value)               --> json_member(Key, Value).
-json_members([NextPair|Pairs], Key-Value) -->
+/*  When parsing, though, the lagged argument is unbound, so each member but the last is parsed as the last first,
+    and again once "," shows it isn't: twice over for each level it is nested in. With the input bound, a look at the
+    next character parses each member once, and json_members_//2 does the rest. */
+json_members(Pairs, Key-Value) -->
+        (   parsing ->
+            json_member(Key, Value),
+            json_more_members(Pairs)
+        ;   json_members_(Pairs, Key-Value)
+        ).
+
+json_more_members(Pairs) -->
+        (   parsing, "," -> { Pairs = [Key-Value|Pairs1] }, json_member(Key, Value), json_more_members(Pairs1)
+        ;   parsing -> { Pairs = [] }
+        ;   json_members_rest(Pairs)
+        ).
+
+json_members_rest([])                 --> "".
+json_members_rest([Key-Value|Pairs])  --> ",", json_member(Key, Value), json_members_rest(Pairs).
+
+json_members_([], Key-Value)               --> json_member(Key, Value).
+json_members_([NextPair|Pairs], Key-Value) -->
         json_member(Key, Value),
         ",",
-        json_members(Pairs, NextPair).
+        json_members_(Pairs, NextPair).
 
 json_member(string(Key), Value) --> json_ws, json_string(Key), json_ws, ":", json_element(Value).
 
 json_array([])             --> "[", json_ws, "]".
 json_array([Value|Values]) --> "[", json_elements(Values, Value), "]".
 
-/* Also using a lagged argument with `json_elements//2` to take advantage of first-argument indexing */
-json_elements([], Value)                 --> json_element(Value).
-json_elements([NextValue|Values], Value) -->
+/* Also using a lagged argument with `json_elements_//2` to take advantage of first-argument indexing, and parsing
+   as `json_members//2` does */
+json_elements(Values, Value) -->
+        (   parsing ->
+            json_element(Value),
+            json_more_elements(Values)
+        ;   json_elements_(Values, Value)
+        ).
+
+json_more_elements(Values) -->
+        (   parsing, "," -> { Values = [Value|Values1] }, json_element(Value), json_more_elements(Values1)
+        ;   parsing -> { Values = [] }
+        ;   json_elements_rest(Values)
+        ).
+
+json_elements_rest([])             --> "".
+json_elements_rest([Value|Values]) --> ",", json_element(Value), json_elements_rest(Values).
+
+json_elements_([], Value)                 --> json_element(Value).
+json_elements_([NextValue|Values], Value) -->
         json_element(Value),
         ",",
-        json_elements(Values, NextValue).
+        json_elements_(Values, NextValue).
 
 json_element(Value) --> json_ws, json_value(Value), json_ws.
 
 json_string(Chars) --> "\"", json_characters(Chars), "\"".
 
-json_characters("")           --> "".
-json_characters([Char|Chars]) --> json_character(Char), json_characters(Chars).
+/*  Inside a string the parse is unique, and in generation the answers after the first can't be reached through
+    json_chars//1, the lazy whitespace after every string coming first. So when the input is bound, or the text a
+    list, a path with no choice point per character gives that answer, and json_characters_//1 does the rest. */
+json_characters(Chars, S0, S) :-
+        (   nonvar(S0) -> json_chars_in(S0, Chars, S)
+        ;   is_list(Chars) -> json_chars_out(Chars, S0, S)
+        ;   json_characters_(Chars, S0, S)
+        ).
+
+json_characters_("")           --> "".
+json_characters_([Char|Chars]) --> json_character(Char), json_characters_(Chars).
+
+json_chars_in(S0, Chars, S) :-
+        (   nonvar(S0), S0 = [Char|S1], nonvar(Char) ->
+            (   Char == '"' -> Chars = [], S = S0
+            ;   Char == ('\\') ->
+                Chars = [C|Cs],
+                (   json_bound(11, S1) -> once(json_character(C, S0, S2)) ; json_character(C, S0, S2) ),
+                json_chars_in(S2, Cs, S)
+            ;   char_code(Char, Code), Code >= 32, \+ json_surrogate(Code),
+                Chars = [Char|Cs],
+                json_chars_in(S1, Cs, S)
+            )
+        ;   json_characters_(Chars, S0, S)
+        ).
+
+% The next N characters, or all to the end, are known: the longest escape is a surrogate pair's.
+json_bound(N, L) :-
+        (   N =:= 0 -> true
+        ;   L == [] -> true
+        ;   nonvar(L), L = [C|T], nonvar(C), N1 is N - 1, json_bound(N1, T)
+        ).
+
+json_chars_out([], S, S).
+json_chars_out([Char|Chars], S0, S) :-
+        (   var(Char) -> json_character(Char, S0, S1)
+        ;   escape_char(Char, PrintChar) -> S0 = ['\\', PrintChar|S1]
+        ;   char_code(Char, Code), Code >= 32, \+ json_surrogate(Code) -> S0 = [Char|S1]
+        ;   once(json_character(Char, S0, S1))
+        ),
+        json_chars_out(Chars, S1, S).
 
 /*  Note on variable instantiation checks (`var/1` and `nonvar/1`) used below and in Prolog in general.
     Instantiation checks should never be used to change the logic of your program. Instead, they are one of
@@ -220,19 +295,59 @@ json_hex(15)    --> "F".
 */
 parsing, [C] --> [C], { nonvar(C) }.
 
+/*  A number whose characters are all bound is read in one pass, its digits by number_chars/2: backtracking a digit
+    at a time, json_digits//2 took time cubic in their length. */
 json_number(Number) -->
-        (   parsing ->
+        (   json_number_bound ->
+            json_number_in(Number)
+        ;   parsing ->
             json_sign_noplus(Sign),
             json_integer(Integer),
             json_fraction(Fraction),
             json_exponent(Exponent),
-            { (   Exponent >= 0 ->
-                  Base = 10
-              ;   Base = 10.0
-              ),
-              Number is Sign * (Integer + Fraction) * Base ^ Exponent }
+            { json_number_value(Sign, Integer, Fraction, Exponent, Number) }
         ;   { number_chars(Number, NumberChars) },
             NumberChars
+        ).
+
+% An exponent past a double's is a float's, so 1e400 overflows as 1.5e400 does, rather than building 10^400.
+json_number_value(Sign, Integer, Fraction, Exponent, Number) :-
+        (   Exponent >= 0, Exponent =< 308 ->
+            Base = 10
+        ;   Base = 10.0
+        ),
+        Number is Sign * (Integer + Fraction) * Base ^ Exponent.
+
+json_number_bound(S, S) :- nonvar(S), S = [C|_], nonvar(C), json_number_bound_(S).
+
+json_number_bound_(S) :-
+        nonvar(S),
+        (   S == [] -> true
+        ;   S = [C|T], nonvar(C),
+            (   memberchk(C, ['0','1','2','3','4','5','6','7','8','9','-','+','.',e,'E']) -> json_number_bound_(T)
+            ;   true
+            )
+        ).
+
+json_number_in(Number) -->
+        (   "-" -> { Sign = -1 } ; { Sign = 1 } ),
+        (   "0" -> { Integer = 0 }
+        ;   [D], { D @>= '1', D @=< '9' }, json_digit_chars(Ds), { number_chars(Integer, [D|Ds]) }
+        ),
+        (   "." -> json_digit_chars([F|Fs]), { number_chars(Value, [F|Fs]), length([F|Fs], N), Fraction is Value / 10.0 ^ N }
+        ;   { Fraction = 0 }
+        ),
+        (   ( "e" ; "E" ) ->
+            (   "-" -> { ESign = -1 } ; "+" -> { ESign = 1 } ; { ESign = 1 } ),
+            json_digit_chars([E|Es]),
+            { number_chars(EValue, [E|Es]), Exponent is ESign * EValue }
+        ;   { Exponent = 0 }
+        ),
+        { json_number_value(Sign, Integer, Fraction, Exponent, Number) }.
+
+json_digit_chars(Ds) -->
+        (   [D], { D @>= '0', D @=< '9' } -> { Ds = [D|Ds1] }, json_digit_chars(Ds1)
+        ;   { Ds = [] }
         ).
 
 json_integer(Digit)      --> json_digit(Digit).
@@ -295,6 +410,13 @@ json_ws_lazy --> json_ws_empty.
 json_ws_lazy --> json_ws_nonempty, json_ws_lazy.
 json_ws -->
         (   parsing ->
-            json_ws_greedy
+            json_ws_in
         ;   json_ws_lazy
+        ).
+
+% No token starts with whitespace, so while the input is bound the greedy answer is the only one.
+json_ws_in -->
+        (   parsing, json_ws_nonempty -> json_ws_in
+        ;   parsing -> ""
+        ;   json_ws_greedy
         ).
