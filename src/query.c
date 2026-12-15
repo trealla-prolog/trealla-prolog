@@ -2168,6 +2168,12 @@ static bool is_last_call(const query *q, bool *has_barrier)
 
 	c = skip_landings(c);
 
+	// A branch that a control construct met as a goal runs off the heap ends by returning to the goal after the
+	// construct: last if those returns lead to the clause end, as what each restores on the way the end restores too.
+
+	while (!barrier && is_end(c) && c->ret_instr)
+		c = skip_landings(c->ret_instr);
+
 	if (!is_end(c))
 		return false;
 

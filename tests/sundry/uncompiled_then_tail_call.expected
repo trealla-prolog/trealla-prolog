@@ -1,0 +1,11 @@
+loops_done
+[1,2,3,4,5]
+s(s(s(z)))
+[pc(1),pc(2),pc(3)]
+[pd(1),pd(9)]
+[pf(10),pf(100),pf(20),pf(200)]
+caught
+[]
+[pn(2)]
+[]
+big_done
