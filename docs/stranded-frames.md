@@ -1,15 +1,15 @@
 # Frames stranded by a choice that a cut removes
 
 Written 2026-12-15 from to-do 52 ("a condition's leftover choice strands a frame") and revised the same day after
-two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fixed since, and asserted clauses get
-the marks consulted ones do. The short version:
+two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fixed since, asserted clauses get the
+marks consulted ones do, and the cut frees the stranded frames (option C, as built below). The short version:
 
 - When a call returns and leaves a choicepoint, its frame cannot be freed. A cut that later removes the choice (`!`,
   the cut that `->`, `once/1` and `ignore/1` make) drops the choice but never the frame. On the way forward the
   frame goes only when the clause that made the call, or a later call in it to a user predicate, returns without
   leaving a choice. If nothing like that runs between the cut and a call that loops without returning, the dead
   frames stay under the loop for good: every frame the call held, 2 to 4 an iteration in the shapes measured here,
-  more for a deeper callee.
+  more for a deeper callee. Since, the cut frees them.
 - Compiled clause bodies (`src/compile.c`), the run-time builders that a goal held in a variable goes through
   (`bif_iso_if_then_2()`, `bif_iso_once_1()` and friends in `src/bif_control.c`) and clauses added with `assertz/1`
   all leak the same way.
@@ -29,10 +29,10 @@ the marks consulted ones do. The short version:
 `resume_frame()` (`src/query.c`) frees a returning frame only when the newest choicepoint is older than that frame
 (`resume_any_choices()`) and the frame isn't marked `no_recov`. It then frees it, with any frames above it or called
 past it, through `drop_frames()`, or through `trim_frame()` when it alone is on top. `append(_, [x|_], [a,x,b,x])`
-returns with a choice, so its frame stays. The cut that follows removes the choice, but cuts never touch frames, so
-the frame stays above the clause's own frame. The next call then can't reuse a frame, because `commit_frame()` only
-considers tail-call reuse when `q->st.fp == q->st.cur_ctx + 1`, which the dead frame breaks. So the call gets a new
-frame on top.
+returns with a choice, so its frame stays. The cut that follows removes the choice, but cuts never touched frames
+(until C was built), so the frame stays above the clause's own frame. The next call then can't reuse a frame,
+because `commit_frame()` only considers tail-call reuse when `q->st.fp == q->st.cur_ctx + 1`, which the dead frame
+breaks. So the call gets a new frame on top.
 
 On the way forward, frames are freed only when something returns (backtracking discards them too, as
 `retry_choice()` restores `fp`). `drop_frames()` runs only from `resume_frame()`, when the returning frame left no
@@ -388,12 +388,26 @@ for a vetoed tail call), then moving the current frame down over it, as `reuse_f
 renumbering everything that names the current frame's index. `docs/gc-feasibility.md` describes the same frames,
 "stranded below a live frame".
 
-**Combining.** The three bugs are fixed, so what remains is the frames: B with the wider test, the new bound and its
-gate for the `is_fact` rule and most early drops, and C for the rest. C alone would also allow removing the next-cut
-flag, at two costs: a consulted fact matched before a cut would keep its clause choice until the cut instead of
-dropping it at the match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its
-top frame that the early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from
-the code, not measured). Measure the first with giso and the chess benchmark.
+**C as built** (`drop_cut_frames()`, `src/query.c`). `cut()` ends with it unless it started a cleanup, and it frees
+through `free_frames_from()`, the part of `drop_frames()` that unshares the slots and drops the trail entries. A cut
+inside the cleanup can't sweep the frames the cleanup still reads: `setup_call_cleanup/3` registers `ignore(C)`,
+whose barrier was pushed with them counted. At N=100000 every row of the tables above that grew is flat, compiled
+and asserted (9 frames at most), but three: `( ch, functor(T, f, 2) -> h(N) ; true )`, where the overflow rule
+refuses; `G = (ch -> h(N) ; true), call(G)`, now 100,029, the `dt` figure, as the loop runs inside `call/1`; and the
+asserted rows that loop from a then-branch, now at the `dt` figure, the separate gap noted under the asserted table.
+Where the stranded call escaped a variable to the global store while its choice stood, the binding's trail entry and
+the global slot stay, one of each an iteration where there were 4 frames and 4 trail entries: backtracking takes the
+store back without releasing what it held, so dropping the entry would leak a counted value. A scan for references
+into the freed frames after every sweep, over `make test`, found only contexts of ground terms, which are never read
+(`drop_frames()` leaves the same). Chess runs 0.15% more instructions, with cycles and memory unchanged; giso_07 is
+unchanged, and a cut with nothing above costs nothing measurable. The test is `tests/sundry/cut_stranded_frames.pl`.
+
+**Combining.** The three bugs are fixed and C is built, so what remains is B, with the wider test, the new bound and
+its gate, for the `is_fact` rule and the early drops, and to-do 51. With C the next-cut flag could go, at two costs:
+a consulted fact matched before a cut would keep its clause choice until the cut instead of dropping it at the
+match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that the
+early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not
+measured). Measure the first with giso and the chess benchmark.
 
 ## Tests
 
