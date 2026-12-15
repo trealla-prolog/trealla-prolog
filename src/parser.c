@@ -2467,7 +2467,10 @@ static void mark_next_cut(cell *c)
 	}
 }
 
-static void check_first_cut(clause *cl)
+// The marks cuts give a clause: each goal one follows, and a body that starts with one. Set as it enters the
+// database, by assert_begin(), whether consulted or asserted.
+
+void mark_clause_cuts(clause *cl)
 {
 	cell *c = get_body(cl->cells);
 
@@ -5646,8 +5649,6 @@ static bool process_term(parser *p, cell *p1)
 		return false;
 	}
 
-	check_first_cut(&r->cl);
-	r->cl.is_fact = !get_logical_body(r->cl.cells);
 	r->line_num_start = p->line_num_start;
 	r->line_num_end = p->line_num;
 	p->line_num_start = 0;

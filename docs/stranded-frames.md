@@ -1,7 +1,8 @@
 # Frames stranded by a choice that a cut removes
 
 Written 2026-12-15 from to-do 52 ("a condition's leftover choice strands a frame") and revised the same day after
-two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fixed since. The short version:
+two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fixed since, and asserted clauses get
+the marks consulted ones do. The short version:
 
 - When a call returns and leaves a choicepoint, its frame cannot be freed. A cut that later removes the choice (`!`,
   the cut that `->`, `once/1` and `ignore/1` make) drops the choice but never the frame. On the way forward the
@@ -13,8 +14,9 @@ two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fi
   (`bif_iso_if_then_2()`, `bif_iso_once_1()` and friends in `src/bif_control.c`) and clauses added with `assertz/1`
   all leak the same way.
 - The engine already frees such a frame early in one case, a call written directly before `!`, but the case is
-  narrower than it looks: consulted clauses only, a goal written in place (not through `call/N`, `catch/3`, `M:G` or
-  a variable), and only choices made after the innermost call of the callee's chain of last calls began.
+  narrower than it looks: consulted clauses only (asserted ones too, since), a goal written in place (not through
+  `call/N`, `catch/3`, `M:G` or a variable), and only choices made after the innermost call of the callee's chain of
+  last calls began.
 - Three correctness bugs turned up alongside, unrelated to memory. **A goal taken out of a consulted clause with
   `clause/2`, where it was followed by `!`, lost alternatives when called. A `call/N` term taken from the end of a
   clause, a fact or a term read from text, then asserted, made the new clause return early, skipping the goals after
@@ -46,9 +48,10 @@ returns into the stranding clause without leaving a choice.
 ## The `Goal, !` shortcut, and how narrow it is
 
 `mark_next_cut()` (`src/parser.c`) sets `FLAG_INTERNED_NEXT_CUT` on a goal whose successor in a conjunction is `!`,
-looking into the arms of `;`, `->`, `*->` and `if/3` but not into `call/1` or `once/1`. It runs only from
-`check_first_cut()`, which only `process_term()` calls: consulted files, `load_text/2`, includes. `assertz/1` and
-`asserta/1` never mark, and nothing marks the copy that `call/1` makes of a goal held in a variable.
+looking into the arms of `;`, `->`, `*->` and `if/3` but not into `call/1` or `once/1`. It ran only from
+`check_first_cut()`, which only `process_term()` called: consulted files, `load_text/2`, includes, so `assertz/1`
+and `asserta/1` never marked. It runs now from `assert_begin()`, as `mark_clause_cuts()`, for every clause entering
+the database. Nothing marks the copy that `call/1` makes of a goal held in a variable.
 
 When a marked goal returns, `resume_frame()` drops the choices made since the returning frame was pushed, stopping
 at a barrier or at the first older choice, and `drop_frames()` can then free the frame as if the call had been
@@ -162,6 +165,10 @@ clauses, over the 500-clause index threshold for predicates with rules) grows th
 `dt, h(N)` asserted the same way is flat. With a goal after the `assertz/1`, the asserted clause loses its tail
 calls altogether, and `dt, !, h(N)` gives 1,004 / 100,004 (see the tail-call flag below).
 
+Since, asserted clauses get both marks as they enter the database. At N=100000, `ch, !, h(N)` takes 6, as compiled,
+and `dt, !, h(N)` 4 with a goal after the `assertz/1`; the other rows are as above within a frame, as the shortcut
+doesn't reach them.
+
 What the tables show:
 
 - The to-do note said looping straight from the then-branch stays flat, as the next return sweeps the dead frame.
@@ -172,7 +179,8 @@ What the tables show:
 - `\+` is fine because it undoes its goal by failing, and failure takes the frames back.
 - The shortcut misses a goal before the last (`ch, dt, !`), a callee with a choice from an earlier goal (`ch2`), a
   clause alternative further down the chain (`cd`) or a choice under its own barrier (`chc`), and `call/N`,
-  `catch/3` or `M:G` before the `!`. It also misses every goal held in a variable and every asserted clause.
+  `catch/3` or `M:G` before the `!`. It also misses every goal held in a variable, and missed every asserted clause
+  until those were marked too.
 
 ## Three correctness bugs found alongside
 
@@ -285,15 +293,15 @@ give `X = b`. `tests/sundry/attr_hook_clause_commit.pl` covers them, with `when/
 `*->` or `if/3`, which don't end in `!`) and `once/1`'s goal, in `mark_next_cut()`. In consulted clauses the flag
 would ride into the run-time builders' copies too, as `prepare_call()` keeps flags. But it spreads the next-cut bug
 unless the `clause/2` copies are fixed first, and the hook bug unless `last_match` is guarded. It misses every goal
-that never passes the consult-time marking: goals built as data and asserted clauses. It keeps the early drop's
-limits, and covers only the last goal before the cut. Not recommended as is.
+that never passes the marking a clause gets as it enters the database: goals built as data. It keeps the early
+drop's limits, and covers only the last goal before the cut. Not recommended as is.
 
 **B. Test the instruction stream instead of a stored flag.** A hard cut after a goal is a `!` cell (`g_cut_s`,
 `bif_iso_cut_0`), and compiled `->`, `once/1`, `ignore/1` (and `\+` and `forall/2`'s action, which gain nothing) put
 one right after their goal, as do the run-time builders and `Goal, !` written in a clause body. `*->` and `if/3` end
 their condition with `$cut` or with no cut, so they stay out. So `resume_frame()` and `commit_frame()` could ask
 whether the cell after `f->instr` (or `q->st.instr`) is `!`, skipping `,` cells, instead of reading a flag. That
-fixes the next-cut bug, and reaches asserted clauses and `call/1`'s copy of `Goal, !`, with no marking pass.
+would have fixed the next-cut bug, and reaches `call/1`'s copy of `Goal, !` with no marking pass.
 
 The premise: wherever a goal runs, the cell after it is its real continuation. It holds in compiled bodies, where
 conjunctions are flattened and every branch but the last ends in a `$jump` to the `true` landing that
