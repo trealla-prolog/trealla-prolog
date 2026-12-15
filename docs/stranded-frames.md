@@ -19,8 +19,8 @@ two reviews. Measured on `68415b56` (v4.1.15). Nothing here is fixed yet. The sh
   `clause/2`, where it was followed by `!`, loses alternatives when called. A `call/N` term taken from the end of a
   clause, a fact or a term read from text, then asserted, makes the new clause return early, skipping the goals
   after it. And `freeze(X, X == b), f(X), !` with `f(a). f(b).` fails, because the engine commits to `f(a)` before
-  the `freeze/2` goal has run.** The first two come from flags stored on clause cells, the third from the head-match
-  rule that the shortcut feeds.
+  the `freeze/2` goal has run (now fixed).** The first two come from flags stored on clause cells, the third from
+  the head-match rule that the shortcut feeds.
 
 ## How the frame gets stranded
 
@@ -74,8 +74,8 @@ takes no frame, and the goal it runs is an unmarked copy.
 
 The flag has a second reader: `commit_frame()` treats a fact matched by a marked goal as the last match, and drops
 the choice for later clauses at the match. The same test covers `is_first_cut`, a clause whose body starts with `!`.
-`is_fact` is set only by the parser too, so the rule covers consulted facts only. It commits before an attribute
-hook woken by the head unification has run, which is the third bug below.
+`is_fact` is set only by the parser too, so the rule covers consulted facts only. It committed before an attribute
+hook woken by the head unification had run: the third bug below, now fixed.
 
 The flag and both readers came in with `82ffb2cd`, `dcd677da` and `68bf4822` (first released in v3.1.8); `a52df7ab`
 (v3.1.9) extended the marking into the arms of `;`, `->`, `*->` and `if/3`.
@@ -253,18 +253,21 @@ t1(X) :- freeze(X, X == b), f(X), !.
 t2(X) :- dif(X, a), f(X), !.
 t3(X) :- freeze(X, X == b), p(X).
 
-?- t1(X).    % Trealla: false      SWI, Scryer: X = b
-?- t2(X).    % Trealla: false      SWI, Scryer: X = b
-?- t3(X).    % Trealla: false      SWI, Scryer: X = b
+?- t1(X).    % Trealla was false   SWI, Scryer: X = b
+?- t2(X).    % Trealla was false   SWI, Scryer: X = b
+?- t3(X).    % Trealla was false   SWI, Scryer: X = b
 ```
 
 Binding an attributed variable during head unification sets `q->run_hook`, and the hook goal runs after the match.
 `commit_frame()` runs straight after head unification, and its `last_match` test (`is_first_cut`, or a marked goal
 matching a consulted fact) drops the predicate's other clauses there, before the hook. When the hook then fails,
-nothing is left to try. The tail-call test in the same function already checks `!q->run_hook`; `last_match` doesn't.
-`t4(X) :- freeze(X, X == b), once(f(X)).` gives `X = b` today, as nothing marks `once/1`'s goal, so options A and B,
-which feed this rule from more places, would break it unless the rule is guarded first. The other `last_match` terms
-(a clause known unique, no later clause with a matching key) are safe, as no other clause could match anyway.
+nothing is left to try. The tail-call test in the same function already checked `!q->run_hook`; `last_match` didn't.
+`t4(X) :- freeze(X, X == b), once(f(X)).` gave `X = b`, as nothing marks `once/1`'s goal, so options A and B, which
+feed this rule from more places, would have broken it too. The other `last_match` terms (a clause known unique, no
+later clause with a matching key) are safe, as no other clause could match anyway.
+
+Fixed: `last_match` now takes the `is_first_cut` and next-cut terms only while no hook is pending, so `t1` to `t4`
+give `X = b`. `tests/sundry/attr_hook_clause_commit.pl` covers them, with `when/2`, `dif/2` and `findall/3` forms.
 
 ## Fix options for the frames
 
@@ -320,10 +323,10 @@ The gate has to use the new bound as well. Today's (`ch->gen >= f->chgen` for th
 newest choice is older than the returning frame, which is exactly the case the new bound is for (`ch, dt, !`, or a
 `ch2` whose last goal is deterministic). So read the stream only when the newest choice is a non-barrier newer than
 `GET_FRAME(f->prev)->chgen`: a return that leaves no choice newer than the caller's scope pays only that test. In
-`commit_frame()`, test `cl->is_fact` first, so only facts pay, and guard the whole `is_fact` and `is_first_cut` part
-of `last_match` with `!q->run_hook` before feeding it from more places. `is_fact` is still set only at consult. B
-feeds `commit_frame()`'s `is_fact` rule from more call sites than today, so the determinism checks below apply to it
-as much as to A.
+`commit_frame()`, test `cl->is_fact` first, so only facts pay. The whole `is_fact` and `is_first_cut` part of
+`last_match` is already guarded with `!q->run_hook`, so feeding it from more places keeps hooks safe. `is_fact` is
+still set only at consult. B feeds `commit_frame()`'s `is_fact` rule from more call sites than today, so the
+determinism checks below apply to it as much as to A.
 
 **C. Free the frames at the cut.** After a cut has dropped its choices, if frames remain above the current one and
 the newest remaining choicepoint was made below them, every one of those frames has returned. Free them with the
@@ -367,14 +370,14 @@ for a vetoed tail call), then moving the current frame down over it, as `reuse_f
 renumbering everything that names the current frame's index. `docs/gc-feasibility.md` describes the same frames,
 "stranded below a live frame".
 
-**Combining.** The three bugs need their own fixes whatever happens to the frames: clear the next-cut flag in the
-`clause/2` copies (or replace it with B), stop the tail-call mark reaching data, read terms and asserted clauses,
-and guard `last_match` with `!q->run_hook`. Then B with the wider test, the new bound and its gate for the `is_fact`
-rule and most early drops, and C for the rest. C alone would also allow removing the next-cut flag, at two costs: a
-consulted fact matched before a cut would keep its clause choice until the cut instead of dropping it at the match,
-and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that the early
-drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not measured).
-Measure the first with giso and the chess benchmark.
+**Combining.** The two open bugs need their own fixes whatever happens to the frames (the hook bug is fixed): clear
+the next-cut flag in the `clause/2` copies (or replace it with B), and stop the tail-call mark reaching data, read
+terms and asserted clauses. Then B with the wider test, the new bound and its gate for the `is_fact` rule and most
+early drops, and C for the rest. C alone would also allow removing the next-cut flag, at two costs: a consulted fact
+matched before a cut would keep its clause choice until the cut instead of dropping it at the match, and under an
+open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that the early drop gives today
+(`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not measured). Measure the first
+with giso and the chess benchmark.
 
 ## Tests
 
@@ -386,8 +389,8 @@ Whatever lands:
 - `make test` and `make misc`, also under ASan;
 - the tables above as a test, with N large enough to show growth, flat controls included
   (`( ch -> true ; true ), dt, h(N)`);
-- the three bug examples: the `clause/2` one from a consulted (or `load_text/2`) clause, the `goal(call(r(_)))` one
-  and its `term_to_atom/2` form, and `t1` to `t4`.
+- the bug examples: the `clause/2` one from a consulted (or `load_text/2`) clause, the `goal(call(r(_)))` one and
+  its `term_to_atom/2` form, and `t1` to `t4` (now in `tests/sundry/attr_hook_clause_commit.pl`).
 
 For C, cases a wrong sweep would break, which no table row exercises:
 

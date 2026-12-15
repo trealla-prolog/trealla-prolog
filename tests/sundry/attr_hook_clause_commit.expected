@@ -1,0 +1,13 @@
+freeze_fact-b
+dif_fact-b
+when_fact-b
+freeze_first_cut-b
+dif_first_cut-b
+freeze_once-b
+skip_two-c
+cut_after_hook-b
+none_left-false
+hook_ok_first_cut-a
+dif_all-[a,c]
+first_cut_all-[a]
+fact_cut_all-[b]
