@@ -204,8 +204,10 @@ Each task maps onto an actor:
 **The design:**
 - **The bridge actor** owns the task table and runs on a thread of its own (`thread(true)`), as `library(actors/webnodes)` keeps `'$node'` apart.
 - **Each task actor** also gets a thread of its own, since a model call or a tool can block. `max_tasks(N)` caps them.
-- **Short operations are answered in the server's loop:** the card, `GetTask`, `ListTasks` and `CancelTask`. Each is an `actor_call/3` to the bridge, which answers from its table at once.
-- **Long ones move to a thread of their own with `http_spawn/2`:** `SendMessage` without `returnImmediately`, `SendStreamingMessage` and `SubscribeToTask`. A stream replies with `http_stream_reply/2` from that thread.
+- **Only the card's GET is answered in the server's loop.**
+- **Every other request moves to a thread of its own with `http_spawn/2`, and its body is read there.** A body read in the loop held up every other request while it arrived, and a large one while it was parsed, the `GetTask` or `CancelTask` meant for that very task included.
+  - `GetTask`, `ListTasks` and `CancelTask` are each an `actor_call/3` to the bridge, which answers from its table at once.
+  - `SendMessage` without `returnImmediately` waits on its thread, and so will `SendStreamingMessage` and `SubscribeToTask`, replying with `http_stream_reply/2` from it.
   - `workers(N)`, a pool of threads as SWI-Prolog's server has, was the other option (*Decisions*, 3). It would still help servers whose handlers don't spawn, and can come later on its own.
 
 ### How a waiting request hears from its task
@@ -225,9 +227,9 @@ A request on a thread of its own waits for its task to change: a blocking `SendM
 ### Threads it takes
 
 - A task actor holds a thread from its first message until it ends, waits for a reply included.
-- A blocking `SendMessage`, a stream or a subscription also holds a request thread for as long as it waits. So a blocking client costs two threads, and one with `returnImmediately` costs one.
+- A request holds a request thread while it is read and answered, and a blocking `SendMessage`, a stream or a subscription for as long as it waits. So a blocking client costs two threads, and one with `returnImmediately` one, and a request thread for a moment.
 - `max_tasks(N)` caps task actors. A `SendMessage` that would start one more is refused (*Decisions*, 11).
-- `max_spawned(N)` caps waiting requests. `a2a_serve/3` passes it to `http_server/2`.
+- `max_spawned(N)` caps request threads, one more getting 503. `a2a_serve/3` passes it to `http_server/2`.
 
 ### Cancelling
 
@@ -278,7 +280,7 @@ There are two forms, both served by one predicate.
 **2. A goal per task.** `call(Goal, Parts)` runs in the task's actor, Parts being the first message's. The goal uses a small set of calls into the bridge:
 - `a2a_status(Parts)`: stays `working`, with a status message;
 - `a2a_artifact(Name, Parts)`: emits an artifact;
-- `a2a_artifact(Name, Parts, Opts)`, with `append(true)` and `last_chunk(true)`: sends an artifact in chunks;
+- `a2a_artifact(Name, Parts, Opts)`, with `append(true)`, adding Parts to the artifact last sent as Name, and `description(Text)`; any other option is an error, and `last_chunk(true)` is to come with streams, in step 2;
 - `a2a_ask(Parts, Reply)`: moves the task to `input_required`, waits for the client's next message, and gives its parts as Reply;
 - `a2a_task(Id, ContextId)`: the task's ids;
 - `a2a_reply(Parts)`: the final message;
@@ -304,8 +306,8 @@ The entry point mirrors `mcp_serve/3`:
   - `max_tasks(N)`, and `max_spawned(N)` for `http_server/2` (*Threads it takes*);
   - `max_body(Bytes)` (*Trust*);
   - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
-  - `keep(N, Secs)` for finished tasks and idle contexts;
-  - `turns(N)`, the turns of a context kept as history (*Conversations*).
+  - `keep(N, Secs)` for finished tasks and contexts, at most N of each;
+  - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them.
 
 ### Conversations
 
@@ -319,7 +321,8 @@ The entry point mirrors `mcp_serve/3`:
 - **Option: a task per conversation.** It is left in `input_required` after each reply, and every later message continues it. Then no conversation ever ends, and the table can only drop one by age.
 - **Suggested:** a task per turn.
   - The history kept is the user and agent turns, not the tool calls.
-  - It is capped at `turns(N)` turns, 20 unless given, kept per caller, and dropped with the context by `keep/2`.
+  - It is capped at `turns(N)` turns, 20 unless given, and at a million characters, kept per caller, and dropped with the context by `keep/2`.
+  - `keep(N, _)` keeps at most N contexts, as it does finished tasks, those least recently used dropped first.
 
 **A tool that needs a person.** An option `ask(true)` could give the model a built-in tool, `ask_user`. Calling it would move the task to `input_required`, and the next message's text would become the tool's result. That can come later.
 
@@ -367,8 +370,10 @@ The card is a Prolog term, made JSON when served:
 - **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks.
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
 - **Request size.** File parts come base64 inside the JSON body, and `http_read_data/3` reads a body whole.
-  - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 10 MB unless given, gets 413 unread, and one without a `Content-Length` gets 411.
-  - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 413. One sending more may still see a reset.
+  - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 1 MB unless given, gets 413, and one without a `Content-Length` gets 411.
+  - Parsing a 1 MB message and writing it back as JSON takes about a second, on the request's own thread.
+  - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 401, 404 or 413. One sending more may still see a reset.
+- **Memory.** Text kept in tasks and contexts is held as packed strings, a byte or so a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
   - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
@@ -401,7 +406,8 @@ The card is a Prolog term, made JSON when served:
   - multi-turn through `a2a_ask/2`, and through a context's history;
   - `CancelTask` during a stalled model call, with a stub model that never answers;
   - a stream silent for longer than 15 seconds, which must get keep-alive comments;
-  - a `SendMessage` past `max_tasks`, a body over `max_body`, and an `a2a_ask/2` that times out;
+  - a `SendMessage` past `max_tasks`, a body over `max_body`, a large body refused, and an `a2a_ask/2` that times out;
+  - parts with fields of the wrong type, and text kept as it was sent;
   - a crashing goal, which must end `failed`;
   - tasks kept apart per caller;
   - `GetTask` answered while a blocking `SendMessage` waits;

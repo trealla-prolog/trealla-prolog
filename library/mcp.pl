@@ -230,8 +230,7 @@ http_request(S, Path, Want, Origins, Request) :-
 	;	memberchk(mcp_protocol_version(V), Request), \+ (text_chars(V, Vs), protocol_version(Vs)) ->
 		format("Status: 400 Bad Request~nContent-type: text/plain~n~nunsupported MCP-Protocol-Version~n")
 	;	memberchk(method(post), Request) ->
-		http_read_data(Request, Body0, [to(chars)]),
-		utf8_chars(Body0, Body),
+		http_read_data(Request, Body, [to(chars)]),
 		answer(S, Body, Reply),
 		(	Reply == none -> format("Status: 202 Accepted~n~n")
 		;	reply_text(Reply, Cs),
@@ -260,23 +259,3 @@ allowed_origin(O, Origins) :-
 	->	true
 	).
 
-% A body read as bytes, decoded as UTF-8; one that isn't UTF-8 is kept as it came.
-
-utf8_chars(Bytes, Cs) :-
-	(	catch((maplist(char_code, Bytes, Codes), utf8_codes(Codes, Cs0)), _, fail) -> Cs = Cs0
-	;	Cs = Bytes
-	).
-
-utf8_codes([], []).
-utf8_codes([B|Bs], [C|Cs]) :-
-	(	B < 0x80 -> Code = B, Rest = Bs
-	;	B >= 0xC0, B < 0xE0 -> Bs = [B1|Rest], cont(B1), Code is ((B /\ 0x1F) << 6) \/ (B1 /\ 0x3F)
-	;	B >= 0xE0, B < 0xF0 -> Bs = [B1, B2|Rest], cont(B1), cont(B2),
-		Code is ((B /\ 0x0F) << 12) \/ ((B1 /\ 0x3F) << 6) \/ (B2 /\ 0x3F)
-	;	B >= 0xF0, B < 0xF8 -> Bs = [B1, B2, B3|Rest], cont(B1), cont(B2), cont(B3),
-		Code is ((B /\ 0x07) << 18) \/ ((B1 /\ 0x3F) << 12) \/ ((B2 /\ 0x3F) << 6) \/ (B3 /\ 0x3F)
-	),
-	char_code(C, Code),
-	utf8_codes(Rest, Cs).
-
-cont(B) :- B >= 0x80, B < 0xC0.

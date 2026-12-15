@@ -3113,11 +3113,12 @@ which may ask the client and wait for the answer:
 Parts are `text(String)`, `data(JSON)`, `url(URL, Opts)` and
 `raw(Bytes, Opts)`. Goal reports with *a2a_status/1*, *a2a_artifact/2,3*
 and *a2a_reply/1*, refuses with *a2a_reject/1*, and fails the task if it
-fails or raises. A SendMessage that waits for its task moves to a thread
-of its own, so the server goes on answering, and *CancelTask* kills the
-task's actor. As with MCP it listens on 127.0.0.1 only unless given
-`token(Token)`, or `tokens([Token-Caller, ...])` to keep callers' tasks
-apart, and `max_tasks/1`, `max_body/1` and `ask_timeout/1` bound what
+fails or raises. Each request but the card's is read and answered on a
+thread of its own, so a slow client, or a SendMessage waiting for its
+task, holds up no other, and *CancelTask* kills the task's actor. As with
+MCP it listens on 127.0.0.1 only unless given `token(Token)`, or
+`tokens([Token-Caller, ...])` to keep callers' tasks apart, and
+`max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.
 
 *library(sgml)* reads XML and HTML with libxml2 into the

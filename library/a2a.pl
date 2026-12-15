@@ -21,7 +21,7 @@
 %
 %	a2a_status(+Parts)		stays working, with Parts as its status message
 %	a2a_artifact(+Name, +Parts)	emits an artifact; a2a_artifact/3 also takes append(true), adding Parts to the
-%					artifact last emitted as Name, and description(Text)
+%					artifact last emitted as Name, and description(Text), and no other option
 %	a2a_ask(+Parts, -Reply)		moves to input_required and waits for the client's next message, giving its parts:
 %					at most ask_timeout(Secs), after which the task fails
 %	a2a_task(-Id, -ContextId)	the task's ids, as strings
@@ -44,16 +44,18 @@
 %			tasks and contexts of its own
 %	origins(Origins)	as for mcp_serve/3: a request whose Origin header is neither loopback nor listed gets 403
 %	max_tasks(N)	at most N tasks running, 100 unless given; a message that would start one more gets 503
-%	max_body(Bytes)	a larger request gets 413, its body unread, and one with no Content-Length 411; 10 MB unless given
+%	max_body(Bytes)	a larger request gets 413, and one with no Content-Length 411; 1 MB unless given
 %	ask_timeout(Secs)	how long a2a_ask/2 waits, 3600 unless given, or infinite
 %	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of them for at most Secs, and contexts
-%			idle that long dropped; keep(1000, 3600) unless given
-%	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given
+%			likewise, the least recently used dropped first; keep(100, 3600) unless given
+%	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given, and at most
+%			a million characters of them
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
-% A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. A SendMessage that waits for its task, as it
-% does unless configuration.returnImmediately, moves to a thread of its own with http_spawn/2, so it holds up no
-% other request; the others are answered in the server's loop. SendStreamingMessage and SubscribeToTask get
+% A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. Each but the card's GET moves to a thread of its
+% own with http_spawn/2, its body read there, so a slow client, a large message or a SendMessage that waits for its
+% task, as it does unless configuration.returnImmediately, holds up no other; max_spawned(N) bounds them, one more
+% getting 503. A body refused is read and dropped first, up to 1 MB. SendStreamingMessage and SubscribeToTask get
 % UnsupportedOperationError, the push notification methods PushNotificationNotSupportedError, and
 % GetExtendedAgentCard ExtendedAgentCardNotConfiguredError.
 %
@@ -87,7 +89,7 @@ a2a_serve(Transport, MAgent, Options) :-
 	;	Origins = []
 	),
 	int_option(max_tasks, Options, 1, 100, MaxTasks),
-	int_option(max_body, Options, 0, 10485760, MaxBody),
+	int_option(max_body, Options, 0, 1048576, MaxBody),
 	int_option(turns, Options, 0, 20, Turns),
 	(	memberchk(ask_timeout(AskT), Options) ->
 		(	AskT == infinite -> true
@@ -100,7 +102,7 @@ a2a_serve(Transport, MAgent, Options) :-
 	(	memberchk(keep(KeepN, KeepS), Options) ->
 		must_be(integer, KeepN), must_be(number, KeepS),
 		(KeepN >= 1, KeepS >= 0 -> true ; throw(error(domain_error(keep, keep(KeepN, KeepS)), Ctx)))
-	;	KeepN = 1000, KeepS = 3600
+	;	KeepN = 100, KeepS = 3600
 	),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
 	card_json(C0, Want, Ctx, CardUrl, CardJ),
@@ -232,20 +234,36 @@ modes(Name, Os, Ctx, list(Js)) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % HTTP
 
+% The card's GET is answered in the server's loop, and every other request on a thread of its own.
+
 http_request(Srv, Request) :-
+	memberchk(path(P0), Request),
+	memberchk(method(Method), Request),
+	(	mcp:text_chars(P0, "/.well-known/agent-card.json"), memberchk(Method, [get, head]) -> card_reply(Srv, Request)
+	;	http_spawn(serve(Srv, Request), [])
+	).
+
+% The body comes as text, decoded already.
+
+serve(Srv, Request) :-
 	Srv = srv(_, Path, Want, Origins, MaxBody, _, _, _),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
 	(caller(Want, Request, C) -> Auth = ok(C) ; Auth = none),
 	(memberchk(content_length(L), Request), integer(L) -> Len = L ; Len = none),
-	(	P == "/.well-known/agent-card.json" -> card_reply(Srv, Method, Request)
-	;	P \== Path -> throw(http_reply(not_found(P0)))
+	(	P == "/.well-known/agent-card.json" ->
+		drain(Request, Len),
+		format("Status: 405 Method Not Allowed~nAllow: GET~nContent-type: text/plain~n~nGET only~n")
+	;	P \== Path -> drain(Request, Len), throw(http_reply(not_found(P0)))
 	;	memberchk(origin(O), Request), \+ (mcp:lower_text(a2a_serve/3, O, LO), mcp:allowed_origin(LO, Origins)) ->
+		drain(Request, Len),
 		throw(http_reply(forbidden(P0)))
 	;	Auth == none ->
+		drain(Request, Len),
 		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
 	;	Method \== post ->
+		drain(Request, Len),
 		format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
 	;	Len == none ->
 		format("Status: 411 Length Required~nContent-type: text/plain~n~nContent-Length required~n")
@@ -253,18 +271,22 @@ http_request(Srv, Request) :-
 		drain(Request, Len),
 		format("Status: 413 Content Too Large~nContent-type: text/plain~n~nrequest too large~n")
 	;	Auth = ok(Caller),
-		http_read_data(Request, Body0, [to(chars)]),
-		mcp:utf8_chars(Body0, Body),
-		rpc(Srv, Caller, Request, Body)
+		catch(http_read_data(Request, Body, [to(chars)]), E, true),
+		(	var(E) -> rpc(Srv, Caller, Request, Body)
+		;	E = unwind(_) -> throw(E)
+		;	format("Status: 400 Bad Request~nContent-type: text/plain~n~nincomplete body~n")
+		)
 	).
 
 % Up to 1 MB of a body refused is read and dropped first, as http_server/2 does before a 503: a socket closed with
 % input unread is reset, and the client could lose the reply to it.
 
 drain(Request, Len) :-
-	memberchk(input(S), Request),
-	N is min(Len, 1048576),
-	catch((set_stream(S, timeout(0.5)), '$bread'(S, N, _)), _, true).
+	(	integer(Len), Len > 0, memberchk(input(S), Request) ->
+		N is min(Len, 1048576),
+		catch((set_stream(S, timeout(0.5)), '$bread'(S, N, _)), _, true)
+	;	true
+	).
 
 caller(none, _, local) :- !.
 caller(Want, Request, Caller) :-
@@ -274,19 +296,20 @@ caller(Want, Request, Caller) :-
 	mcp:same_chars(Got, W),
 	!.
 
-card_reply(Srv, Method, Request) :-
-	(	\+ memberchk(Method, [get, head]) ->
-		format("Status: 405 Method Not Allowed~nAllow: GET~nContent-type: text/plain~n~nGET only~n")
-	;	Srv = srv(_, Path, _, _, _, Card, Url0, _),
-		endpoint(Url0, Path, Request, Url),
-		copy_term(Card, card(Url, J)),
-		once(phrase(json_chars(J), Cs)),
-		(catch(crypto_data_hash(Cs, H, [algorithm(sha256)]), _, fail) -> true ; H = "0"),
-		append(["\"", H, "\""], Tag),
-		(	memberchk(if_none_match(V), Request), mcp:text_chars(V, Vs), Vs == Tag ->
-			format("Status: 304 Not Modified~nETag: ~s~nCache-Control: max-age=300~n~n", [Tag])
-		;	format("Content-type: application/json~nETag: ~s~nCache-Control: max-age=300~n~n~s", [Tag, Cs])
-		)
+% The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
+
+card_reply(Srv, Request) :-
+	Srv = srv(_, Path, _, _, _, Card, Url0, _),
+	endpoint(Url0, Path, Request, Url),
+	copy_term(Card, card(Url, J)),
+	once(phrase(json_chars(J), Cs)),
+	(	catch(crypto_data_hash(Cs, H, [algorithm(sha256)]), _, fail) -> true
+	;	term_hash(Cs, N), format(chars(H), "~16r", [N])
+	),
+	append(["\"", H, "\""], Tag),
+	(	memberchk(if_none_match(V), Request), mcp:text_chars(V, Vs), Vs == Tag ->
+		format("Status: 304 Not Modified~nETag: ~s~nCache-Control: max-age=300~n~n", [Tag])
+	;	format("Content-type: application/json~nETag: ~s~nCache-Control: max-age=300~n~n~s", [Tag, Cs])
 	).
 
 endpoint(Url0, Path, Request, Url) :-
@@ -306,7 +329,7 @@ rpc(Srv, Caller, Request, Body) :-
 		(	J = pairs(Ps), memberchk(string("jsonrpc")-string("2.0"), Ps), memberchk(string("id")-Id, Ps), id(Id),
 			memberchk(string("method")-string(Method), Ps) ->
 			(memberchk(string("params")-Params, Ps) -> true ; Params = pairs([])),
-			catch(rpc_call(Srv, Caller, Request, Id, Method, Params), a2a_error(Code, Msg), reply(error(Id, Code, Msg)))
+			catch(rpc_call(Srv, Caller, Request, Id, Method, Params), E, rpc_error(E, Id))
 		;	(J = pairs(Ps), memberchk(string("id")-Id0, Ps), id(Id0) -> Id = Id0 ; Id = null),
 			reply(error(Id, -32600, "Invalid Request"))
 		)
@@ -316,6 +339,12 @@ rpc(Srv, Caller, Request, Body) :-
 id(string(_)).
 id(number(_)).
 id(null).
+
+% An error but A2A's own is printed and answered as an internal one; an abort goes on.
+
+rpc_error(a2a_error(Code, Msg), Id) :- !, reply(error(Id, Code, Msg)).
+rpc_error(unwind(W), _) :- !, throw(unwind(W)).
+rpc_error(E, Id) :- internal(E), reply(error(Id, -32603, "Internal error")).
 
 rpc_call(Srv, Caller, Request, Id, Method, Params) :-
 	(	memberchk(a2a_version(V), Request), mcp:text_chars(V, Vs), version_1_0(Vs) -> true
@@ -330,11 +359,16 @@ version_1_0(Vs) :-
 	append("1.0", Rest, Vs),
 	(Rest == [] -> true ; Rest = ['.'|Ds], Ds \== [], maplist(mcp:digit, Ds)).
 
+% A blocking SendMessage asks the bridge again each time it hears idle.
+
 method("SendMessage", Srv, Caller, Id, Ps) :-
 	!,
 	send_params(Srv, Ps, Msg, HL, Now),
-	(	Now == true -> bridge(Srv, send(Caller, Msg), R), answer(R, Id, HL, send)
-	;	http_spawn(send_wait(Srv, Caller, Id, Msg, HL), [])
+	bridge(Srv, send(Caller, Msg), R),
+	(	Now == false, R = sent(snap(TId, _, _, _, _, _, _), Seq) ->
+		settled(Srv, Caller, TId, Seq, Snap),
+		answer(sent(Snap, Seq), Id, HL, send)
+	;	answer(R, Id, HL, send)
 	).
 method("GetTask", Srv, Caller, Id, Ps) :-
 	!,
@@ -397,19 +431,6 @@ method("GetExtendedAgentCard", _, _, _, _) :-
 	throw(a2a_error(-32007, "No extended agent card")).
 method(_, _, _, _, _) :-
 	throw(a2a_error(-32601, "Method not found")).
-
-% A blocking SendMessage, on a thread of its own: it asks the bridge again each time it hears idle.
-
-send_wait(Srv, Caller, Id, Msg, HL) :-
-	catch(send_wait_(Srv, Caller, Id, Msg, HL), a2a_error(Code, M), reply(error(Id, Code, M))).
-
-send_wait_(Srv, Caller, Id, Msg, HL) :-
-	bridge(Srv, send(Caller, Msg), R),
-	(	R = sent(snap(TId, _, _, _, _, _, _), Seq) ->
-		settled(Srv, Caller, TId, Seq, Snap),
-		answer(sent(Snap, Seq), Id, HL, send)
-	;	answer(R, Id, HL, send)
-	).
 
 settled(Srv, Caller, TId, Seq, Snap) :-
 	bridge(Srv, wait(Caller, TId, Seq), R),
@@ -532,14 +553,15 @@ internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
 request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
 	!,
 	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(Agent, Max, AskT, _, _, _),
+	Conf = bc(Agent, Max, AskT, KeepN, _, _),
 	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
 	length(Xs, N),
 	(	N >= Max -> S = S0, Reply = busy
 	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
 		new_id(Id),
 		actor_self(B),
-		task_goal(Agent, B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs, Goal),
+		task_goal(Agent, B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs1, Goal),
+		cap_contexts(KeepN, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
 			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false),
 			put_assoc(Id, Tasks0, T, Tasks),
@@ -679,11 +701,11 @@ event(artifact(AId, Name, Desc, Parts, Append), _, t(Id, Ctx, C, A, State, St, T
 event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _), S0, S) :-
 	!,
 	S0 = st(Conf, Tasks, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(_, _, _, _, _, Max),
+	Conf = bc(_, _, _, KeepN, _, Max),
 	(get_assoc(C-Ctx, Ctxs0, cx(TurnsR0, _)) -> true ; TurnsR0 = []),
-	Max2 is 2 * Max,
-	(length(TurnsR1, Max2), append(TurnsR1, _, [assistant-Reply, user-User|TurnsR0]) -> true ; TurnsR1 = [assistant-Reply, user-User|TurnsR0]),
-	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs),
+	recent_turns([assistant-Reply, user-User|TurnsR0], Max, 1000000, TurnsR1),
+	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs1),
+	cap_contexts(KeepN, Ctxs1, Ctxs),
 	S = st(Conf, Tasks, Ctxs, W, Live, Fin, NP).
 event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel), S0, S) :-
 	!,
@@ -706,6 +728,35 @@ finished(Id, Now, st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctx
 
 drop_task(_-Id, Tasks0, Tasks) :-
 	(del_assoc(Id, Tasks0, _, Tasks1) -> Tasks = Tasks1 ; Tasks = Tasks0).
+
+% At most N contexts, those least recently used dropped first.
+
+cap_contexts(N, Ctxs0, Ctxs) :-
+	assoc_to_list(Ctxs0, L),
+	length(L, Len),
+	(	Len =< N -> Ctxs = Ctxs0
+	;	findall(Last-K, member(K-cx(_, Last), L), Ks0),
+		keysort(Ks0, Ks),
+		Drop is Len - N,
+		length(Old, Drop),
+		append(Old, _, Ks),
+		foldl(drop_task, Old, Ctxs0, Ctxs)
+	).
+
+% The newest turns, a user's and the reply a pair, at most Max pairs and Budget characters but for the newest pair.
+
+recent_turns(Turns, Max, Budget, Kept) :- recent_turns_(Turns, Max, Budget, true, Kept).
+
+recent_turns_([A-R, U-T|Ts], Max, Budget, First, [A-R, U-T|Kept]) :-
+	Max > 0,
+	length(R, NR),
+	length(T, NT),
+	B is Budget - NR - NT,
+	(First == true ; B >= 0),
+	!,
+	Max1 is Max - 1,
+	recent_turns_(Ts, Max1, B, false, Kept).
+recent_turns_(_, _, _, _, []).
 
 % After each message: the held calls that can be answered are, those finished tasks and idle contexts older than
 % keep(_, Secs) are dropped once a minute, and T is how long the bridge may wait for its next message.
@@ -798,8 +849,10 @@ tools_turn(B, Id, M, Opts, System, Tools, Turns, Text) :-
 	(System == none -> Ms0 = Turns ; Ms0 = [system-System|Turns]),
 	append(Ms0, [user-Text], Ms),
 	llm_agent(Ms, M:Tools, Reply0, Opts),
-	mcp:text_chars(Reply0, Reply),
-	actor_send(B, '$a2a'(Id, turn(Text, Reply))),
+	mcp:text_chars(Reply0, Reply1),
+	pack(Reply1, Reply),
+	pack(Text, Text1),
+	actor_send(B, '$a2a'(Id, turn(Text1, Reply))),
 	a2a_reply(Reply).
 
 in_task(T, Ctx) :-
@@ -821,7 +874,8 @@ a2a_artifact(Name, P, Opts) :-
 	llm:text_(Name, N, Ctx),
 	parts_(P, Parts, Ctx),
 	must_be(list, Opts),
-	(memberchk(description(D0), Opts) -> llm:text_(D0, D, Ctx) ; D = none),
+	maplist(artifact_opt(Ctx), Opts),
+	(memberchk(description(D0), Opts) -> llm:text_(D0, D1, Ctx), pack(D1, D) ; D = none),
 	nb_getval('$a2a_names', Names0),
 	(	memberchk(append(true), Opts), memberchk(N-AId0, Names0) -> AId = AId0, Append = true
 	;	new_id(AId),
@@ -830,6 +884,11 @@ a2a_artifact(Name, P, Opts) :-
 		nb_setval('$a2a_names', [N-AId|Names1])
 	),
 	actor_send(B, '$a2a'(Id, artifact(AId, N, D, Parts, Append))).
+
+artifact_opt(Ctx, O) :- var(O), !, throw(error(instantiation_error, Ctx)).
+artifact_opt(_, append(B)) :- (B == true ; B == false), !.
+artifact_opt(_, description(_)) :- !.
+artifact_opt(Ctx, O) :- throw(error(domain_error(a2a_artifact_option, O), Ctx)).
 
 a2a_ask(P, Reply) :-
 	Ctx = a2a_ask/2,
@@ -866,24 +925,25 @@ agent_message(Cs, message(MId, agent, [text(Cs, [])])) :-
 	new_id(MId).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% Parts, kept as text(Cs, Opts), data(JSON, Opts), url(Cs, Opts) and raw(Bytes, Opts)
+% Parts, kept as text(S, Opts), data(JSON, Opts), url(S, Opts) and raw(Bytes, Opts), their text packed as strings
 
 parts_(P, _, Ctx) :- var(P), !, throw(error(instantiation_error, Ctx)).
 parts_(P, Parts, Ctx) :-
 	(	P = [_|_], maplist(compound, P) -> maplist(part_(Ctx), P, Parts)
-	;	llm:text_(P, Cs, Ctx), Parts = [text(Cs, [])]
+	;	llm:text_(P, Cs, Ctx), pack(Cs, S), Parts = [text(S, [])]
 	).
 
 part_(Ctx, P, _) :- var(P), !, throw(error(instantiation_error, Ctx)).
-part_(Ctx, text(T), text(Cs, [])) :- !, llm:text_(T, Cs, Ctx).
-part_(Ctx, text(T, O), text(Cs, Os)) :- !, llm:text_(T, Cs, Ctx), part_opts(O, Ctx, Os).
-part_(Ctx, data(J), data(J, [])) :- !, json_(J, Ctx).
-part_(Ctx, data(J, O), data(J, Os)) :- !, json_(J, Ctx), part_opts(O, Ctx, Os).
-part_(Ctx, url(U, O), url(Cs, Os)) :- !, llm:text_(U, Cs, Ctx), part_opts(O, Ctx, Os).
-part_(Ctx, raw(B, O), raw(Cs, Os)) :-
+part_(Ctx, text(T), text(S, [])) :- !, llm:text_(T, Cs, Ctx), pack(Cs, S).
+part_(Ctx, text(T, O), text(S, Os)) :- !, llm:text_(T, Cs, Ctx), pack(Cs, S), part_opts(O, Ctx, Os).
+part_(Ctx, data(J0), data(J, [])) :- !, json_(J0, Ctx), json_pack(J0, J).
+part_(Ctx, data(J0, O), data(J, Os)) :- !, json_(J0, Ctx), json_pack(J0, J), part_opts(O, Ctx, Os).
+part_(Ctx, url(U, O), url(S, Os)) :- !, llm:text_(U, Cs, Ctx), pack(Cs, S), part_opts(O, Ctx, Os).
+part_(Ctx, raw(B, O), raw(S, Os)) :-
 	!,
 	llm:text_(B, Cs, Ctx),
 	(maplist(byte_char, Cs) -> true ; throw(error(type_error(bytes, B), Ctx))),
+	pack(Cs, S),
 	part_opts(O, Ctx, Os).
 part_(Ctx, P, _) :- throw(error(type_error(a2a_part, P), Ctx)).
 
@@ -894,9 +954,11 @@ part_opts(O, Ctx, Os) :-
 	maplist(part_opt(Ctx), O, Os).
 
 part_opt(Ctx, O, _) :- var(O), !, throw(error(instantiation_error, Ctx)).
-part_opt(Ctx, media_type(T), media_type(Cs)) :- !, llm:text_(T, Cs, Ctx).
-part_opt(Ctx, filename(T), filename(Cs)) :- !, llm:text_(T, Cs, Ctx).
-part_opt(Ctx, metadata(J), metadata(J)) :- !, (nonvar(J), J = pairs(_), json_(J, Ctx) -> true ; throw(error(type_error(json_object, J), Ctx))).
+part_opt(Ctx, media_type(T), media_type(S)) :- !, llm:text_(T, Cs, Ctx), pack(Cs, S).
+part_opt(Ctx, filename(T), filename(S)) :- !, llm:text_(T, Cs, Ctx), pack(Cs, S).
+part_opt(Ctx, metadata(J0), metadata(J)) :-
+	!,
+	(nonvar(J0), J0 = pairs(_), json_(J0, Ctx) -> json_pack(J0, J) ; throw(error(type_error(json_object, J0), Ctx))).
 part_opt(Ctx, O, _) :- throw(error(domain_error(a2a_part_option, O), Ctx)).
 
 json_(J, Ctx) :- (json_term(J) -> true ; throw(error(type_error(json, J), Ctx))).
@@ -910,6 +972,17 @@ json_term(boolean(B)) :- !, (B == true ; B == false).
 json_term(null).
 
 json_pair(K-V) :- nonvar(K), K = string(Cs), llm:text_chars_(Cs, _), json_term(V).
+
+% Text as a packed string, a byte or so a character where a list takes a cell or more.
+
+pack(Cs, S) :- format(string(S), "~s", [Cs]).
+
+json_pack(string(Cs), string(S)) :- !, pack(Cs, S).
+json_pack(pairs(Ps0), pairs(Ps)) :- !, maplist(json_pack_pair, Ps0, Ps).
+json_pack(list(Js0), list(Js)) :- !, maplist(json_pack, Js0, Js).
+json_pack(J, J).
+
+json_pack_pair(K0-V0, K-V) :- json_pack(K0, K), json_pack(V0, V).
 
 % As the goal sees them: text/1 and data/1 without options.
 
@@ -932,20 +1005,26 @@ lines([L|Ls], Text) :- lines(Ls, T), append(L, ['\n'|T], Text).
 
 part_in(pairs(Ps), Part) :-
 	!,
-	findall(K-V, (member(string(K)-V, Ps), memberchk(K, ["text", "raw", "url", "data"])), Content),
-	(Content = [K-V] -> true ; bad("A part must hold one of text, raw, url and data")),
-	findall(O, (member(F, Ps), opt_in(F, O)), Os),
+	findall(K, (member(string(K)-_, Ps), memberchk(K, ["text", "raw", "url", "data"])), Ks),
+	(Ks = [K] -> memberchk(string(K)-V, Ps) ; bad("A part must hold one of text, raw, url and data")),
+	findall(O, (member(string(F)-V1, Ps), V1 \== null, part_field(F, V1, O)), Os),
 	content(K, V, Os, Part).
 part_in(_, _) :- bad("A part must be an object").
+
+% A part's optional fields, refused if present with the wrong type.
+
+part_field("mediaType", V, media_type(S)) :- !, (V = string(Cs) -> pack(Cs, S) ; bad("mediaType must be a string")).
+part_field("filename", V, filename(S)) :- !, (V = string(Cs) -> pack(Cs, S) ; bad("filename must be a string")).
+part_field("metadata", V, metadata(J)) :- !, (V = pairs(_) -> json_pack(V, J) ; bad("metadata must be an object")).
 
 opt_in(string("mediaType")-string(Cs), media_type(Cs)).
 opt_in(string("filename")-string(Cs), filename(Cs)).
 opt_in(string("metadata")-pairs(Ps), metadata(pairs(Ps))).
 
-content("text", string(Cs), Os, text(Cs, Os)) :- !.
-content("url", string(Cs), Os, url(Cs, Os)) :- !.
-content("raw", string(B64), Os, raw(Bs, Os)) :- !, (b64_decode(B64, Bs) -> true ; bad("raw must be base64")).
-content("data", J, Os, data(J, Os)) :- !.
+content("text", string(Cs), Os, text(S, Os)) :- !, pack(Cs, S).
+content("url", string(Cs), Os, url(S, Os)) :- !, pack(Cs, S).
+content("raw", string(B64), Os, raw(S, Os)) :- !, (b64_decode(B64, Bs) -> pack(Bs, S) ; bad("raw must be base64")).
+content("data", J0, Os, data(J, Os)) :- !, json_pack(J0, J).
 content(K, _, _, _) :- format(chars(M), "~s must be a string", [K]), bad(M).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

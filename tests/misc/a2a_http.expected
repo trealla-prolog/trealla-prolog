@@ -36,6 +36,10 @@ two_contents: error -32602 A part must hold one of text, raw, url and data
 bad_base64: error -32602 raw must be base64
 agent_role: error -32602 role must be ROLE_USER
 no_parts: error -32602 parts must be a non-empty list
+bad_metadata: error -32602 metadata must be an object
+bad_media_type: error -32602 mediaType must be a string
+null_fields: COMPLETED "x", history 2, artifacts none
+wrong path, large body: 404
 echo: COMPLETED "hello", history 2, artifacts none
 timestamp: ok
 ids: COMPLETED "ids of 32 and 32", history 2, artifacts none
@@ -49,6 +53,8 @@ artifacts: COMPLETED "done", history 3, artifacts report (A report): part 1, par
 data: COMPLETED "{"x":[1,true]}", history 2, artifacts none
 raw: COMPLETED "4 bytes", history 2, artifacts copy: raw AP+AQQ==
 history_length_1: COMPLETED "history", history 1, artifacts none
+text_as_sent: COMPLETED "Ã©", history 2, artifacts none
+bad_artifact_option: FAILED "error(domain_error(a2a_artifact_option,last_chunk(true)),a2a_artifact/3)", history 2, artifacts none
 ask: INPUT_REQUIRED "Your name?", history 2, artifacts none
 answer: COMPLETED "Hello, Ada", history 4, artifacts none
 after_end: error -32004 The task has ended (UNSUPPORTED_OPERATION)
@@ -66,14 +72,14 @@ cleanup ran: true
 cancel_again: error -32002 The task has ended (TASK_NOT_CANCELABLE)
 cancel_unknown: error -32001 Task not found (TASK_NOT_FOUND)
 cancel_asking: CANCELED "-", history 2, artifacts none
-all: 17 of 17, page 50, next "": [CANCELED,CANCELED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,FAILED,REJECTED,FAILED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED]
-page_1: 2 of 17, page 2, next "2": [CANCELED,CANCELED]
-page_2: 2 of 17, page 2, next "4": [COMPLETED,COMPLETED]
+all: 20 of 20, page 50, next "": [CANCELED,CANCELED,COMPLETED,COMPLETED,COMPLETED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,FAILED,REJECTED,FAILED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED]
+page_1: 2 of 20, page 2, next "2": [CANCELED,CANCELED]
+page_2: 2 of 20, page 2, next "4": [COMPLETED,COMPLETED]
 canceled: 2 of 2, page 50, next "": [CANCELED,CANCELED]
 canceled_by_number: 2 of 2, page 50, next "": [CANCELED,CANCELED]
-unspecified: 1 of 17, page 1, next "1": [CANCELED]
+unspecified: 1 of 20, page 1, next "1": [CANCELED]
 future: 0 of 0, page 50, next "": []
-past: 1 of 17, page 1, next "1": [CANCELED]
+past: 1 of 20, page 1, next "1": [CANCELED]
 no_context: 0 of 0, page 50, next "": []
 page_size_0: error -32602 pageSize must be an integer from 1 to 100
 bad_token: error -32602 Invalid pageToken
@@ -84,6 +90,7 @@ no_token: HTTP 401 unauthorized
 
 wrong_token: HTTP 401 unauthorized
 
+no token, large body: 401
 caller_a: COMPLETED "a", history 2, artifacts none
 b_gets_a: error -32001 Task not found (TASK_NOT_FOUND)
 b_lists: 0 of 0, page 50, next "": []
@@ -107,4 +114,8 @@ url_part: error -32005 This agent takes text and data parts only (CONTENT_TYPE_N
 data_part: COMPLETED "no script left", history 2, artifacts none
 model saw: [system,user]
 cancel_stalled: CANCELED "-", history 1, artifacts none
+fifth_context: COMPLETED "Fresh.", history 2, artifacts none
+first_context_dropped: COMPLETED "No memory of that.", history 2, artifacts none
+model saw: [system,user]
+model saw: [system,user]
 stopped: [true,true,true,true]

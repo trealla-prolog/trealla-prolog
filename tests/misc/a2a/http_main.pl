@@ -1,6 +1,6 @@
 % Driver for tests/misc/a2a_http.sh: library(a2a)'s JSON-RPC server on port 3449 (loopback, a goal agent), 3450 (the
 % same behind two callers' tokens, with max_tasks(1), max_body(1000) and ask_timeout(1)) and 3451 (a model with
-% tools, the model a script served on 3452), asked by http_client.
+% tools, the model a script served on 3452, and keep(4, 3600)), asked by http_client.
 
 :- use_module(library(a2a)).
 :- use_module(library(json)).
@@ -14,6 +14,7 @@
 :- dynamic(script/1).
 :- dynamic(seen/1).
 :- dynamic(stalled/0).
+:- dynamic(stall_done/0).
 
 ready(Port) :- assertz(up(Port)).
 
@@ -27,8 +28,8 @@ until(G, N) :-
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % A scripted model, as in llm_tools.pl: each request is answered with the next script/1, and the roles of its
-% messages are kept. A stall waits on a thread of its own, so the server goes on, till released(stall), then hangs up:
-% its client has been cancelled, and a reply to no one is reported.
+% messages are kept. A stall waits on a thread of its own, so the server goes on, till released(stall), then ends
+% without a reply, its client having been cancelled.
 
 model(R) :-
 	memberchk(path(P), R),
@@ -54,7 +55,7 @@ model_reply(call(Id, Name, Args), J) :-
 	C = pairs([string("id")-string(Id), string("type")-string("function"), F]),
 	choice(pairs([string("role")-string("assistant"), string("content")-null, string("tool_calls")-list([C])]), J).
 
-stall :- hold(stall), thread_exit(hung_up).
+stall :- hold(stall), assertz(stall_done), thread_exit(hung_up).
 
 choice(M, pairs([string("choices")-list([pairs([string("index")-number(0), string("message")-M])])])).
 
@@ -215,7 +216,7 @@ main :-
 		[tokens(['tok-a'-a, 'tok-b'-b]), max_tasks(1), max_body(1000), ask_timeout(1), started(ready)]), T2, []),
 	thread_create(http_server(model, [port('127.0.0.1':3452), started(ready)]), T4, []),
 	thread_create(a2a_serve(http(3451), tools([base_url('http://127.0.0.1:3452/v1'), system("Be brief.")], Ts),
-		[started(ready)]), T3, []),
+		[keep(4, 3600), started(ready)]), T3, []),
 	wait_up(3449),
 	wait_up(3450),
 	wait_up(3451),
@@ -282,7 +283,14 @@ protocol :-
 	rpc(3449, "SendMessage", "{\"message\":{\"messageId\":\"m\",\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"x\"}]}}", [], J8),
 	show(agent_role, J8),
 	rpc(3449, "SendMessage", "{\"message\":{\"messageId\":\"m\",\"role\":\"ROLE_USER\",\"parts\":[]}}", [], J9),
-	show(no_parts, J9).
+	show(no_parts, J9),
+	send_parts(3449, "{\"text\":\"x\",\"metadata\":5}", [], J10), show(bad_metadata, J10),
+	send_parts(3449, "{\"text\":\"x\",\"mediaType\":1}", [], J11), show(bad_media_type, J11),
+	send_parts(3449, "{\"text\":\"echo x\",\"metadata\":null,\"filename\":null}", [], J12), show(null_fields, J12),
+	length(Big, 600000),
+	maplist(=(' '), Big),
+	http_get('http://127.0.0.1:3449/other', _, [status_code(C13), post(string('application/json', Big))]),
+	format("wrong path, large body: ~w~n", [C13]).
 
 tasks :-
 	send(3449, "echo hello", [], J1), show(echo, J1),
@@ -306,7 +314,9 @@ tasks :-
 	send(3449, "artifacts", [], J9), show(artifacts, J9),
 	send_parts(3449, "{\"data\":{\"x\":[1,true]},\"mediaType\":\"application/json\"}", [], J10), show(data, J10),
 	send_parts(3449, "{\"text\":\"raw\"},{\"raw\":\"AP+AQQ==\",\"filename\":\"b.bin\"}", [], J11), show(raw, J11),
-	send(3449, "echo history", [hl(1)], J12), show(history_length_1, J12).
+	send(3449, "echo history", [hl(1)], J12), show(history_length_1, J12),
+	send(3449, "echo Ã©", [], J13), show(text_as_sent, J13),
+	send(3449, "badopt", [], J14), show(bad_artifact_option, J14).
 
 turns :-
 	send(3449, "ask", [], J1), show(ask, J1),
@@ -379,6 +389,10 @@ callers :-
 	B = headers(['Authorization'='Bearer tok-b']),
 	send(3450, "echo hi", [], J1), show(no_token, J1),
 	send(3450, "echo hi", [headers(['Authorization'='Bearer tok-c'])], J2), show(wrong_token, J2),
+	length(Large, 600000),
+	maplist(=(' '), Large),
+	post(3450, Large, ['A2A-Version'='1.0'], C2b, _),
+	format("no token, large body: ~w~n", [C2b]),
 	send(3450, "echo a", [A], J3), show(caller_a, J3),
 	ids(J3, Id, _),
 	A = headers(AH),
@@ -429,5 +443,11 @@ tools :-
 	until(stalled, 200),
 	cancel(3451, Id6, J7), show(cancel_stalled, J7),
 	assertz(released(stall)),
-	until(\+ thread_httpd:'$http_spawned'(3452, _), 500),
-	retract(seen(_)).
+	until(stall_done, 500),
+	retract(seen(_)),
+	assertz(script(text("Fresh."))),
+	send(3451, "A fifth context", [], J8), show(fifth_context, J8),
+	assertz(script(text("No memory of that."))),
+	send(3451, "What did I ask?", [context(Ctx)], J9), show(first_context_dropped, J9),
+	findall(Rs9, retract(seen(Rs9)), Seen9),
+	forall(member(Rs9, Seen9), format("model saw: ~w~n", [Rs9])).
