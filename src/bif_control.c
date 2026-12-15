@@ -72,7 +72,7 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 	pl_ctx c_ctx = q->latest_ctx;
 	c = deref(q, FIRST_ARG(c), c_ctx);
 	c_ctx = q->latest_ctx;
-	do_cleanup(q, c, c_ctx);
+	do_cleanup(q, c, c_ctx, ch->st.m);
 	return true;
 }
 

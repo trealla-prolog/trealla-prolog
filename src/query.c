@@ -1972,7 +1972,10 @@ static const cell *skip_landings(const cell *c)
 	return c;
 }
 
-static void push_frame(query *q, bool vetoed)
+// The new frame keeps where its call returns to, and the module, caller_mid, it returns in: kept by the call, not by
+// the caller's frame, which later calls would overwrite, so that a call resumed by backtracking returns in its own.
+
+static void push_frame(query *q, bool vetoed, uint32_t caller_mid)
 {
 	const frame *f_cur = GET_CURR_FRAME();
 	frame *f_new = GET_NEW_FRAME();
@@ -1983,9 +1986,11 @@ static void push_frame(query *q, bool vetoed)
 	if (q->pl->opt && is_end(next_cell) && !next_cell->ret_instr) {
 		f_new->prev = f_cur->prev;
 		f_new->instr = f_cur->instr;
+		f_new->mid = f_cur->mid;
 	} else {
 		f_new->prev = q->st.cur_ctx;
 		f_new->instr = q->st.instr;
+		f_new->mid = caller_mid;
 	}
 
 	f_new->ovf = q->slot_pages->slots;
@@ -2181,7 +2186,7 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	clause *cl = &q->st.dbe->cl;
 	frame *f = GET_CURR_FRAME();
-	f->mid = q->st.m->id;
+	const uint32_t caller_mid = q->st.m->id;
 
 	bool is_det = !head_has_vars && cl->is_unique
 		&& !q->st.pr->is_var_in_head && !q->st.pr->is_var_in_first_arg
@@ -2254,12 +2259,13 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	const bool reused = tco && q->pl->opt;
 
-	// No EXIT port for a reused frame: the calls sharing it get one, from resume_frame(), when they are done.
+	// No EXIT port for a reused frame: the calls sharing it get one, from resume_frame(), when they are done. It returns
+	// where it did, and in the module it did.
 
 	if (reused)
 		reuse_frame(q, cl->num_vars);
 	else
-		push_frame(q, vetoed);
+		push_frame(q, vetoed, caller_mid);
 
 	// Read what we still need out of cl BEFORE giving up the reference.
 	// leave_predicate() may take the refcount to zero and reclaim, and a
@@ -2593,7 +2599,7 @@ void cut(query *q)
 			if (q->noretry && (q->st.cp < q->noretry_cp))
 				q->noretry_cp = q->st.cp;		// the cleanup's own choices retry as usual
 
-			do_cleanup(q, c, c_ctx);
+			do_cleanup(q, c, c_ctx, ch->st.m);
 			break;
 		}
 	}
@@ -2734,7 +2740,6 @@ static bool resume_frame(query *q)
 
 	q->st.instr = f->instr;
 	q->st.cur_ctx = f->prev;
-	f = GET_CURR_FRAME();
 	q->st.m = module_by_id(q->pl, f->mid);
 	return true;
 }
@@ -3915,7 +3920,9 @@ void raise_cleanup_ball(query *q)
 	q->cleanup_ball = NULL;
 }
 
-void do_cleanup(query *q, cell *c, pl_ctx c_ctx)
+// The cleanup runs in m, the module its setup_call_cleanup/3 was called in, as SWI's does, and returns to the cutter's.
+
+void do_cleanup(query *q, cell *c, pl_ctx c_ctx, module *m)
 {
 	cell *tmp = prepare_call(q, CALL_NOSKIP, c, c_ctx, 4);
 	ENSURE(tmp);
@@ -3925,6 +3932,7 @@ void do_cleanup(query *q, cell *c, pl_ctx c_ctx)
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
 	q->st.instr = tmp;
+	q->st.m = m;
 }
 
 static bool consultall(query *q, cell *l, pl_ctx l_ctx)
