@@ -705,7 +705,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 
 '$sup_temporary'(child(_, O)) :- memberchk(restart(temporary), O).
 
-% Running is Pid-Spec pairs in the order started.
+% Running is Pid-Spec pairs in the order started. A clause that loops cuts first, or each message keeps a frame.
 
 '$sup_loop'(Running, Conf, Hist) :-
 	actor_recv(Msg),
@@ -716,21 +716,22 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 	'$sup_stop_all'(Running).
 
 '$sup_msg'('$call'(From, Req), Running, Conf, Hist) :-
-	'$sup_req'(Req, Running, Running1, Reply),
 	!,
-	actor_reply(From, Reply),
-	'$sup_loop'(Running1, Conf, Hist).
+	(	'$sup_req'(Req, Running, Running1, Reply)
+	->	actor_reply(From, Reply),
+		'$sup_loop'(Running1, Conf, Hist)
+	;	'$sup_loop'(Running, Conf, Hist)
+	).
 
 '$sup_msg'(exit(Pid, Why), Running, Conf, Hist) :-
-	append(Before, [Pid-Spec|After], Running),
 	!,
-	'$sup_died'(Before, Pid-Spec, After, Why, Conf, Hist).
-
-'$sup_msg'(exit(_, Why), Running, _, _) :-
-	Why \== true,
-	!,
-	'$sup_stop_all'(Running),
-	'$sup_end'(Why).
+	(	'$sup_find'(Running, Pid, Before, Spec, After)
+	->	'$sup_died'(Before, Pid-Spec, After, Why, Conf, Hist)
+	;	Why \== true
+	->	'$sup_stop_all'(Running),
+		'$sup_end'(Why)
+	;	'$sup_loop'(Running, Conf, Hist)
+	).
 
 '$sup_msg'(_, Running, Conf, Hist) :-
 	'$sup_loop'(Running, Conf, Hist).
@@ -748,13 +749,26 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 '$sup_req'('$sup_children', Running, Running, Running).
 '$sup_req'('$started', Running, Running, ok).
 
-'$sup_died'(Before, _-Spec, After, Why, Conf, Hist) :-
-	\+ '$sup_restarts'(Spec, Why),
-	!,
-	append(Before, After, Running),
-	'$sup_loop'(Running, Conf, Hist).
+% Pid's child is Spec, between Before and After. append/3 would leave a choice, and its frame under the loop.
 
-'$sup_died'(Before, Dead, After, _, Conf, Hist) :-
+'$sup_find'([P-S|Rest], Pid, Before, Spec, After) :-
+	(	P = Pid
+	->	Before = [],
+		Spec = S,
+		After = Rest
+	;	Before = [P-S|Before1],
+		'$sup_find'(Rest, Pid, Before1, Spec, After)
+	).
+
+'$sup_died'(Before, Dead, After, Why, Conf, Hist) :-
+	Dead = _-Spec,
+	(	'$sup_restarts'(Spec, Why)
+	->	'$sup_restart_dead'(Before, Dead, After, Conf, Hist)
+	;	append(Before, After, Running),
+		'$sup_loop'(Running, Conf, Hist)
+	).
+
+'$sup_restart_dead'(Before, Dead, After, Conf, Hist) :-
 	Conf = sup(S, M, P),
 	'$monotonic_time'(Now),
 	Cutoff is Now - P,
@@ -766,7 +780,7 @@ supervisor_children(Sup, Children) :- actor_call(Sup, '$sup_children', Children,
 		throw(max_restarts)
 	;	'$sup_restart'(S, Before, Dead, After, Running, F),
 		(	F = failed(Pid, Why)
-		->	once(append(Before1, [Pid-Spec|After1], Running)),
+		->	'$sup_find'(Running, Pid, Before1, Spec, After1),
 			'$sup_died'(Before1, Pid-Spec, After1, Why, Conf, [Now|Recent])
 		;	'$sup_loop'(Running, Conf, [Now|Recent])
 		)

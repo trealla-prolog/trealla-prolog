@@ -221,17 +221,19 @@ task_supervisor_stop(Sup) :- task_actor_send(Sup, '$sup_stop').
 	forall(member(Pid-_, Running), catch(task_cancel(Pid), _, true)).
 
 '$task_sup_msg'(exit(Pid, _), Running, M, P, Hist) :-
-	selectchk(Pid-Goal, Running, Rest),
 	!,
-	get_time(Now),
-	Cutoff is Now - P,
-	include('$task_sup_recent'(Cutoff), Hist, Recent),
-	length(Recent, N),
-	(	N >= M
-	->	forall(member(Other-_, Rest), catch(task_cancel(Other), _, true)),
-		throw(max_restarts)
-	;	task_actor_spawn(Goal, New, [link(true)]),
-		'$task_sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
+	(	selectchk(Pid-Goal, Running, Rest)
+	->	get_time(Now),
+		Cutoff is Now - P,
+		include('$task_sup_recent'(Cutoff), Hist, Recent),
+		length(Recent, N),
+		(	N >= M
+		->	forall(member(Other-_, Rest), catch(task_cancel(Other), _, true)),
+			throw(max_restarts)
+		;	task_actor_spawn(Goal, New, [link(true)]),
+			'$task_sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
+		)
+	;	'$task_sup_loop'(Running, M, P, Hist)
 	).
 
 '$task_sup_msg'(_, Running, M, P, Hist) :-
