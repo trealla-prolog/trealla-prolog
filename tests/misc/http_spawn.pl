@@ -1,7 +1,8 @@
 % http_spawn/2 and http_stream_reply/2. A spawned request doesn't hold up the server, and a handler's spawn([])
-% does the same. max_spawned(N) answers one more with 503. A streamed reply reaches the client as it is written,
-% and a client hanging up on one ends its goal quietly. A spawned thread ended by thread_exit/1 or an abort gives
-% its place back and closes its connection, where it once held both. A build without threads prints the same.
+% does the same. max_spawned(N) answers one more with 503, after reading the body a client is still sending, which
+% once lost the 503 to a reset. A streamed reply reaches the client as it is written, and a client hanging up on
+% one ends its goal quietly. A spawned thread ended by thread_exit/1 or an abort gives its place back and closes
+% its connection, where it once held both. A build without threads prints the same.
 
 :- use_module(library(http/http_server)).
 :- use_module(library(http/http_open)).
@@ -29,6 +30,7 @@ expected([
 	'spawn([]): waited',
 	'drop: spawned',
 	'max_spawned(1): 503, Retry-After 1',
+	'max_spawned(1): 503 to a 600000 byte POST',
 	'max_spawned(1): waited',
 	'max_spawned(1): thread_exit/1 gave its place back',
 	'max_spawned(1): an abort gave its place back',
@@ -118,6 +120,9 @@ limit :-
 	url(b, '/wait', U),
 	http_open(U, S, [status_code(Code), header(retry_after, RA)]), read_string(S, _, _), close(S),
 	format("max_spawned(1): ~d, Retry-After ~s~n", [Code, RA]),
+	length(Cs, 600000), maplist(=(x), Cs), atom_chars(A, Cs), atom_string(A, Big),
+	catch((http_open(U, S2, [post(string(Big)), status_code(Code2)]), read_string(S2, _, _), close(S2)), E2, Code2 = E2),
+	format("max_spawned(1): ~q to a 600000 byte POST~n", [Code2]),
 	get(b, '/release', _),
 	thread_join(T, _),
 	thread_get_message(result, B),
