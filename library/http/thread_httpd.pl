@@ -170,11 +170,12 @@ accept_loop(S, Goal, Scheme, Port, T, Max) :-
 
 % A connection handed over by http_switch_protocol/2 is the goal's to
 % close, and one moved by http_spawn/2 its thread's; every other one is
-% closed here. One that times out, or ends before a request, is closed
-% without a word, as a client going quiet is no error of ours.
+% closed here. One that times out, ends before a request, or hangs up
+% before its reply is closed without a word, as a client going quiet is
+% no error of ours.
 
 serve(C, Peer, Goal, Scheme, Port, Max) :-
-	(	catch(serve_(C, Peer, Goal, Scheme, Port, Max, Kept), E, (quiet_or_report(E), Kept = false)) -> true
+	(	catch(serve_(C, Peer, Goal, Scheme, Port, Max, Kept), E, (gone_or_report(E, C), Kept = false)) -> true
 	;	Kept = false
 	),
 	(	Kept == true -> true ; catch(close(C), _, true) ).
@@ -245,7 +246,7 @@ refuse(C, Method, Request) :-
 spawned(Goal, C, Method, Port) :-
 	setup_call_cleanup(
 		true,
-		(	catch((run_goal(Goal, Reply), respond(Reply, C, Method, spawned, Kept)), E, (quiet_or_report(E), Kept = false)) ->
+		(	catch((run_goal(Goal, Reply), respond(Reply, C, Method, spawned, Kept)), E, (gone_or_report(E, C), Kept = false)) ->
 			true
 		;	Kept = false
 		),
@@ -330,8 +331,14 @@ known_method("delete", delete).
 known_method("head", head).
 known_method("options", options).
 
+% The host without a port, as SWI-Prolog takes it: up to the colon a port's digits follow, so [::1]:80 is [::1].
+
 host_only(HostPort, Host) :-
-	(append(Host, [':'|_], HostPort) -> true ; Host = HostPort).
+	(	append(Host, [':'|Ds], HostPort), Ds \== [], maplist(port_digit, Ds) -> true
+	;	Host = HostPort
+	).
+
+port_digit(C) :- char_code(C, K), K >= 0'0, K =< 0'9.
 
 peer_term(Addr:_, ip(A,B,C,D)) :-
 	(atom(Addr) -> atom_chars(Addr, Cs) ; Cs = Addr),
