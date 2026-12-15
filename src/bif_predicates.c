@@ -140,6 +140,47 @@ static bool bif_findnsols_ge_2(query *q)
 	return true;
 }
 
+// The queue's solutions as a list, each copied with fresh variables, and the queue dropped. The copy follows no ref
+// (q->noderef): see deep_copy() in heap.c. NULL if out of memory.
+
+static cell *queue_to_list(query *q)
+{
+	pl_idx num_cells = queuen_used(q), cycles_cnt;
+	const pl_idx solns_cells = num_cells;
+	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
+	cell *solns = take_queuen(q);
+	drop_queuen(q);
+
+	if (!solns_cells) {
+		free_solns(solns, 0);
+		TPL_free(cycles);
+		return make_nil();
+	}
+
+	bool ok = init_tmp_heap(q) != NULL;
+
+	for (cell *c = solns; ok && num_cells; num_cells -= c->num_cells, c += c->num_cells) {
+		cell *tmp = alloc_tmp(q, 1);
+
+		if (!(ok = tmp != NULL))
+			break;
+
+		make_instr(tmp, g_dot_s, NULL, 2, 0);
+		q->noderef = true;
+		ok = copy_term_to_tmp(q, c, q->st.cur_ctx, false) != NULL;
+		q->noderef = false;
+	}
+
+	cell *l = ok ? end_list(q) : NULL;
+	free_solns(solns, solns_cells);
+
+	if (l && !close_queued_cycles(q, cycles, cycles_cnt, l))
+		l = NULL;
+
+	TPL_free(cycles);
+	return l;
+}
+
 static bool bif_findnsols_4(query *q)
 {
 	GET_FIRST_ARG(p0,any);
@@ -228,32 +269,8 @@ static bool bif_findnsols_4(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q), cycles_cnt;
-	const pl_idx solns_cells = num_cells;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *solns = take_queuen(q);
-	drop_queuen(q);
-
-	// Now grab matching solutions with fresh variables for each...
-
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
-
-	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
-		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-		make_instr(tmp, g_dot_s, NULL, 2, 0);
-		q->noderef = true;
-		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
-		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-	}
-
-	cell *l = end_list(q);
-	free_solns(solns, solns_cells);
-	CHECKED(l, TPL_free(cycles));
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -303,32 +320,8 @@ static bool bif_iso_findall_3(query *q)
 
 	// Retry takes the queue
 
-	pl_idx num_cells = queuen_used(q), cycles_cnt;
-	const pl_idx solns_cells = num_cells;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *solns = take_queuen(q);
-	drop_queuen(q);
-
-	// Now grab matching solutions with fresh variables for each...
-
-	CHECKED(init_tmp_heap(q), free_solns(solns, solns_cells); TPL_free(cycles));
-
-	for (cell *c = solns; num_cells; num_cells -= c->num_cells, c += c->num_cells) {
-		cell *tmp = alloc_tmp(q, 1);
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-		make_instr(tmp, g_dot_s, NULL, 2, 0);
-		q->noderef = true;
-		tmp = copy_term_to_tmp(q, c, q->st.cur_ctx, false);
-		q->noderef = false;
-		CHECKED(tmp, free_solns(solns, solns_cells); TPL_free(cycles));
-	}
-
-	cell *l = end_list(q);
-	free_solns(solns, solns_cells);
-	CHECKED(l, TPL_free(cycles));
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -3425,43 +3418,11 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 	return true;
 }
 
-static cell *convert_to_list(query *q, cell *c, pl_idx num_cells)
-{
-	if ((!num_cells || !c->num_cells)) {
-		cell *c = alloc_tmp(q, 1);
-		if (!c) return c;
-		make_atom(c, g_nil_s);
-		return c;
-	}
-
-	allocate_list(q, c);
-	num_cells -= c->num_cells;
-	c += c->num_cells;
-
-	while (num_cells > 0) {
-		append_list(q, c);
-		num_cells -= c->num_cells;
-		c += c->num_cells;
-	}
-
-	// This function is only ever called on a queue which
-	// already has a safe_copy done, so the end_list below
-	// can do an unsafe copy.
-
-	return end_list_unsafe(q);
-}
-
 static bool bif_sys_list_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	pl_idx cycles_cnt;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
-	cell *l = convert_to_list(q, q->queues[q->st.qnum].queue, q->queues[q->st.qnum].qp);
-	CHECKED(l, TPL_free(cycles));
-	drop_queuen(q);
-	bool ok = close_queued_cycles(q, cycles, cycles_cnt, l);
-	TPL_free(cycles);
-	CHECKED(ok);
+	cell *l = queue_to_list(q);
+	CHECKED(l);
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 }
 

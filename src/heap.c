@@ -83,17 +83,11 @@ cell *alloc_tmp(query *q, unsigned num_cells)
 	return c;
 }
 
-static inline bool ref_is_live(const query *q, const cell *c)
-{
-	if (c->val_ctx >= q->st.fp)
-		return false;
+// A copy under q->noderef, of a queued solution, follows no ref. Each was unbound when the solution was queued, and
+// what its slot holds now is not that variable's: backtracking may have taken the slot back, a later solution taken
+// it again and bound it untrailed, or the collector renumbered it.
 
-	const frame *f = GET_FRAME(c->val_ctx);
-	return c->var_num < f->actual_slots;
-}
-
-#define deep_copy(c) \
- (!q->noderef || (is_ref(c) && (c->val_ctx <= q->st.cur_ctx) && ref_is_live(q, c) && !is_anon(c)))
+#define deep_copy(c) (!q->noderef)
 
 // The slot a variable ultimately names, following the chain of refs the
 // way deref() does.
@@ -786,8 +780,13 @@ unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 
 static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx)
 {
-	cell *c = deref(q, p1, p1_ctx);
-	pl_ctx c_ctx = q->latest_ctx;
+	cell *c = p1;
+	pl_ctx c_ctx = p1_ctx;
+
+	if (deep_copy(p1)) {
+		c = deref(q, p1, p1_ctx);
+		c_ctx = q->latest_ctx;
+	}
 
 	// Have the walk stop at references back to the whole term, but only
 	// when there is a target variable for such a reference to become:
@@ -1362,30 +1361,6 @@ cell *end_list_made(query *q)
 	}
 
 	return l;
-}
-
-cell *end_list_unsafe(query *q)
-{
-	cell *tmp = alloc_tmp(q, 1);
-	if (!tmp) return NULL;
-	tmp->tag = TAG_INTERNED;
-	tmp->num_cells = 1;
-	tmp->val_off = g_nil_s;
-	tmp->flags = 0;
-	set_arity(tmp, 0);
-
-	if (is_nil(get_tmp_heap(q, 0))) {
-		init_tmp_heap(q);
-		return make_nil();
-	}
-	pl_idx num_cells = tmp_heap_used(q);
-	tmp = alloc_heap(q, num_cells);
-	if (!tmp) return NULL;
-	copy_cells(tmp, get_tmp_heap(q, 0), num_cells);
-	tmp->num_cells = num_cells;
-	fix_list(tmp);
-	init_tmp_heap(q);
-	return tmp;
 }
 
 cell *allocate_structure(query *q, const char *functor, const cell *c)
