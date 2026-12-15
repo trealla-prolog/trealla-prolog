@@ -1,5 +1,5 @@
-% Agents for tests/misc/a2a_http.sh: one goal that does what the first word of its message says, and tools for a
-% model.
+% Agents for tests/misc/a2a_http.sh and a2a_client.sh: one goal that does what the first word of its message says,
+% and tools for a model.
 
 :- use_module(library(a2a)).
 :- use_module(library(json)).
@@ -7,6 +7,9 @@
 
 :- dynamic(released/1).
 :- dynamic(cleaned/0).
+:- dynamic(ask_ended/1).
+:- dynamic(holding/1).
+:- dynamic(answered/1).
 
 agent(Parts) :-
 	(member(text(T), Parts) -> true ; T = "data"),
@@ -56,6 +59,30 @@ run(stream, _, _) :-
 	a2a_artifact(out, "b", [append(true)]),
 	a2a_artifact(out, "c", [append(true), last_chunk(true)]),
 	a2a_reply("done").
+
+run(chunks, Cs, _) :-
+	number_chars(N, Cs),
+	forall(between(1, N, I), (format(string(S), "~d ", [I]), (I =:= 1 -> Os = [] ; Os = [append(true)]), a2a_artifact(out, S, Os))),
+	a2a_reply("done").
+
+run(parts, _, [_|Ps]) :- a2a_artifact(copy, Ps), a2a_reply("copied").
+run(files, _, _) :-
+	a2a_artifact(files, [url("https://example.org/f", [media_type("text/html")]), raw("ab", [])]),
+	a2a_reply("files").
+run(askc, Cs, _) :- atom_chars(Key, Cs), setup_call_cleanup(true, a2a_ask("Sure?", _), assertz(ask_ended(Key))).
+run(holdask, Cs, _) :-
+	atom_chars(Key, Cs),
+	assertz(holding(Key)),
+	hold(Key),
+	setup_call_cleanup(true, a2a_ask("Shall I?", _), assertz(ask_ended(Key))).
+
+run(askhold, Cs, _) :-
+	atom_chars(Key, Cs),
+	a2a_ask("Which?", [text(A)|_]),
+	assertz(answered(Key)),
+	hold(Key),
+	format(string(S), "got ~s", [A]),
+	a2a_reply(S).
 
 hold(Key) :- (released(Key) -> true ; sleep(0.02), hold(Key)).
 

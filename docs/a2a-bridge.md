@@ -279,7 +279,11 @@ How A2A's objects look to Prolog, on both sides of the bridge.
   - `task(Id, ContextId, State, Info)`. Info is a list that may hold `message(Parts)` (the status message), `artifacts(As)` and `history(Ms)`.
     - Each artifact is `artifact(Id, Name, Parts)`.
     - Each history entry is `message(Role, Parts)`.
-  - `message(Parts, Info)`, for an agent that answers without a task.
+  - `message(Parts, Info)`, for an agent that answers without a task. Info may hold `context(Id)` and `task(Id)`.
+  - An artifact's name is `none` when the agent gives none.
+- **A stream's events** are replies, and these:
+  - `status(TaskId, ContextId, State, Info)`, Info holding `message(Parts)` if the status has one;
+  - `artifact(TaskId, ContextId, Artifact, Info)`, Info holding `append(true)`, when the parts add to those of the artifact with the same id, and `last_chunk(true)`.
 
 ### Serving: what the agent writes
 
@@ -366,16 +370,36 @@ The card is a Prolog term, made JSON when served:
 
 ### Calling: remote agents as actors and tools
 
-- `a2a_card(URL, Card)` fetches and checks a remote card, honouring its `ETag`.
-- `a2a_send(URL, Parts, Reply, Options)` makes one blocking `SendMessage`. Reply is as in *Terms*. Options include `context(Id)`, `task(Id)` and `token(T)`.
-- `a2a_get/3` and `a2a_cancel/3` map onto `GetTask` and `CancelTask`.
-- **As an actor:** `a2a_actor(URL, Pid)` spawns a proxy, and `actor_call(Pid, Parts, Reply)` runs a task to its end.
-  - An `input_required` state comes back as `ask(Parts)`, for the caller to answer with another call.
+- **The card.** `a2a_card(URL, Card)` fetches a remote card, and gives it as `card(...)` takes it, with the interfaces and capabilities added to its options.
+  - It reads liberally, as the Python SDK does: a field left out or null is taken as empty, and only one of the wrong type is refused. A card with no `supportedInterfaces`, as 0.3's are, has its `url`, `preferredTransport` and `additionalInterfaces` taken as its interfaces.
+  - It is kept for its `Cache-Control` max-age less its `Age`, then asked for again with `If-None-Match`. A 304 keeps it, with its old max-age if the 304 gives none. At most 100 cards are kept.
+  - The client uses the first `JSONRPC` interface with an `http://` or `https://` URL whose version is 1.0, with or without a patch number, and sends its `tenant` with each request. `a2a_card/2` gives a card without one; a call to its agent raises `a2a_error(-32009, _)`.
+- `a2a_send(URL, Parts, Reply, Options)` makes one blocking `SendMessage`. Reply is as in *Terms*. A task without a `contextId`, which the Python SDK allows, gets `[]`.
+  - Options: `context(Id)`, `task(Id)`, `token(T)`, `timeout(Secs)`, `history_length(N)`, `return_immediately(Bool)` and `accepted_output_modes(Types)`.
+  - A token is sent to the endpoint of a card fetched over `https` only if that endpoint is `https` too; otherwise the call raises `permission_error(send, a2a_token, URL)`, as a card would otherwise send its caller's token in clear wherever it liked.
+- `a2a_get/3,4` and `a2a_cancel/3,4` map onto `GetTask` and `CancelTask`.
+- **Errors.** A JSON-RPC error raises `a2a_error(Code, Message)`: with HTTP status 200, or with another if the body is JSON-RPC 2.0's with an integer code. Any other HTTP status raises `a2a_error(http(Code), Text)`, as a gateway's own error body would otherwise pass for the agent's. A reply A2A doesn't allow raises `a2a_error(-32006, Text)`, as the Python SDK's `InvalidAgentResponseError`. Each comes as `error(E, Predicate)`.
+- **As an actor:** `a2a_actor(URL, Pid)` spawns a proxy, a `gen_server` on a thread of its own, and `actor_call(Pid, Parts, Reply, Timeout)` runs a task. `actor_call/3`'s 5 seconds are too short for most agents.
+  - Each call is a `SendMessage` on a thread of its own, so a slow agent holds up no other caller.
+  - A call with parts starts a new task in its caller's context, kept for the caller's next calls.
+  - A task in `input_required` comes back as `ask(TaskId, Parts)`. A call `answer(TaskId, Parts)` continues it, from any caller, so a task asked by one actor can be answered by another. One in `auth_required` is answered the same way, but isn't held as asking, as the authorization may come out of band and the task go on. A second answer while the first is on its way is refused with `permission_error(answer, a2a_task, TaskId)`.
+  - A caller that calls again while its last call runs has given up on it: that call's reply is dropped, and a task it leaves open is cancelled, even if the call it makes now raises.
+  - At most `keep(N)` callers' contexts are kept, 100 unless given, the least recently used idle ones dropped. At most `keep(N)` tasks asking for input are kept too, the oldest cancelled. A task being answered isn't counted, and an answer that raises puts it back. Each cancel is sent from a thread of its own, after the reply, so the proxy waits for none.
+  - Each worker hands its outcome to the proxy and waits for it to be taken, which the proxy does as it replies, with no kill between the two. A worker whose call was given up on, or whose proxy has gone, stopped or killed, cancels the task its call leaves open. Stopping the actor also cancels the tasks still asking; killing it skips that, as it skips `terminate`.
+  - The proxy traps exits, as a `gen_server` under a supervisor does, so that each way it ends runs `terminate`. Linked to its starter, by `link(true)`, it stops when the starter ends, however it ends, as OTP's `start_link` does. An exit signal from any other actor, through a link or `actor_exit/2`, stops it unless its reason is `true`.
+  - The card is read once, as the actor starts, and the tool's as it is made: a card that changes later isn't seen.
+  - `a2a_actor/3` takes `name/1`, `link/1` and `monitor/1` as `actor_spawn/3` does, and the options of `a2a_send/4` but those of one message: `context/1`, `task/1` and `return_immediately/1`.
   - Remote A2A agents then join a Web Actors system like any other actor: monitored, linked, and found through groups.
 - **As a tool:** `a2a_tool(URL, Tool)` builds a `tool(Name, Description, Schema, Goal)` from the remote card, with the schema `{"message": string}`.
+  - The name is the card's, each character models don't take (all but letters, digits, `_` and `-`) made `_`, and at most 64 of them, unless `a2a_tool/3` has `name(Atom)`. The description lists the skills.
+  - Each call is a task of its own, and its result the reply's text. A task not ended is cancelled. One that asks gives its question as the result. One that ends otherwise than completed, or doesn't end, raises `a2a_error(State, Text)`, Text an atom, which the tool loop gives the model as an error. The agent's own errors give their message as an atom too.
   - `llm_agent/4` can then delegate to it.
   - `mcp_serve/3` can offer it to an MCP host.
 - **Streams.** Since v4.1.10 `http_open/3` reads a chunked body as it arrives, so the calling side can follow other servers' streams: `a2a_stream(URL, Parts, Goal, Options)` calls Goal on each event as it comes.
+  - It stops after an event that ends the task or asks for input, as the server's streams do. One that waits for authorization doesn't stop it, as the authorization may come out of band and the task go on; a stream that ends there ends `a2a_stream/4` too. A stream that ends before any of these raises `a2a_error(-32006, _)`, and an `error` event raises its error.
+  - Lines are read a character at a time, so an event ended by CR alone is given as it comes. That costs about a fifth more than reading by lines: 20,000 events take 2.7 seconds, against 2.2. Each line is written to a string as it is read, so a 2 MB event takes 14 MB at its peak, where a list of its characters took 235 MB.
+  - Goal failing or raising closes the stream, and `a2a_stream/4` fails or raises. The task goes on at the agent.
+  - An agent whose card says it doesn't stream gets a `SendMessage`, and Goal its reply.
   - A chunk with bad framing makes the next read raise `io_error(read, S)`, which `a2a_stream/4` passes on.
 
 ### Trust
@@ -431,6 +455,20 @@ The card is a Prolog term, made JSON when served:
   - `GetTask` answered while a blocking `SendMessage` waits;
   - streams read to their end: one that completes, one that asks and its answer, one cancelled, and subscriptions.
 
+Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and a stub `http_server/2` that sends what the server never does:
+- the card's fields, a trailing slash, and a revalidation answered 304;
+- caching: a max-age asked for once, a max-age used up by `Age`, and a 304 with no `Cache-Control`;
+- a card with no interface for 1.0, a 0.3 card with its `url`, a card with no name or skills, one that isn't JSON, and one not found; the documentation and icon URLs, `extendedAgentCard`, and the token server's `securitySchemes`;
+- a task with no `contextId`, a part that isn't text, a card whose only interface URL has no scheme, and a token refused for an `http` endpoint, or one with no scheme, of an `https` card;
+- each kind of part sent and given back, `url` and raw bytes among them, with their options, and a tenant sent with each request;
+- an asking task continued by its ids, a `return_immediately(true)` task read with `GetTask` and cancelled, a cancel's history cut, and the errors of an unknown task, a missing token and a refused connection;
+- replies that A2A doesn't allow, a negative state, an HTTP error, a JSON-RPC error sent with a 400, and a gateway's error body sent with a 401;
+- streams that complete, ask and fail, one that waits for authorization and goes on, one that ends there, and odd framing: CRLF lines, lines ended by CR alone, given as they come, comments, split data lines, fields with no space, events with no data and events with empty data;
+- an `error` event, a stream cut short, and an error before a stream begins;
+- 3000 events read with flat frames, and 2000 chunks put back together, catch-up included;
+- the actor: an ask answered by its id, from the caller and from another, two callers in contexts of their own, a caller that gives up and the task it left cancelled, even when its next call raises, a second answer refused, a task being answered not counted by `keep(1)`, an answer that raises putting its task back, the tasks cancelled by stopping (waiting, answered badly, and asked by a call in flight), `keep(1)`'s cancels, `monitor(Ref)`, a linked actor's failure and an exit signal stopping it with its tasks cancelled, an exit signal `true` ignored, `link(true)` ending it with its starter, and a task waiting for authorization left to go on;
+- the tool: its name, description and schema, `mcp:listed/3`, each kind of reply through `llm`'s tool runner, files among them, a task that asks or waits for authorization cancelled, and the agent's error given as an atom.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
@@ -456,7 +494,7 @@ The card is a Prolog term, made JSON when served:
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
 2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments. Built, likewise but for the TCK.
-3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent.
+3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_get/3`, `a2a_cancel/3`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent. Built and tested in the tree; the sample agent is still to do, as it needs the SDK installed.
 4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths);
    - push notifications;

@@ -1142,7 +1142,9 @@ Files, networking and the system:
 	             embeddings
 	mcp          the same tools served to MCP hosts over stdio or HTTP: mcp_serve/3
 	a2a          a goal or a model with tools served to A2A (Agent2Agent) clients
-	             over JSON-RPC: a2a_serve/3, a2a_ask/2, a2a_artifact/2,3 ...
+	             over JSON-RPC: a2a_serve/3, a2a_ask/2, a2a_artifact/2,3 ...;
+	             other agents called: a2a_send/4, a2a_stream/4, a2a_actor/2,
+	             a2a_tool/2 ...
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
 	             closure; needs libsqlite3
 	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
@@ -3125,6 +3127,24 @@ of quiet so that proxies keep it open. As with MCP it listens on
 `tokens([Token-Caller, ...])` to keep callers' tasks apart, and
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.
+
+The calling side asks other A2A agents by the URL their card is under.
+*a2a_card/2* fetches the card, kept while its `Cache-Control` and `Age`
+allow. *a2a_send(URL, Parts, Reply, Options)* sends a message and gives
+`task(Id, ContextId, State, Info)` or `message(Parts, Info)`, and
+*a2a_get/3* and *a2a_cancel/3* read and cancel a task. *a2a_stream/4*
+calls a goal on each event of a stream as it comes. *a2a_actor/2* makes
+an agent an actor: each call starts a task in the caller's context, one
+that asks for input replying `ask(TaskId, Parts)`, which a call
+`answer(TaskId, Parts)` continues. *a2a_tool/2* makes an agent a tool
+for *llm_agent/4* or *mcp_serve/3*:
+
+```prolog
+	?- a2a_send('http://127.0.0.1:9999', "hi", R, []).
+	   R = task("9c1f...","51d0...",input_required,[message([text("Your name?")]),...]).
+	?- a2a_actor('http://127.0.0.1:9999', P),
+	   actor_call(P, "hi", ask(Id, Q), 60), actor_call(P, answer(Id, "Ann"), R, 60).
+```
 
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),

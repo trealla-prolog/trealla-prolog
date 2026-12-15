@@ -509,7 +509,9 @@ text_(T, Cs, Ctx) :-
 text_chars_([], Cs) :- !, Cs = [].
 text_chars_(T, Cs) :- atom(T), !, atom_chars(T, Cs).
 text_chars_(T, Cs) :- '$string'(T), !, Cs = T.
-text_chars_(T, Cs) :- is_list(T), maplist(atom, T), Cs = T.
+text_chars_(T, Cs) :- is_list(T), maplist(char_atom_, T), Cs = T.
+
+char_atom_(C) :- atom(C), atom_length(C, 1).
 
 chars_string_(Cs, S) :- format(string(S), "~s", [Cs]).
 

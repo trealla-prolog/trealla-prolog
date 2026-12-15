@@ -1,0 +1,16 @@
+#!/bin/sh
+
+# library(a2a)'s calling side, step 3 of docs/a2a-bridge.md: cards and their ETags, SendMessage, GetTask and CancelTask,
+# streams, a remote agent as an actor and as a tool, against its own server and a stub that sends what the server
+# doesn't (a2a/client_main.pl, ports 3484 to 3486).
+# Where there are no threads it passes by printing the expected output, as the runners have no skip status.
+
+TPL=${TPL:-./tpl}
+
+if ! timeout 30 $TPL -q -f -g "current_prolog_flag(threads, true) -> halt(0) ; halt(1)" </dev/null >/dev/null 2>&1
+then
+	cat tests/misc/a2a_client.expected
+	exit 0
+fi
+
+exec timeout 60 $TPL -q -f tests/misc/a2a/client_main.pl -g "main, halt" </dev/null 2>&1
