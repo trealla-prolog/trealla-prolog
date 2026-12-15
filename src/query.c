@@ -2566,6 +2566,8 @@ bool drop_barrier(query *q, pl_idx cp)
 	return true;
 }
 
+static void drop_cut_frames(query *q);
+
 void cut(query *q)
 {
 	const frame *f = GET_CURR_FRAME();
@@ -2599,10 +2601,14 @@ void cut(query *q)
 			if (q->noretry && (q->st.cp < q->noretry_cp))
 				q->noretry_cp = q->st.cp;		// the cleanup's own choices retry as usual
 
+			// The frames go when the ! do_cleanup() appends comes back here, once the cleanup has run in one of them.
+
 			do_cleanup(q, c, c_ctx, ch->st.m);
-			break;
+			return;
 		}
 	}
+
+	drop_cut_frames(q);
 }
 
 static bool resume_any_choices(const query *q, const frame *f)
@@ -2614,34 +2620,11 @@ static bool resume_any_choices(const query *q, const frame *f)
 	return ch->gen >= f->chgen;
 }
 
-// A frame is finished with once it returns, and so is everything made after it and every frame it was called past on the
-// way, being returned to by nothing: free the lot, down to the first one something older holds or a choicepoint may
-// resume (docs/DESIGN-global-vars.md). Frames returning into their callers never left these behind; those whose calls
-// skipped them did, and stranded everything under them. Only with slots lying together on top, as a frame below made
-// current since may have put an overflow run among them.
+// Free frames lo and up, finished with: only with their slots lying together on top, as a frame below made current
+// since may have put an overflow run among them.
 
-static bool drop_frames(query *q, const frame *f)
+static bool free_frames_from(query *q, pl_ctx lo)
 {
-	// An open attribute hook and residue scans hold trail positions, which dropping these frames' entries would move.
-
-	if (q->hook_tp || q->residue_depth || q->residue_sticky)
-		return false;
-
-	for (pl_ctx i = q->st.cur_ctx + 1; i < q->st.fp; i++) {
-		if (GET_FRAME(i)->no_recov)
-			return false;
-	}
-
-	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
-	pl_ctx lo = q->st.cur_ctx;
-
-	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
-		&& !GET_FRAME(lo - 1)->no_recov)
-		lo--;
-
-	if ((lo == q->st.cur_ctx) && (q->st.fp == (q->st.cur_ctx + 1)))
-		return false;
-
 	const frame *base = GET_FRAME(lo);
 	pl_idx n = 0;
 
@@ -2685,10 +2668,68 @@ static bool drop_frames(query *q, const frame *f)
 		pop_trail(q);
 
 	q->total_recovs += q->st.fp - lo;
-	wind_heap(q, f);
 	q->st.sp = base->slots;
 	q->st.fp = lo;
 	return true;
+}
+
+// A frame is finished with once it returns, and so is everything made after it and every frame it was called past on the
+// way, being returned to by nothing: free the lot, down to the first one something older holds or a choicepoint may
+// resume (docs/DESIGN-global-vars.md). Frames returning into their callers never left these behind; those whose calls
+// skipped them did, and stranded everything under them.
+
+static bool drop_frames(query *q, const frame *f)
+{
+	// An open attribute hook and residue scans hold trail positions, which dropping these frames' entries would move.
+
+	if (q->hook_tp || q->residue_depth || q->residue_sticky)
+		return false;
+
+	for (pl_ctx i = q->st.cur_ctx + 1; i < q->st.fp; i++) {
+		if (GET_FRAME(i)->no_recov)
+			return false;
+	}
+
+	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
+	pl_ctx lo = q->st.cur_ctx;
+
+	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
+		&& !GET_FRAME(lo - 1)->no_recov)
+		lo--;
+
+	if ((lo == q->st.cur_ctx) && (q->st.fp == (q->st.cur_ctx + 1)))
+		return false;
+
+	if (!free_frames_from(q, lo))
+		return false;
+
+	wind_heap(q, f);
+	return true;
+}
+
+// A cut that leaves no choicepoint made since the frames above this one leaves nothing to resume them, and nothing
+// returns to a frame above the current one: free them as drop_frames() does, but not the heap, as this clause carries
+// on and may hold terms built since. Not under an open hook or residue scan, nor past a pinned frame.
+
+static void drop_cut_frames(query *q)
+{
+	const pl_ctx lo = (q->st.cur_ctx + 1) > FIRST_STACK_FRAME ? (q->st.cur_ctx + 1) : FIRST_STACK_FRAME;
+
+	if ((q->st.fp <= lo) || !q->pl->opt)
+		return;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.fp > lo))
+		return;
+
+	if (q->hook_tp || q->residue_depth || q->residue_sticky)
+		return;
+
+	for (pl_ctx i = lo; i < q->st.fp; i++) {
+		if (GET_FRAME(i)->no_recov)
+			return;
+	}
+
+	free_frames_from(q, lo);
 }
 
 // Resume at next goal in previous clause...
