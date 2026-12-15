@@ -1,0 +1,8 @@
+host [::1]:8080: [::1]
+host [::1]: [::1]
+host example.org:80: example.org
+host example.org: example.org
+host a:b: a:b
+after a hang-up in the loop: localhost
+after a hang-up on a spawned thread: localhost
+stopped: true
