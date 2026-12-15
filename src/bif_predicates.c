@@ -6877,7 +6877,7 @@ static bool bif_sys_predicate_counts_3(query *q)
 
 		clauses++;
 
-		if (get_logical_body(r->cl.cells))		// is_fact is set only when consulting
+		if (!r->cl.is_fact)
 			rules++;
 	}
 
