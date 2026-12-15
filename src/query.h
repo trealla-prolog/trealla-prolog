@@ -93,6 +93,7 @@ bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);
 cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
+bool leads_to_frame_end(const cell *c, unsigned *barriers);
 cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
 int bind_args_to_vars(query *q, cell *c, pl_ctx c_ctx);
 pl_idx shared_args_size(const cell *c);

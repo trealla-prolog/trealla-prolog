@@ -2029,13 +2029,11 @@ static void restart_run(query *q, frame *f)
 // Note: TCO's clause might not be the caller clause, nor even the caller's
 // predicate... hence passing num_vars.
 
-static void reuse_frame(query *q, unsigned num_vars)
+static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 {
-	cell *c_next = q->st.instr + q->st.instr->num_cells;
+	// The barriers of the calls this one ends, as call/N's (is_last_call())
 
-	// This is if the last call was actually call/n
-
-	if (is_named(c_next, g_sys_drop_barrier_s))
+	while (barriers--)
 		drop_choice(q);
 
 	// Release all the current frame's slots before copying: the new frame's can overlap them...
@@ -2147,37 +2145,61 @@ static bool commit_any_choices(const query *q, unsigned skip)
 	return (ch->st.fp >= q->st.fp) || (ch->gen >= GET_CURR_FRAME()->chgen);
 }
 
-static bool is_last_call(const query *q, bool *has_barrier)
+// Does nothing but end this frame follow c? Landings, $module restores and the return cells that end a body run off
+// the heap do nothing once nothing else runs here, as returning restores what they would. A $drop_barrier is passed,
+// counted in barriers, for reuse_frame() to drop that barrier, which is_last_call() checks is the one it finds.
+
+bool leads_to_frame_end(const cell *c, unsigned *barriers)
 {
-	const cell *c = q->st.instr + q->st.instr->num_cells;
-	bool barrier = false;
+	unsigned n = 0;
 
-	// call/N plants nothing after the goal but a $drop_barrier, which is
-	// bookkeeping that reuse_frame() performs directly.
+	for (;;) {
+		c = skip_landings(c);
 
-	if (is_interned(c) && (c->val_off == g_sys_drop_barrier_s)) {
+		if (is_end(c)) {
+			if (!c->ret_instr)
+				break;
+
+			c = c->ret_instr;
+			continue;
+		}
+
+		if (!is_interned(c))
+			return false;
+
+		if (c->val_off == g_sys_drop_barrier_s)
+			n++;
+		else if (c->val_off != g_sys_module_s)
+			return false;
+
 		c += c->num_cells;
-		barrier = true;
 	}
 
-	if (has_barrier)
-		*has_barrier = barrier;
+	if (barriers)
+		*barriers = n;
 
-	// Past that, only the branch join points that compile_term() emits
-	// on the way to the clause end may be skipped: they do nothing.
+	return true;
+}
 
-	c = skip_landings(c);
+// The callee's clause choice is on top. Under it must lie the barriers the continuation drops, made in this frame:
+// commit_any_choices() then looks past them, and a choice still between them refuses.
 
-	// A branch that a control construct met as a goal runs off the heap ends by returning to the goal after the
-	// construct: last if those returns lead to the clause end, as what each restores on the way the end restores too.
-
-	while (!barrier && is_end(c) && c->ret_instr)
-		c = skip_landings(c->ret_instr);
-
-	if (!is_end(c))
+static bool is_last_call(const query *q, unsigned *barriers)
+{
+	if (!leads_to_frame_end(q->st.instr + q->st.instr->num_cells, barriers))
 		return false;
 
-	return barrier || !c->ret_instr;
+	if (q->st.cp < (*barriers + 1))
+		return false;
+
+	for (unsigned i = 0; i < *barriers; i++) {
+		const choice *ch = GET_CHOICE(q->st.cp - 2 - i);
+
+		if (!ch->barrier || (ch->st.cur_ctx != q->st.cur_ctx))
+			return false;
+	}
+
+	return true;
 }
 
 // A tail call head unification vetoed goes ahead once what it referred to is copied out of this frame. That costs more
@@ -2204,6 +2226,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	bool last_match = is_det || !has_next_key(q)
 		|| (!q->run_hook && (cl->is_first_cut || (is_next_cut(q->st.instr) && cl->is_fact)));
 	bool tco = false;
+	unsigned barriers = 0;
 	const bool tail = last_match && is_tail_call(q->st.instr);
 	const bool vetoed = tail && q->no_tco;
 
@@ -2241,10 +2264,8 @@ static void commit_frame(query *q, bool head_has_vars)
 		&& q->st.cur_ctx
 		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {
-		bool barrier = false;
-
-		tco = is_last_call(q, &barrier)
-			&& !commit_any_choices(q, barrier ? 2 : 1)
+		tco = is_last_call(q, &barriers)
+			&& !commit_any_choices(q, barriers + 1)
 			&& (!vetoed || globalize_tail_call(q, cl->num_vars))
 			&& !refs_trimmed_heap(q, f, cl->num_vars);
 
@@ -2269,7 +2290,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// where it did, and in the module it did.
 
 	if (reused)
-		reuse_frame(q, cl->num_vars);
+		reuse_frame(q, cl->num_vars, barriers);
 	else
 		push_frame(q, vetoed, caller_mid);
 

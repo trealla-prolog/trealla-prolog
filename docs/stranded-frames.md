@@ -394,12 +394,14 @@ renumbering everything that names the current frame's index. `docs/gc-feasibilit
 through `free_frames_from()`, the part of `drop_frames()` that unshares the slots and drops the trail entries. A cut
 inside the cleanup can't sweep the frames the cleanup still reads: `setup_call_cleanup/3` registers `ignore(C)`,
 whose barrier was pushed with them counted. At N=100000 every row of the tables above that grew is flat, compiled
-and asserted (9 frames at most), but two: `( ch, functor(T, f, 2) -> h(N) ; true )`, where the overflow rule
-refuses, and `G = (ch -> h(N) ; true), call(G)`, now 100,029, the `dt` figure, as the loop runs inside `call/1`. The
-asserted rows that loop from a then-branch stayed at the `dt` figure, the separate gap noted under the asserted
-table, until that was closed. Where the stranded call escaped a variable to the global store while its choice stood,
-the binding's trail entry and the global slot stay, one of each an iteration where there were 4 frames and 4 trail
-entries: backtracking takes the store back without releasing what it held, so dropping the entry would leak a
+and asserted (9 frames at most), but one: `( ch, functor(T, f, 2) -> h(N) ; true )`, where the overflow rule
+refuses. Two stayed at the `dt` figure until their own gaps were closed: the asserted rows that loop from a
+then-branch, the gap noted under the asserted table, and `G = (ch -> h(N) ; true), call(G)` (100,029), as the loop
+ran inside `call/1`. For that one, `is_last_call()` walks the whole continuation, passing `$drop_barrier` cells
+whose barriers lie just under the callee's clause choice, and the goals `call/1`, `call/N`, `M:G` or a variable run
+get the tail marks; it now takes 6. Where the stranded call escaped a variable to the global store while its choice
+stood, the binding's trail entry and the global slot stay, one of each an iteration where there were 4 frames and 4
+trail entries: backtracking takes the store back without releasing what it held, so dropping the entry would leak a
 counted value. A scan for references into the freed frames after every sweep, over `make test`, found only contexts
 of ground terms, which are never read (`drop_frames()` leaves the same). Chess runs 0.15% more instructions, with
 cycles and memory unchanged; giso_07 is unchanged, and a cut with nothing above costs nothing measurable. The test

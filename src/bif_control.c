@@ -186,6 +186,15 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		num_cells = tmp->num_cells;
 	}
 
+	// A variable can't carry the tail mark, so ask whether the frame ends after it. The mark's bit is a text cell's
+	// blob flag, so only an interned goal's is cleared.
+
+	if (is_interned(tmp))
+		tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
+
+	if (leads_to_frame_end(q->st.instr + q->st.instr->num_cells, NULL))
+		mark_tail_positions(tmp);
+
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
@@ -293,7 +302,7 @@ static bool bif_iso_call_n(query *q)
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
-		tmp->flags |= FLAG_INTERNED_TAIL_CALL;
+		mark_tail_positions(tmp);
 
 	q->st.instr = tmp;
 	return true;
@@ -373,8 +382,10 @@ bool bif_iso_call_1(query *q)
 	tmp[num_cells].mid = ret_m->id;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
+	// The goal's own tail goals, a control construct's included, end the clause where the call does
+
 	if (is_tail_call(q->st.instr))
-		tmp->flags |= FLAG_INTERNED_TAIL_CALL;
+		mark_tail_positions(tmp);
 
 	q->st.instr = tmp;
 	return true;
