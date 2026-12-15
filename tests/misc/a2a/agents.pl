@@ -49,7 +49,13 @@ run(data, _, Parts) :-
 	once(phrase(json_chars(J), Cs)),
 	a2a_reply(Cs).
 run(bad, _, _) :- a2a_reply(foo(bar)).
-run(badopt, _, _) :- a2a_artifact(x, "y", [last_chunk(true)]).
+run(badopt, _, _) :- a2a_artifact(x, "y", [index(1)]).
+run(stream, _, _) :-
+	a2a_status("working on it"),
+	a2a_artifact(out, "a"),
+	a2a_artifact(out, "b", [append(true)]),
+	a2a_artifact(out, "c", [append(true), last_chunk(true)]),
+	a2a_reply("done").
 
 hold(Key) :- (released(Key) -> true ; sleep(0.02), hold(Key)).
 

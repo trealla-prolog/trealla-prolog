@@ -1,12 +1,14 @@
-% Driver for tests/misc/a2a_http.sh: library(a2a)'s JSON-RPC server on port 3449 (loopback, a goal agent), 3450 (the
-% same behind two callers' tokens, with max_tasks(1), max_body(1000) and ask_timeout(1)) and 3451 (a model with
-% tools, the model a script served on 3452, and keep(4, 3600)), asked by http_client.
+% Driver for tests/misc/a2a_http.sh: library(a2a)'s JSON-RPC server on port 3449 (loopback, a goal agent, with
+% keep_alive(1)), 3450 (the same behind two callers' tokens, with max_tasks(1), max_body(1000) and ask_timeout(1)) and
+% 3451 (a model with tools, the model a script served on 3452, and keep(4, 3600)), asked by http_client, and streams
+% read through http_open/3.
 
 :- use_module(library(a2a)).
 :- use_module(library(json)).
 :- use_module(library(lists)).
 :- use_module(library(sockets)).
 :- use_module(library(http/http_client)).
+:- use_module(library(http/http_open)).
 :- use_module(library(http/thread_httpd)).
 :- consult(agents).
 
@@ -15,6 +17,8 @@
 :- dynamic(seen/1).
 :- dynamic(stalled/0).
 :- dynamic(stall_done/0).
+:- dynamic(streamed/3).
+:- dynamic(first_task/2).
 
 ready(Port) :- assertz(up(Port)).
 
@@ -84,15 +88,18 @@ send(Port, Text, Opts, J) :-
 	send_parts(Port, P, Opts, J).
 
 send_parts(Port, Parts, Opts, J) :-
+	msg_params(Parts, Opts, P),
+	(memberchk(headers(Hs), Opts) -> true ; Hs = []),
+	rpc(Port, "SendMessage", P, Hs, J).
+
+msg_params(Parts, Opts, P) :-
 	findall(F, (member(O, Opts), msg_field(O, F)), Fs),
 	append(Fs, MF),
 	(	memberchk(now, Opts) -> C = ",\"configuration\":{\"returnImmediately\":true}"
 	;	memberchk(hl(N), Opts) -> format(chars(C), ",\"configuration\":{\"historyLength\":~d}", [N])
 	;	C = []
 	),
-	format(chars(P), "{\"message\":{\"messageId\":\"m1\",\"role\":\"ROLE_USER\",\"parts\":[~s]~s}~s}", [Parts, MF, C]),
-	(memberchk(headers(Hs), Opts) -> true ; Hs = []),
-	rpc(Port, "SendMessage", P, Hs, J).
+	format(chars(P), "{\"message\":{\"messageId\":\"m1\",\"role\":\"ROLE_USER\",\"parts\":[~s]~s}~s}", [Parts, MF, C]).
 
 msg_field(task(Id), F) :- format(chars(F), ",\"taskId\":\"~s\"", [Id]).
 msg_field(context(Id), F) :- format(chars(F), ",\"contextId\":\"~s\"", [Id]).
@@ -211,7 +218,7 @@ main :-
 	tools(Ts),
 	Card = card(tester, "Runs test tasks", '1.2.3', [skill(echo, "Echo", "Says it back", [test], ["echo hi"])],
 		[provider('Example', 'https://example.org')]),
-	thread_create(a2a_serve(http(3449), goal(agent), [card(Card), started(ready)]), T1, []),
+	thread_create(a2a_serve(http(3449), goal(agent), [card(Card), keep_alive(1), started(ready)]), T1, []),
 	thread_create(a2a_serve(http(3450), goal(agent),
 		[tokens(['tok-a'-a, 'tok-b'-b]), max_tasks(1), max_body(1000), ask_timeout(1), started(ready)]), T2, []),
 	thread_create(http_server(model, [port('127.0.0.1':3452), started(ready)]), T4, []),
@@ -221,7 +228,7 @@ main :-
 	wait_up(3450),
 	wait_up(3451),
 	wait_up(3452),
-	maplist(phase, [card, protocol, tasks, turns, waiting, list_tasks, callers, tools]),
+	maplist(phase, [card, protocol, tasks, turns, waiting, list_tasks, callers, tools, streams, subscribe, gone, log]),
 	forall(member(P, [3449, 3450, 3451, 3452]), http_stop_server(P, [])),
 	forall(member(P, [3449, 3450, 3451]), (url(P, U), catch(http_get(U, _, [status_code(_)]), _, true))),
 	catch(http_get('http://127.0.0.1:3452/stop', _, [status_code(_)]), _, true),
@@ -451,3 +458,161 @@ tools :-
 	send(3451, "What did I ask?", [context(Ctx)], J9), show(first_context_dropped, J9),
 	findall(Rs9, retract(seen(Rs9)), Seen9),
 	forall(member(Rs9, Seen9), format("model saw: ~w~n", [Rs9])).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Streams
+
+% A streaming call read to its end: the status and content type, then each event, or the body if not a stream; K the
+% keep-alive comments. The task's id is kept as first_task(Label, Id) once its first event is in.
+
+stream_rpc(Port, Method, Params, Label, Lines, K) :-
+	url(Port, U),
+	format(chars(Body), "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"~s\",\"params\":~s}", [Method, Params]),
+	http_open(U, S, [post(string('application/json', Body)), request_header('A2A-Version'='1.0'), status_code(Code),
+		header(content_type, CT)]),
+	(	append("text/event-stream", _, CT) ->
+		sse_read(S, Label, none, [], 0, Evs, K),
+		close(S),
+		maplist(event_text, Evs, Ds)
+	;	read_string(S, _, R),
+		close(S),
+		(append("application/json", _, CT) -> once(phrase(json_chars(J), R)), describe(J, D) ; append(D, "\n", R)),
+		Ds = [D],
+		K = 0
+	),
+	format(chars(H), "~w ~s", [Code, CT]),
+	Lines = [H|Ds].
+
+stream_msg(Text, Opts, Label, Lines, K) :-
+	format(chars(Ps), "{\"text\":\"~s\"}", [Text]),
+	msg_params(Ps, Opts, P),
+	stream_rpc(3449, "SendStreamingMessage", P, Label, Lines, K).
+
+shown(Label, Lines) :-
+	format("~w:~n", [Label]),
+	forall(member(L, Lines), format("  ~s~n", [L])).
+
+sse_read(S, Label, Kind, Acc, K0, Evs, K) :-
+	read_line_to_string(S, L),
+	(	L == end_of_file -> reverse(Acc, Evs), K = K0
+	;	L == [] -> sse_read(S, Label, none, Acc, K0, Evs, K)
+	;	L == ": keep-alive" -> K1 is K0 + 1, sse_read(S, Label, Kind, Acc, K1, Evs, K)
+	;	L == "event: error" -> sse_read(S, Label, error, Acc, K0, Evs, K)
+	;	append("data: ", D, L) ->
+		once(phrase(json_chars(J), D)),
+		(Kind == error -> Ev = error(J) ; Ev = data(J)),
+		(Acc == [], ids(J, Id, _) -> assertz(first_task(Label, Id)) ; true),
+		sse_read(S, Label, none, [Ev|Acc], K0, Evs, K)
+	;	format("odd line: ~s~n", [L]),
+		sse_read(S, Label, Kind, Acc, K0, Evs, K)
+	).
+
+event_text(error(J), D) :- describe(J, D0), append("event error: ", D0, D).
+event_text(data(pairs(Ps)), D) :-
+	(memberchk(string("id")-number(7), Ps) -> true ; format("wrong id~n")),
+	memberchk(string("result")-pairs([string(K)-V]), Ps),
+	event_kind(K, V, D).
+
+event_kind("task", T, D) :- task(T, D0), append("task ", D0, D).
+event_kind("statusUpdate", pairs(U), D) :-
+	(	memberchk(string("taskId")-string(_), U), memberchk(string("contextId")-string(_), U) -> true
+	;	format("no ids~n")
+	),
+	memberchk(string("status")-pairs(St), U),
+	state_of(pairs([string("status")-pairs(St)]), S),
+	(memberchk(string("message")-M, St) -> msg_text(M, MT) ; MT = "-"),
+	format(chars(D), "status ~w \"~s\"", [S, MT]).
+event_kind("artifactUpdate", pairs(U), D) :-
+	memberchk(string("artifact")-A, U),
+	art_text(A, AT),
+	(memberchk(string("append")-boolean(true), U) -> Ap = " append" ; Ap = []),
+	(memberchk(string("lastChunk")-boolean(true), U) -> La = " last" ; La = []),
+	format(chars(D), "artifact ~s~s~s", [AT, Ap, La]).
+
+% A task streamed to its end, one that asks and is answered on a second stream, a cancel, and the errors, which
+% come as plain JSON.
+
+streams :-
+	stream_msg("stream", [], s1, L1, _), shown(stream, L1),
+	stream_msg("ask", [], s2, L2, _), shown(stream_ask, L2),
+	first_task(s2, Id2),
+	format(chars(P2), "{\"id\":\"~s\"}", [Id2]),
+	stream_rpc(3449, "SubscribeToTask", P2, s2a, L2a, _), shown(subscribe_asking, L2a),
+	stream_msg("Ada", [task(Id2)], s3, L3, _), shown(stream_answer, L3),
+	stream_msg("echo hi", [hl(0)], s4, L4, _), shown(stream_history_0, L4),
+	thread_create((stream_msg("sleep", [], s5, L5, _), assertz(streamed(s5, L5, 0))), T5, []),
+	until(first_task(s5, _), 200),
+	first_task(s5, Id5),
+	until(state_is(3449, Id5, [], 'WORKING'), 200),
+	cancel(3449, Id5, J5), show(cancel_streamed, J5),
+	thread_join(T5, _),
+	retract(streamed(s5, L5, _)), shown(stream_canceled, L5),
+	stream_rpc(3449, "SubscribeToTask", P2, s6, L6, _), shown(subscribe_ended, L6),
+	stream_rpc(3449, "SubscribeToTask", "{\"id\":\"nope\"}", s7, L7, _), shown(subscribe_unknown, L7),
+	stream_rpc(3449, "SendStreamingMessage", "{\"message\":{}}", s8, L8, _), shown(stream_bad_params, L8),
+	stream_rpc(3450, "SubscribeToTask", P2, s9, L9, _), shown(stream_no_token, L9).
+
+% A subscriber to a waiting task gets the task, a keep-alive comment a second, and the task's end.
+
+subscribe :-
+	send(3449, "hold k3", [now], J1),
+	ids(J1, Id1, _),
+	until(state_is(3449, Id1, [], 'WORKING'), 200),
+	format(chars(P), "{\"id\":\"~s\"}", [Id1]),
+	thread_create((stream_rpc(3449, "SubscribeToTask", P, sub, L, K), assertz(streamed(sub, L, K))), T, []),
+	until(first_task(sub, _), 200),
+	sleep(1.6),
+	assertz(released(k3)),
+	thread_join(T, _),
+	retract(streamed(sub, L, K)),
+	shown(subscribed, L),
+	(K >= 1 -> format("keep-alive comments: yes~n") ; format("keep-alive comments: ~w~n", [K])).
+
+% A client that hangs up mid-stream: its stream ends quietly at the next write, and the server goes on.
+
+gone :-
+	url(3449, U),
+	msg_params("{\"text\":\"hold k4\"}", [], P),
+	format(chars(Body), "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendStreamingMessage\",\"params\":~s}", [P]),
+	http_open(U, S, [post(string('application/json', Body)), request_header('A2A-Version'='1.0')]),
+	sse_read_first(S, J),
+	close(S),
+	ids(J, Id, _),
+	sleep(2.2),
+	assertz(released(k4)),
+	until(state_is(3449, Id, [], 'COMPLETED'), 200),
+	state_is(3449, Id, [], St),
+	format("after the client hung up: ~w~n", [St]).
+
+sse_read_first(S, J) :-
+	read_line_to_string(S, L),
+	(append("data: ", D, L) -> once(phrase(json_chars(J), D)) ; sse_read_first(S, J)).
+
+% The bridge's log of a task's changes: cut back to the latest 100 when it reaches 200, and a stream further behind
+% than it reaches gets the whole artifacts and the status instead; and an error event.
+
+log :-
+	findall(N, between(1, 300, N), Ns),
+	foldl(log_change, Ns, 1-log(0, []), Seq-log(Len, Chs)),
+	length(Chs, Len1),
+	format("log: seq ~d, ~d kept (~d)~n", [Seq, Len, Len1]),
+	Arts = [art("a", "out", none, [text("x", [])])],
+	T = t("t", "c", local, none, working, none, 0, Arts, [], Seq, false, log(Len, Chs)),
+	a2a:news(T, 1, events(Evs1, S1)),
+	maplist(change_text, Evs1, Ds1),
+	format("behind by 300: ~w at ~d~n", [Ds1, S1]),
+	a2a:news(T, 201, events(Evs2, S2)),
+	length(Evs2, N2),
+	Evs2 = [First|_],
+	change_text(First, D2),
+	format("behind by 100: ~d from ~w at ~d~n", [N2, D2, S2]),
+	a2a:news(T, 200, events(Evs3, _)),
+	length(Evs3, N3),
+	format("behind by 101: ~d~n", [N3]),
+	(a2a:news(T, Seq, R4) -> format("caught up: ~q~n", [R4]) ; format("caught up: waits~n")),
+	a2a:sse(user_output, error(number(7), -32001, "Task not found")).
+
+log_change(N, Seq0-Log0, Seq-Log) :- a2a:logged(status(working, none, N), Seq0, Log0, Seq, Log).
+
+change_text(status(S, _, Q), status(S, Q)).
+change_text(artifact(art(_, Name, _, Ps), Append, _), artifact(Name, N, Append)) :- length(Ps, N).

@@ -3097,12 +3097,14 @@ error or gives a Result that is neither text nor JSON, come back marked
 *library(a2a)* serves an agent to A2A (Agent2Agent) clients, such as
 other agent frameworks, with *a2a_serve(http(Port), Agent, Options)*: its
 Agent Card at `/.well-known/agent-card.json`, and A2A 1.0's JSON-RPC
-methods `SendMessage`, `GetTask`, `ListTasks` and `CancelTask` on `/a2a`.
-Each task is an actor on a thread of its own, so it needs threads. Agent
-is `tools(Model, Tools)`, the tools *llm_agent/4* takes and Model its
-options, each message a task with the turns before it in its context as
-history, or `goal(Goal)`, called as `call(Goal, Parts)` for each task,
-which may ask the client and wait for the answer:
+methods `SendMessage`, `GetTask`, `ListTasks`, `CancelTask`,
+`SendStreamingMessage` and `SubscribeToTask` on `/a2a`, the last two as
+Server-Sent Events. Each task is an actor on a thread of its own, so it
+needs threads. Agent is `tools(Model, Tools)`, the tools *llm_agent/4*
+takes and Model its options, each message a task with the turns before
+it in its context as history, or `goal(Goal)`, called as
+`call(Goal, Parts)` for each task, which may ask the client and wait for
+the answer:
 
 ```prolog
 	greet(_) :- a2a_ask("Your name?", [text(Name)|_]), format(string(S), "Hello, ~s", [Name]), a2a_reply(S).
@@ -3114,9 +3116,12 @@ Parts are `text(String)`, `data(JSON)`, `url(URL, Opts)` and
 `raw(Bytes, Opts)`. Goal reports with *a2a_status/1*, *a2a_artifact/2,3*
 and *a2a_reply/1*, refuses with *a2a_reject/1*, and fails the task if it
 fails or raises. Each request but the card's is read and answered on a
-thread of its own, so a slow client, or a SendMessage waiting for its
-task, holds up no other, and *CancelTask* kills the task's actor. As with
-MCP it listens on 127.0.0.1 only unless given `token(Token)`, or
+thread of its own, so a slow client, a SendMessage waiting for its task,
+or a stream, holds up no other, and *CancelTask* kills the task's actor.
+A stream carries the task, then each change to its status and artifacts
+till it ends or asks for input, with a comment after `keep_alive(Secs)`
+of quiet so that proxies keep it open. As with MCP it listens on
+127.0.0.1 only unless given `token(Token)`, or
 `tokens([Token-Caller, ...])` to keep callers' tasks apart, and
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.

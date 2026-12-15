@@ -8,7 +8,7 @@ error: type_error(a2a_card,nope)
 error: type_error(pair,nope)
 error: type_error(tool,bad)
 outside a task: existence_error(a2a_task,self)
-card: 200 {"name":"tester","description":"Runs test tasks","supportedInterfaces":[{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"provider":{"url":"https:\/\/example.org","organization":"Example"},"version":"1.2.3","capabilities":{"streaming":false,"pushNotifications":false},"defaultInputModes":["text\/plain"],"defaultOutputModes":["text\/plain"],"skills":[{"id":"echo","name":"Echo","description":"Says it back","tags":["test"],"examples":["echo hi"]}]}
+card: 200 {"name":"tester","description":"Runs test tasks","supportedInterfaces":[{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"provider":{"url":"https:\/\/example.org","organization":"Example"},"version":"1.2.3","capabilities":{"streaming":true,"pushNotifications":false},"defaultInputModes":["text\/plain"],"defaultOutputModes":["text\/plain"],"skills":[{"id":"echo","name":"Echo","description":"Says it back","tags":["test"],"examples":["echo hi"]}]}
 cache: max-age=300
 card again: 304
 card posted: 405 GET only
@@ -23,8 +23,8 @@ no_jsonrpc: error -32600 Invalid Request
 batch: error -32600 Invalid Request
 no_method: error -32601 Method not found
 bad_params: error -32602 params must be an object
-SendStreamingMessage: error -32004 Streaming is not supported (UNSUPPORTED_OPERATION)
-SubscribeToTask: error -32004 Streaming is not supported (UNSUPPORTED_OPERATION)
+SendStreamingMessage: error -32602 message must be an object
+SubscribeToTask: error -32602 id must be a non-empty string
 CreateTaskPushNotificationConfig: error -32003 Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
 GetExtendedAgentCard: error -32007 No extended agent card (EXTENDED_AGENT_CARD_NOT_CONFIGURED)
 no_id: error -32602 id must be a non-empty string
@@ -54,7 +54,7 @@ data: COMPLETED "{"x":[1,true]}", history 2, artifacts none
 raw: COMPLETED "4 bytes", history 2, artifacts copy: raw AP+AQQ==
 history_length_1: COMPLETED "history", history 1, artifacts none
 text_as_sent: COMPLETED "Ã©", history 2, artifacts none
-bad_artifact_option: FAILED "error(domain_error(a2a_artifact_option,last_chunk(true)),a2a_artifact/3)", history 2, artifacts none
+bad_artifact_option: FAILED "error(domain_error(a2a_artifact_option,index(1)),a2a_artifact/3)", history 2, artifacts none
 ask: INPUT_REQUIRED "Your name?", history 2, artifacts none
 answer: COMPLETED "Hello, Ada", history 4, artifacts none
 after_end: error -32004 The task has ended (UNSUPPORTED_OPERATION)
@@ -118,4 +118,62 @@ fifth_context: COMPLETED "Fresh.", history 2, artifacts none
 first_context_dropped: COMPLETED "No memory of that.", history 2, artifacts none
 model saw: [system,user]
 model saw: [system,user]
+stream:
+  200 text/event-stream
+  task SUBMITTED "-", history 1, artifacts none
+  status WORKING "-"
+  status WORKING "working on it"
+  artifact out: a
+  artifact out: b append
+  artifact out: c append last
+  status COMPLETED "done"
+stream_ask:
+  200 text/event-stream
+  task SUBMITTED "-", history 1, artifacts none
+  status WORKING "-"
+  status INPUT_REQUIRED "Your name?"
+subscribe_asking:
+  200 text/event-stream
+  task INPUT_REQUIRED "Your name?", history 2, artifacts none
+stream_answer:
+  200 text/event-stream
+  task WORKING "-", history 3, artifacts none
+  status COMPLETED "Hello, Ada"
+stream_history_0:
+  200 text/event-stream
+  task SUBMITTED "-", history 0, artifacts none
+  status WORKING "-"
+  status COMPLETED "hi"
+cancel_streamed: CANCELED "-", history 1, artifacts none
+stream_canceled:
+  200 text/event-stream
+  task SUBMITTED "-", history 1, artifacts none
+  status WORKING "-"
+  status CANCELED "-"
+subscribe_ended:
+  200 application/json
+  error -32004 The task has ended (UNSUPPORTED_OPERATION)
+subscribe_unknown:
+  200 application/json
+  error -32001 Task not found (TASK_NOT_FOUND)
+stream_bad_params:
+  200 application/json
+  error -32602 messageId must be a non-empty string
+stream_no_token:
+  401 text/plain
+  unauthorized
+subscribed:
+  200 text/event-stream
+  task WORKING "-", history 1, artifacts none
+  status COMPLETED "released"
+keep-alive comments: yes
+after the client hung up: COMPLETED
+log: seq 301, 100 kept (100)
+behind by 300: [artifact("out",1,false),status(working,0)] at 301
+behind by 100: 100 from status(working,201) at 301
+behind by 101: 2
+caught up: waits
+event: error
+data: {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"Task not found","data":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org","metadata":{}}]}}
+
 stopped: [true,true,true,true]

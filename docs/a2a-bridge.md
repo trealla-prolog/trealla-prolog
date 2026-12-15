@@ -1,6 +1,6 @@
 # An A2A bridge for Trealla Web Actors
 
-A draft, 2026-12-15, revised twice the same day, the second time after a review. Its groundwork in `library(http)` is built, on main in v4.1.10 to v4.1.12; the bridge itself is not. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
+A draft, 2026-12-15, revised the same day after a review, and as steps 1 and 2 were built. Its groundwork in `library(http)` is built, on main in v4.1.10 to v4.1.12, and so are the server and its streams, steps 1 and 2 of *Order of work*, on `nodes`. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
 
 It was written against A2A 1.0.0. That version was released on 2026-03-12, and 1.0.1 followed on 2026-05-26. The prose spec at a2a-protocol.org contradicts itself in places, so the wire format was checked against two other sources:
 - `a2a.proto`, which the spec names as normative;
@@ -116,9 +116,9 @@ Names are 1.0's, and over JSON-RPC they are the `method` strings exactly. The HT
   - `statusUpdate` (`taskId`, `contextId`, `status`);
   - `artifactUpdate` (`taskId`, `contextId`, `artifact`, `append`, `lastChunk`). There is no index: a client matches chunks by `artifactId`.
 
-  A task's stream starts with the task and closes when the task ends; closing is the only end marker, as 1.0 dropped 0.3's `final` flag.
+  A task's stream starts with the task and closes when the task ends; closing is the only end marker, as 1.0 dropped 0.3's `final` flag. The Python SDK's server closes one when its task asks for input as well.
   - Over JSON-RPC each `data:` line is a whole JSON-RPC response with the request's `id`, its `result` the event.
-  - An error during a stream goes as an SSE event named `error`, holding a JSON-RPC error.
+  - An error before the first event is a plain JSON-RPC response. One during a stream goes as an SSE event named `error`, holding a JSON-RPC error.
 - **Push notifications.** The agent POSTs the same events, as `application/a2a+json`, to a client's webhook, with the credentials the client registered.
   - It should refuse private, loopback and link-local addresses.
   - It should retry with backoff.
@@ -207,22 +207,36 @@ Each task maps onto an actor:
 - **Only the card's GET is answered in the server's loop.**
 - **Every other request moves to a thread of its own with `http_spawn/2`, and its body is read there.** A body read in the loop held up every other request while it arrived, and a large one while it was parsed, the `GetTask` or `CancelTask` meant for that very task included.
   - `GetTask`, `ListTasks` and `CancelTask` are each an `actor_call/3` to the bridge, which answers from its table at once.
-  - `SendMessage` without `returnImmediately` waits on its thread, and so will `SendStreamingMessage` and `SubscribeToTask`, replying with `http_stream_reply/2` from it.
+  - `SendMessage` without `returnImmediately` waits on its thread, and so do `SendStreamingMessage` and `SubscribeToTask`, which reply with `http_stream_reply/2` from it.
   - `workers(N)`, a pool of threads as SWI-Prolog's server has, was the other option (*Decisions*, 3). It would still help servers whose handlers don't spawn, and can come later on its own.
 
 ### How a waiting request hears from its task
 
 A request on a thread of its own waits for its task to change: a blocking `SendMessage` until the task is terminal or interrupted, a stream for every event.
-- Each task counts its changes. A blocking `SendMessage` asks the bridge `wait(TaskId, Seen)` with `actor_call/4`, Seen being the count its message left. Built in step 1.
-- The bridge answers at once with the task if it has changed since and is terminal or interrupted. If not, it holds the call's `From` and answers it with `actor_reply/2` when it is, or with `idle` after 15 seconds.
+- Each task counts its changes. A blocking `SendMessage` asks the bridge `wait(TaskId, Seen)` with `actor_call/4`, Seen being the count its message left.
+- The bridge answers at once with the task if it has changed since and is terminal or interrupted. If not, it holds the call's `From` and answers it with `actor_reply/2` when it is, or with `idle` after `keep_alive(Secs)`, 15 seconds unless given.
   - `actor_call/3` alone won't do: it gives up after 5 seconds, and a task runs for minutes.
-  - The caller's own timeout, a minute, only guards against a bridge that has gone.
-- A stream, in step 2, is to ask the same way for the events after the last one it has seen, and be answered at the next.
+  - The caller's own timeout, a minute longer, only guards against a bridge that has gone.
+- A stream asks the same way, `events(TaskId, Seen)`, for the changes after the last it has seen, and is answered at the next.
+  - The bridge keeps each task's latest changes for this, at least 100 of them and fewer than 200, and drops them a minute after the task ends.
+  - A stream further behind than that gets the task's whole artifacts, each an `artifactUpdate` without `append`, which replaces the client's copy, and then the task's status. Status messages in between are missed; they are in the task's history.
+  - A second `task` event would also do, but a client may expect only the one that starts the stream.
 - On `idle`:
   - a blocking `SendMessage` asks again;
   - a stream writes an SSE comment, `: keep-alive`, then asks again.
 - The comment keeps a proxy from closing a stream that is silent through a long model call: nginx closes one after 60 seconds by default. And a client that has hung up shows on that write, which ends the request quietly.
+  - A stream's reply also says `X-Accel-Buffering: no`, so nginx passes each event on as it comes rather than buffering them.
 - The bridge keeps no list of subscribers to clean up. Each call it holds is answered within 15 seconds, and an answer to a request that has ended is dropped.
+
+### Streams
+
+- `SendStreamingMessage` takes the same parameters as `SendMessage`, but for `returnImmediately`, which it ignores. Its first event is the task, as it stands once the message is taken, with `historyLength` applied.
+- `SubscribeToTask` takes a task's `id`. Its first event is the task as it stands; a task already terminal gets `UnsupportedOperationError` instead, as the proto says.
+- Then come the task's changes: a `statusUpdate` for each change of state or status message, and an `artifactUpdate` for each artifact emitted or appended to.
+  - `append` and `lastChunk` are left out when false, as the SDK's server leaves out proto3's defaults.
+  - `a2a_artifact/3`'s `last_chunk(true)` sets `lastChunk`.
+- A stream ends after the update that makes its task terminal or `input_required`, as the SDK's server does. A client answers a question with a new `SendStreamingMessage`, which starts a new stream for the same task. A subscription to a task waiting for input ends after its first event.
+- An error before the stream starts is a plain JSON-RPC response, as the SDK's server sends; a refusal at `max_tasks` is still a 503. An error once it has started, such as the task having been dropped by `keep/2` meanwhile, is an `error` event, and ends it.
 
 ### Threads it takes
 
@@ -280,7 +294,7 @@ There are two forms, both served by one predicate.
 **2. A goal per task.** `call(Goal, Parts)` runs in the task's actor, Parts being the first message's. The goal uses a small set of calls into the bridge:
 - `a2a_status(Parts)`: stays `working`, with a status message;
 - `a2a_artifact(Name, Parts)`: emits an artifact;
-- `a2a_artifact(Name, Parts, Opts)`, with `append(true)`, adding Parts to the artifact last sent as Name, and `description(Text)`; any other option is an error, and `last_chunk(true)` is to come with streams, in step 2;
+- `a2a_artifact(Name, Parts, Opts)`, with `append(true)`, adding Parts to the artifact last sent as Name, `last_chunk(true)`, marking the stream's update as the artifact's last, and `description(Text)`; any other option is an error;
 - `a2a_ask(Parts, Reply)`: moves the task to `input_required`, waits for the client's next message, and gives its parts as Reply;
 - `a2a_task(Id, ContextId)`: the task's ids;
 - `a2a_reply(Parts)`: the final message;
@@ -307,7 +321,8 @@ The entry point mirrors `mcp_serve/3`:
   - `max_body(Bytes)` (*Trust*);
   - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
   - `keep(N, Secs)` for finished tasks and contexts, at most N of each;
-  - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them.
+  - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them;
+  - `keep_alive(Secs)`, how long a stream may be quiet before it gets a comment, 15 unless given (*How a waiting request hears from its task*).
 
 ### Conversations
 
@@ -339,7 +354,7 @@ The card is a Prolog term, made JSON when served:
 
 - Each skill is `skill(Id, Name, Description, Tags, Examples)`.
 - `supportedInterfaces` comes from the server's own URL, the binding `JSONRPC` and `protocolVersion` `1.0`.
-- `capabilities` comes from what's built: `streaming` once SSE is.
+- `capabilities` says `streaming`, and not `pushNotifications`.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
 - **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
   - The tool's JSON Schema has no field to go in. Options: put it in the skill's description, or accept `data` parts that fit it and say so in the description.
@@ -373,7 +388,8 @@ The card is a Prolog term, made JSON when served:
   - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 1 MB unless given, gets 413, and one without a `Content-Length` gets 411.
   - Parsing a 1 MB message and writing it back as JSON takes about a second, on the request's own thread.
   - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 401, 404 or 413. One sending more may still see a reset.
-- **Memory.** Text kept in tasks and contexts is held as packed strings, a byte or so a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
+- **Memory.** Text kept in tasks and contexts, ids included, is held as packed strings, a byte or so a character, where a list of characters takes a hundred bytes or more a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
+  - An artifact's parts are kept newest first, so appending a chunk costs only the chunk. Appending to the end of a list copied the whole artifact each time, and 20,000 chunks took 40 seconds.
   - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
@@ -397,7 +413,7 @@ The card is a Prolog term, made JSON when served:
 
 ## Testing
 
-**In the tree**, in `make misc`, as `tests/misc/mcp_http.sh` does for MCP. Step 1's are in `tests/misc/a2a_http.sh`, all but the streams:
+**In the tree**, in `make misc`, as `tests/misc/mcp_http.sh` does for MCP. Steps 1 and 2's are in `tests/misc/a2a_http.sh`:
 - A shell test starts a tpl server, and a tpl client posts JSON-RPC to it through `http_open/3`.
 - The model-plus-tools form uses a stub model server, as `llm_tools.pl` does.
 - Cases:
@@ -405,13 +421,15 @@ The card is a Prolog term, made JSON when served:
   - a missing or unsupported `A2A-Version`;
   - multi-turn through `a2a_ask/2`, and through a context's history;
   - `CancelTask` during a stalled model call, with a stub model that never answers;
-  - a stream silent for longer than 15 seconds, which must get keep-alive comments;
+  - a stream silent for longer than `keep_alive(Secs)`, which must get keep-alive comments, on a server with `keep_alive(1)`;
+  - a client that hangs up mid-stream, which must end the stream quietly;
+  - a stream further behind than the bridge keeps changes, checked on the bridge's own predicates, as it can't be timed reliably over a socket;
   - a `SendMessage` past `max_tasks`, a body over `max_body`, a large body refused, and an `a2a_ask/2` that times out;
   - parts with fields of the wrong type, and text kept as it was sent;
   - a crashing goal, which must end `failed`;
   - tasks kept apart per caller;
   - `GetTask` answered while a blocking `SendMessage` waits;
-  - a stream read to its end.
+  - streams read to their end: one that completes, one that asks and its answer, one cancelled, and subscriptions.
 
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
@@ -437,7 +455,7 @@ The card is a Prolog term, made JSON when served:
    - the waiting of *How a waiting request hears from its task*, cancelling, `max_tasks(N)` and `ask_timeout(Secs)`;
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
-2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments.
+2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments. Built, likewise but for the TCK.
 3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent.
 4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths);
@@ -496,7 +514,14 @@ The card is a Prolog term, made JSON when served:
 - **Enums** are spelt as in the proto: `TASK_STATE_COMPLETED`, `ROLE_USER`. The spec's prose still says "input-required" in places.
   - The SDK reads an unknown enum value as `..._UNSPECIFIED`.
   - The bridge refuses one instead, with -32602.
-- **Fields.** A task has no `extensions` field, and an artifact update has no `index`.
+- **Fields.** A task has no `extensions` field, and an artifact update has no `index`. A status update has no `final`.
+- **Streams.** Read in the SDK's main branch, not its 1.4.1 release:
+  - an error before the first event is a plain JSON-RPC response, with HTTP 200;
+  - one during a stream is `event: error` with a JSON-RPC error as its `data`, and ends the stream;
+  - each other event is a `data:` line alone, with no `id:` or `event:`;
+  - `SubscribeToTask` on a terminal task is `UnsupportedOperationError`, as the proto says;
+  - the server ends a stream on `TASK_STATE_INPUT_REQUIRED` as well as on the terminal states, though the spec names only the terminal; it does not end one on `TASK_STATE_AUTH_REQUIRED`;
+  - its client yields every event it is given, and stops only when the stream closes or a `message` event comes.
 - **Errors** over JSON-RPC go with HTTP 200, with `data` as a list holding one `google.rpc.ErrorInfo`.
 
 **Still open:**

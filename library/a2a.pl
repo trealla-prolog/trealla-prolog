@@ -8,8 +8,9 @@
 %	main :- a2a_serve(http(9999), goal(greet), [card(card(greeter, "Greets you", '1.0.0', [], []))]).
 %
 % a2a_serve(http(Port), +Agent, +Options) serves Agent till http_stop_server/2: its Agent Card at
-% /.well-known/agent-card.json, and SendMessage, GetTask, ListTasks and CancelTask POSTed to path(Path), '/a2a' by
-% default. Each task runs in an actor with a thread of its own, so it needs threads. Agent is one of:
+% /.well-known/agent-card.json, and SendMessage, SendStreamingMessage, GetTask, ListTasks, CancelTask and
+% SubscribeToTask POSTed to path(Path), '/a2a' by default. Each task runs in an actor with a thread of its own, so it
+% needs threads. Agent is one of:
 %
 %	goal(Goal)		call(Goal, Parts) runs each task, Parts the first message's. Goal succeeding completes the
 %				task, with the message given to a2a_reply/1 if any; failing or raising fails it, the error as text.
@@ -21,7 +22,8 @@
 %
 %	a2a_status(+Parts)		stays working, with Parts as its status message
 %	a2a_artifact(+Name, +Parts)	emits an artifact; a2a_artifact/3 also takes append(true), adding Parts to the
-%					artifact last emitted as Name, and description(Text), and no other option
+%					artifact last emitted as Name, last_chunk(true), telling streams it is the last
+%					part, and description(Text), and no other option
 %	a2a_ask(+Parts, -Reply)		moves to input_required and waits for the client's next message, giving its parts:
 %					at most ask_timeout(Secs), after which the task fails
 %	a2a_task(-Id, -ContextId)	the task's ids, as strings
@@ -50,14 +52,19 @@
 %			likewise, the least recently used dropped first; keep(100, 3600) unless given
 %	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given, and at most
 %			a million characters of them
+%	keep_alive(Secs)	how long a stream may be quiet before it gets a comment, 15 unless given
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
 % A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. Each but the card's GET moves to a thread of its
-% own with http_spawn/2, its body read there, so a slow client, a large message or a SendMessage that waits for its
-% task, as it does unless configuration.returnImmediately, holds up no other; max_spawned(N) bounds them, one more
-% getting 503. A body refused is read and dropped first, up to 1 MB. SendStreamingMessage and SubscribeToTask get
-% UnsupportedOperationError, the push notification methods PushNotificationNotSupportedError, and
-% GetExtendedAgentCard ExtendedAgentCardNotConfiguredError.
+% own with http_spawn/2, its body read there, so a slow client, a large message, a SendMessage that waits for its
+% task, as it does unless configuration.returnImmediately, or a stream holds up no other; max_spawned(N) bounds them,
+% one more getting 503. A body refused is read and dropped first, up to 1 MB.
+%
+% SendStreamingMessage and SubscribeToTask reply with Server-Sent Events: the task, then each change to its status and
+% artifacts, till it ends or asks for input, with a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream
+% more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed. The push
+% notification methods get PushNotificationNotSupportedError, and GetExtendedAgentCard
+% ExtendedAgentCardNotConfiguredError.
 %
 % A gateway is a trust boundary: its clients get whatever its agent does.
 
@@ -99,6 +106,13 @@ a2a_serve(Transport, MAgent, Options) :-
 		)
 	;	AskT = 3600
 	),
+	(	memberchk(keep_alive(KA), Options) ->
+		(	number(KA), KA > 0 -> true
+		;	var(KA) -> throw(error(instantiation_error, Ctx))
+		;	throw(error(domain_error(keep_alive, KA), Ctx))
+		)
+	;	KA = 15
+	),
 	(	memberchk(keep(KeepN, KeepS), Options) ->
 		must_be(integer, KeepN), must_be(number, KeepS),
 		(KeepN >= 1, KeepS >= 0 -> true ; throw(error(domain_error(keep, keep(KeepN, KeepS)), Ctx)))
@@ -108,9 +122,9 @@ a2a_serve(Transport, MAgent, Options) :-
 	card_json(C0, Want, Ctx, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
-	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns), B, [thread(true)]),
+	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
-	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form),
+	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
 		catch(gen_server_stop(B, true, 10), _, true)).
@@ -197,7 +211,7 @@ card_json(C, Want, Ctx, Url, pairs(Fs)) :-
 	),
 	Interface = pairs([string("url")-string(Url), string("protocolBinding")-string("JSONRPC"),
 		string("protocolVersion")-string("1.0")]),
-	Caps = pairs([string("streaming")-boolean(false), string("pushNotifications")-boolean(false)]),
+	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(false)]),
 	append([[string("name")-string(N), string("description")-string(D),
 		string("supportedInterfaces")-list([Interface])], Provider, [string("version")-string(V)], Doc,
 		[string("capabilities")-Caps], Security, [string("defaultInputModes")-In, string("defaultOutputModes")-Out,
@@ -246,7 +260,7 @@ http_request(Srv, Request) :-
 % The body comes as text, decoded already.
 
 serve(Srv, Request) :-
-	Srv = srv(_, Path, Want, Origins, MaxBody, _, _, _),
+	Srv = srv(_, Path, Want, Origins, MaxBody, _, _, _, _),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
@@ -299,7 +313,7 @@ caller(Want, Request, Caller) :-
 % The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
 
 card_reply(Srv, Request) :-
-	Srv = srv(_, Path, _, _, _, Card, Url0, _),
+	Srv = srv(_, Path, _, _, _, Card, Url0, _, _),
 	endpoint(Url0, Path, Request, Url),
 	copy_term(Card, card(Url, J)),
 	once(phrase(json_chars(J), Cs)),
@@ -340,10 +354,11 @@ id(string(_)).
 id(number(_)).
 id(null).
 
-% An error but A2A's own is printed and answered as an internal one; an abort goes on.
+% An error but A2A's own is printed and answered as an internal one; an abort and a stream's reply go on.
 
 rpc_error(a2a_error(Code, Msg), Id) :- !, reply(error(Id, Code, Msg)).
 rpc_error(unwind(W), _) :- !, throw(unwind(W)).
+rpc_error(http_reply(R), _) :- !, throw(http_reply(R)).
 rpc_error(E, Id) :- internal(E), reply(error(Id, -32603, "Internal error")).
 
 rpc_call(Srv, Caller, Request, Id, Method, Params) :-
@@ -417,10 +432,16 @@ method("CancelTask", Srv, Caller, Id, Ps) :-
 	task_param(Ps, TId),
 	bridge(Srv, cancel(Caller, TId), R),
 	answer(R, Id, none, get).
-method(M, _, _, _, _) :-
-	memberchk(M, ["SendStreamingMessage", "SubscribeToTask"]),
+method("SendStreamingMessage", Srv, Caller, Id, Ps) :-
 	!,
-	throw(a2a_error(-32004, "Streaming is not supported")).
+	send_params(Srv, Ps, Msg, HL, _),
+	bridge(Srv, send(Caller, Msg), R),
+	(R = sent(Snap, Seq) -> stream(Srv, Caller, Id, HL, Snap, Seq) ; answer(R, Id, HL, send)).
+method("SubscribeToTask", Srv, Caller, Id, Ps) :-
+	!,
+	task_param(Ps, TId),
+	bridge(Srv, subscribe(Caller, TId), R),
+	(R = sub(Snap, Seq) -> stream(Srv, Caller, Id, none, Snap, Seq) ; answer(R, Id, none, get)).
 method(M, _, _, _, _) :-
 	memberchk(M, ["CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
 		"ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig"]),
@@ -439,10 +460,66 @@ settled(Srv, Caller, TId, Seq, Snap) :-
 	;	R = error(Code, M) -> throw(a2a_error(Code, M))
 	).
 
-% The bridge answers at once but for wait, which it answers within 15 seconds, and cancel, within 2.
+% A stream: the task, then its changes as the bridge gives them, till one ends it, with a comment each time the bridge
+% says idle. A client gone shows as an error on a write, which http_stream_reply/2 takes quietly.
 
-bridge(srv(B, _, _, _, _, _, _, _), Req, R) :-
-	actor_call(B, Req, R, 60).
+stream(Srv, Caller, Id, HL, Snap, Seq) :-
+	task_json(HL, Snap, J),
+	http_stream_reply(stream_events(Srv, Caller, Id, Snap, J, Seq),
+		[headers([content_type('text/event-stream'), cache_control('no-cache'), x_accel_buffering(no)])]).
+
+stream_events(Srv, Caller, Id, snap(TId, Ctx, State, _, _, _, _), J, Seq, Out) :-
+	sse(Out, result(Id, pairs([string("task")-J]))),
+	flush_output(Out),
+	(ends(State) -> true ; follow(Srv, Caller, Id, TId, Ctx, Seq, Out)).
+
+follow(Srv, Caller, Id, TId, Ctx, Seen, Out) :-
+	(catch(bridge(Srv, events(Caller, TId, Seen), R0), E, true) -> true ; E = failed),
+	(	var(E) -> R = R0
+	;	cancel_ball(E) -> throw(E)
+	;	internal(E), R = error(-32603, "Internal error")
+	),
+	(	R == idle ->
+		format(Out, ": keep-alive~n~n", []),
+		flush_output(Out),
+		follow(Srv, Caller, Id, TId, Ctx, Seen, Out)
+	;	R = events(Evs, Seq) ->
+		sse_events(Evs, Out, Id, TId, Ctx, End),
+		(End == true -> true ; follow(Srv, Caller, Id, TId, Ctx, Seq, Out))
+	;	R == ended -> true
+	;	R = error(Code, M) -> sse(Out, error(Id, Code, M)), flush_output(Out)
+	).
+
+% The changes up to the first that ends the stream, End then true.
+
+sse_events([], Out, _, _, _, false) :- flush_output(Out).
+sse_events([Ev|Evs], Out, Id, TId, Ctx, End) :-
+	event_json(Ev, TId, Ctx, J),
+	sse(Out, result(Id, J)),
+	(	Ev = status(State, _, _), ends(State) -> flush_output(Out), End = true
+	;	sse_events(Evs, Out, Id, TId, Ctx, End)
+	).
+
+% An event is a whole JSON-RPC response, and an error's is named error.
+
+sse(Out, R) :-
+	reply_json(R, J),
+	once(phrase(json_chars(J), Cs)),
+	(R = error(_, _, _) -> format(Out, "event: error~n", []) ; true),
+	format(Out, "data: ~s~n~n", [Cs]).
+
+% A stream ends with the task, or when it asks for input, as the Python SDK's do.
+
+ends(State) :- terminal(State), !.
+ends(input_required).
+
+cancel_ball(E) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !.
+
+% The bridge answers at once but for wait and events, which it answers within keep_alive(Secs), and cancel, within 2.
+
+bridge(srv(B, _, _, _, _, _, _, _, KA), Req, R) :-
+	T is KA + 60,
+	actor_call(B, Req, R, T).
 
 answer(sent(Snap, _), Id, HL, send) :- !, task_json(HL, Snap, J), reply(result(Id, pairs([string("task")-J]))).
 answer(task(Snap), Id, HL, get) :- !, task_json(HL, Snap, J), reply(result(Id, J)).
@@ -490,12 +567,14 @@ history_length(Ps, HL) :-
 
 send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
 	(memberchk(string("message")-pairs(Ms), Ps) -> true ; bad("message must be an object")),
-	(memberchk(string("messageId")-string(MId), Ms), MId \== [] -> true ; bad("messageId must be a non-empty string")),
+	(	memberchk(string("messageId")-string(MId0), Ms), MId0 \== [] -> pack(MId0, MId)
+	;	bad("messageId must be a non-empty string")
+	),
 	(memberchk(string("role")-string("ROLE_USER"), Ms) -> true ; bad("role must be ROLE_USER")),
 	(	memberchk(string("parts")-list(PJs), Ms), PJs \== [] -> maplist(part_in, PJs, Parts)
 	;	bad("parts must be a non-empty list")
 	),
-	(	Srv = srv(_, _, _, _, _, _, _, tools), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
+	(	Srv = srv(_, _, _, _, _, _, _, tools, _), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
 		throw(a2a_error(-32005, "This agent takes text and data parts only"))
 	;	true
 	),
@@ -513,7 +592,7 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
 opt_id(Key, Ms, V) :-
 	(	memberchk(string(Key)-J, Ms), J \== null ->
 		(J = string(Cs) -> true ; format(chars(E), "~s must be a string", [Key]), bad(E)),
-		(Cs == [] -> V = none ; V = Cs)
+		(Cs == [] -> V = none ; pack(Cs, V))
 	;	V = none
 	).
 
@@ -521,10 +600,12 @@ opt_id(Key, Ms, V) :-
 % The bridge: a gen_server on a thread of its own, holding the tables
 %
 % st(Conf, Tasks, Contexts, Waiters, Live, Finished, NextPrune):
-%	Tasks		Id -> t(Id, Ctx, Caller, Actor, State, Status, Time, ArtsR, HistR, Seq, Cancel), Actor a(Pid, Ref)
-%			till it ends, then none; ArtsR and HistR newest first; Seq counts its changes
+%	Tasks		Id -> t(Id, Ctx, Caller, Actor, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log), Actor
+%			a(Pid, Ref) till it ends, then none; ArtsR and HistR newest first, and each artifact's parts too,
+%			so an append costs only its own parts; Seq counts its changes, and Log is log(N, Changes), the
+%			latest N of them for streams, each Seq-Change, newest first
 %	Contexts	Caller-Ctx -> cx(TurnsR, LastUsed), the turns of tools(Model, Tools), newest first
-%	Waiters		w(Deadline, Id, From, wait(Seen) or cancel), the calls held
+%	Waiters		w(Deadline, Id, From, Kind), the calls held, Kind wait(Seen), events(Seen) or cancel
 %	Live		live(Ref, Pid, Id), a task actor running; one whose task is terminal is ending, and doesn't count
 %			against max_tasks(N)
 %	Finished	End-Id, oldest first
@@ -553,7 +634,7 @@ internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
 request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
 	!,
 	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(Agent, Max, AskT, KeepN, _, _),
+	Conf = bc(Agent, Max, AskT, KeepN, _, _, _),
 	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
 	length(Xs, N),
 	(	N >= Max -> S = S0, Reply = busy
@@ -563,7 +644,8 @@ request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
 		task_goal(Agent, B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs1, Goal),
 		cap_contexts(KeepN, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
-			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false),
+			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false,
+				log(0, [])),
 			put_assoc(Id, Tasks0, T, Tasks),
 			S = st(Conf, Tasks, Ctxs, W, [live(Ref, Pid, Id)|Live], Fin, NP),
 			snap(T, Snap),
@@ -574,15 +656,16 @@ request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
 request(send(Caller, msg(MId, Parts, Ctx0, TId)), _, Now, S0, S, Reply) :-
 	!,
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
-	;	task_of(S0, Caller, TId, t(_, Ctx, _, Actor, State, _, _, ArtsR, HistR, Seq, Cancel)),
+	;	task_of(S0, Caller, TId, t(_, Ctx, _, Actor, State, _, _, ArtsR, HistR, Seq, Cancel, Log0)),
 		(	Ctx0 \== none, Ctx0 \== Ctx -> S = S0, Reply = error(-32602, "contextId does not match the task's")
 		;	terminal(State) -> S = S0, Reply = error(-32004, "The task has ended")
 		;	State \== input_required -> S = S0, Reply = error(-32004, "The task is not waiting for input")
 		;	Actor = a(Pid, _),
 			maplist(user_part, Parts, UParts),
 			actor_send(Pid, '$a2a_input'(UParts)),
-			Seq1 is Seq + 1,
-			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, [message(MId, user, Parts)|HistR], Seq1, Cancel),
+			logged(status(working, none, Now), Seq, Log0, Seq1, Log),
+			HistR1 = [message(MId, user, Parts)|HistR],
+			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, HistR1, Seq1, Cancel, Log),
 			put_task(T, S0, S),
 			snap(T, Snap),
 			Reply = sent(Snap, Seq1)
@@ -597,7 +680,7 @@ request(list(Caller, Ctx, State, After, Off, Size, Arts), _, _, S, S, tasks(Tota
 	assoc_to_values(Tasks, Ts),
 	findall(Time-T,
 		(	member(T, Ts),
-			T = t(_, C, Caller, _, St, _, Time, _, _, _, _),
+			T = t(_, C, Caller, _, St, _, Time, _, _, _, _, _),
 			(Ctx == none -> true ; C == Ctx),
 			(State == none -> true ; St == State),
 			(After == none -> true ; Time >= After)
@@ -614,11 +697,11 @@ request(cancel(Caller, TId), From, Now, S0, S, Reply) :-
 	!,
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
 	;	task_of(S0, Caller, TId, T0),
-		T0 = t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, _),
+		T0 = t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, _, Log),
 		(	terminal(State) -> S = S0, Reply = error(-32002, "The task has ended")
 		;	Actor = a(Pid, _),
 			catch(actor_exit(Pid, kill), _, true),
-			put_task(t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, true), S0, S1),
+			put_task(t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, true, Log), S0, S1),
 			D is Now + 2,
 			S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
 			S = st(Conf, Tasks, Ctxs, [w(D, TId, From, cancel)|W], Live, Fin, NP),
@@ -628,11 +711,29 @@ request(cancel(Caller, TId), From, Now, S0, S, Reply) :-
 request(wait(Caller, TId, Seen), From, Now, S0, S, Reply) :-
 	!,
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
-	;	D is Now + 15,
-		S0 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
-		S = st(Conf, Tasks, Ctxs, [w(D, TId, From, wait(Seen))|W], Live, Fin, NP),
+	;	hold(wait(Seen), TId, From, Now, S0, S),
 		Reply = noreply
 	).
+request(subscribe(Caller, TId), _, _, S, S, Reply) :-
+	!,
+	(	\+ task_of(S, Caller, TId, _) -> Reply = error(-32001, "Task not found")
+	;	task_of(S, Caller, TId, T), arg(5, T, State), terminal(State) -> Reply = error(-32004, "The task has ended")
+	;	task_of(S, Caller, TId, T), snap(T, Snap), arg(10, T, Seq), Reply = sub(Snap, Seq)
+	).
+request(events(Caller, TId, Seen), From, Now, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	task_of(S0, Caller, TId, T), news(T, Seen, R) -> S = S0, Reply = R
+	;	hold(events(Seen), TId, From, Now, S0, S),
+		Reply = noreply
+	).
+
+% A call held till the task changes, or for keep_alive(Secs).
+
+hold(Kind, TId, From, Now, st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S) :-
+	arg(7, Conf, KA),
+	D is Now + KA,
+	S = st(Conf, Tasks, Ctxs, [w(D, TId, From, Kind)|W], Live, Fin, NP).
 
 task_of(st(_, Tasks, _, _, _, _, _), Caller, Id, T) :-
 	get_assoc(Id, Tasks, T),
@@ -663,16 +764,17 @@ info(down(Ref, _, Why), Now, S0, S) :-
 	S0 = st(Conf, Tasks, Ctxs, W, Live0, Fin, NP),
 	(	select(live(Ref, _, Id), Live0, Live) ->
 		S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
-		(	get_assoc(Id, Tasks, t(_, Ctx, C, _, State, Status, Time, ArtsR, HistR, Seq, Cancel)) ->
-			(	terminal(State) -> put_task(t(Id, Ctx, C, none, State, Status, Time, ArtsR, HistR, Seq, Cancel), S1, S)
+		(	get_assoc(Id, Tasks, t(_, Ctx, C, _, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0)) ->
+			(	terminal(State) ->
+				put_task(t(Id, Ctx, C, none, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0), S1, S)
 			;	Cancel == true ->
-				Seq1 is Seq + 1,
-				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel), S1, S2),
+				logged(status(canceled, none, Now), Seq, Log0, Seq1, Log),
+				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel, Log), S1, S2),
 				finished(Id, Now, S2, S)
 			;	format(chars(Cs), "The task ended without an answer: ~q", [Why]),
 				agent_message(Cs, Msg),
-				Seq1 is Seq + 1,
-				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel), S1, S2),
+				logged(status(failed, Msg, Now), Seq, Log0, Seq1, Log),
+				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel, Log), S1, S2),
 				finished(Id, Now, S2, S)
 			)
 		;	S = S1
@@ -681,44 +783,56 @@ info(down(Ref, _, Why), Now, S0, S) :-
 	).
 info(_, _, S, S).
 
-event(_, _, t(_, _, _, _, State, _, _, _, _, _, _), S, S) :-
+event(_, _, t(_, _, _, _, State, _, _, _, _, _, _, _), S, S) :-
 	terminal(State),
 	!.
-event(status(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel), S0, S) :-
+event(status(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0), S0, S) :-
 	!,
 	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
-	Seq1 is Seq + 1,
-	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel), S0, S).
-event(artifact(AId, Name, Desc, Parts, Append), _, t(Id, Ctx, C, A, State, St, Time, ArtsR0, HistR, Seq, Cancel), S0, S) :-
+	logged(status(State, Msg, Now), Seq, Log0, Seq1, Log),
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log), S0, S).
+event(artifact(AId, Name, Desc, Parts, Append0, Last), _, T0, S0, S) :-
 	!,
-	(	Append == true, append(Newer, [art(AId, N, D, Ps0)|Older], ArtsR0) ->
-		append(Ps0, Parts, Ps),
-		append(Newer, [art(AId, N, D, Ps)|Older], ArtsR)
-	;	ArtsR = [art(AId, Name, Desc, Parts)|ArtsR0]
+	T0 = t(Id, Ctx, C, A, State, St, Time, ArtsR0, HistR, Seq, Cancel, Log0),
+	reverse(Parts, PartsR),
+	(	Append0 == true, append(Newer, [art(AId, N, D, PsR0)|Older], ArtsR0) ->
+		append(PartsR, PsR0, PsR),
+		append(Newer, [art(AId, N, D, PsR)|Older], ArtsR),
+		Append = true
+	;	ArtsR = [art(AId, Name, Desc, PartsR)|ArtsR0],
+		Append = false
 	),
-	Seq1 is Seq + 1,
-	put_task(t(Id, Ctx, C, A, State, St, Time, ArtsR, HistR, Seq1, Cancel), S0, S).
-event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _), S0, S) :-
+	logged(artifact(art(AId, Name, Desc, Parts), Append, Last), Seq, Log0, Seq1, Log),
+	put_task(t(Id, Ctx, C, A, State, St, Time, ArtsR, HistR, Seq1, Cancel, Log), S0, S).
+event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _, _), S0, S) :-
 	!,
 	S0 = st(Conf, Tasks, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(_, _, _, KeepN, _, Max),
+	Conf = bc(_, _, _, KeepN, _, Max, _),
 	(get_assoc(C-Ctx, Ctxs0, cx(TurnsR0, _)) -> true ; TurnsR0 = []),
 	recent_turns([assistant-Reply, user-User|TurnsR0], Max, 1000000, TurnsR1),
 	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs1),
 	cap_contexts(KeepN, Ctxs1, Ctxs),
 	S = st(Conf, Tasks, Ctxs, W, Live, Fin, NP).
-event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel), S0, S) :-
+event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0), S0, S) :-
 	!,
 	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
-	Seq1 is Seq + 1,
-	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel), S0, S1),
+	logged(status(State, Msg, Now), Seq, Log0, Seq1, Log),
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log), S0, S1),
 	finished(Id, Now, S1, S).
 event(_, _, _, S, S).
+
+% A change counted and logged, the log cut back to the latest 100 when it reaches 200.
+
+logged(Ch, Seq0, log(N0, Chs0), Seq, log(N, Chs)) :-
+	Seq is Seq0 + 1,
+	(	N0 < 199 -> N is N0 + 1, Chs = [Seq-Ch|Chs0]
+	;	N = 100, length(Chs, 100), append(Chs, _, [Seq-Ch|Chs0])
+	).
 
 % A task in a terminal state goes on the finished list, from which the oldest beyond keep(N, _) are dropped.
 
 finished(Id, Now, st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
-	Conf = bc(_, _, _, KeepN, _, _),
+	Conf = bc(_, _, _, KeepN, _, _, _),
 	append(Fin0, [Now-Id], Fin1),
 	length(Fin1, N),
 	Drop is max(0, N - KeepN),
@@ -758,16 +872,19 @@ recent_turns_([A-R, U-T|Ts], Max, Budget, First, [A-R, U-T|Kept]) :-
 	recent_turns_(Ts, Max1, B, false, Kept).
 recent_turns_(_, _, _, _, []).
 
-% After each message: the held calls that can be answered are, those finished tasks and idle contexts older than
-% keep(_, Secs) are dropped once a minute, and T is how long the bridge may wait for its next message.
+% After each message: the held calls that can be answered are, and once a minute, those finished tasks and idle
+% contexts older than keep(_, Secs) are dropped, and the logs of tasks finished a minute ago or more; T is how long the
+% bridge may wait for its next message.
 
 settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, W, Live, Fin, NP), T) :-
 	held(W0, Now, Tasks0, W),
 	(	Now >= NP0 ->
-		Conf = bc(_, _, _, _, KeepS, _),
+		Conf = bc(_, _, _, _, KeepS, _, _),
 		Cut is Now - KeepS,
 		old_tasks(Fin0, Cut, Old, Fin),
-		foldl(drop_task, Old, Tasks0, Tasks),
+		foldl(drop_task, Old, Tasks0, Tasks1),
+		LogCut is Now - 60,
+		foldl(drop_log(LogCut), Fin, Tasks1, Tasks),
 		assoc_to_list(Ctxs0, Cxs0),
 		exclude(idle_context(Cut), Cxs0, Cxs),
 		list_to_assoc(Cxs, Ctxs),
@@ -779,6 +896,13 @@ settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, 
 
 old_tasks([End-Id|Fin0], Cut, [End-Id|Old], Fin) :- End < Cut, !, old_tasks(Fin0, Cut, Old, Fin).
 old_tasks(Fin, _, [], Fin).
+
+drop_log(Cut, End-Id, Tasks0, Tasks) :-
+	(	End < Cut,
+		get_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(N, _))), N > 0 ->
+		put_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(0, [])), Tasks)
+	;	Tasks = Tasks0
+	).
 
 idle_context(Cut, _-cx(_, Last)) :- Last < Cut.
 
@@ -793,12 +917,16 @@ held([W|Ws], Now, Tasks, Kept) :-
 	),
 	held(Ws, Now, Tasks, Kept1).
 
-% A wait is answered once the task has changed since Seen and is terminal or waiting for input, and a cancel once
-% the task is terminal; each when its time is up, otherwise.
+% A wait is answered once the task has changed since Seen and is terminal or waiting for input, events once it has
+% changed at all, and a cancel once the task is terminal; each when its time is up, otherwise.
 
 answered(wait(Seen), T, D, Now, R) :-
-	T = t(_, _, _, _, State, _, _, _, _, Seq, _),
+	T = t(_, _, _, _, State, _, _, _, _, Seq, _, _),
 	(	Seq > Seen, (terminal(State) ; State == input_required) -> snap(T, Snap), R = settled(Snap)
+	;	Now >= D -> R = idle
+	).
+answered(events(Seen), T, D, Now, R) :-
+	(	news(T, Seen, R0) -> R = R0
 	;	Now >= D -> R = idle
 	).
 answered(cancel, T, D, Now, task(Snap)) :-
@@ -812,9 +940,35 @@ terminal(failed).
 terminal(canceled).
 terminal(rejected).
 
-snap(t(Id, Ctx, _, _, State, Status, Time, ArtsR, HistR, _, _), snap(Id, Ctx, State, Status, Time, Arts, Hist)) :-
-	reverse(ArtsR, Arts),
+snap(t(Id, Ctx, _, _, State, Status, Time, ArtsR, HistR, _, _, _), snap(Id, Ctx, State, Status, Time, Arts, Hist)) :-
+	arts(ArtsR, Arts),
 	reverse(HistR, Hist).
+
+% The artifacts oldest first, each with its parts in order.
+
+arts(ArtsR, Arts) :- foldl(art_in_order, ArtsR, [], Arts).
+
+art_in_order(art(AId, N, D, PsR), Arts, [art(AId, N, D, Ps)|Arts]) :- reverse(PsR, Ps).
+
+% The changes since Seen, from the log, or if it no longer reaches back that far, the whole artifacts and the status;
+% ended for a terminal task with none.
+
+news(T, Seen, R) :-
+	T = t(_, _, _, _, State, Status, Time, ArtsR, _, Seq, _, log(_, Chs)),
+	(	Seq > Seen ->
+		(	since(Chs, Seen, none, [], Evs) -> true
+		;	arts(ArtsR, Arts),
+			maplist(whole_artifact, Arts, Evs0),
+			append(Evs0, [status(State, Status, Time)], Evs)
+		),
+		R = events(Evs, Seq)
+	;	terminal(State) -> R = ended
+	).
+
+whole_artifact(A, artifact(A, false, false)).
+
+since([Q-Ch|Chs], Seen, _, Acc, Evs) :- Q > Seen, !, since(Chs, Seen, Q, [Ch|Acc], Evs).
+since(_, Seen, Oldest, Evs, Evs) :- integer(Oldest), Oldest =:= Seen + 1.
 
 list_snap(true, Snap, Snap).
 list_snap(false, snap(Id, Ctx, State, Status, Time, _, Hist), snap(Id, Ctx, State, Status, Time, [], Hist)).
@@ -834,7 +988,7 @@ task_run(B, Id, Ctx, AskT, Goal) :-
 % A cancel unwinds the task, so it is thrown on.
 
 outcome(E, _, done(completed, R)) :- var(E), !, nb_getval('$a2a_reply', R).
-outcome(E, _, _) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !, throw(E).
+outcome(E, _, _) :- cancel_ball(E), !, throw(E).
 outcome('$a2a_reject'(Msg), _, done(rejected, Msg)) :- !.
 outcome('$a2a_failed', _, done(failed, Msg)) :- !, agent_message("The task's goal failed", Msg).
 outcome('$a2a_no_reply', AskT, done(failed, Msg)) :-
@@ -876,6 +1030,7 @@ a2a_artifact(Name, P, Opts) :-
 	must_be(list, Opts),
 	maplist(artifact_opt(Ctx), Opts),
 	(memberchk(description(D0), Opts) -> llm:text_(D0, D1, Ctx), pack(D1, D) ; D = none),
+	(memberchk(last_chunk(true), Opts) -> Last = true ; Last = false),
 	nb_getval('$a2a_names', Names0),
 	(	memberchk(append(true), Opts), memberchk(N-AId0, Names0) -> AId = AId0, Append = true
 	;	new_id(AId),
@@ -883,10 +1038,11 @@ a2a_artifact(Name, P, Opts) :-
 		(select(N-_, Names0, Names1) -> true ; Names1 = Names0),
 		nb_setval('$a2a_names', [N-AId|Names1])
 	),
-	actor_send(B, '$a2a'(Id, artifact(AId, N, D, Parts, Append))).
+	actor_send(B, '$a2a'(Id, artifact(AId, N, D, Parts, Append, Last))).
 
 artifact_opt(Ctx, O) :- var(O), !, throw(error(instantiation_error, Ctx)).
 artifact_opt(_, append(B)) :- (B == true ; B == false), !.
+artifact_opt(_, last_chunk(B)) :- (B == true ; B == false), !.
 artifact_opt(_, description(_)) :- !.
 artifact_opt(Ctx, O) :- throw(error(domain_error(a2a_artifact_option, O), Ctx)).
 
@@ -1031,16 +1187,30 @@ content(K, _, _, _) :- format(chars(M), "~s must be a string", [K]), bad(M).
 % A2A's JSON
 
 task_json(HL, snap(Id, Ctx, State, Status, Time, Arts, Hist), pairs(Fs)) :-
-	state_name(State, SN),
-	iso_time(Time, TS),
-	(Status == none -> SFs = [] ; message_json(Id, Ctx, Status, MJ), SFs = [string("message")-MJ]),
-	append([string("state")-string(SN)|SFs], [string("timestamp")-string(TS)], StFs),
+	status_json(Id, Ctx, State, Status, Time, StJ),
 	(Arts == [] -> AFs = [] ; maplist(artifact_json, Arts, AJs), AFs = [string("artifacts")-list(AJs)]),
 	(	HL == none -> H = Hist
 	;	length(Hist, N), Skip is max(0, N - HL), length(Pre, Skip), append(Pre, H, Hist)
 	),
 	(H == [] -> HFs = [] ; maplist(message_json(Id, Ctx), H, HJs), HFs = [string("history")-list(HJs)]),
-	append([[string("id")-string(Id), string("contextId")-string(Ctx), string("status")-pairs(StFs)], AFs, HFs], Fs).
+	append([[string("id")-string(Id), string("contextId")-string(Ctx), string("status")-StJ], AFs, HFs], Fs).
+
+status_json(Id, Ctx, State, Status, Time, pairs(Fs)) :-
+	state_name(State, SN),
+	iso_time(Time, TS),
+	(Status == none -> SFs = [] ; message_json(Id, Ctx, Status, MJ), SFs = [string("message")-MJ]),
+	append([string("state")-string(SN)|SFs], [string("timestamp")-string(TS)], Fs).
+
+% A stream's change, as statusUpdate or artifactUpdate, append and lastChunk left out when false.
+
+event_json(status(State, Status, Time), Id, Ctx, pairs([string("statusUpdate")-pairs([string("taskId")-string(Id),
+		string("contextId")-string(Ctx), string("status")-StJ])])) :-
+	status_json(Id, Ctx, State, Status, Time, StJ).
+event_json(artifact(Art, Append, Last), Id, Ctx, pairs([string("artifactUpdate")-pairs(Fs)])) :-
+	artifact_json(Art, AJ),
+	(Append == true -> AFs = [string("append")-boolean(true)] ; AFs = []),
+	(Last == true -> LFs = [string("lastChunk")-boolean(true)] ; LFs = []),
+	append([[string("taskId")-string(Id), string("contextId")-string(Ctx), string("artifact")-AJ], AFs, LFs], Fs).
 
 message_json(Id, Ctx, message(MId, Role, Parts), pairs([string("messageId")-string(MId), string("contextId")-string(Ctx),
 		string("taskId")-string(Id), string("role")-string(R), string("parts")-list(Js)])) :-
@@ -1079,11 +1249,12 @@ state_in(number(N), State) :- integer(N), nth1(N, [submitted, working, completed
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Ids, times and base64
 
-% 128 random bits, as hex.
+% 128 random bits, as hex in a packed string.
 
-new_id(Cs) :-
+new_id(S) :-
 	crypto_n_random_bytes(16, Bs),
-	hex_of(Bs, Cs).
+	hex_of(Bs, Cs),
+	pack(Cs, S).
 
 hex_of([], []).
 hex_of([B|Bs], [H, L|Cs]) :-
