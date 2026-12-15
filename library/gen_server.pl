@@ -171,21 +171,29 @@ gen_server(H, Arg) :-
 	),
 	throw(E).
 
-% A call's reply goes before the server goes on or stops.
+% A call's reply goes before the server goes on or stops. A clause that loops
+% cuts first: a test before its cut leaves the clause a frame of its own.
 
 '$gs_call_result'(Result, _, H, S0, P) :- var(Result), !, '$gs_result'(Result, H, S0, P).
 '$gs_call_result'(reply(Reply, S), From, H, _, P) :- !, actor_reply(From, Reply), '$gs_loop'(H, S, P, infinite).
-'$gs_call_result'(reply(Reply, S, T), From, H, _, P) :-
-	'$gs_idle'(T),
+'$gs_call_result'(reply(Reply, S, T), From, H, S0, P) :-
 	!,
-	actor_reply(From, Reply),
-	'$gs_loop'(H, S, P, T).
+	(	'$gs_idle'(T)
+	->	actor_reply(From, Reply),
+		'$gs_loop'(H, S, P, T)
+	;	'$gs_result'(reply(Reply, S, T), H, S0, P)
+	).
 '$gs_call_result'(stop(Reason, Reply, S), From, H, _, _) :- !, actor_reply(From, Reply), '$gs_stop'(H, Reason, S).
 '$gs_call_result'(Result, _, H, S0, P) :- '$gs_result'(Result, H, S0, P).
 
 '$gs_result'(Result, H, S0, _) :- var(Result), !, '$gs_bad'(instantiation_error, H, S0).
 '$gs_result'(noreply(S), H, _, P) :- !, '$gs_loop'(H, S, P, infinite).
-'$gs_result'(noreply(S, T), H, _, P) :- '$gs_idle'(T), !, '$gs_loop'(H, S, P, T).
+'$gs_result'(noreply(S, T), H, S0, P) :-
+	!,
+	(	'$gs_idle'(T)
+	->	'$gs_loop'(H, S, P, T)
+	;	'$gs_bad'(domain_error(gen_server_result, noreply(S, T)), H, S0)
+	).
 '$gs_result'(stop(Reason, S), H, _, _) :- !, '$gs_stop'(H, Reason, S).
 '$gs_result'(Result, H, S0, _) :- '$gs_bad'(domain_error(gen_server_result, Result), H, S0).
 

@@ -185,17 +185,19 @@ supervisor_stop(Sup) :- actor_send(Sup, '$sup_stop').
 	forall(member(Pid-_, Running), catch(thread_cancel(Pid), _, true)).
 
 '$sup_msg'(exit(Pid, _), Running, M, P, Hist) :-
-	selectchk(Pid-Goal, Running, Rest),
 	!,
-	get_time(Now),
-	Cutoff is Now - P,
-	include('$sup_recent'(Cutoff), Hist, Recent),
-	length(Recent, N),
-	(	N >= M
-	->	forall(member(Other-_, Rest), catch(thread_cancel(Other), _, true)),
-		throw(max_restarts)
-	;	actor_spawn(Goal, New, [link(true)]),
-		'$sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
+	(	selectchk(Pid-Goal, Running, Rest)
+	->	get_time(Now),
+		Cutoff is Now - P,
+		include('$sup_recent'(Cutoff), Hist, Recent),
+		length(Recent, N),
+		(	N >= M
+		->	forall(member(Other-_, Rest), catch(thread_cancel(Other), _, true)),
+			throw(max_restarts)
+		;	actor_spawn(Goal, New, [link(true)]),
+			'$sup_loop'([New-Goal|Rest], M, P, [Now|Recent])
+		)
+	;	'$sup_loop'(Running, M, P, Hist)
 	).
 
 '$sup_msg'(_, Running, M, P, Hist) :-
