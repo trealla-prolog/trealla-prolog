@@ -133,6 +133,14 @@ call_with_inference_limit(G, L, R) :-
 	'$restore_inference_limit'(Old),
 	(	E == '$inference_limit_exceeded' -> R = inference_limit_exceeded ; throw(E) ).
 
+% retractall/1 once a match woke an attribute hook: retract/1 runs the hooks clause by clause and keeps the clauses
+% they refuse.
+
+'$retractall_hooked'(M, H) :-
+	(	retract(M:(H :- _)), fail
+	;	true
+	).
+
 % in_temporary_module(?Module, :Setup, :Goal) as in SWI's library(modules):
 % Setup, then Goal, run in a module made for them, a fresh one if Module is
 % unbound, which goes when Goal is done, as setup_call_cleanup/3 has it.

@@ -528,7 +528,10 @@ static bool bif_sys_mark_start_1(query * q)
 	return true;
 }
 
-bool do_post_unify_hook(query *q, bool is_builtin)
+// The hooks for the bindings since before_hook_tp, then 'after' if given: retract/1 erases its clause there, so a hook
+// that refuses the match leaves the clause in place for backtracking.
+
+bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
 {
 	q->run_hook = false;
 	q->undo_lo_tp = q->before_hook_tp;
@@ -539,13 +542,20 @@ bool do_post_unify_hook(query *q, bool is_builtin)
 	q->hook_prev_tp = q->hook_tp;
 	q->hook_tp = q->st.tp;
 	//printf("*** post_unify_hook lo=%u, hi=%u\n", q->undo_lo_tp, q->undo_hi_tp);
-	cell *tmp = alloc_heap(q, 3);
+	const pl_idx n = after ? after->num_cells : 0;
+	cell *tmp = alloc_heap(q, 3 + n);
 	CHECKED(tmp);
 	make_instr(tmp+0, g_true_s, bif_iso_true_0, 0, 0);
 	make_instr(tmp+1, g_post_unify_hook_s, NULL, 0, 0);
-	is_builtin ? make_call(q, tmp+2) : make_call_redo(q, tmp+2);
+	if (n) dup_cells(tmp+2, after, n);
+	is_builtin ? make_call(q, tmp+2+n) : make_call_redo(q, tmp+2+n);
 	q->st.instr = tmp;
 	return true;
+}
+
+bool do_post_unify_hook(query *q, bool is_builtin)
+{
+	return do_post_unify_hook_then(q, is_builtin, NULL);
 }
 
 builtins g_atts_bifs[] =

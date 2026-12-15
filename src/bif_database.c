@@ -333,6 +333,24 @@ static bool bif_sys_clause_2(query *q)
 	return do_clause_2(q, DO_CLAUSE_STATIC);
 }
 
+// '$retract_erase'(Ref): retract/1's erase, once the hooks its match woke have accepted it. A clause gone meanwhile
+// fails it, and retract/1 tries the next.
+
+static bool bif_sys_retract_erase_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	rule *r = find_clause_ref(q->st.m, C_STR(q, p1));
+
+	if (!r)
+		return false;
+
+	module *m = r->owner->m;
+	prolog_lock_mod(q->pl, m);
+	retract_from_db(m, r);
+	prolog_unlock_mod(q->pl, m);
+	return true;
+}
+
 bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
 {
 	if (!q->retry) {
@@ -362,7 +380,22 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 	if (r->owner->is_incremental && tbl_update_refused(q, r->owner))
 		return true;
 
-	retract_from_db(r->owner->m, r);
+	// A hook the match woke may refuse it, so the clause goes only once the hook has run: retract/1 queues its erase
+	// after the hook, and retractall/1, seeing q->run_hook still set, hands the rest of its work to retract/1.
+
+	if (!q->run_hook)
+		retract_from_db(r->owner->m, r);
+	else if (is_retract == DO_RETRACTALL)
+		return true;
+	else {
+		cell goal[2];
+		make_instr(goal, new_atom(q->pl, "$retract_erase"), bif_sys_retract_erase_1, 1, 1);
+		make_clause_ref(r, goal+1);
+		const bool ok = do_post_unify_hook_then(q, true, goal);
+		unshare_cell(goal+1);
+		CHECKED(ok);
+	}
+
 	bool last_match = (is_retract == DO_RETRACT) && !has_next_key(q);
 
 	if (last_match)
@@ -642,6 +675,8 @@ static bool bif_iso_retractall_1(query *q)
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, true))
 		return status;
 
+	cell *orig = p1;									// the head as written, for '$retractall_hooked'/2
+	pl_ctx orig_ctx = p1_ctx;
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	module *lm = m ? m : q->st.m;
 	cell *head = deref(q, get_head(p1), p1_ctx);
@@ -663,6 +698,7 @@ static bool bif_iso_retractall_1(query *q)
 		return true;
 
 	prolog_lock_mod(q->pl, lm);
+	bool hooked = false;
 
 	while (do_retract(q, m, p1, p1_ctx, DO_RETRACTALL)) {
 		if (q->did_throw) {
@@ -670,13 +706,32 @@ static bool bif_iso_retractall_1(query *q)
 			return true;
 		}
 
+		hooked = q->run_hook;
 		q->retry = QUERY_RETRY;
 		q->total_backtracks++;
 		retry_choice(q);
+
+		if (hooked)
+			break;
 	}
 
 	pr->is_processed = false;
 	prolog_unlock_mod(q->pl, lm);
+
+	if (!hooked)
+		return true;
+
+	// A match woke a hook, which may refuse it: '$retractall_hooked'/2 runs retract/1 over this clause and the rest,
+	// as SWI does, so each hook decides for its own clause.
+
+	cell *tmp = alloc_heap(q, 3 + orig->num_cells);
+	CHECKED(tmp);
+	make_instr(tmp, new_atom(q->pl, "$retractall_hooked"), NULL, 2, 1 + orig->num_cells);
+	make_atom(tmp+1, new_atom(q->pl, lm->name));
+	dup_cells_by_ref(tmp+2, orig, orig_ctx, orig->num_cells);
+	make_call(q, tmp+2+orig->num_cells);
+	q->noskip = true;
+	q->st.instr = tmp;
 	return true;
 }
 
@@ -1600,6 +1655,7 @@ builtins g_database_bifs[] =
 	{"asserta", 2, bif_asserta_2, "+term,-string", false, false, BLAH},
 	{"assertz", 2, bif_assertz_2, "+term,-string", false, false, BLAH},
 	{"erase", 1, bif_erase_1, "+string", false, false, BLAH},
+	{"$retract_erase", 1, bif_sys_retract_erase_1, "+string", false, false, BLAH},
 	{"clause", 3, bif_clause_3, "?term,?term,-string", false, false, BLAH},
 	{"abolish", 2, bif_abolish_2, "+callable,+term", false, false, BLAH},
 
