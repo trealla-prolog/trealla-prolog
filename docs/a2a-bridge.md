@@ -1,6 +1,6 @@
 # An A2A bridge for Trealla Web Actors
 
-A draft, 2026-12-15, revised the same day. Nothing in it is built. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
+A draft, 2026-12-15, revised twice the same day, the second time after a review. Its groundwork in `library(http)` is built, on main in v4.1.10 to v4.1.12; the bridge itself is not. It fills in the A2A half of gap 4, *Bridges to other agent systems*, in `docs/web-actors.md`. The MCP half is built as `library(mcp)`.
 
 It was written against A2A 1.0.0. That version was released on 2026-03-12, and 1.0.1 followed on 2026-05-26. The prose spec at a2a-protocol.org contradicts itself in places, so the wire format was checked against two other sources:
 - `a2a.proto`, which the spec names as normative;
@@ -168,8 +168,8 @@ Each task maps onto an actor:
 | `TASK_STATE_WORKING` | the actor is running |
 | `TASK_STATE_INPUT_REQUIRED` | the actor asked a question and waits for the reply |
 | `TASK_STATE_COMPLETED` | the goal succeeded, with its final message |
-| `TASK_STATE_FAILED` | the goal failed or raised, with the error as text |
-| `TASK_STATE_CANCELED` | `CancelTask` sent `actor_exit/2`, and the actor ended |
+| `TASK_STATE_FAILED` | the goal failed or raised, with the error as text, or no reply came in time |
+| `TASK_STATE_CANCELED` | `CancelTask` ended the actor (*Cancelling*) |
 | `TASK_STATE_REJECTED` | the goal called `a2a_reject/1` |
 | an artifact | a result the actor emitted while running |
 | `GetTask`, `ListTasks` | read from the bridge's table, which outlives the actor |
@@ -188,7 +188,10 @@ Each task maps onto an actor:
 ### Threads and requests
 
 **What's there now:**
-- **`http_server/2` serves one request at a time.** Its `workers(N)` option is accepted and ignored. A handler's output is captured whole and sent with a `Content-Length`, and then the connection is closed.
+- **`http_server/2` serves one request at a time,** unless a handler moves it to a thread of its own with `http_spawn/2`, or is registered with the handler option `spawn(Options)`. Both are SWI-Prolog's, built in v4.1.10.
+  - The server's `max_spawned(N)` option, 100 unless given, caps such requests. One more gets 503 with `Retry-After: 1`, after up to 1 MB of its body is read and dropped.
+  - `http_stream_reply(:Goal, +Options)` replies 200 at once, with `Connection: close` and no `Content-Length`, then calls `call(Goal, Out)` on the connection. Inside an `http_spawn/2` goal it streams from that thread. A client hanging up ends Goal quietly.
+  - `workers(N)` is still accepted and ignored.
 - **Actors share their thread.** They are tasks by default, sharing a thread cooperatively. A thread blocked in an accept, in `thread_join/2` or in a blocking call runs none of its tasks.
   - Probed: an actor on the main thread never answered `actor_call/3` while the main thread waited in `thread_join/2`.
 - **A plain thread can `actor_call/3` an actor on another thread.** Probed: it got its reply. So HTTP handler threads can talk to the bridge actor.
@@ -202,24 +205,43 @@ Each task maps onto an actor:
 - **The bridge actor** owns the task table and runs on a thread of its own (`thread(true)`), as `library(actors/webnodes)` keeps `'$node'` apart.
 - **Each task actor** also gets a thread of its own, since a model call or a tool can block. `max_tasks(N)` caps them.
 - **Short operations are answered in the server's loop:** the card, `GetTask`, `ListTasks` and `CancelTask`. Each is an `actor_call/3` to the bridge, which answers from its table at once.
-- **Long ones leave the loop:** `SendMessage` without `returnImmediately`, `SendStreamingMessage` and `SubscribeToTask`. There are two ways to let them:
-  - **Option: `workers(N)` in `http_server/2`,** a pool of threads, as SWI-Prolog's server has.
-    - It would be opt-in, with today's single loop as the default.
-    - It helps every server, `library(mcp)`'s HTTP side included, where one slow tool call holds up the rest today.
-    - But each long request still holds a worker, so N waiting clients stall the server again.
-    - Handlers written for one request at a time may meet races.
-  - **Option: SWI-Prolog's `http_spawn(:Goal, +Options)`,** from its `library(http/http_spawn)`.
-    - A handler moves the rest of its request to a thread of its own, and the loop goes back to accepting at once.
-    - Goal's output is captured and sent when it ends, as now.
-    - It costs a thread only for the requests that ask for one.
-    - In builds without threads, Goal runs in place, as handlers do now.
-  - **Suggested:** `http_spawn/2`. `workers(N)` can come later, on its own.
-- **Streams need the reply to go out while Goal runs**, which capture can't do. So there would be a 200 counterpart of `http_switch_protocol/2`, `http_stream_reply(:Goal, +Options)` (a proposed name).
-  - It writes the status line and the given headers, with `Connection: close` and no `Content-Length`, then calls `call(Goal, Out)` on the connection.
-  - The body ends when the connection closes, which HTTP/1.1 allows.
-  - Inside an `http_spawn/2` Goal, it streams from that thread.
-  - SWI-Prolog streams through a chunked CGI stream that sends each flush. Trealla's capture has no such stream, and its server closes every connection after one reply anyway.
-- **`max_waiting(N)`** caps the requests on threads of their own. More get HTTP 503 with `Retry-After`.
+- **Long ones move to a thread of their own with `http_spawn/2`:** `SendMessage` without `returnImmediately`, `SendStreamingMessage` and `SubscribeToTask`. A stream replies with `http_stream_reply/2` from that thread.
+  - `workers(N)`, a pool of threads as SWI-Prolog's server has, was the other option (*Decisions*, 3). It would still help servers whose handlers don't spawn, and can come later on its own.
+
+### How a waiting request hears from its task
+
+A request on a thread of its own waits for its task to change: a blocking `SendMessage` until the task is terminal or interrupted, a stream for every event.
+- It asks the bridge for the task's events after the last one it has seen, as `events(TaskId, Seen)`, with `actor_call/4`.
+- The bridge answers at once if there are newer ones. If not, it holds the call's `From` and answers it with `actor_reply/2` when the task next changes, or with `idle` after 15 seconds of nothing.
+  - `actor_call/3` alone won't do: it gives up after 5 seconds, and a task runs for minutes.
+  - The caller's own timeout, a minute, only guards against a bridge that has gone.
+- On `idle`:
+  - a blocking `SendMessage` asks again;
+  - a stream writes an SSE comment, `: keep-alive`, then asks again.
+- The comment keeps a proxy from closing a stream that is silent through a long model call: nginx closes one after 60 seconds by default. And a client that has hung up shows on that write, which ends the request quietly.
+- The bridge keeps no list of subscribers to clean up. Each call it holds is answered within 15 seconds, and an answer to a request that has ended is dropped.
+
+### Threads it takes
+
+- A task actor holds a thread from its first message until it ends, waits for a reply included.
+- A blocking `SendMessage`, a stream or a subscription also holds a request thread for as long as it waits. So a blocking client costs two threads, and one with `returnImmediately` costs one.
+- `max_tasks(N)` caps task actors. A `SendMessage` that would start one more is refused (*Decisions*, 11).
+- `max_spawned(N)` caps waiting requests. `a2a_serve/3` passes it to `http_server/2`.
+
+### Cancelling
+
+- `CancelTask` asks the bridge, which ends the task's actor with `actor_exit(Pid, kill)`.
+  - Any other reason is an exit signal, which an actor that traps exits gets as a message and may ignore.
+  - A thread actor ends through `thread_cancel/1`, and a blocking read gives way to that, so a task inside a model call or a tool stops too.
+  - Probed: a killed thread actor ended at once, and its goal's `setup_call_cleanup/3` cleanup ran. One sharing a thread as a task got no cleanup, one more reason for a thread per task.
+- The task turns `canceled` when the bridge sees the actor's `down` message. `CancelTask` waits for that, up to a few seconds, then returns the task in whatever state it has.
+- A task already in a terminal state gets `TaskNotCancelableError`.
+
+### Tasks waiting for a reply
+
+- A task in `input_required` holds its thread until the client answers, which may be never. Abandoned conversations would fill `max_tasks` for good.
+- So `a2a_ask/2` waits at most `ask_timeout(Secs)`, an hour unless given. Then the task ends `failed`, with a status message saying no reply came.
+- `keep(N, Secs)` doesn't cover this: it drops finished tasks and idle contexts, not tasks still running.
 
 ### Terms
 
@@ -230,7 +252,7 @@ How A2A's objects look to Prolog, on both sides of the bridge.
   - `text(String)`;
   - `data(JSON)`;
   - `url(URL, Opts)`, a file by reference;
-  - `raw(Bytes, Opts)`, Bytes a list of byte values, sent as base64.
+  - `raw(Bytes, Opts)`, Bytes a string holding the bytes, sent as base64. A list of byte values would cost a list cell per byte.
 
   Opts may hold `media_type(T)`, `filename(F)` and `metadata(JSON)`. `text/2` and `data/2` take the same options as their second argument.
 - **A string where parts are expected** means `[text(String)]`.
@@ -275,7 +297,9 @@ The proposed entry point mirrors `mcp_serve/3`:
   - `path(Path)`, the JSON-RPC endpoint (`/a2a` by default);
   - `token(Token)`: as in `mcp_serve/3`, bind every address and require `Authorization: Bearer Token`. Without it, bind 127.0.0.1 only;
   - `ssl(SSL)` and `timeout(Secs)`;
-  - `max_tasks(N)` and `max_waiting(N)`;
+  - `max_tasks(N)`, and `max_spawned(N)` for `http_server/2` (*Threads it takes*);
+  - `max_body(Bytes)` (*Trust*);
+  - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
   - `keep(N, Secs)` for finished tasks and idle contexts.
 
 ### Conversations
@@ -327,7 +351,8 @@ The card is a Prolog term, made JSON when served:
 - **As a tool:** `a2a_tool(URL, Tool)` builds a `tool(Name, Description, Schema, Goal)` from the remote card, with the schema `{"message": string}`.
   - `llm_agent/4` can then delegate to it.
   - `mcp_serve/3` can offer it to an MCP host.
-- **Streams from other servers.** Most of them send SSE chunked, which `http_open/3` reads whole before returning. So the calling side uses blocking `SendMessage` until streaming reads are built (*What Trealla lacks*, 3).
+- **Streams.** Since v4.1.10 `http_open/3` reads a chunked body as it arrives, so the calling side can follow other servers' streams: `a2a_stream(URL, Parts, Goal, Options)` calls Goal on each event as it comes.
+  - A chunk with bad framing makes the next read raise `io_error(read, S)`, which `a2a_stream/4` passes on.
 
 ### Trust
 
@@ -335,6 +360,10 @@ The card is a Prolog term, made JSON when served:
 - **What it binds.** It listens on loopback unless given a token. It wants HTTPS (`ssl(...)`) whenever it listens beyond loopback.
 - **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks.
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
+- **Request size.** File parts come base64 inside the JSON body, and `http_read_data/3` reads a body whole.
+  - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 10 MB unless given, gets 413 unread, and one without a `Content-Length` gets 411.
+  - A client still sending may see a reset rather than the 413, as such a body is too big to read and drop.
+  - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
 
@@ -342,22 +371,18 @@ The card is a Prolog term, made JSON when served:
 
 **Has:**
 - `http_server/2`, and the JSON-RPC handling and `Origin` and token checks of `library(mcp)`;
+- since v4.1.10, `http_spawn/2` and `max_spawned(N)`, `http_stream_reply/2`, and chunked bodies read by `http_open/3` as they arrive;
 - `library(json)`, and the schema checks and tool runner of `library(llm)`;
-- actors on tasks or threads, monitors, process groups and nodes;
+- actors on tasks or threads, monitors, process groups and nodes, and `actor_reply/2` for a call answered later;
 - `uuid/1`, `crypto_n_random_bytes/2`, `sha_hash/3`, `hmac_sha/4`, `base64/3` and `get_time/1`.
 
-**Lacks**, the first three in `library(http)` alone:
-1. **Requests that wait without holding up the server:** `http_spawn/2` (*Threads and requests*).
-2. **Replies that stream:** `http_stream_reply/2`, a 200 counterpart of `http_switch_protocol/2`, which already hands a handler the raw connection after a 101.
-3. **Reads that stream.** `http_open/3` reads a chunked body whole before the caller sees it. A body without chunking and without a `Content-Length` it already hands over as it arrives.
-   - So a Trealla client could follow a Trealla server's stream once item 2 is built, but not most other servers' streams, which are chunked.
-   - A stream that decodes chunks as they are read may need C.
-4. **Public-key signatures for signed cards.** Trealla has hashes and HMACs but no ES256 or RSA signing. Options:
+**Lacks:**
+1. **Public-key signatures for signed cards.** Trealla has hashes and HMACs but no ES256 or RSA signing. Options:
    - a C builtin over OpenSSL's EVP signing calls, in TLS builds only, named as SWI-Prolog's `library(crypto)` names them (`ecdsa_sign/4`);
    - the FFI to libcrypto;
    - sign the card outside tpl and serve it as given.
-5. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. A small predicate in Prolog.
-6. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover the clients that matter.
+2. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. A small predicate in Prolog.
+3. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover the clients that matter.
 
 ## Testing
 
@@ -368,7 +393,9 @@ The card is a Prolog term, made JSON when served:
   - each method, and each error code the bridge raises;
   - a missing or unsupported `A2A-Version`;
   - multi-turn through `a2a_ask/2`, and through a context's history;
-  - `CancelTask` during a long task;
+  - `CancelTask` during a stalled model call, with a stub model that never answers;
+  - a stream silent for longer than 15 seconds, which must get keep-alive comments;
+  - a `SendMessage` past `max_tasks`, a body over `max_body`, and an `a2a_ask/2` that times out;
   - a crashing goal, which must end `failed`;
   - tasks kept apart per caller;
   - `GetTask` answered while a blocking `SendMessage` waits;
@@ -381,10 +408,12 @@ The card is a Prolog term, made JSON when served:
 
 ## Order of work
 
-**On main**, since they touch only `library(http)` and serve more than A2A. `library(mcp)`'s HTTP server on `nodes` can use the first at the next merge.
-1. `http_spawn/2`.
+**On main, done** in v4.1.10 to v4.1.12, and merged into `nodes`:
+1. `http_spawn/2`, with the handler option `spawn(Options)` and the server option `max_spawned(N)`.
 2. `http_stream_reply/2`.
 3. Streaming reads of chunked bodies in `http_open/3`.
+
+`library(mcp)`'s HTTP side doesn't use `http_spawn/2` yet, so one slow tool call still holds up its server. That is a small change of its own, apart from the bridge.
 
 **On `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
 
@@ -392,11 +421,12 @@ The card is a Prolog term, made JSON when served:
    - the bridge actor and its table;
    - `SendMessage` (blocking, and with `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
    - the card at the well-known path;
-   - bearer tokens and the version check;
+   - bearer tokens, the version check and `max_body(Bytes)`;
+   - the waiting of *How a waiting request hears from its task*, cancelling, `max_tasks(N)` and `ask_timeout(Secs)`;
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
-5. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`.
-6. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 4, then against the Python SDK's sample agent.
+5. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments.
+6. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 4, then against the Python SDK's sample agent.
 7. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths);
    - push notifications;
@@ -416,7 +446,7 @@ The card is a Prolog term, made JSON when served:
 3. **Requests that wait** (*Threads and requests*).
    - Option: `workers(N)` in `http_server/2`.
    - Option: `http_spawn/2`.
-   - Suggested: `http_spawn/2`.
+   - Settled: `http_spawn/2`, built in v4.1.10.
 4. **A thread per task.**
    - Option: each task actor gets its own thread, capped by `max_tasks(N)`.
    - Option: task actors share the bridge's thread, which one model call would then block for all of them.
@@ -434,11 +464,16 @@ The card is a Prolog term, made JSON when served:
    - Option: in memory, with a cap and an age.
    - Option: on disk, as SQLite, so they survive a restart.
    - Suggested: in memory first.
-9. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla lacks*, 4, when they're wanted.
+9. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla lacks*, 1, when they're wanted.
 10. **Where it lives.**
     - Option: a new `library(a2a)`, beside `library(mcp)`.
     - Option: inside `library(actors/webnodes)`.
     - Suggested: `library(a2a)`, on `nodes`, with its `library(http)` groundwork on main.
+11. **When `max_tasks` is reached** (*Threads it takes*).
+    - Option: HTTP 503 with `Retry-After`, as the server's `max_spawned(N)` answers.
+    - Option: a task that ends `rejected` at once. That tells the client this task was refused, not that the server is busy.
+    - Option: JSON-RPC's -32603, internal error.
+    - Suggested: 503, which says to try again later, as the server already does.
 
 ## Spec points
 
