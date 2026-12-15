@@ -1930,6 +1930,9 @@ void undo_me(query *q)
 		memset(e, 0, sizeof(slot));
 		c->val_attrs = tr->attrs;
 	}
+
+	if (q->st.tp <= q->before_hook_tp)
+		q->run_hook = false;
 }
 
 static void try_me(query *q, unsigned num_vars)

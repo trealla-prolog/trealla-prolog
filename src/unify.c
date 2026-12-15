@@ -760,7 +760,11 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 {
 	frame *f = GET_FRAME(c_ctx);
 	slot *e = get_slot(q, f, c->var_num);
-	cell *c_attrs = e->c.val_attrs;
+
+	// A builtin unifying two of its arguments that are the same variable passes the second one already bound: its
+	// value is not attributes.
+
+	cell *c_attrs = is_empty(&e->c) || is_var(&e->c) ? e->c.val_attrs : NULL;
 
 	if (is_managed(v) || c_attrs || needs_trail(q, c_ctx, c->var_num)) {
 		if (!add_trail(q, c_ctx, c->var_num, c_attrs))
@@ -1364,8 +1368,13 @@ static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 static inline void unify_start(query *q)
 {
 	q->has_vars = q->no_recov = q->no_tco = false;
-	q->run_hook = false;
-	q->before_hook_tp = q->st.tp;
+
+	// A builtin may unify several times: a hook an earlier unify() flagged stays pending, from where it started, until
+	// it runs or undo_me() takes its binding back.
+
+	if (!q->run_hook)
+		q->before_hook_tp = q->st.tp;
+
 	if (++q->vgen == 0) q->vgen = 1;
 
 	// The memo is keyed by vgen, so every entry is invalidated by the
@@ -1392,10 +1401,8 @@ static inline bool unify_finish(query *q, bool ok, cell *p1, pl_ctx p1_ctx, cell
 		}
 	}
 
-	if (!ok) {
-		q->run_hook = false;
+	if (!ok)
 		return false;
-	}
 
 	return true;
 }

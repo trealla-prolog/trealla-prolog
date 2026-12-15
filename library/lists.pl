@@ -22,6 +22,15 @@ memberchk(E, List) :-
 
 :- help(memberchk(?term,?term), [iso(false), desc('Is element a member of the list.')]).
 
+% '$memberchk'/3 runs this when unifying E with L's first element woke a hook, which may refuse it. member/2 tries
+% that element again and then the rest, so more refusals backtrack and take no more frames. When it fails, an open
+% tail's own hook refused extending it, and a tail that is not a list gets '$memberchk'/3's error.
+
+'$memberchk_hooked'(E, L) :-
+	(   member(E, L) ->  true
+	;   '$skip_list'(_, L, T), nonvar(T), '$memberchk'(E, T, _)
+	).
+
 reverse(Xs, Ys) :-
 	(	nonvar(Xs) -> reverse_(Xs, Ys, [], Xs)
 	;	reverse_(Ys, Xs, [], Ys)
