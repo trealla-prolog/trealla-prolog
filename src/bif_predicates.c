@@ -510,6 +510,13 @@ static bool bif_iso_notunifiable_2(query *q)
 
 bool bif_iso_unify_2(query *q)
 {
+	if ((q->st.instr->flags & FLAG_INTERNED_FIRST_VARS)
+		&& ((q->flags.occurs_check != OCCURS_CHECK_FALSE) || q->sto_watch)) {
+		GET_FIRST_RAW_ARG(p1,any);
+		GET_NEXT_RAW_ARG(p2,any);
+		return unify_literal(q, p1, p1_ctx, p2, p2_ctx);
+	}
+
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 	return unify(q, p1, p1_ctx, p2, p2_ctx);

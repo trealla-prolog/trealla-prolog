@@ -3068,6 +3068,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	r->cl.cells[p1->num_cells] = (cell){0};
 	r->cl.cells[p1->num_cells].tag = TAG_END;
 	r->cl.num_vars = num_vars;
+	mark_head_first_vars(&r->cl);
 	head_signatures(pr, get_head(r->cl.cells), r->cl.arg_sig);
 	r->cl.is_purgeable = clause_is_purgeable(r->cl.cells);
 	r->cl.is_touch_tracked = pr->is_dynamic;

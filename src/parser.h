@@ -25,6 +25,7 @@ void share_cells(cell *src, pl_idx num_cells);
 void unshare_cells(cell *src, pl_idx num_cells);
 
 void compile_clause(predicate *pr, clause *cl, cell *body);
+void mark_head_first_vars(clause *cl);
 
 // bif_dcgs.c. The translator keeps its structs static; this is the one
 // entry point parser.c needs. p->cl->cells must be a (H --> B) term; on

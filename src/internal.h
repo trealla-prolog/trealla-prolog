@@ -148,6 +148,7 @@ char *realpath(const char *path, char resolved_path[PATH_MAX]);
 #define is_next_cut(c) ((c)->flags & FLAG_INTERNED_NEXT_CUT)
 #define is_temporary(c) ((c)->flags & FLAG_VAR_TEMPORARY)
 #define is_void(c) ((c)->flags & FLAG_VAR_VOID)
+#define is_first_occurrence(c) ((c)->flags & FLAG_VAR_FIRST)
 #define is_global(c) ((c)->flags & FLAG_VAR_GLOBAL)
 #define is_ground(c) ((c)->flags & FLAG_INTERNED_GROUND)
 #define is_ref(c) (is_var(c) && ((c)->flags & FLAG_VAR_REF))
@@ -307,6 +308,7 @@ enum {
 	FLAG_VAR_CYCLIC=1<<2,
 	FLAG_VAR_GLOBAL=1<<3,
 	FLAG_VAR_TEMPORARY=1<<4,
+	FLAG_VAR_FIRST=1<<5,				// first occurrence in the clause, alone in its head or compiled =/2
 	FLAG_VAR_VOID=1<<6,
 
 	FLAG_HANDLE_DLL=1<<0,
@@ -316,6 +318,7 @@ enum {
 	FLAG_BLOB_FOREIGN=1<<1,
 
 	FLAG_INTERNED_TAIL_CALL=1<<0,
+	FLAG_INTERNED_FIRST_VARS=1<<1,		// a compiled =/2 with FLAG_VAR_FIRST variables
 	FLAG_INTERNED_BUILTIN=1<<2,
 	FLAG_INTERNED_EVALUABLE=1<<3,
 	FLAG_INTERNED_GROUND=1<<4,

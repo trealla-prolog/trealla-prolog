@@ -1420,6 +1420,88 @@ bool unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 	return unify_finish(q, ok, p1, p1_ctx, p2, p2_ctx);
 }
 
+// A variable at its first occurrence, met at its own place in the clause: nothing can hold it yet, so it takes
+// what it meets without the occurs check. 1 if taken, 0 if it is bound already or meets a variable, -1 no memory.
+
+static int take_first(query *q, cell *v, pl_ctx v_ctx, cell *p, pl_ctx p_ctx)
+{
+	const slot *e = get_slot(q, GET_FRAME(v_ctx), v->var_num);
+
+	if (!is_empty(&e->c) || e->c.val_attrs)
+		return 0;
+
+	cell *c = deref(q, p, p_ctx);
+	pl_ctx c_ctx = q->latest_ctx;
+
+	if (is_var(c))
+		return 0;
+
+	return set_var(q, v, v_ctx, c, c_ctx) ? 1 : -1;
+}
+
+// Unifies with one side or both a literal of the running clause, walked in place (lit1, lit2): only there does a
+// variable flagged as a first occurrence take what it meets unchecked. A cell reached through a binding is not a
+// literal, even when the binding leads back into the clause.
+
+static bool unify_lit(query *q, cell *p1, pl_ctx p1_ctx, bool lit1, cell *p2, pl_ctx p2_ctx, bool lit2,
+	unsigned depth)
+{
+	for (;;) {
+		int took = 0;
+
+		if (lit2 && is_var(p2) && is_first_occurrence(p2) && !is_ref(p2))
+			took = take_first(q, p2, p2_ctx, p1, p1_ctx);
+
+		if (!took && lit1 && is_var(p1) && is_first_occurrence(p1) && !is_ref(p1))
+			took = take_first(q, p1, p1_ctx, p2, p2_ctx);
+
+		if (took)
+			return took > 0 ? true : throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+		cell *c1 = deref(q, p1, p1_ctx);
+		pl_ctx c1_ctx = q->latest_ctx;
+		cell *c2 = deref(q, p2, p2_ctx);
+		pl_ctx c2_ctx = q->latest_ctx;
+		lit1 = lit1 && (c1 == p1);
+		lit2 = lit2 && (c2 == p2);
+
+		if ((!lit1 && !lit2) || (depth > UNIFY_DEEP)
+			|| !is_interned(c1) || !is_interned(c2) || !get_arity(c1)
+			|| (get_arity(c1) != get_arity(c2)) || (c1->val_off != c2->val_off))
+			return unify_internal(q, c1, c1_ctx, c2, c2_ctx, depth);
+
+		uint32_t arity = get_arity(c1);
+		cell *a1 = c1 + 1, *a2 = c2 + 1;
+
+		while (--arity) {
+			if (!unify_lit(q, a1, c1_ctx, lit1, a2, c2_ctx, lit2, depth+1))
+				return false;
+
+			a1 += a1->num_cells;
+			a2 += a2->num_cells;
+		}
+
+		p1 = a1;
+		p1_ctx = c1_ctx;
+		p2 = a2;
+		p2_ctx = c2_ctx;
+		depth++;
+	}
+}
+
+// A compiled =/2 holding first occurrences (FLAG_INTERNED_FIRST_VARS), given its arguments as written.
+
+bool unify_literal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+{
+	unify_start(q);
+	bool ok = unify_lit(q, p1, p1_ctx, true, p2, p2_ctx, true, 0);
+	cell *c1 = deref(q, p1, p1_ctx);
+	pl_ctx c1_ctx = q->latest_ctx;
+	cell *c2 = deref(q, p2, p2_ctx);
+	pl_ctx c2_ctx = q->latest_ctx;
+	return unify_finish(q, ok, c1, c1_ctx, c2, c2_ctx);
+}
+
 // A goal against a clause head: a void head argument is a singleton at depth 1, so nothing reads it and it is left unbound.
 
 bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_ctx)
@@ -1468,12 +1550,29 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 
 				cell *d1 = deref(q, a1, c1_ctx);
 				pl_ctx d1_ctx = q->latest_ctx;
+
+				if (!plain) {
+					if (!unify_lit(q, d1, d1_ctx, false, a2, head_ctx, true, 3))
+						return unify_finish(q, false, goal, goal_ctx, head, head_ctx);
+
+					continue;
+				}
+
 				cell *d2 = deref(q, a2, head_ctx);
 				pl_ctx d2_ctx = q->latest_ctx;
 
 				if (!unify_internal(q, d1, d1_ctx, d2, d2_ctx, 3))
 					return unify_finish(q, false, goal, goal_ctx, head, head_ctx);
 			}
+
+			continue;
+		}
+
+		// With the occurs check on, the head is walked in place, so its first occurrences go unchecked: unify_lit()
+
+		if (!plain) {
+			if (!unify_lit(q, c1, c1_ctx, false, p2, head_ctx, true, 2))
+				return unify_finish(q, false, goal, goal_ctx, head, head_ctx);
 
 			continue;
 		}
