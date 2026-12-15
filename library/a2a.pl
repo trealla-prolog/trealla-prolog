@@ -70,14 +70,16 @@
 % A gateway is a trust boundary: its clients get whatever its agent does.
 %
 % The calling side asks other agents, each by the URL its card is under, through the card's first JSON-RPC interface
-% for A2A 1.0 with an http or https URL, its tenant sent with each request:
+% for A2A 1.0 with an http or https URL with no space or control character in it, its tenant sent with each request:
 %
 %	a2a_card(+URL, -Card)		the agent's card, card(Name, Description, Version, Skills, Opts) as for card(...),
 %					Opts also holding interfaces([interface(URL, Binding, Version), ...]), streaming(Bool),
 %					push_notifications(Bool), extended_card(Bool) and security_schemes(JSON) as the card
 %					has them; a field left out is taken as empty, and a 0.3 card's endpoint as its
 %					interfaces. It is kept while its Cache-Control and Age allow, then asked for again
-%					with If-None-Match.
+%					with If-None-Match. A card asked for over https that a redirect at any hop brings
+%					over http, or after more than ten redirects, raises permission_error(redirect,
+%					a2a_card, URL), URL the one redirected to.
 %	a2a_send(+URL, +Parts, -Reply, +Options)	SendMessage, Reply a task or a message
 %	a2a_get(+URL, +TaskId, -Task)	GetTask, and a2a_cancel(+URL, +TaskId, -Task) CancelTask; /4 takes Options
 %	a2a_stream(+URL, +Parts, :Goal, +Options)	SendStreamingMessage, calling call(Goal, Event) once on each event
@@ -90,21 +92,23 @@
 %					it, and replies with the task or message, ask(TaskId, Parts) if the task asks for
 %					input, or error(E); a call answer(TaskId, Parts), from any caller, continues a task
 %					that asks or waits for authorization, and is refused while another answer to it is
-%					on its way. A caller that calls again before its call replies has given up on it: its
-%					reply is dropped, and a task it leaves open is cancelled. At most keep(N) callers'
-%					contexts and keep(N) tasks asking for input are kept, 100 unless given, the least
-%					recently used dropped and the oldest asking task cancelled. Stopping the actor cancels
-%					the tasks still asking and those its calls in flight leave open; killing it, only the
-%					latter. It traps exits, as a supervised gen_server does: linked to its starter, it
-%					stops when that ends, however it ends, and any other exit signal but true stops it.
-%					The card is read once, as the actor starts. a2a_actor/3 takes name(Name), link(Bool)
-%					and monitor(Ref) as actor_spawn/3 does, keep(N), and Options.
+%					on its way. A caller that calls again before its call replies has given up on it:
+%					its reply is dropped, and a task it leaves open, or a message names, is cancelled.
+%					At most keep(N) callers' contexts and keep(N) tasks asking for input are kept, 100
+%					unless given, the least recently used dropped and the oldest asking task cancelled.
+%					Stopping the actor cancels the tasks still asking and those its calls in flight
+%					leave open; killing it, only the latter. It traps exits, as a supervised gen_server
+%					does: linked to its starter, it stops when that ends, however it ends, and any other
+%					exit signal but true stops it. The card is read once, as the actor starts.
+%					a2a_actor/3 takes name(Name), link(Bool) and monitor(Ref) as actor_spawn/3 does,
+%					keep(N), and Options.
 %	a2a_tool(+URL, -Tool)		tool(Name, Description, Schema, Goal) for llm_agent/4 and mcp_serve/3, named after
 %					the card unless a2a_tool/3 has name(Atom), the model giving {"message": Text}. Each
-%					call is a task, and its result the reply's text; a task not ended is cancelled, one
-%					that asks giving its question as the result, and one that ends otherwise than
-%					completed or doesn't end raising a2a_error(State, Text), Text an atom, as is the
-%					Message of an a2a_error(Code, Message) it raises. The card is read once, here.
+%					call is a task, and its result the reply's text; a task not ended, or named by a
+%					message, is cancelled, one that asks giving its question as the result, and one that
+%					ends otherwise than completed or doesn't end raising a2a_error(State, Text), Text an
+%					atom, as is the Message of an a2a_error(Code, Message) it raises. The card is read
+%					once, here.
 %
 % A reply is task(Id, ContextId, State, Info), ContextId [] if the agent gives none, Info holding message(Parts), the
 % status's, artifacts(Artifacts) and history(Messages), or message(Parts, Info), Info holding context(Id) and task(Id)
@@ -397,8 +401,20 @@ endpoint(Url0, Path, Request, Url) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % JSON-RPC
 
+% Text as JSON, failing if it isn't: json_chars//1 raises on some text it can't read, invalid UTF-8 among it, and
+% any other ball goes on, so that a time limit or a signal isn't taken for bad JSON.
+
+json_in(Cs, J) :-
+	catch(phrase(json_chars(J), Cs), E, (unreadable(E) -> fail ; throw(E))).
+
+unreadable(error(E, _)) :-
+	(	E == instantiation_error ; E = type_error(_, _) ; E = domain_error(_, _) ; E = representation_error(_)
+	;	E = evaluation_error(_) ; E = syntax_error(_)
+	),
+	!.
+
 rpc(Srv, Caller, Request, Body) :-
-	(	catch(phrase(json_chars(J), Body), _, fail) ->
+	(	json_in(Body, J) ->
 		(	J = pairs(Ps), memberchk(string("jsonrpc")-string("2.0"), Ps), memberchk(string("id")-Id, Ps), id(Id),
 			memberchk(string("method")-string(Method), Ps) ->
 			(memberchk(string("params")-Params, Ps) -> true ; Params = pairs([])),
@@ -1430,7 +1446,7 @@ b64d([A, B, C, D|Vs], [X, Y, Z|Bs]) :-
 
 a2a_card(URL, Card) :-
 	Ctx = a2a_card/2,
-	client(Ctx, (remote(URL, Ctx, Base), card_(Base, 30, C, _))),
+	client(Ctx, (remote(URL, Ctx, Base), card_(Base, 30, Ctx, C, _))),
 	Card = C.
 
 a2a_send(URL, Parts, Reply, Options) :-
@@ -1501,7 +1517,7 @@ drop_slashes(Cs, Cs).
 
 remote_agent(URL, o(Hs, T, _), Ctx, A) :-
 	remote(URL, Ctx, Base),
-	card_(Base, T, _, A0),
+	card_(Base, T, Ctx, _, A0),
 	(	A0 == none -> throw(a2a_error(-32009, "The agent has no JSON-RPC interface for A2A 1.0"))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
@@ -1524,13 +1540,13 @@ scheme(Cs0, S) :-
 
 % The card at Base, from the cache while it is fresh, else fetched, with the ETag kept if there was one.
 
-card_(Base, T, Card, A) :-
+card_(Base, T, Ctx, Card, A) :-
 	get_time(Now),
 	(	card_cache(Base, Tag0, Fresh, MA0, Card0, A0) -> true
 	;	Tag0 = none, Fresh = 0, MA0 = 0
 	),
 	(	Now < Fresh -> Card = Card0, A = A0
-	;	fetch_card(Base, Tag0, MA0, T, R),
+	;	fetch_card(Base, Tag0, MA0, T, Ctx, R),
 		(	R = unchanged(MA, Age) -> Tag = Tag0, Card = Card0, A = A0
 		;	R = fetched(Tag, MA, Age, J),
 			decoded(card_in(J, Card, A))
@@ -1546,17 +1562,18 @@ card_(Base, T, Card, A) :-
 % The card, or unchanged, with its max-age and its Age. A 304 without Cache-Control keeps the max-age the card came
 % with, as RFC 9111 keeps a stored response's fields that a 304 doesn't replace.
 
-fetch_card(Base, Tag0, MA0, T, R) :-
+fetch_card(Base, Tag0, MA0, T, Ctx, R) :-
 	append(Base, "/.well-known/agent-card.json", U),
 	(	Tag0 == none -> Hs = []
 	;	atom_chars(TA, Tag0), Hs = [request_header('If-None-Match'=TA)]
 	),
-	http_get(U, Body, [status_code(Code), header(etag, E), header(cache_control, CC), header(age, AgeH),
-		request_header('A2A-Version'='1.0'), timeout(T), to(chars)|Hs]),
+	(scheme(Base, https) -> Https = true ; Https = false),
+	card_get(U, 0, Https, [request_header('A2A-Version'='1.0'), timeout(T), to(chars)|Hs], Ctx,
+		reply(Code, Body, E, CC, AgeH)),
 	(drop_blanks(AgeH, AH), digits_(AH, Ds), Ds \== [] -> number_chars(Age, Ds) ; Age = 0),
 	(	Code =:= 200 ->
 		max_age(CC, MA),
-		(	catch(phrase(json_chars(J), Body), _, fail) -> true
+		(	json_in(Body, J) -> true
 		;	invalid("The card is not JSON")
 		),
 		(E == [] -> Tag = none ; Tag = E),
@@ -1565,6 +1582,29 @@ fetch_card(Base, Tag0, MA0, T, R) :-
 		(CC == [] -> MA = MA0 ; max_age(CC, MA)),
 		R = unchanged(MA, Age)
 	;	http_error(Code, Body)
+	).
+
+% The card's reply, its redirects followed here, ten at most, so that each is seen: one to http of a card asked for
+% over https is refused, as anyone on the way could then pick the card, and so where a token goes, as is one to a
+% URL that would write the request line. Credentials in the URL go on only to the same origin, as http_open's do.
+
+card_get(U, N, Https, Os0, Ctx, Reply) :-
+	(	\+ memberchk(authorization(_), Os0), http_open:url_userinfo(U, User, Pw) -> Os = [authorization(basic(User, Pw))|Os0]
+	;	Os = Os0
+	),
+	http_get(U, Body, [status_code(Code), header(location, L), header(etag, E), header(cache_control, CC),
+		header(age, Age), redirect(false)|Os]),
+	(	memberchk(Code, [301, 302, 303, 307, 308]), L \== [] ->
+		http_open:url_parts(U, P),
+		http_open:resolve_url(P, L, P2),
+		http_open:parts_url(P2, U2),
+		(	(N >= 10 ; Https == true, \+ scheme(U2, https) ; \+ plain_url(U2)) ->
+			throw(error(permission_error(redirect, a2a_card, U2), Ctx))
+		;	N1 is N + 1,
+			http_open:cross_origin_options(P, P2, Os, Os1),
+			card_get(U2, N1, Https, Os1, Ctx, Reply)
+		)
+	;	Reply = reply(Code, Body, E, CC, Age)
 	).
 
 % How long a reply may be kept, by its Cache-Control header: max-age, unless no-cache or no-store.
@@ -1615,12 +1655,16 @@ card_in(pairs(Ps), card(Name, Desc, Version, Skills, Os), A) :-
 	;	SO = []
 	),
 	append([[interfaces(Is)], PO, TOs, MOs, COs, SO], Os),
-	(	member(interface(Url, "JSONRPC", V)-Tenant, ITs), \+ scheme(Url, other), version_1_0(V) ->
+	(	member(interface(Url, "JSONRPC", V)-Tenant, ITs), \+ scheme(Url, other), plain_url(Url), version_1_0(V) ->
 		(memberchk(streaming(true), COs) -> St = true ; St = false),
 		A = agent(Url, Tenant, St)
 	;	A = none
 	).
 card_in(_, _, _) :- invalid("The card must be an object").
+
+% A URL that can go into a request line as it is: no space or control character, C0, DEL or C1.
+
+plain_url(Cs) :- \+ (member(C, Cs), char_code(C, X), (X =< 32 ; X >= 127, X =< 159)).
 
 % An interface, and its tenant or none
 
@@ -1799,7 +1843,7 @@ request_body(agent(_, Tenant, _), Method, Ps0, Body) :-
 % Python SDK has it; any other reply with another status is refused over HTTP.
 
 response(Code, Reply, Result) :-
-	(catch(phrase(json_chars(J), Reply), _, fail) -> true ; J = none),
+	(json_in(Reply, J) -> true ; J = none),
 	(	Code =:= 200 ->
 		(	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps) -> rpc_error_in(Es)
 		;	J = pairs(Ps), memberchk(string("result")-Result0, Ps) -> Result = Result0
@@ -1982,7 +2026,7 @@ sse_loop(S, CR0, Last, Goal) :-
 
 sse_next(end, _, _, Last, _) :- !, (Last == auth_required -> true ; invalid("The stream ended before the task did")).
 sse_next(event(Name, Data), S, CR, Last0, Goal) :-
-	(catch(phrase(json_chars(J), Data), _, fail) -> true ; invalid("An event is not JSON")),
+	(json_in(Data, J) -> true ; invalid("An event is not JSON")),
 	(	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps) -> rpc_error_in(Es)
 	;	Name = "error" -> invalid("An error event holds no error")
 	;	J = pairs(Ps), memberchk(string("result")-R, Ps) ->
@@ -2142,8 +2186,10 @@ keep_callers(Keep, Cs0, Cs) :-
 
 % A worker's outcome: the caller's reply, and the worker released together, so that no kill comes between them; the
 % tasks pushed out of Waiting cancelled after. A call given up on is dropped, and its worker cancels what it leaves.
+% An answered task goes back to Waiting after a message, which leaves it as it was, or an error, unless its worker
+% found it gone.
 
-proxy_info('$a2a_done'(W, R), S0, S) :-
+proxy_info('$a2a_done'(W, R, Gone), S0, S) :-
 	!,
 	S0 = ps(A, Os, Keep, Cs0, Ws0, Ts0, N0),
 	(	del_assoc(W, Ws0, w(Caller, From, An, Live), Ws) ->
@@ -2152,7 +2198,8 @@ proxy_info('$a2a_done'(W, R), S0, S) :-
 		caller_done(Caller, W, An, Ctx, N, Keep, Cs0, Cs),
 		(	Live == true ->
 			(	Open = waits(Id, C) -> put_assoc(Id, Ts0, t(C, N), Ts1)
-			;	R = error(_), An = ans(Id, t(C, _)) -> put_assoc(Id, Ts0, t(C, N), Ts1)
+			;	An = ans(Id, t(C, _)), (R = ok(message(_, _)) ; R = error(_), Gone == false) ->
+				put_assoc(Id, Ts0, t(C, N), Ts1)
 			;	Ts1 = Ts0
 			),
 			keep_waiting(Keep, Ts1, Ts, Cancels),
@@ -2201,9 +2248,9 @@ keep_waiting(Keep, Ts0, Ts, Cancels) :-
 	;	Ts = Ts0, Cancels = []
 	).
 
-% The reply to a call; the task it leaves open, waits(Id, Ctx) if asking for input, runs(Id) if not ended otherwise,
-% or none; and the context it gives or none. A task that waits for authorization may go on once that is given out of
-% band, so it isn't held as one waiting, to be cancelled.
+% The reply to a call; the task it leaves open, waits(Id, Ctx) if asking for input, runs(Id) if not ended otherwise
+% or named by a message, or none; and the context it gives or none. A task that waits for authorization may go on
+% once that is given out of band, so it isn't held as one waiting, to be cancelled.
 
 proxy_outcome(ok(task(Id, C0, State, Info)), Reply, Open, C) :-
 	!,
@@ -2214,8 +2261,9 @@ proxy_outcome(ok(task(Id, C0, State, Info)), Reply, Open, C) :-
 	;	Reply = task(Id, C0, State, Info),
 		(terminal(State) -> Open = none ; Open = runs(Id))
 	).
-proxy_outcome(ok(message(Parts, Info)), message(Parts, Info), none, Ctx) :-
+proxy_outcome(ok(message(Parts, Info)), message(Parts, Info), Open, Ctx) :-
 	!,
+	(memberchk(task(Id), Info) -> Open = runs(Id) ; Open = none),
 	(memberchk(context(Ctx0), Info) -> Ctx = Ctx0 ; Ctx = none).
 proxy_outcome(error(E), error(E), none, none).
 
@@ -2231,17 +2279,37 @@ proxy_run(Proxy, A, Os, Parts, Ctx, Task) :-
 	;	cancel_ball(E) -> throw(E)
 	;	R = error(E)
 	),
-	catch(actor_send(Proxy, '$a2a_done'(W, R)), _, true),
+	(R = error(E1), Task \== none, task_gone(A, Os, Task, E1) -> Gone = true ; Gone = false),
+	catch(actor_send(Proxy, '$a2a_done'(W, R, Gone)), _, true),
 	actor_recv(M, [any(['$a2a_taken', '$a2a_dropped', down(Ref, _, _)])]),
 	(M == '$a2a_taken' -> true ; left_open(A, Os, Task, R)).
 
-% A worker whose call was given up on, or whose proxy has gone, cancels the task its call leaves open.
+% Whether an answer's error says its task has gone: -32001, the task unknown, or another the agent sends, if GetTask
+% then finds the task ended or unknown, as agents refuse an answer to an ended task with -32004 or -32602, and one to
+% a task not waiting for input with -32004 too. GetTask waits no longer than one read of the call, nor 10 seconds.
+
+task_gone(_, _, _, error(a2a_error(C, _), _)) :-
+	C == -32001,
+	!.
+task_gone(A, Os, Id, error(a2a_error(C, _), _)) :-
+	integer(C),
+	Ctx = a2a_get/4,
+	(memberchk(timeout(T0), Os), number(T0) -> T is min(10, T0) ; T = 10),
+	catch(client(Ctx, (opts_([timeout(T)|Os], Ctx, O),
+		rpc_(A, "GetTask", [string("id")-string(Id), string("historyLength")-number(0)], O, J),
+		decoded(task_in(J, task(_, _, State, _))))), E, (cancel_ball(E) -> throw(E) ; true)),
+	(var(E) -> terminal(State) ; E = error(a2a_error(C1, _), _), C1 == -32001).
+
+% A worker whose call was given up on, or whose proxy has gone, cancels the tasks its call leaves open: the task its
+% reply leaves running, or that its message names, and the task it answered, unless a task replies.
 
 left_open(A, Os, Task, R) :-
-	(	R = ok(task(Id, _, State, _)), \+ terminal(State) -> cancel_task(A, [timeout(10)|Os], Id)
-	;	R = error(_), Task \== none -> cancel_task(A, [timeout(10)|Os], Task)
-	;	true
-	).
+	(	R = ok(task(Id, _, State, _)) -> (terminal(State) -> Ids = [] ; Ids = [Id])
+	;	R = ok(message(_, Info)), memberchk(task(Id), Info), Id \== Task -> (Task == none -> Ids = [Id] ; Ids = [Task, Id])
+	;	Task \== none -> Ids = [Task]
+	;	Ids = []
+	),
+	cancel_tasks(A, Os, Ids).
 
 send_agent(A, Parts, Os, Ctx, Reply) :-
 	client(Ctx, (opts_(Os, Ctx, O), send_(A, Parts, Os, O, Ctx, Reply))).
@@ -2274,7 +2342,7 @@ a2a_tool(URL, Tool, Options) :-
 	;	Os = Options, Name0 = none
 	),
 	whole_opts(Os, Ctx),
-	client(Ctx, (opts_(Os, Ctx, O), O = o(Hs, T, _), remote(URL, Ctx, Base), card_(Base, T, Card, A0))),
+	client(Ctx, (opts_(Os, Ctx, O), O = o(Hs, T, _), remote(URL, Ctx, Base), card_(Base, T, Ctx, Card, A0))),
 	(	A0 == none -> throw(error(a2a_error(-32009, "The agent has no JSON-RPC interface for A2A 1.0"), Ctx))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
@@ -2305,16 +2373,18 @@ tool_description(Desc, Skills, D) :-
 	append(Ls, SCs),
 	format(string(D), "~s~nSkills:~s", [Desc, SCs]).
 
-% Each call is a task of its own, and one not ended is cancelled. One that asks gives its question as the result;
-% one that ends otherwise than completed, or doesn't end, is an error, a2a_error(State, Text), Text an atom so that
-% it reads as text where the tool loop writes the error.
+% Each call is a task of its own, and one not ended, or named by a message, is cancelled. One that asks gives its
+% question as the result; one that ends otherwise than completed, or doesn't end, is an error, a2a_error(State, Text),
+% Text an atom so that it reads as text where the tool loop writes the error.
 
 tool_call(A, Os, Args, Result) :-
 	(	Args = pairs(Ps), memberchk(string("message")-string(Cs), Ps) -> true
 	;	throw(error(domain_error(a2a_tool_arguments, Args), a2a_tool/3))
 	),
 	tool_send(A, Cs, Os, R),
-	(	R = message(Parts, _) -> reply_text([Parts], Result)
+	(	R = message(Parts, MInfo) ->
+		(memberchk(task(Id), MInfo) -> cancel_task(A, Os, Id) ; true),
+		reply_text([Parts], Result)
 	;	R = task(_, _, completed, Info) -> task_texts(Info, Pss), reply_text(Pss, Result)
 	;	R = task(Id, _, input_required, Info) ->
 		cancel_task(A, Os, Id),

@@ -50,9 +50,18 @@ a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
 sparse: [] [] [] []
 task completed: hello back
 a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
 a2a_error -32006: The card is not JSON (a2a_card/2)
 a2a_error http(404): no such page (a2a_card/2)
 socket_error econnrefused
+== redirects
+error permission_error/3 (a2a_card/2)
+error permission_error/3 (a2a_card/2)
+credentials kept on the same origin: Stub agent
+error permission_error/3 (a2a_card/2)
+error permission_error/3 (a2a_card/2)
+redirected over https: Stub agent
 == sends
 task completed: hello history 2
 task completed: two
@@ -91,6 +100,9 @@ a2a_error http(401): {"error":{"code":401,"message":"bad creds","status":"UNAUTH
 a2a_error http(401): {"error":{"message":"Invalid API key","code":"invalid_api_key"}} (a2a_send/4)
 tenants: [t1]
 socket_error econnrefused
+a time limit ends a2a_send as itself
+a2a_error -32006: The card is not JSON (a2a_card/2)
+a request that isn't UTF-8: Parse error
 error type_error/2 (a2a_send/4)
 error permission_error/3 (a2a_send/4)
 error permission_error/3 (a2a_send/4)
@@ -184,6 +196,18 @@ its waiting task cancelled
 linked, it stops as its starter ends
 task auth_required: Sign in first
 stopped: the task waiting for authorization left to go on
+error(a2a_error -32004: The task has ended (a2a_actor/3))
+keep(2): the ended task not put back
+error(a2a_error -32602: Task t7 is in terminal state: 3 (a2a_actor/3))
+keep(2): the task ended, refused with -32602, not put back
+error(error timeout_error/2 (getline/2))
+error(a2a_error -32004: The task is not waiting for input (a2a_actor/3))
+stopped: the task refused an answer while it works cancelled
+message: Please give a number [context,task]
+stopped: the task a message answer leaves cancelled
+caller gave up: timeout_error
+message: just a message [context]
+given up: the task answered and the task its message names cancelled
 socket_error econnrefused
 == tools
 tester
@@ -212,7 +236,8 @@ Stub_agent
 ok: just a message
 ok: The agent asks: Which one?
 error: Error: a2a_error(auth_required,'Sign in first')
-stub saw [SendMessage-t1,SendMessage-t1,CancelTask-t1,SendMessage-t1,CancelTask-t1]
+ok: Please give a number
+stub saw [SendMessage-t1,SendMessage-t1,CancelTask-t1,SendMessage-t1,CancelTask-t1,SendMessage-t1,CancelTask-t1]
 stub
 error: Error: a2a_error(http(401),unauthorized)
 another name refused

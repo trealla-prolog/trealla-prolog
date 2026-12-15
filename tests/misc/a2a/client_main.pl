@@ -1,8 +1,9 @@
 % Driver for tests/misc/a2a_client.sh: library(a2a)'s calling side against its own server on port 3484 (a goal agent
 % with a card, and keep_alive(1)) and 3485 (the same behind a token), and against a stub on 3486 that serves what the
 % server never sends: cards of other shapes and cache headers, a tenant, odd framing, error events, streams cut
-% short, a bare message, tasks that ask or wait for authorization, replies that aren't A2A's, and refusals over HTTP.
-% Nothing must listen on port 3483, where connections are to be refused.
+% short, a bare message, tasks that ask or wait for authorization, replies that aren't A2A's, and refusals over HTTP;
+% and, where there is TLS, an https stub on 3487 whose card URLs redirect. Nothing must listen on port 3483, where
+% connections are to be refused.
 
 :- use_module(library(a2a)).
 :- use_module(library(json)).
@@ -12,6 +13,7 @@
 :- use_module(library(yall)).
 :- use_module(library(http/http_client)).
 :- use_module(library(http/thread_httpd)).
+:- use_module(library(sockets)).
 :- consult(agents).
 
 :- dynamic(up/1).
@@ -20,6 +22,9 @@
 :- dynamic(greeted/3).
 :- dynamic(crlive/1).
 :- dynamic(first_seen/0).
+:- dynamic(tls/0).
+:- dynamic(cancel_seen/1).
+:- dynamic(basic_seen/0).
 
 ready(Port) :- assertz(up(Port)).
 
@@ -36,9 +41,12 @@ u(Port, U) :- format(atom(U), "http://127.0.0.1:~d", [Port]).
 
 stub(R) :-
 	memberchk(path(P), R),
+	retractall(basic_seen),
+	(memberchk(authorization(_), R) -> assertz(basic_seen) ; true),
 	(memberchk(if_none_match(V), R) -> true ; V = none),
 	(	append(Dir, "/.well-known/agent-card.json", P) -> assertz(card_asked(Dir, V)), stub_card(Dir, V)
 	;	P == "/rpc" -> http_read_data(R, Body, [to(chars)]), stub_rpc(Body)
+	;	P == "/hop" -> format("Status: 302 Found~nLocation: https://127.0.0.1:3487/ok/.well-known/agent-card.json~n~n")
 	;	not_found
 	).
 
@@ -65,7 +73,89 @@ stub_card("/sparse", _) :-
 stub_card("/noscheme", _) :-
 	!,
 	json_reply("{\"name\":\"No scheme\",\"supportedInterfaces\":[{\"url\":\"127.0.0.1:3486/rpc\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}]}", []).
+stub_card("/spaced", _) :-
+	!,
+	format("Status: 302 Found~nLocation: /a b/.well-known/agent-card.json~n~n").
+stub_card("/basic", _) :-
+	!,
+	format("Status: 302 Found~nLocation: /basic2/.well-known/agent-card.json~n~n").
+stub_card("/basic2", _) :-
+	!,
+	(	basic_seen -> card(true, "1.0", "")
+	;	format("Status: 401 Unauthorized~nContent-type: text/plain~n~nno credentials~n")
+	).
+stub_card("/nel", _) :-
+	!,
+	json_reply("{\"name\":\"Next line\",\"supportedInterfaces\":[{\"url\":\"http://127.0.0.1:3486/rpc\\u0085X-Injected:yes\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}]}", []).
+stub_card("/loop", _) :-
+	!,
+	format("Status: 302 Found~nLocation: /loop/.well-known/agent-card.json~n~n").
+stub_card("/crlf", _) :-
+	!,
+	json_reply("{\"name\":\"Request writer\",\"supportedInterfaces\":[{\"url\":\"http://127.0.0.1:3486/rpc HTTP/1.1\\r\\nX-Injected: yes\\r\\n\\r\\n\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\"}]}", []).
 stub_card(_, _) :- not_found.
+
+% The https stub: a card URL redirected to http, one redirected through http back to https, one redirected over
+% https, and the card that the last two find.
+
+tls_stub(R) :-
+	memberchk(path(P), R),
+	(	P == "/down/.well-known/agent-card.json" ->
+		format("Status: 302 Found~nLocation: http://127.0.0.1:3486/sparse/.well-known/agent-card.json~n~n")
+	;	P == "/chain/.well-known/agent-card.json" -> format("Status: 302 Found~nLocation: http://127.0.0.1:3486/hop~n~n")
+	;	P == "/up/.well-known/agent-card.json" ->
+		format("Status: 302 Found~nLocation: https://127.0.0.1:3487/ok/.well-known/agent-card.json~n~n")
+	;	P == "/ok/.well-known/agent-card.json" -> card(true, "1.0", "")
+	;	not_found
+	).
+
+tls_files('tests/misc/tls_socket_cert.pem', 'tests/misc/tls_socket_key.pem').
+
+tls_up :-
+	tls_files(C, K),
+	catch(socket_server_open('127.0.0.1':0, SS, [ssl(true), certfile(C), keyfile(K)]), _, fail),
+	socket_server_close(SS).
+
+% Whether the client trusts the stub's certificate through SSL_CERT_FILE, which LibreSSL doesn't read.
+
+tls_trusted :-
+	catch(http_get('https://127.0.0.1:3487/ok/.well-known/agent-card.json', _, [status_code(C)]), _, fail),
+	C =:= 200.
+
+% A server that writes a reply's bytes as they are, and a request sent so; neither need be UTF-8.
+
+raw_reply(SS, Head, Bs) :-
+	socket_server_accept(SS, _, C, []),
+	skip_head(C),
+	format(C, "~s", [Head]),
+	set_stream(C, type(binary)),
+	maplist(put_byte(C), Bs),
+	close(C).
+
+skip_head(C) :- getline(C, L), (L == [] -> true ; skip_head(C)).
+
+raw_request(Port, Head, Bs, Reply) :-
+	socket_client_open('127.0.0.1':Port, S, []),
+	format(S, "~s", [Head]),
+	set_stream(S, type(binary)),
+	maplist(put_byte(S), Bs),
+	flush_output(S),
+	set_stream(S, type(text)),
+	read_term_from_rest(S, Reply),
+	close(S).
+
+read_term_from_rest(S, Cs) :- get_char(S, C), (C == end_of_file -> Cs = [] ; Cs = [C|Cs1], read_term_from_rest(S, Cs1)).
+
+% A time limit that runs out while the big reply is parsed: the time to read it and half the time to parse it.
+
+big_limit(L) :-
+	B = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"SendMessage\",\"params\":{\"message\":{\"parts\":[{\"text\":\"big\"}]}}}",
+	get_time(T0),
+	http_get('http://127.0.0.1:3486/rpc', Cs, [post(chars('application/json', B)), to(chars)]),
+	get_time(T1),
+	once(phrase(json_chars(_), Cs)),
+	get_time(T2),
+	L is (T1 - T0) + (T2 - T1) / 2.
 
 card(Streaming, Version, Headers) :-
 	format(chars(J), "{\"name\":\"Stub agent\",\"description\":\"A stub\",\"version\":\"0.1\",\"supportedInterfaces\":[{\"url\":\"http://127.0.0.1:3486/elsewhere\",\"protocolBinding\":\"HTTP+JSON\",\"protocolVersion\":\"1.0\"},{\"url\":\"http://127.0.0.1:3486/rpc\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"~s\",\"tenant\":\"t1\"}],\"capabilities\":{\"streaming\":~w,\"extendedAgentCard\":false},\"documentationUrl\":\"https://example.org/doc\",\"iconUrl\":\"https://example.org/i.png\",\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"s\",\"name\":\"Stubbing\",\"description\":\"Stubs\",\"tags\":[\"stub\"]}],\"extra\":{\"ignored\":true}}", [Version, Streaming]),
@@ -80,7 +170,10 @@ stub_rpc(Body) :-
 	(memberchk(string("tenant")-string(T0), Params) -> atom_chars(T, T0) ; T = none),
 	atom_chars(MA, M),
 	assertz(rpc_seen(MA, T)),
-	(	MA == 'CancelTask' ->
+	(	MA == 'GetTask' ->
+		json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t7\",\"contextId\":\"c7\",\"status\":{\"state\":\"TASK_STATE_COMPLETED\"}}}", [])
+	;	MA == 'CancelTask' ->
+		(memberchk(string("id")-string(I), Params) -> atom_chars(IA, I), assertz(cancel_seen(IA)) ; true),
 		json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"id\":\"t5\",\"contextId\":\"c5\",\"status\":{\"state\":\"TASK_STATE_CANCELED\"}}}", [])
 	;	memberchk(string("message")-pairs(Ms), Params),
 		memberchk(string("parts")-list([pairs(P1)|_]), Ms),
@@ -112,6 +205,25 @@ stub_answer(badpart) :-
 stub_answer(neither) :- json_reply("{\"jsonrpc\":\"2.0\",\"id\":1}", []).
 stub_answer(noctx) :-
 	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"task\":{\"id\":\"t1\",\"status\":{\"state\":\"TASK_STATE_COMPLETED\"}}}}", []).
+stub_answer(mtask) :-
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"task\":{\"id\":\"t8\",\"contextId\":\"c8\",\"status\":{\"state\":\"TASK_STATE_INPUT_REQUIRED\",\"message\":{\"messageId\":\"m\",\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"How many?\"}]}}}}}", []).
+% A message that names a task, which it leaves as it was.
+stub_answer(mtanswer) :-
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"message\":{\"messageId\":\"m2\",\"taskId\":\"t8\",\"contextId\":\"c8\",\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"Please give a number\"}]}}}", []).
+% A message, slow to come, that names a task other than the one answered.
+stub_answer(mslow) :-
+	sleep(0.4),
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"message\":{\"messageId\":\"m4\",\"taskId\":\"t6\",\"contextId\":\"c8\",\"role\":\"ROLE_AGENT\",\"parts\":[{\"text\":\"Started another\"}]}}}", []).
+% A task that asks, and the error an answer to it gets once it has ended, as a2a-sdk 1.1.0 sends it.
+stub_answer(mtask7) :-
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"task\":{\"id\":\"t7\",\"contextId\":\"c7\",\"status\":{\"state\":\"TASK_STATE_INPUT_REQUIRED\"}}}}", []).
+stub_answer(ended) :-
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"Task t7 is in terminal state: 3\"}}", []).
+% A reply slower to parse than to read, so that a time limit runs out in the parse.
+stub_answer(big) :-
+	numlist(1, 100000, Ns),
+	atomic_list_concat(Ns, ',', A),
+	json_reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"message\":{\"messageId\":\"m3\",\"role\":\"ROLE_AGENT\",\"parts\":[{\"data\":[~w]}]}}}", [A]).
 stub_answer(notjson) :- format("Content-type: application/json~n~n<html>~n").
 stub_answer(http500) :- format("Status: 500 Internal Server Error~nContent-type: text/plain~n~noops~n").
 stub_answer(rpc400) :-
@@ -295,11 +407,31 @@ cards :-
 	send_url(Sp, "hello", []),
 	atom_concat(S, '/noscheme', NS),
 	send_url(NS, "hello", []),
+	atom_concat(S, '/crlf', CRL),
+	send_url(CRL, "hello", []),
+	atom_concat(S, '/nel', NEL),
+	send_url(NEL, "hello", []),
 	atom_concat(S, '/bad', Bad),
 	show(a2a_card(Bad, _)),
 	atom_concat(S, '/gone', Gone),
 	show(a2a_card(Gone, _)),
 	show(a2a_card('http://127.0.0.1:3483', _)).
+
+% A redirect loop, and one to a URL with a space, refused; credentials kept on the same origin; an https card URL
+% redirected to http, directly or on the way back to https, refused, and one redirected over https, followed; those
+% over https printed as they would be where there is no TLS to try them with.
+
+redirects :-
+	show(a2a_card('http://127.0.0.1:3486/loop', _)),
+	show(a2a_card('http://127.0.0.1:3486/spaced', _)),
+	show((a2a_card('http://u:p@127.0.0.1:3486/basic', card(BN, _, _, _, _)), format("credentials kept on the same origin: ~s~n", [BN]))),
+	(	tls ->
+		show(a2a_card('https://127.0.0.1:3487/down', _)),
+		show(a2a_card('https://127.0.0.1:3487/chain', _)),
+		show((a2a_card('https://127.0.0.1:3487/up', card(N, _, _, _, _)), format("redirected over https: ~s~n", [N])))
+	;	format("error permission_error/3 (a2a_card/2)~nerror permission_error/3 (a2a_card/2)~n"),
+		format("redirected over https: Stub agent~n")
+	).
 
 % The card requests a path got, and their If-None-Match.
 
@@ -368,6 +500,20 @@ sends :-
 	sort(Tns0, Tns),
 	format("tenants: ~w~n", [Tns]),
 	show(a2a_send('http://127.0.0.1:3483', "x", _, [])),
+	u(3486, S),
+	big_limit(Lim),
+	show((catch(call_with_time_limit(Lim, a2a_send(S, "big", _, [])), error(time_limit_exceeded(_, _), _),
+		format("a time limit ends a2a_send as itself~n")) -> true ; format("the big reply read in time~n"))),
+	socket_server_open('127.0.0.1':Port, SS, []),
+	thread_create(raw_reply(SS, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+		[0'", 255, 0'"]), Tr, []),
+	u(Port, UR),
+	show(a2a_card(UR, _)),
+	thread_join(Tr, _),
+	socket_server_close(SS),
+	show((raw_request(3484, "POST /a2a HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+			[0'", 255, 0'"], Rr),
+		(append(_, Sfx, Rr), append("-32700", _, Sfx) -> format("a request that isn't UTF-8: Parse error~n") ; format("~s~n", [Rr])))),
 	show(a2a_send(U, [foo], _, [])),
 	show(a2a:token_scheme("https://a.example", agent("http://a.example/rpc", none, false), [x], a2a_send/4)),
 	show(a2a:token_scheme("https://a.example", agent("a.example/rpc", none, false), [x], a2a_send/4)),
@@ -507,6 +653,49 @@ actors :-
 		(rpc_seen('CancelTask', _) -> format("stopped: the task waiting for authorization cancelled~n")
 		;	format("stopped: the task waiting for authorization left to go on~n")
 		))),
+	show((a2a_actor(U, P7, [keep(2)]),
+		actor_call(P7, "askc d1", ask(_, _), 10),
+		actor_call(P7, "askc d2", ask(Ie2, _), 10),
+		a2a_cancel(U, Ie2, _),
+		call_line(P7, answer(Ie2, "late")),
+		actor_call(P7, "askc d3", ask(_, _), 10),
+		sleep(0.3),
+		(	ask_ended(d1) -> format("keep(2): a waiting task cancelled for one that had ended~n")
+		;	format("keep(2): the ended task not put back~n")
+		),
+		gen_server_stop(P7, true, 5))),
+	show((a2a_actor(S, P11, [keep(2)]),
+		actor_call(P11, "mtask", ask(_, _), 10),
+		actor_call(P11, "mtask7", ask(I7, _), 10),
+		retractall(cancel_seen(_)),
+		call_line(P11, answer(I7, "ended")),
+		actor_call(P11, "ask", ask(_, _), 10),
+		sleep(0.3),
+		(	cancel_seen(t8) -> format("keep(2): a waiting task cancelled for one ended, refused with -32602~n")
+		;	format("keep(2): the task ended, refused with -32602, not put back~n")
+		),
+		gen_server_stop(P11, true, 5))),
+	show((a2a_actor(U, P10, [timeout(0.5)]),
+		actor_call(P10, "askhold w1", ask(Iw, _), 10),
+		call_line(P10, answer(Iw, "first")),
+		call_line(P10, answer(Iw, "again")),
+		gen_server_stop(P10, true, 5),
+		until((a2a_get(U, Iw, task(_, _, canceled, _)) -> true), 250),
+		(a2a_get(U, Iw, task(_, _, canceled, _)) -> format("stopped: the task refused an answer while it works cancelled~n") ; true),
+		assertz(released(w1)))),
+	show((a2a_actor(S, P8), actor_call(P8, "mtask", ask(I8, _), 10),
+		call_line(P8, answer(I8, "mtanswer")),
+		retractall(cancel_seen(_)),
+		gen_server_stop(P8, true, 5),
+		until(cancel_seen(t8), 250),
+		(cancel_seen(t8) -> format("stopped: the task a message answer leaves cancelled~n") ; true))),
+	show((a2a_actor(S, P9), actor_call(P9, "mtask", ask(I9, _), 10),
+		retractall(cancel_seen(_)),
+		catch(actor_call(P9, answer(I9, "mslow"), _, 0.1), error(E9, _), (functor(E9, EF9, _), format("caller gave up: ~w~n", [EF9]))),
+		call_line(P9, "message"),
+		until((cancel_seen(t8), cancel_seen(t6)), 250),
+		((cancel_seen(t8), cancel_seen(t6)) -> format("given up: the task answered and the task its message names cancelled~n") ; true),
+		gen_server_stop(P9, true, 5))),
 	show(a2a_actor('http://127.0.0.1:3483', _)).
 
 greet(P, N) :-
@@ -526,7 +715,7 @@ tools :-
 	u(3486, S2),
 	show((a2a_tool(S2, T2), T2 = tool(N2, _, _, _), format("~w~n", [N2]),
 		retractall(rpc_seen(_, _)),
-		forall(member(M, ["message", "ask", "auth"]), tool_line(T2, M)),
+		forall(member(M, ["message", "ask", "auth", "mtanswer"]), tool_line(T2, M)),
 		findall(Me-Tn, rpc_seen(Me, Tn), Ms),
 		format("stub saw ~w~n", [Ms]))),
 	show((a2a_tool(S2, tool(N3, _, _, _), [name(stub)]), format("~w~n", [N3]))),
@@ -548,9 +737,22 @@ main :-
 	thread_create(a2a_serve(http(3484), goal(agent), [card(Card), keep_alive(1), started(ready)]), T1, []),
 	thread_create(a2a_serve(http(3485), goal(agent), [token(tok), started(ready)]), T2, []),
 	thread_create(http_server(stub, [port('127.0.0.1':3486), started(ready)]), T3, []),
+	(	tls_up ->
+		tls_files(C, K),
+		thread_create(http_server(tls_stub, [port('127.0.0.1':3487), ssl([certificate_file(C), key_file(K)]),
+			started(ready)]), T4, []),
+		until(up(3487), 200),
+		(tls_trusted -> assertz(tls) ; true)
+	;	T4 = none
+	),
 	forall(member(P, [3484, 3485, 3486]), until(up(P), 200)),
-	forall(member(Ph, [args, cards, sends, streams, actors, tools]), (format("== ~w~n", [Ph]), show(Ph))),
+	forall(member(Ph, [args, cards, redirects, sends, streams, actors, tools]), (format("== ~w~n", [Ph]), show(Ph))),
 	forall(member(P, [3484, 3485, 3486]), http_stop_server(P, [])),
 	forall(member(P, [3484, 3485, 3486]), (u(P, U), catch(http_get(U, _, [status_code(_)]), _, true))),
 	maplist(thread_join, [T1, T2, T3], Ss),
+	(	T4 == none -> true
+	;	http_stop_server(3487, []),
+		catch(http_get('https://127.0.0.1:3487', _, [status_code(_), cert_verify_hook(cert_accept_any)]), _, true),
+		thread_join(T4, _)
+	),
 	format("stopped: ~w~n", [Ss]).
