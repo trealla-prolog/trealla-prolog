@@ -1,6 +1,6 @@
 :- module(lists, [
 		member/2, memberchk/2,
-		select/3, selectchk/3,
+		select/3, selectchk/3, select/4, selectchk/4,
 		append/2, append/3,
 		subtract/3, union/3, intersection/3, is_set/1,
 		nth1/3, nth0/3, nth1/4, nth0/4,
@@ -66,6 +66,19 @@ select3_([Head2|Tail], Head, X, [Head|Rest]) :-
 	select3_(Tail, Head2, X, Rest).
 
 :- help(select(+term,+term, ?term), [iso(false), desc('Remove element from a list to make a new one.')]).
+
+selectchk(X, XList, Y, YList) :- select(X, XList, Y, YList), !.
+
+:- help(selectchk(?term,?list,?term,?list), [iso(false), desc('Deterministically replace an element of a list to make a new one.')]).
+
+select(X, [Head|Tail], Y, YList) :-
+	select4_(Tail, Head, X, Y, YList).
+
+select4_(Tail, Head, Head, Y, [Y|Tail]).
+select4_([Head2|Tail], Head, X, Y, [Head|Rest]) :-
+	select4_(Tail, Head2, X, Y, Rest).
+
+:- help(select(?term,?list,?term,?list), [iso(false), desc('Replace an element of a list to make a new one.')]).
 
 subtract([], _, []) :- !.
 subtract([H|T], L2, L3) :- memberchk(H, L2), !, subtract(T, L2, L3).
