@@ -3505,6 +3505,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 
 		cell *tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 		CHECKED(tmp);
+		unmark_body(tmp);
 		c = tmp;
 		cell *head = get_head(c);
 		const cell *c_body = get_logical_body(c);
@@ -3625,6 +3626,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		} else {
 			tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 			CHECKED(tmp);
+			unmark_body(tmp);
 		}
 
 		cell *head = get_head(tmp);

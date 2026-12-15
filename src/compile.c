@@ -642,16 +642,18 @@ static void count_vars(const cell *c, const cell *end, unsigned *cnt, unsigned n
 	}
 }
 
-// A variable met once in the head cannot be in the goal argument it meets there, so unify_head() binds it
-// unchecked. Set on every clause entering the database, whatever made its cells: a flag copied in may not hold.
+// A clause's marks hold for its own cells in their places, and one asserted from data brings those of wherever its
+// cells were (a fact's argument, another clause's body), so they are cleared as it enters the database. Then the
+// head's are set: a variable met once there cannot be in the goal argument it meets, so unify_head() binds it
+// unchecked.
 
-void mark_head_first_vars(clause *cl)
+void reset_clause_marks(clause *cl)
 {
 	for (cell *c = cl->cells; !is_end(c); c++) {
 		if (is_var(c))
 			c->flags &= ~FLAG_VAR_FIRST;
 		else if (is_interned(c))
-			c->flags &= ~FLAG_INTERNED_FIRST_VARS;
+			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL | FLAG_INTERNED_NEXT_CUT);
 	}
 
 	const unsigned n = cl->num_vars;

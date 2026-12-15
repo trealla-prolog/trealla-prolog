@@ -220,6 +220,7 @@ static bool bif_clause_3(query *q)
 
 			cell *tmp = import_term_to_heap(q, r->cl.cells, q->st.cur_ctx);
 			CHECKED(tmp);
+			unmark_body(tmp);
 			body = get_body(tmp);
 
 			if (!unify(q, p1, p1_ctx, get_head(tmp), q->st.cur_ctx)) {

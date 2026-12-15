@@ -1,7 +1,7 @@
 # Frames stranded by a choice that a cut removes
 
 Written 2026-12-15 from to-do 52 ("a condition's leftover choice strands a frame") and revised the same day after
-two reviews. Measured on `68415b56` (v4.1.15). Nothing here is fixed yet. The short version:
+two reviews. Measured on `68415b56` (v4.1.15); the three correctness bugs are fixed since. The short version:
 
 - When a call returns and leaves a choicepoint, its frame cannot be freed. A cut that later removes the choice (`!`,
   the cut that `->`, `once/1` and `ignore/1` make) drops the choice but never the frame. On the way forward the
@@ -16,11 +16,11 @@ two reviews. Measured on `68415b56` (v4.1.15). Nothing here is fixed yet. The sh
   narrower than it looks: consulted clauses only, a goal written in place (not through `call/N`, `catch/3`, `M:G` or
   a variable), and only choices made after the innermost call of the callee's chain of last calls began.
 - Three correctness bugs turned up alongside, unrelated to memory. **A goal taken out of a consulted clause with
-  `clause/2`, where it was followed by `!`, loses alternatives when called. A `call/N` term taken from the end of a
-  clause, a fact or a term read from text, then asserted, makes the new clause return early, skipping the goals
-  after it. And `freeze(X, X == b), f(X), !` with `f(a). f(b).` fails, because the engine commits to `f(a)` before
-  the `freeze/2` goal has run (now fixed).** The first two come from flags stored on clause cells, the third from
-  the head-match rule that the shortcut feeds.
+  `clause/2`, where it was followed by `!`, lost alternatives when called. A `call/N` term taken from the end of a
+  clause, a fact or a term read from text, then asserted, made the new clause return early, skipping the goals after
+  it. And `freeze(X, X == b), f(X), !` with `f(a). f(b).` failed, because the engine committed to `f(a)` before the
+  `freeze/2` goal had run. All three are now fixed.** The first two came from flags stored on clause cells, the
+  third from the head-match rule that the shortcut feeds.
 
 ## How the frame gets stranded
 
@@ -207,6 +207,10 @@ Clearing the flag over the body in those three copies (`match_clause()`, `match_
 this symptom by itself, whatever is done about the frames. Marking more goals the same way (option A below) without
 that would spread the bug to conditions: today `clause(w, (C -> _ ; _)), findall(C, C, L)` gets all solutions.
 
+Fixed: those three copies clear both flags over the body (`unmark_body()`, `src/heap.c`), and a clause entering the
+database has them cleared (`reset_clause_marks()`, `src/compile.c`), so a flagged goal asserted elsewhere drops it.
+`tests/sundry/clause_goal_marks.pl` covers this bug and the next.
+
 ### The tail-call flag in asserted terms
 
 ```prolog
@@ -242,6 +246,12 @@ Clearing the flag in the `clause/2` copies is not enough here, since the flagged
 `goal/1`, or a term just read. The fix has to stop marking data, read terms included, or clear the marks on assert
 and compute them for the new clause, which `assertz/1` doesn't do today. None of the frame options below touches
 this flag.
+
+Fixed: a clause entering the database has its marks cleared and its tail calls marked afresh by `process_cell()`'s
+rule (`mark_tail_cells()`, `src/module.c`), so the marks an asserted term brings no longer count, and an asserted
+clause gets tail calls wherever the `assertz/1` sits: the `lp/1` loop above runs in a few frames either way. Data
+still carries the mark (a fact's last argument, a term read), but it is read only from clause bodies and from the
+goal `call/N` builds, which sets its own.
 
 ### The head-match commit and attribute hooks
 
@@ -370,14 +380,12 @@ for a vetoed tail call), then moving the current frame down over it, as `reuse_f
 renumbering everything that names the current frame's index. `docs/gc-feasibility.md` describes the same frames,
 "stranded below a live frame".
 
-**Combining.** The two open bugs need their own fixes whatever happens to the frames (the hook bug is fixed): clear
-the next-cut flag in the `clause/2` copies (or replace it with B), and stop the tail-call mark reaching data, read
-terms and asserted clauses. Then B with the wider test, the new bound and its gate for the `is_fact` rule and most
-early drops, and C for the rest. C alone would also allow removing the next-cut flag, at two costs: a consulted fact
-matched before a cut would keep its clause choice until the cut instead of dropping it at the match, and under an
-open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that the early drop gives today
-(`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not measured). Measure the first
-with giso and the chess benchmark.
+**Combining.** The three bugs are fixed, so what remains is the frames: B with the wider test, the new bound and its
+gate for the `is_fact` rule and most early drops, and C for the rest. C alone would also allow removing the next-cut
+flag, at two costs: a consulted fact matched before a cut would keep its clause choice until the cut instead of
+dropping it at the match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its
+top frame that the early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from
+the code, not measured). Measure the first with giso and the chess benchmark.
 
 ## Tests
 
