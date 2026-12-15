@@ -147,7 +147,6 @@ char *realpath(const char *path, char resolved_path[PATH_MAX]);
 #define is_tail_call(c) ((c)->flags & FLAG_INTERNED_TAIL_CALL)
 #define is_next_cut(c) ((c)->flags & FLAG_INTERNED_NEXT_CUT)
 #define is_temporary(c) ((c)->flags & FLAG_VAR_TEMPORARY)
-#define is_local(c) ((c)->flags & FLAG_VAR_LOCAL)
 #define is_void(c) ((c)->flags & FLAG_VAR_VOID)
 #define is_global(c) ((c)->flags & FLAG_VAR_GLOBAL)
 #define is_ground(c) ((c)->flags & FLAG_INTERNED_GROUND)
@@ -308,7 +307,6 @@ enum {
 	FLAG_VAR_CYCLIC=1<<2,
 	FLAG_VAR_GLOBAL=1<<3,
 	FLAG_VAR_TEMPORARY=1<<4,
-	FLAG_VAR_LOCAL=1<<5,
 	FLAG_VAR_VOID=1<<6,
 
 	FLAG_HANDLE_DLL=1<<0,

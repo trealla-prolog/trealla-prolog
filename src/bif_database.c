@@ -1436,10 +1436,9 @@ static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p
 			out_printf(q, ", '%s'", C_STR(q, tmp));
 
 		if (is_var(tmp))
-			out_printf(q, ", global=%d, void=%d, local=%d, temp=%d, anon=%d",
+			out_printf(q, ", global=%d, void=%d, temp=%d, anon=%d",
 				is_global(tmp)?1:0, is_void(tmp)?1:0,
-				is_local(tmp)?1:0, is_temporary(tmp)?1:0,
-				is_anon(tmp)?1:0);
+				is_temporary(tmp)?1:0, is_anon(tmp)?1:0);
 
 		if (is_ref(tmp))
 			out_printf(q, ", slot=%u, ctx=%u", tmp->var_num, tmp->val_ctx);

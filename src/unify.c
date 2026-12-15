@@ -1127,7 +1127,7 @@ static bool unify_structs(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 static bool unify_var(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth)
 {
 	bool occurs = q->flags.occurs_check != OCCURS_CHECK_FALSE;
-	bool check = !is_local(p1) && (occurs || (q->sto_watch && !q->sto_seen));
+	bool check = occurs || (q->sto_watch && !q->sto_seen);
 	bool was_cyclic = check && is_cyclic_term(q, p2, p2_ctx);
 
 	if (!set_var(q, p1, p1_ctx, p2, p2_ctx))

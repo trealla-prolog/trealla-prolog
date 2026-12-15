@@ -2795,7 +2795,7 @@ bool module_dump_term(module* m, cell *p1)
 			printf(", '%s'", C_STR(q, tmp));
 
 		if (is_var(tmp))
-			printf(", local=%d, temp=%d, anon=%d", is_local(tmp), is_temporary(tmp), is_anon(tmp));
+			printf(", temp=%d, anon=%d", is_temporary(tmp), is_anon(tmp));
 
 		if (is_ref(tmp))
 			printf(", slot=%u, ctx=%u", tmp->var_num, tmp->val_ctx);

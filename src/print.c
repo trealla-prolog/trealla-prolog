@@ -936,8 +936,6 @@ static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 		emit(q, "g");
 	} else if (is_void(c)) {
 		emit(q, "v");
-	} else if (is_local(c)) {
-		emit(q, "l");
 	} else if (is_temporary(c)) {
 		emit(q, "t");
 	}
