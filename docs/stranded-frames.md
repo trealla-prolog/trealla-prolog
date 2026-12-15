@@ -388,7 +388,7 @@ the caller's, below the current one, and frames are freed only from the top. Fre
 current frame still refers to in it (head unification leaves such references, as `globalize_tail_call()` copies them
 for a vetoed tail call), then moving the current frame down over it, as `reuse_frame()` does at call time, and
 renumbering everything that names the current frame's index. `docs/gc-feasibility.md` describes the same frames,
-"stranded below a live frame".
+"stranded below a live frame". That is now built, as below.
 
 **C as built** (`drop_cut_frames()`, `src/query.c`). `cut()` ends with it unless it started a cleanup, and it frees
 through `free_frames_from()`, the part of `drop_frames()` that unshares the slots and drops the trail entries. A cut
@@ -407,11 +407,29 @@ of ground terms, which are never read (`drop_frames()` leaves the same). Chess r
 cycles and memory unchanged; giso_07 is unchanged, and a cut with nothing above costs nothing measurable. The test
 is `tests/sundry/cut_stranded_frames.pl`.
 
+**To-do 51 as built** (`collapse_cut_frame()`, `src/query.c`). `cut()` ends with it, after `drop_cut_frames()`. When
+nothing is above the current frame, the frames between it and the one it returns to are its caller's, which its call
+ended (`push_frame()` set it to return past them), and no choicepoint left can resume them, the cut moves the
+current frame down over them. `globalize_collapse()` first copies out what its slots refer to in those frames, or on
+the heap since the lowest of them began; the slots then move down as `reuse_frame()` moves them, a reference naming
+the current frame now names the lowest, the trail entries naming any of them go as `free_frames_from()` drops them,
+and the heap the current frame built winds back, as its return would wind it (a frame below, resumed since the
+lowest began, may have built on the heap in between: a fact that returned with a choice, then its caller's `=../2`).
+It refuses under an open hook or residue scan, past a pinned frame or one holding an attributed variable (an
+attribute names its own frame by index, and the copy would pin it, so a `freeze/2` loop keeps its frames), with
+slots not together on top (once a slot page), and while the clause runs off the heap: a cut in a then-branch of an
+uncompiled clause, whose run-time body names the frame by index (`dup_cells_by_ref()`) and would be wound back. The
+to-do 51 loops at N=100000 went from a frame an iteration to 3, consulted, asserted and in a 600-clause predicate;
+an accumulator copies one list cell an iteration, as a vetoed tail call does. Chess runs 0.1% more instructions,
+memory unchanged; giso_07 is unchanged. The test is `tests/sundry/cut_collapse_frames.pl`. Found on the way, and
+left: stranded frames whose slots run past a slot page aren't freed when the loop returns either, as
+`free_frames_from()` takes only slots on the current page, so 1,000 of them stay until the query ends.
+
 **Combining.** The three bugs are fixed and C is built, so what remains is B, with the wider test, the new bound and
-its gate, for the `is_fact` rule and the early drops, and to-do 51. With C the next-cut flag could go, at two costs:
-a consulted fact matched before a cut would keep its clause choice until the cut instead of dropping it at the
-match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that the
-early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not
+its gate, for the `is_fact` rule and the early drops; to-do 51 is built too. With C the next-cut flag could go, at
+two costs: a consulted fact matched before a cut would keep its clause choice until the cut instead of dropping it
+at the match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that
+the early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not
 measured). Measure the first with giso and the chess benchmark.
 
 ## Tests

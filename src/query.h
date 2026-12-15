@@ -165,6 +165,7 @@ bool alloc_global(query *q, pl_ctx *ctx, unsigned *var_num);
 void global_slot(pl_idx n, pl_ctx *ctx, unsigned *var_num);
 cell *globalize(query *q, cell *v, pl_ctx v_ctx);
 bool globalize_tail_call(query *q, unsigned num_vars);
+bool globalize_collapse(query *q, pl_ctx lo);
 void pin_refs(query *q, const cell *c, pl_idx num_cells, pl_ctx from);
 bool valid_list(query *q, cell *c, pl_ctx c_ctx);
 void make_call(query *q, cell *tmp);

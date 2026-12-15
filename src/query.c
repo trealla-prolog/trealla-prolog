@@ -2594,6 +2594,7 @@ bool drop_barrier(query *q, pl_idx cp)
 }
 
 static void drop_cut_frames(query *q);
+static void collapse_cut_frame(query *q);
 
 void cut(query *q)
 {
@@ -2636,6 +2637,7 @@ void cut(query *q)
 	}
 
 	drop_cut_frames(q);
+	collapse_cut_frame(q);
 }
 
 static bool resume_any_choices(const query *q, const frame *f)
@@ -2757,6 +2759,124 @@ static void drop_cut_frames(query *q)
 	}
 
 	free_frames_from(q, lo);
+}
+
+// A call that left a choice for later clauses took a frame of its own though it ended its caller's (push_frame() sets it
+// to return past them): with the choice cut, nothing resumes the frames in between. Move this one down over them, as
+// reuse_frame() does for a tail call, once what its slots refer to in them or on the heap since is copied out. Not
+// under an open hook or residue scan, past a pinned frame, nor while this clause runs off the heap the move winds back.
+
+static void collapse_cut_frame(query *q)
+{
+	const pl_ctx cur = q->st.cur_ctx;
+	frame *f = GET_CURR_FRAME();
+
+	if ((cur <= FIRST_STACK_FRAME) || ((cur - 1) <= f->prev) || (q->st.fp != (cur + 1)) || !q->pl->opt)
+		return;
+
+	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
+	pl_ctx lo = cur;
+
+	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
+		&& !GET_FRAME(lo - 1)->no_recov)
+		lo--;
+
+	if ((lo == cur) || f->no_recov || q->run_hook || q->hook_tp || q->residue_depth || q->residue_sticky)
+		return;
+
+	frame *f_lo = GET_FRAME(lo);
+	slot *base = f_lo->slots;
+	pl_idx n = 0;
+
+	for (pl_ctx i = lo; i <= cur; i++)
+		n += GET_FRAME(i)->actual_slots;
+
+	if ((base < q->st.sp_page->slots) || (base > q->st.sp) || ((pl_idx)(q->st.sp - base) != n)
+		|| is_heap_since(q, f_lo, q->st.instr))
+		return;
+
+	// The copy would pin the frame of an attributed variable it met, for good: give up before it can.
+
+	for (pl_ctx i = lo; i <= cur; i++) {
+		const frame *g = GET_FRAME(i);
+
+		for (unsigned j = 0; j < g->actual_slots; j++) {
+			const cell *c = &get_slot(q, g, j)->c;
+
+			if (is_empty(c) && c->val_attrs)
+				return;
+		}
+	}
+
+	if (!globalize_collapse(q, lo))
+		return;
+
+	for (pl_ctx i = lo; i < cur; i++) {
+		const frame *g = GET_FRAME(i);
+
+		for (unsigned j = 0; j < g->actual_slots; j++) {
+			slot *e = get_slot(q, g, j);
+			unshare_cell(&e->c);
+			memset(e, 0, sizeof(slot));
+		}
+	}
+
+	// A move, as reuse_frame()'s: what refers to this frame now refers to frame lo. Every slot moves down or stays.
+
+	const unsigned num_vars = f->actual_slots;
+
+	for (unsigned i = 0; i < num_vars; i++) {
+		slot *from = get_slot(q, f, i);
+		cell *c = &from->c;
+
+		if ((is_ref(c) || is_indirect(c)) && (c->val_ctx == cur))
+			c->val_ctx = lo;
+
+		if (from != (base + i)) {
+			base[i] = *from;
+
+			if (from >= (base + num_vars))
+				memset(from, 0, sizeof(slot));
+		}
+	}
+
+	// Their trail entries, and this frame's, only ever released what the slots held: no choicepoint left can resume
+	// any of them, as free_frames_from() finds.
+
+	pl_idx w = f_lo->tp;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.tp > w))
+		w = GET_CURR_CHOICE()->st.tp;
+
+	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if ((tr->val_ctx >= lo) && (tr->val_ctx <= cur))
+			continue;
+
+		if (w != r)
+			*get_trail(q, w) = *tr;
+
+		w++;
+	}
+
+	while (q->st.tp > w)
+		pop_trail(q);
+
+	// Only this frame's heap goes, as its return would take it: a frame below lo, resumed since lo began, may have
+	// built on the heap in between.
+
+	const pl_idx tp = f_lo->tp;
+	*f_lo = *f;
+	f_lo->slots = base;
+	f_lo->ovf = q->slot_pages->slots;
+	f_lo->initial_slots = f_lo->actual_slots = num_vars;
+	f_lo->tp = tp;
+	q->total_recovs += cur - lo;
+	q->st.cur_ctx = lo;
+	q->st.fp = lo + 1;
+	q->st.sp = base + num_vars;
+	wind_heap(q, f_lo);
 }
 
 // Resume at next goal in previous clause...
