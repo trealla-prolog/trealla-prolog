@@ -192,12 +192,12 @@ serve_(C, Peer, Goal, Scheme, Port, Max, Kept) :-
 	;	read_request(Line, C, Peer, Scheme, Port, Request) ->
 		memberchk(method(Method), Request),
 		run_goal(call(Goal, Request), Reply),
-		respond(Reply, C, Method, loop(Port, Max), Kept)
+		respond(Reply, C, Method, loop(Port, Max, Request), Kept)
 	;	send_reply(C, get, reply(400, [], "Bad Request\n")), Kept = false
 	).
 
-% respond(+Reply, +C, +Method, +Where, -Kept): Where is loop(Port, Max) in the server's loop, or spawned on a
-% request's own thread, where a further http_spawn/2 runs in place.
+% respond(+Reply, +C, +Method, +Where, -Kept): Where is loop(Port, Max, Request) in the server's loop, or
+% spawned on a request's own thread, where a further http_spawn/2 runs in place.
 
 respond(switch(Goal, Options), C, _, _, Kept) :- !,
 	switch_protocol(C, Goal, Options, Kept).
@@ -210,22 +210,35 @@ respond(Reply, C, Method, _, false) :-
 
 % A spawned request is counted under its connection, which stays open, so unique, until its thread has uncounted it.
 
-spawn(loop(Port, Max), Goal, Options, C, Method, Kept) :-
+spawn(loop(Port, Max, Request), Goal, Options, C, Method, Kept) :-
 	current_prolog_flag(threads, true),
 	!,
 	(	Max \== infinite, findall(x, '$http_spawned'(Port, _), Xs), length(Xs, N), N >= Max ->
-		http_reply(busy, Reply), send_reply(C, Method, Reply), Kept = false
+		refuse(C, Method, Request), Kept = false
 	;	assertz('$http_spawned'(Port, C)),
 		(catch(thread_create(spawned(Goal, C, Method, Port), _, [detached(true)|Options]), E, true) -> true ; E = failed),
 		(	var(E) -> Kept = true
 		;	retract('$http_spawned'(Port, C)),
 			report(E),
-			http_reply(busy, Reply), send_reply(C, Method, Reply), Kept = false
+			refuse(C, Method, Request), Kept = false
 		)
 	).
 spawn(_, Goal, _, C, Method, Kept) :-
 	run_goal(Goal, Reply),
 	respond(Reply, C, Method, spawned, Kept).
+
+% The 503, then up to 1 MB of the request's body read and dropped, half a second at most between reads: a socket
+% closed with input unread is reset, and a client still sending would lose the 503 to the reset. A body the
+% handler read already costs the half second.
+
+refuse(C, Method, Request) :-
+	http_reply(busy, Reply),
+	send_reply(C, Method, Reply),
+	(	memberchk(content_length(Len), Request), integer(Len), Len > 0 ->
+		N is min(Len, 1048576),
+		catch((set_stream(C, timeout(0.5)), '$bread'(C, N, _)), _, true)
+	;	true
+	).
 
 % A cleanup, so a thread ended by thread_exit/1 or an abort still uncounts and closes its connection.
 
