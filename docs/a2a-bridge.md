@@ -408,16 +408,16 @@ The card is a Prolog term, made JSON when served:
 
 ## Order of work
 
-**On main, done** in v4.1.10 to v4.1.12, and merged into `nodes`:
-1. `http_spawn/2`, with the handler option `spawn(Options)` and the server option `max_spawned(N)`.
-2. `http_stream_reply/2`.
-3. Streaming reads of chunked bodies in `http_open/3`.
+**Done on main** in v4.1.10 to v4.1.12, and merged into `nodes`:
+- `http_spawn/2`, with the handler option `spawn(Options)` and the server option `max_spawned(N)`;
+- `http_stream_reply/2`;
+- streaming reads of chunked bodies in `http_open/3`.
 
 `library(mcp)`'s HTTP side doesn't use `http_spawn/2` yet, so one slow tool call still holds up its server. That is a small change of its own, apart from the bridge.
 
-**On `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
+**To do, on `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
 
-4. **`library(a2a)`'s server over JSON-RPC:**
+1. **`library(a2a)`'s server over JSON-RPC:**
    - the bridge actor and its table;
    - `SendMessage` (blocking, and with `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
    - the card at the well-known path;
@@ -425,9 +425,9 @@ The card is a Prolog term, made JSON when served:
    - the waiting of *How a waiting request hears from its task*, cancelling, `max_tasks(N)` and `ask_timeout(Secs)`;
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
-5. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments.
-6. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 4, then against the Python SDK's sample agent.
-7. **Later, each on its own:**
+2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments.
+3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent.
+4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths);
    - push notifications;
    - the extended card;
