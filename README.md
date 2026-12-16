@@ -3171,8 +3171,14 @@ clients can hold.
 `group(Group)` as the Agent puts a process group's members behind one
 endpoint: each task goes to one member on this node or a trusted peer,
 which gets `a2a(Group, Parts, Info)` and answers `reply(Parts)`,
-`reject(Parts)` or `error(E)`, as *a2a_forward/2,4* sends it; a goal
-may call that to route a task itself.
+`reject(Parts)` or `error(E)`, as *a2a_forward/2,4* sends it; a goal may
+call that to route a task itself. `group(Group)` among the tools of
+`tools(Model, Tools)` lets the model route instead: each distinct member
+card, `[name(N), description(D)]` with an optional `schema(S)`, is a
+tool, sent the model's arguments as an MCP tool would be. The default
+card, or a `card(Card)` whose skills hold `group(Group)`, then lists a
+skill for each such card, read at each request and signed again only
+when the list changes.
 
 With `push(Options)` it also serves push notifications: a client registers
 a webhook for a task, with `CreateTaskPushNotificationConfig` or inside

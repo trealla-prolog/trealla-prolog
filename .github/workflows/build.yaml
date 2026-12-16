@@ -167,6 +167,8 @@
             diff tests/misc/a2a_sign.expected a2a_sign.out
             bash tests/misc/a2a_groups.sh > a2a_groups.out
             diff tests/misc/a2a_groups.expected a2a_groups.out
+            bash tests/misc/a2a_member_tools.sh > a2a_member_tools.out
+            diff tests/misc/a2a_member_tools.expected a2a_member_tools.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

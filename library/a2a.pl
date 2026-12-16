@@ -21,6 +21,8 @@
 %	tools(Model, Tools)	llm_agent/4 with Tools, as mcp_serve/3 takes them, and Model its options, where system(Text)
 %				is a system prompt. Each message is a task of its own: its text and data parts are the user's
 %				turn, the model's reply the task's message, and the turns before it in its context the history.
+%				Tools may also hold group(Group): at each task's start, a tool for each distinct card of a
+%				member on this node or a trusted peer, after the others (see below)
 %	group(Group)		each task goes to one member of the process group Group, as a2a_forward(Group, Parts)
 %				sends it; Group is a ground term, as pg_join/3 takes it
 %
@@ -52,6 +54,14 @@
 % in From. A member's failures are error(a2a_member(Group, Why), _), Why none, busy, too_big, timeout, ended,
 % bad_answer or error(E), and a task failing with one says why without naming a member.
 %
+% A member card is pg_join/3's Card as [name(N), description(D)], with schema(S), JSON text or a json_chars//1 term
+% for an object, tags(Texts) and examples(Texts) optional; other cards, [] among them, give no tool. Equal cards are
+% one tool, sent to any of their members; other cards with one name, or a tool's, get _2, _3 in standard order. Its
+% member is sent actor_call(Pid, Args, Result, Secs), Args the model's arguments, {"message": Text} unless schema(S)
+% says otherwise, as mcp_serve/3's tool with goal actor_call(Pid) is, and answers the result, text, JSON or a number,
+% or error(E), error(busy) passing the call on; a failure reaches the model as a2a_member(Tool, Why). With group
+% entries and no tool at all, a task fails as having no member.
+%
 % Parts are a list of text(String), data(JSON), url(URL, Opts) and raw(Bytes, Opts), Bytes a string of byte values,
 % sent as base64, and Opts holding media_type(Type), filename(Name) and metadata(JSON); text/2 and data/2 take Opts
 % as well. JSON is a json_chars//1 term, and text where parts are expected is [text(Text)].
@@ -61,7 +71,9 @@
 %	card(card(Name, Description, Version, Skills, Opts))	each skill skill(Id, Name, Description, Tags, Examples), and
 %			Opts holding provider(Organization, URL), documentation_url(URL), icon_url(URL), input_modes(Types) and
 %			output_modes(Types), ["text/plain"] unless given. Without it the card is tpl's, with a skill for each
-%			tool, or one for the goal.
+%			tool and group(Group) for each group entry, or one for the goal. A card whose skills hold
+%			group(Group) is live: at each GET, its skills are followed by one for each distinct member card of
+%			those groups, named as their tools are, and it is built and signed again only when they change
 %	extended_card(Card)	the card GetExtendedAgentCard gives, a card(...) as card(...) takes, or else a goal,
 %			call(Goal, Caller, Card) giving each caller its own and failing for one that has none, Caller as
 %			tokens(...) names it, or default; it needs token(Token) or tokens(...), and the card then says
@@ -284,18 +296,22 @@ a2a_serve(Transport, MAgent, Options) :-
 	extended_option(Options, M, Want, Bs, Push, Url, Signers, Ctx, Ext),
 	(Ext == none -> XC = false ; XC = true),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
-	card_json(C0, Want, Bs, Push, XC, Ctx, CardUrl0, CardJ0),
-	signed_card(Signers, Url, CardUrl0, CardJ0, CardUrl, CardJ),
+	card_groups(C0, Ctx, C1, Groups),
+	card_json(C1, Want, Bs, Push, XC, Ctx, CardUrl0, CardJ0),
+	signed_card(Signers, Url, CardUrl0, CardJ0, CardUrl1, CardJ1),
+	(	Groups == [] -> Card = card(CardUrl1, CardJ1)
+	;	Card = live(C1, Groups, Want, Bs, Push, XC, Signers, Url)
+	),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
 	gen_server_start(a2a:bridge, bc(ag(Agent, MT), MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Kind = tools ; Kind = goal),
 	input_modes(CardJ0, Modes),
 	Form = form(Kind, Modes),
-	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs, Push, Ext),
+	Srv = srv(B, Path, Want, Origins, MaxBody, Card, Url, Form, KA, Bs, Push, Ext),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
-		catch(gen_server_stop(B, true, 10), _, true)).
+		(catch(gen_server_stop(B, true, 10), _, true), retractall(live_card(B, _, _, _, _)))).
 
 agent(A, _, Ctx, _) :- var(A), !, throw(error(instantiation_error, Ctx)).
 agent(goal(G), M, _, goal(M:G)) :- !, must_be(callable, G).
@@ -304,12 +320,15 @@ agent(tools(Model, Tools0), M, Ctx, tools(TM, Opts, System, Tools)) :-
 	must_be(list, Model),
 	strip_module(M:Tools0, TM, Tools),
 	must_be(list, Tools),
-	maplist(mcp:listed(Ctx), Tools, _),
+	maplist(tool_entry(Ctx), Tools),
 	(	select(system(S), Model, Opts) -> llm:text_(S, System, Ctx)
 	;	Opts = Model, System = none
 	).
 agent(group(G), _, Ctx, group(G)) :- !, group_(G, Ctx).
 agent(A, _, Ctx, _) :- throw(error(domain_error(a2a_agent, A), Ctx)).
+
+tool_entry(Ctx, T) :- nonvar(T), T = group(G), !, group_(G, Ctx).
+tool_entry(Ctx, T) :- mcp:listed(Ctx, T, _).
 
 group_(G, Ctx) :-
 	(	var(G) -> throw(error(instantiation_error, Ctx))
@@ -403,11 +422,46 @@ default_card(goal(_), card(tpl, "A Trealla Prolog agent", V, [skill(agent, "Agen
 default_card(group(_), C) :- default_card(goal(_), C).
 default_card(tools(_, _, _, Tools), card(tpl, "A Trealla Prolog agent", V, Skills, [])) :-
 	tpl_version(V),
-	findall(skill(N, N, D, [], []), member(tool(N, D, _, _), Tools), Skills).
+	findall(S, (member(T, Tools), (T = group(_) -> S = T ; T = tool(N, D, _, _), S = skill(N, N, D, [], []))), Skills).
 
 tpl_version(V) :-
 	(	current_prolog_flag(version_data, trealla(A, B, C, _)) -> format(chars(V), "~d.~d.~d", [A, B, C])
 	;	V = "0"
+	).
+
+% A card whose skills hold group(Group) is live: the card without them, and the groups named.
+
+card_groups(C, Ctx, C1, Groups) :-
+	(	nonvar(C), C = card(N, D, V, Skills0, Os), is_list(Skills0) ->
+		findall(G, (member(S, Skills0), nonvar(S), S = group(G)), Groups),
+		maplist(group_ctx(Ctx), Groups),
+		findall(S, (member(S, Skills0), \+ (nonvar(S), S = group(_))), Skills),
+		C1 = card(N, D, V, Skills, Os)
+	;	C1 = C, Groups = []
+	).
+
+group_ctx(Ctx, G) :- group_(G, Ctx).
+
+% A live card's skills are its own, then one for each distinct member card of its groups, read at each GET. It is
+% built and signed again only when they change, the last kept for the server B; only the server's loop reads it.
+
+:- dynamic(live_card/5).
+
+served_card(card(U, J), _, card(U, J)).
+served_card(live(C, Groups, Want, Bs, Push, XC, Signers, Url), B, card(U, J)) :-
+	group_members(Groups, Key),
+	(	live_card(B, Key0, _, U0, J0), Key0 =@= Key -> U = U0, J = J0
+	;	C = card(N, D, V, Skills0, Os),
+		findall(I, (member(skill(I0, _, _, _, _), Skills0), llm:text_(I0, Is, a2a_serve/3), atom_chars(I, Is)), Taken),
+		group_cards(Key, Taken, Named),
+		findall(skill(T, Nm, Ds, Ts, Es), member(T-mc(_, Nm, Ds, _, Ts, Es), Named), MSkills),
+		append(Skills0, MSkills, Skills),
+		(	live_card(B, _, Skills1, U0, J0), Skills1 == Skills -> U = U0, J = J0
+		;	card_json(card(N, D, V, Skills, Os), Want, Bs, Push, XC, a2a_serve/3, U1, J1),
+			signed_card(Signers, Url, U1, J1, U, J)
+		),
+		retractall(live_card(B, _, _, _, _)),
+		assertz(live_card(B, Key, Skills, U, J))
 	).
 
 binding_name(jsonrpc, "JSONRPC").
@@ -1000,8 +1054,9 @@ caller(Want, Request, Caller) :-
 % The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
 
 card_reply(Srv, Request) :-
-	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _, _, _),
+	Srv = srv(B, Path, _, _, _, Card0, Url0, _, _, _, _, _),
 	endpoint(Url0, Path, Request, Url),
+	served_card(Card0, B, Card),
 	copy_term(Card, card(Url, J)),
 	once(phrase(json_chars(J), Cs)),
 	(	catch(crypto_data_hash(Cs, H, [algorithm(sha256)]), _, fail) -> true
@@ -2383,7 +2438,8 @@ outcome(E, _, done(failed, Msg)) :-
 	format(chars(Cs), "~q", [E]),
 	agent_message(Cs, Msg).
 
-tools_turn(B, Id, M, Opts, System, Tools, Turns, Text) :-
+tools_turn(B, Id, M, Opts, System, Tools0, Turns, Text) :-
+	turn_tools(Tools0, Tools),
 	(System == none -> Ms0 = Turns ; Ms0 = [system-System|Turns]),
 	append(Ms0, [user-Text], Ms),
 	llm_agent(Ms, M:Tools, Reply0, Opts),
@@ -2498,15 +2554,18 @@ answer_(A, _) :- var(A), !, fail.
 answer_(reply(P), reply(Ps)) :- catch((parts_(P, Ps0, a2a_forward/4), maplist(user_part, Ps0, Ps)), _, fail).
 answer_(reject(P), reject(Ps)) :- catch((parts_(P, Ps0, a2a_forward/4), maplist(user_part, Ps0, Ps)), _, fail).
 
-% Group's members on this node and trusted peers, none where webnodes isn't loaded, as no node can have started.
+% Group's members on this node and trusted peers, with their cards, none where webnodes isn't loaded, as no node can
+% have started.
+
+member_pc(Group, P, C) :-
+	current_module(webnodes),
+	webnodes:pg_members(Group, Ms),
+	member(P-C, Ms),
+	member_here(P).
 
 members(Group, Ps) :-
-	(	current_module(webnodes) ->
-		webnodes:pg_members(Group, Ms),
-		findall(P, (member(P-_, Ms), member_here(P)), Ps0),
-		sort(Ps0, Ps)
-	;	Ps = []
-	).
+	findall(P, member_pc(Group, P, _), Ps0),
+	sort(Ps0, Ps).
 
 member_here(P) :- integer(P), !.
 member_here('@'(_, N)) :- (webnodes:node_self(N) -> true ; webnodes:level_of(N, trusted)).
@@ -2536,6 +2595,93 @@ member_call([P|Ps], Why0, Group, Req, T, A) :-
 	;	A0 == error(busy) -> member_call(Ps, busy, Group, Req, T, A)
 	;	A = A0
 	).
+
+% A member card [name(N), description(D)], with schema(S), tags(Ts) and examples(Es) optional, as mc(Base, Name,
+% Desc, Schema, Tags, Examples), Base the tool name it asks for. Any other card is no tool, and fails.
+
+member_card(C, mc(Base, N, D, S, Ts, Es)) :-
+	catch(member_card_(C, Base, N, D, S, Ts, Es), _, fail).
+
+member_card_(C, Base, N, D, S, Ts, Es) :-
+	is_list(C),
+	memberchk(name(N0), C), llm:text_(N0, Ns, a2a_serve/3), Ns \== [], tool_name(Ns, Base), pack(Ns, N),
+	memberchk(description(D0), C), llm:text_(D0, Ds, a2a_serve/3), pack(Ds, D),
+	(	memberchk(schema(S0), C) ->
+		llm:schema_(S0, S1, a2a_serve/3),
+		ground(S1), json_term(S1),
+		S1 = pairs(Fs), once((member(string(K)-string(O), Fs), K == "type")), O == "object",
+		json_pack(S1, S)
+	;	message_schema(S)
+	),
+	(memberchk(tags(T0), C) -> card_texts(T0, Ts) ; Ts = []),
+	(memberchk(examples(E0), C) -> card_texts(E0, Es) ; Es = []),
+	ground(S-Ts-Es).
+
+card_texts(L, Ss) :- is_list(L), findall(S, (member(T, L), llm:text_(T, Cs, a2a_serve/3), pack(Cs, S)), Ss).
+
+% Groups' members with their cards, each list Group-[Pid-Card, ...], read once.
+
+group_members(Groups, GMs) :-
+	findall(G-Ms, (member(G, Groups), findall(P-C, member_pc(G, P, C), Ms)), GMs).
+
+% The distinct cards of members GMs in standard order, each Name-Card, Name the card's Base unless Taken or an
+% earlier card has it, else Base_2, Base_3 and on. Each distinct card is read once, however many replicas it has.
+
+group_cards(GMs, Taken, Named) :-
+	findall(C, (member(_-Ms, GMs), member(_-C, Ms)), Cs0),
+	sort(Cs0, Cs),
+	findall(MC, (member(C, Cs), member_card(C, MC)), MCs0),
+	sort(MCs0, MCs),
+	findall(T-x, member(T, Taken), TPs),
+	list_to_assoc(TPs, TA),
+	card_names(MCs, '$none'-0, TA, Named).
+
+% Cards with one Base are next to each other, so a run's suffixes go on from the last; no tool name holds a $.
+
+card_names([], _, _, []).
+card_names([MC|MCs], Prev-I0, TA0, [Name-MC|Ns]) :-
+	MC = mc(Base, _, _, _, _, _),
+	(Base == Prev -> I1 is I0 + 1 ; I1 = 1),
+	free_name(Base, I1, TA0, Name, I),
+	put_assoc(Name, TA0, x, TA),
+	card_names(MCs, Base-I, TA, Ns).
+
+free_name(Base, I0, TA, Name, I) :-
+	(	I0 =:= 1 -> Name0 = Base
+	;	format(chars(Sf), "_~d", [I0]), atom_chars(Base, Bs), length(Sf, L), K is 64 - L,
+		(length(B1, K), append(B1, _, Bs) -> true ; B1 = Bs),
+		append(B1, Sf, Cs), atom_chars(Name0, Cs)
+	),
+	(get_assoc(Name0, TA, _) -> I1 is I0 + 1, free_name(Base, I1, TA, Name, I) ; Name = Name0, I = I0).
+
+% Tools with each group(Group) entry replaced, at the task's start, by a tool for each distinct member card, after the
+% others; with entries but no tool at all, the task fails as having no member.
+
+turn_tools(Tools, Tools) :- \+ memberchk(group(_), Tools), !.
+turn_tools(Tools0, Tools) :-
+	findall(T, (member(T, Tools0), T \= group(_)), Static),
+	findall(G, member(group(G), Tools0), Groups),
+	findall(N, member(tool(N, _, _, _), Static), Taken),
+	group_members(Groups, GMs),
+	group_cards(GMs, Taken, Named),
+	findall(tool(N, D, S, a2a:member_tool(Groups, MC, N)), (member(N-MC, Named), MC = mc(_, _, D, S, _, _)), MTs),
+	append(Static, MTs, Tools),
+	(Tools == [] -> throw(error(a2a_member(Groups, none), a2a_forward/4)) ; true).
+
+% A member tool's call: a member of Groups whose card is Card, sent the model's arguments, its answer the result.
+
+member_tool(Groups, Card, Name, Args, Result) :-
+	group_members(Groups, GMs),
+	findall(C, (member(_-Ms, GMs), member(_-C, Ms)), Cs0),
+	sort(Cs0, Cs),
+	findall(C, (member(C, Cs), member_card(C, Card1), Card1 == Card), Same),
+	findall(P, (member(_-Ms, GMs), member(P-C, Ms), member(C1, Same), C1 =@= C), Ps0),
+	sort(Ps0, Ps1),
+	rotated(Ps1, Ps),
+	(catch(nb_getval('$a2a_member', m(_, MT)), _, fail) -> true ; MT = 300),
+	json_pack(Args, Args1),
+	member_call(Ps, none, Name, Args1, MT, A),
+	(nonvar(A), A = error(E) -> throw(error(a2a_member(Name, error(E)), a2a_forward/4)) ; Result = A).
 
 why_text(none, "No member could take the task").
 why_text(busy, "Every member is busy").
@@ -3911,10 +4057,12 @@ a2a_tool(URL, Tool, Options) :-
 	Card = card(CName, CDesc, _, Skills, _),
 	(Name0 == none -> tool_name(CName, Name) ; Name = Name0),
 	tool_description(CDesc, Skills, Desc),
-	Schema = pairs([string("type")-string("object"), string("properties")-pairs([string("message")-
-		pairs([string("type")-string("string"), string("description")-string("The message for the agent")])]),
-		string("required")-list([string("message")])]),
+	message_schema(Schema),
 	Tool = tool(Name, Desc, Schema, a2a:tool_call(A, Os)).
+
+message_schema(pairs([string("type")-string("object"), string("properties")-pairs([string("message")-
+		pairs([string("type")-string("string"), string("description")-string("The message for the agent")])]),
+		string("required")-list([string("message")])])).
 
 % A tool's name as models take them: letters, digits, _ and -, each other character _, and at most 64.
 
