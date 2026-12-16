@@ -7449,7 +7449,12 @@ bool bif_iso_qualify_2(query *q)
 	if (!call_check(q, p2, &status, false))
 		return status;
 
-	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, 4);
+	// A cut in Goal cuts the clause, as in SWI: M:Goal sets the module, it isn't a meta-call. A Goal that was a
+	// variable in the clause is called as call/1 would (ISO 7.6.2), and its cuts stay inside.
+	const cell *raw = q->st.instr + 1;
+	raw += raw->num_cells;
+	const bool opaque = is_var(raw);
+	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, opaque ? 4 : 2);
 	CHECKED(tmp);
 	pl_idx num_cells = 0;
 
@@ -7467,10 +7472,17 @@ bool bif_iso_qualify_2(query *q)
 
 	num_cells += p2->num_cells;
 	make_instr(tmp+num_cells++, g_true_s, bif_iso_true_0, 0, 0); // see query fact matching
-	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
-	make_uint(tmp+num_cells++, q->st.cp);
+
+	if (opaque) {
+		make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
+		make_uint(tmp+num_cells++, q->st.cp);
+	}
+
 	make_call(q, tmp+num_cells);
-	CHECKED(push_fail_on_retry_with_barrier(q));
+
+	if (opaque)
+		CHECKED(push_fail_on_retry_with_barrier(q));
+
 	q->st.instr = tmp;
 	q->st.m = m;
 	return true;
