@@ -2278,6 +2278,30 @@ static pl_flt rnd(query *q)
 	return (pl_flt)tpl_rand_r(&q->rand_seed) / ((pl_flt)TPL_RAND_MAX + 1.0);	// [0.0,1.0), never 1.0 itself
 }
 
+// 64 random bits, from as many draws as it takes
+static uint64_t rnd_u64(query *q)
+{
+	uint64_t r = 0;
+
+	for (uint64_t m = UINT64_MAX; m; m /= ((uint64_t)TPL_RAND_MAX + 1))
+		r = r * ((uint64_t)TPL_RAND_MAX + 1) + tpl_rand_r(&q->rand_seed);
+
+	return r;
+}
+
+// Uniform in [0,span): draws below 2^64 mod span are dropped, as a plain modulo would favour the low values
+static uint64_t rnd_below(query *q, uint64_t span)
+{
+	const uint64_t skip = -span % span;
+	uint64_t r;
+
+	do {
+		r = rnd_u64(q);
+	} while (r < skip);
+
+	return r % span;
+}
+
 // A seed goes through murmur3's finaliser, as rand_r()'s first value is nearly proportional to it; the inverse lets get_seed/1 hand back one that restores the state
 
 static unsigned seed_mix(unsigned h)
@@ -2326,9 +2350,15 @@ static bool bif_random_between_3(query *q)
 	if (!is_smallint(p2))
 		return throw_error(q, p2, p2_ctx, "type_error", "integer");
 
+	// In [Low,High] including both, failing if High < Low, as in SWI
+	const pl_int lo = get_smallint(p1), hi = get_smallint(p2);
+
+	if (hi < lo)
+		return false;
+
+	const uint64_t span = (uint64_t)hi - (uint64_t)lo + 1;		// 0 for the whole 64-bit range
 	cell tmp;
-	pl_int r = rnd(q) * ((int64_t)TPL_RAND_MAX+1);
-	make_int(&tmp, get_smallint(p1) + (r % get_smallint(p2)));
+	make_int(&tmp, (pl_int)((uint64_t)lo + (span ? rnd_below(q, span) : rnd_u64(q))));
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
