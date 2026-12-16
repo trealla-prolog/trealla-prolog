@@ -23,6 +23,12 @@ run(ask, _, _) :-
 	member(text(Name), Reply),
 	format(string(S), "Hello, ~s", [Name]),
 	a2a_reply(S).
+run(askid, _, _) :-
+	a2a_message_id(M0),
+	a2a_ask("Again?", _),
+	a2a_message_id(M1),
+	format(string(S), "~s then ~s", [M0, M1]),
+	a2a_reply(S).
 run(crash, _, _) :- throw(boom).
 run(fail, _, _) :- fail.
 run(reject, _, _) :- a2a_reject("Not today").

@@ -1,6 +1,6 @@
-:- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_reply/1,
-	a2a_reject/1, a2a_card/2, a2a_card/3, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3, a2a_get/4,
-	a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2, a2a_actor/3, a2a_tool/2, a2a_tool/3]).
+:- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_message_id/1,
+	a2a_reply/1, a2a_reject/1, a2a_card/2, a2a_card/3, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3,
+	a2a_get/4, a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2, a2a_actor/3, a2a_tool/2, a2a_tool/3]).
 
 % Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC and HTTP+JSON bindings; see docs/a2a-bridge.md
 %
@@ -31,6 +31,7 @@
 %	a2a_ask(+Parts, -Reply)		moves to input_required and waits for the client's next message, giving its parts:
 %					at most ask_timeout(Secs), after which the task fails
 %	a2a_task(-Id, -ContextId)	the task's ids, as strings
+%	a2a_message_id(-Id)		the id of the message the task last took, the first or a2a_ask/2's reply, as a string
 %	a2a_reply(+Parts)		the message the task completes with
 %	a2a_reject(+Parts)		ends the task rejected, with Parts as its message
 %
@@ -77,20 +78,22 @@
 %			failures in a row only the task's last change
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
-% A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. Each but the card's GET moves to a thread of its
-% own with http_spawn/2, its body read there, so a slow client, a large message, a SendMessage that waits for its
-% task, as it does unless configuration.returnImmediately, or a stream holds up no other; max_spawned(N) bounds them,
-% one more getting 503. A body refused is read and dropped first, up to 1 MB. Without a token, a GET or HEAD but the
-% card's whose Host is neither loopback nor url(URL)'s host gets 403, as a browser sends no Origin with a same-origin
-% GET.
+% A request needs A2A-Version: 1.0, or gets VersionNotSupportedError, and a message part whose mediaType the card's
+% input modes don't name gets ContentTypeNotSupportedError, as the Python SDK's main branch has it. Each but the
+% card's GET moves to a thread of its own with http_spawn/2, its body read there, so a slow client, a large message,
+% a SendMessage that waits for its task, as it does unless configuration.returnImmediately, or a stream holds up no
+% other; max_spawned(N) bounds them, one more getting 503. A body refused is read and dropped first, up to 1 MB.
+% Without a token, a GET or HEAD but the card's whose Host is neither loopback nor url(URL)'s host gets 403, as a
+% browser sends no Origin with a same-origin GET.
 %
 % Over HTTP+JSON a result is sent bare, and an error as a google.rpc.Status in JSON with the HTTP status, gRPC status
 % and ErrorInfo reason the Python SDK gives it. A query's last value of a field is taken, and an empty one is none.
 %
-% SendStreamingMessage and SubscribeToTask reply with Server-Sent Events: the task, then each change to its status and
-% artifacts, till it ends or asks for input, with a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream
-% more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed; over
-% HTTP+JSON each event is a bare StreamResponse, and an error event holds the error as a reply would.
+% SendStreamingMessage and SubscribeToTask reply with Server-Sent Events: the task, then each change to its status
+% and artifacts, till it ends or asks for input, a subscription to a task already asking till a change ends it, with
+% a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream more than 100 changes behind gets the task's
+% whole artifacts and its status in place of those it missed; over HTTP+JSON each event is a bare StreamResponse, and
+% an error event holds the error as a reply would.
 %
 % GetExtendedAgentCard, and over HTTP+JSON a GET of extendedAgentCard, gives extended_card(Card)'s card with the
 % interfaces, capabilities and security of the card, over HTTP+JSON with Cache-Control: private and Vary:
@@ -259,7 +262,9 @@ a2a_serve(Transport, MAgent, Options) :-
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
 	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
-	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
+	(Agent = tools(_, _, _, _) -> Kind = tools ; Kind = goal),
+	input_modes(CardJ0, Modes),
+	Form = form(Kind, Modes),
 	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs, Push, Ext),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
@@ -1333,10 +1338,12 @@ stream(Srv, Caller, Id, HL, Snap, Seq) :-
 	http_stream_reply(stream_events(Srv, Caller, Id, Snap, J, Seq),
 		[headers([content_type('text/event-stream'), cache_control('no-cache'), x_accel_buffering(no)])]).
 
+% A task already waiting for input doesn't end a subscription, as it doesn't the Python SDK's: only a change does.
+
 stream_events(Srv, Caller, Id, snap(TId, Ctx, State, _, _, _, _), J, Seq, Out) :-
 	sse(Out, result(Id, pairs([string("task")-J]))),
 	flush_output(Out),
-	(ends(State) -> true ; follow(Srv, Caller, Id, TId, Ctx, Seq, Out)).
+	(terminal(State) -> true ; follow(Srv, Caller, Id, TId, Ctx, Seq, Out)).
 
 follow(Srv, Caller, Id, TId, Ctx, Seen, Out) :-
 	(catch(bridge(Srv, events(Caller, TId, Seen), R0), E, true) -> true ; E = failed),
@@ -1475,8 +1482,12 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId, PC), HL, Now) :-
 	(	memberchk(string("parts")-list(PJs), Ms), PJs \== [] -> maplist(part_in, PJs, Parts)
 	;	bad("parts must be a non-empty list")
 	),
-	(	arg(8, Srv, tools), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
+	(	arg(8, Srv, form(tools, _)), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
 		throw(a2a_error(-32005, "This agent takes text and data parts only"))
+	;	arg(8, Srv, form(_, Modes)), Modes \== [],
+		member(P, Parts), arg(2, P, Os), memberchk(media_type(T), Os), media_essence(T, E), \+ memberchk(E, Modes) ->
+		format(chars(M), "Media type ~s is not supported", [T]),
+		throw(a2a_error(-32005, M))
 	;	true
 	),
 	opt_id("contextId", Ms, Ctx),
@@ -1494,6 +1505,23 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId, PC), HL, Now) :-
 		)
 	;	HL = none, Now = false, PC = none
 	).
+
+% The card's input modes as media_essence/2 gives them, its skills having none of their own; a part that names no
+% media type is taken, as the Python SDK has it.
+
+input_modes(pairs(Fs), Modes) :-
+	findall(E, (memberchk(string("defaultInputModes")-list(Ts), Fs), member(string(T), Ts), media_essence(T, E)), Es),
+	sort(Es, Modes).
+
+% Type and subtype in lower case, without parameters, as RFC 2045 compares them.
+
+media_essence(T, E) :-
+	mcp:text_chars(T, Cs0),
+	(append(Cs1, [';'|_], Cs0) -> true ; Cs1 = Cs0),
+	exclude(blank_char, Cs1, Cs2),
+	maplist(mcp:lower_char, Cs2, E).
+
+blank_char(C) :- memberchk(C, [' ', '\t']).
 
 opt_id(Key, Ms, V) :-
 	(	memberchk(string(Key)-J, Ms), J \== null ->
@@ -1551,7 +1579,7 @@ request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
 		new_id(Id),
 		actor_self(B),
-		task_goal(Agent, B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs1, Goal),
+		task_goal(Agent, B, Id, Ctx, Caller, MId, Parts, AskT, Now, Ctxs0, Ctxs1, Goal),
 		cap_contexts(KeepN, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
 			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false,
@@ -1575,7 +1603,7 @@ request(send(Caller, msg(MId, Parts, Ctx0, TId, PC)), _, Now, S0, S, Reply) :-
 		;	PC \== none, \+ sender_of(TId, S0, _), senders_full(S0) -> S = S0, Reply = busy
 		;	Actor = a(Pid, _),
 			maplist(user_part, Parts, UParts),
-			actor_send(Pid, '$a2a_input'(UParts)),
+			actor_send(Pid, '$a2a_input'(MId, UParts)),
 			logged(status(working, none, Now), Seq, Log0, Seq1, Log),
 			HistR1 = [message(MId, user, Parts)|HistR],
 			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, HistR1, Seq1, Cancel, Log, Pcs),
@@ -1813,14 +1841,15 @@ senders_full(st(Conf, _, _, _, Live, _, _)) :-
 
 % The goal of a task's actor, and for tools(Model, Tools) the context touched.
 
-task_goal(goal(G), B, Id, Ctx, _, Parts, AskT, _, Ctxs, Ctxs, task_run(B, Id, Ctx, AskT, call(G, UParts))) :-
-	maplist(user_part, Parts, UParts).
-task_goal(tools(M, Opts, System, Tools), B, Id, Ctx, Caller, Parts, AskT, Now, Ctxs0, Ctxs, Goal) :-
+task_goal(goal(G), B, Id, Ctx, _, MId, Parts, AskT, _, Ctxs, Ctxs, Goal) :-
+	maplist(user_part, Parts, UParts),
+	Goal = task_run(B, Id, Ctx, AskT, MId, call(G, UParts)).
+task_goal(tools(M, Opts, System, Tools), B, Id, Ctx, Caller, MId, Parts, AskT, Now, Ctxs0, Ctxs, Goal) :-
 	(get_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, _)) -> true ; TurnsR = []),
 	put_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, Now), Ctxs),
 	reverse(TurnsR, Turns),
 	parts_text(Parts, Text),
-	Goal = task_run(B, Id, Ctx, AskT, tools_turn(B, Id, M, Opts, System, Tools, Turns, Text)).
+	Goal = task_run(B, Id, Ctx, AskT, MId, tools_turn(B, Id, M, Opts, System, Tools, Turns, Text)).
 
 info('$a2a'(Id, Ev), Now, S0, S) :-
 	!,
@@ -2286,8 +2315,9 @@ push_status(C, R) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Task actors, each on a thread of its own, telling the bridge each change as '$a2a'(Id, Event)
 
-task_run(B, Id, Ctx, AskT, Goal) :-
+task_run(B, Id, Ctx, AskT, MId, Goal) :-
 	nb_setval('$a2a_task', t(B, Id, Ctx, AskT)),
+	nb_setval('$a2a_mid', MId),
 	nb_setval('$a2a_reply', none),
 	nb_setval('$a2a_names', []),
 	actor_send(B, '$a2a'(Id, status(working, none))),
@@ -2362,9 +2392,14 @@ a2a_ask(P, Reply) :-
 	parts_message(P, Ctx, Msg),
 	actor_send(B, '$a2a'(Id, status(input_required, Msg))),
 	(AskT == infinite -> Opts = [] ; Opts = [timeout(AskT)]),
-	(	actor_recv('$a2a_input'(R), Opts) -> Reply = R
+	(	actor_recv('$a2a_input'(MId, R), Opts) -> nb_setval('$a2a_mid', MId), Reply = R
 	;	throw('$a2a_no_reply')
 	).
+
+a2a_message_id(MId) :-
+	in_task(_, a2a_message_id/1),
+	nb_getval('$a2a_mid', MId0),
+	MId = MId0.
 
 a2a_task(Id, Ctx) :-
 	in_task(t(_, Id0, Ctx0, _), a2a_task/2),

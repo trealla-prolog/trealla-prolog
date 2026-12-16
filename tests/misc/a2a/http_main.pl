@@ -99,7 +99,8 @@ msg_params(Parts, Opts, P) :-
 	;	memberchk(hl(N), Opts) -> format(chars(C), ",\"configuration\":{\"historyLength\":~d}", [N])
 	;	C = []
 	),
-	format(chars(P), "{\"message\":{\"messageId\":\"m1\",\"role\":\"ROLE_USER\",\"parts\":[~s]~s}~s}", [Parts, MF, C]).
+	(memberchk(mid(M), Opts) -> true ; M = "m1"),
+	format(chars(P), "{\"message\":{\"messageId\":\"~s\",\"role\":\"ROLE_USER\",\"parts\":[~s]~s}~s}", [M, Parts, MF, C]).
 
 msg_field(task(Id), F) :- format(chars(F), ",\"taskId\":\"~s\"", [Id]).
 msg_field(context(Id), F) :- format(chars(F), ",\"contextId\":\"~s\"", [Id]).
@@ -215,9 +216,11 @@ main :-
 		(catch(G, error(E, _), true), format("error: ~q~n", [E]))),
 	catch(a2a_status("x"), error(E1, _), true),
 	format("outside a task: ~q~n", [E1]),
+	catch(a2a_message_id(_), error(E2, _), true),
+	format("outside a task: ~q~n", [E2]),
 	tools(Ts),
 	Card = card(tester, "Runs test tasks", '1.2.3', [skill(echo, "Echo", "Says it back", [test], ["echo hi"])],
-		[provider('Example', 'https://example.org')]),
+		[provider('Example', 'https://example.org'), input_modes(["text/plain", "application/json"])]),
 	thread_create(a2a_serve(http(3449), goal(agent), [card(Card), keep_alive(1), started(ready)]), T1, []),
 	thread_create(a2a_serve(http(3450), goal(agent),
 		[tokens(['tok-a'-a, 'tok-b'-b]), max_tasks(1), max_body(1000), ask_timeout(1), started(ready)]), T2, []),
@@ -320,6 +323,10 @@ tasks :-
 	send(3449, "bad", [], J8), show(bad_reply, J8),
 	send(3449, "artifacts", [], J9), show(artifacts, J9),
 	send_parts(3449, "{\"data\":{\"x\":[1,true]},\"mediaType\":\"application/json\"}", [], J10), show(data, J10),
+	send_parts(3449, "{\"text\":\"raw\"},{\"raw\":\"AA==\",\"mediaType\":\"image/png\"}", [], J15),
+	show(media_type_refused, J15),
+	send_parts(3449, "{\"text\":\"echo typed\"},{\"text\":\"x\",\"mediaType\":\" Text/Plain; charset=utf-8\"}", [], J16),
+	show(media_type_parameters, J16),
 	send_parts(3449, "{\"text\":\"raw\"},{\"raw\":\"AP+AQQ==\",\"filename\":\"b.bin\"}", [], J11), show(raw, J11),
 	send(3449, "echo history", [hl(1)], J12), show(history_length_1, J12),
 	send(3449, "echo Ã©", [], J13), show(text_as_sent, J13),
@@ -339,7 +346,10 @@ turns :-
 	get_task(3449, Id, ",\"historyLength\":0", [], J8), show(history_0, J8),
 	get_task(3449, Id, ",\"historyLength\":1", [], J9), show(history_1, J9),
 	get_task(3449, Id, ",\"historyLength\":-1", [], J10), show(history_negative, J10),
-	get_task(3449, Id, [], [], J11), show(history_all, J11).
+	get_task(3449, Id, [], [], J11), show(history_all, J11),
+	send(3449, "askid", [mid("m-first")], J12),
+	ids(J12, Id12, _),
+	send(3449, "x", [task(Id12), mid("m-second")], J13), show(message_ids, J13).
 
 % A blocking SendMessage waits on a thread of its own, while GetTask and ListTasks are answered; CancelTask kills.
 
@@ -529,16 +539,20 @@ event_kind("artifactUpdate", pairs(U), D) :-
 	(memberchk(string("lastChunk")-boolean(true), U) -> La = " last" ; La = []),
 	format(chars(D), "artifact ~s~s~s", [AT, Ap, La]).
 
-% A task streamed to its end, one that asks and is answered on a second stream, a cancel, and the errors, which
-% come as plain JSON.
+% A task streamed to its end, one that asks and is answered on a second stream while a subscription to it stays open
+% till it ends, a cancel, and the errors, which come as plain JSON.
 
 streams :-
 	stream_msg("stream", [], s1, L1, _), shown(stream, L1),
 	stream_msg("ask", [], s2, L2, _), shown(stream_ask, L2),
 	first_task(s2, Id2),
 	format(chars(P2), "{\"id\":\"~s\"}", [Id2]),
-	stream_rpc(3449, "SubscribeToTask", P2, s2a, L2a, _), shown(subscribe_asking, L2a),
-	stream_msg("Ada", [task(Id2)], s3, L3, _), shown(stream_answer, L3),
+	thread_create((stream_rpc(3449, "SubscribeToTask", P2, s2a, L2a, _), assertz(streamed(s2a, L2a, 0))), T2, []),
+	until(first_task(s2a, _), 200),
+	stream_msg("Ada", [task(Id2)], s3, L3, _),
+	thread_join(T2, _),
+	retract(streamed(s2a, L2a, _)), shown(subscribe_asking, L2a),
+	shown(stream_answer, L3),
 	stream_msg("echo hi", [hl(0)], s4, L4, _), shown(stream_history_0, L4),
 	thread_create((stream_msg("sleep", [], s5, L5, _), assertz(streamed(s5, L5, 0))), T5, []),
 	until(first_task(s5, _), 200),

@@ -20,7 +20,7 @@ skill echo: Echo, Says it back, [test], [echo hi]
 interface http://127.0.0.1:3484/a2a JSONRPC 1.0
 interface http://127.0.0.1:3484/a2a HTTP+JSON 1.0
 provider Example https://example.org
-input_modes [text/plain]
+input_modes [text/plain,text/html,application/json,application/octet-stream]
 output_modes [text/plain]
 streaming(true)
 push_notifications(false)

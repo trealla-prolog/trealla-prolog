@@ -52,6 +52,7 @@ It was written against A2A 1.0.0. That version was released on 2026-03-12, and 1
   - `securitySchemes` and `securityRequirements`;
   - `signatures`.
 - **Capabilities** are all optional: `streaming`, `pushNotifications`, `extensions` and `extendedAgentCard`.
+- **Input modes.** A part whose media type the agent doesn't take gets `ContentTypeNotSupportedError`. The server here goes by the card's `defaultInputModes`, as the SDK's main branch does; see decision 26.
 - **A skill** has `id`, `name`, `description` and `tags`, all required. Its `examples`, `inputModes`, `outputModes` and `securityRequirements` are optional.
   - There is no input schema: a skill is described, not typed.
 - **Extended card.** An agent may give an authenticated caller a fuller card through `GetExtendedAgentCard`.
@@ -235,7 +236,7 @@ A request on a thread of its own waits for its task to change: a blocking `SendM
 - Then come the task's changes: a `statusUpdate` for each change of state or status message, and an `artifactUpdate` for each artifact emitted or appended to.
   - `append` and `lastChunk` are left out when false, as the SDK's server leaves out proto3's defaults.
   - `a2a_artifact/3`'s `last_chunk(true)` sets `lastChunk`.
-- A stream ends after the update that makes its task terminal or `input_required`, as the SDK's server does. A client answers a question with a new `SendStreamingMessage`, which starts a new stream for the same task. A subscription to a task waiting for input ends after its first event.
+- A stream ends after the update that makes its task terminal or `input_required`, as the SDK's server does. A client answers a question with a new `SendStreamingMessage`, which starts a new stream for the same task. A subscription to a task already waiting for input stays open till a change ends it, as the SDK's does; see decision 24.
 - An error before the stream starts is a plain JSON-RPC response, as the SDK's server sends; a refusal at `max_tasks` is still a 503. An error once it has started, such as the task having been dropped by `keep/2` meanwhile, is an `error` event, and ends it.
 
 ### Threads it takes
@@ -331,7 +332,7 @@ The entry point mirrors `mcp_serve/3`:
 
 ### Conversations
 
-**The goal form** handles several turns with `a2a_ask/2`: the task stays open in `input_required` between turns. A context is only an id it can read with `a2a_task/2`.
+**The goal form** handles several turns with `a2a_ask/2`: the task stays open in `input_required` between turns. A context is only an id it can read with `a2a_task/2`, and `a2a_message_id/1` gives the id of the message it last took, the first or an answer's; see decision 25.
 
 **The model-plus-tools form** needs a choice about what a follow-up message does:
 - **Option: a task per turn.**
@@ -527,11 +528,12 @@ The card is a Prolog term, made JSON when served:
   - a client that hangs up mid-stream, which must end the stream quietly;
   - a stream further behind than the bridge keeps changes, checked on the bridge's own predicates, as it can't be timed reliably over a socket;
   - a `SendMessage` past `max_tasks`, a body over `max_body`, a large body refused, and an `a2a_ask/2` that times out;
-  - parts with fields of the wrong type, and text kept as it was sent;
+  - parts with fields of the wrong type, and text kept as it was sent; a media type the card's input modes don't name, and one with parameters and other case that they do;
+  - the ids of a task's messages, through `a2a_message_id/1`;
   - a crashing goal, which must end `failed`;
   - tasks kept apart per caller;
   - `GetTask` answered while a blocking `SendMessage` waits;
-  - streams read to their end: one that completes, one that asks and its answer, one cancelled, and subscriptions.
+  - streams read to their end: one that completes, one that asks and its answer, one cancelled, and subscriptions, one to a task waiting for input kept open till its answer ends it.
 
 Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stub `http_server/2`s, one of them over `https`, that send what the server never does:
 - the card's fields, a trailing slash, and a revalidation answered 304;
@@ -577,7 +579,12 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
 - a card signed over the Python SDK's form (its `_canonicalize_agent_card`, with `cryptography` doing what PyJWT does), as its server serves it with its 0.3 fields, verified and read without them.
 
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
-- **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
+- **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.15 or later; a venv and `pip install -e .` do what uv would. Run it as `./run_tck.py --sut-host http://127.0.0.1:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
+  - Its SUT does what the TCK's scenarios say for each prefix of a message's id. Here that is a goal on `a2a_message_id/1`, served with `path('/')` and `url("http://127.0.0.1:9999")`, as the TCK's clients add a slash to the interface's URL (a2a-tck #262 and #263), and with `push([addresses([global, loopback])])`, as one check names example.com and the others the TCK's own webhook.
+  - Run at its commit 5e6f37c, at `must`: JSON-RPC passes 77 and fails 3, HTTP+JSON passes 78 and fails 1. DM-MSG-001 fails on both; see decision 6. CORE-HIST-002 and PUSH-CREATE-001 fail on JSON-RPC as its client sends `history_length` and `task_id`, where the spec says JSON uses camelCase (a2a-tck #242 and #264), and the push checks after them are skipped.
+  - At `should`, HTTP+JSON's replies are `application/json`, where 1.0.1 says `application/a2a+json` SHOULD be used for requests and responses. Every `may` check passes.
+  - Skipped: gRPC; the extended card, as the TCK sends no token (decision 19); and a required extension, which a card here can't declare.
+  - Fixed after the first run: a subscription to a task waiting for input (decision 24), and media types (decision 26).
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
 - **The calling side** is checked against a sample agent of the Python SDK.
 - **HTTP+JSON** was checked both ways against a2a-sdk 1.1.0: its client, forced to `HTTP+JSON`, against `a2a_serve/3`, and the calling side against its REST server, with and without a tenant.
@@ -595,7 +602,7 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
 
 **To do, on `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
 
-1. **`library(a2a)`'s server over JSON-RPC.** Built, but for the TCK, which needs uv:
+1. **`library(a2a)`'s server over JSON-RPC.** Built, and run against the TCK (see *Testing*):
    - the bridge actor and its table;
    - `SendMessage` (blocking, and with `returnImmediately`), `GetTask`, `ListTasks` and `CancelTask`;
    - the card at the well-known path;
@@ -603,7 +610,7 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
    - the waiting of *How a waiting request hears from its task*, cancelling, `max_tasks(N)` and `ask_timeout(Secs)`;
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
-2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments. Built, likewise but for the TCK.
+2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments. Built, and run against the TCK.
 3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_get/3`, `a2a_cancel/3`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent. Built and tested in the tree, and against the SDK's sample agent.
 4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths). Built, on both sides, and checked against the SDK both ways;
@@ -635,6 +642,7 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
    - Option: a task per conversation.
    - Suggested: a task per turn.
 6. **Task or message** for replies (*Conversations*). Suggested: always a task.
+    - The TCK's DM-MSG-001 needs a reply that is a message, as its SUT gives for one message id; a goal here can't give one, so it fails. Option: a predicate with which a goal replies with a message and no task, as the SDK's executor may.
 7. **One agent per gateway, or many.**
    - Option: one agent per gateway, its skills drawn from groups.
    - Option: an agent per tenant or path.
@@ -711,6 +719,19 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
     - Option: fail, or give the card marked unverified.
     - Option: a hook that decides, as the SDK's `signature_verifier` is.
     - And which card it gives: the card as served; the spec's form whatever signature verifies; or, as built, the form the signature that verified is over. Keys come as `Kid-Key` pairs; `jku` isn't fetched, as a key the card names is only as good as the card.
+24. **A subscription to a task already waiting for input** (*Streams*).
+    - Option: end it after its first event, as first built, as a stream ends when its task asks.
+    - Option: keep it open till a change ends it, as the SDK's server does, and as the TCK's STREAM-SUB-002 checks: the spec says `SubscribeToTask` serves any task not yet ended.
+    - Built: the second.
+25. **How a goal reads a message's id** (*Conversations*).
+    - Option: `a2a_message_id/1`, the id of the message the task last took, the first or `a2a_ask/2`'s answer, as built.
+    - Option: the whole message, its metadata, extensions and the tasks it refers to as well, as the SDK's executor gets it.
+    - Option: none. The TCK's SUT can't then be written, as its scenarios go by the message's id.
+26. **Media types the agent takes** (*The Agent Card*).
+    - Option: any part, as first built and as a2a-sdk 1.1.0 takes them.
+    - Option: refuse a part whose `mediaType` the card's input modes don't name with `ContentTypeNotSupportedError`, as the SDK's main branch does and the TCK's CORE-SEND-003 checks. A part that names none is taken, and so is any part when the card names no modes.
+    - Option: refuse only when the card was given `input_modes(Types)`, as its default, `text/plain`, wasn't chosen.
+    - Built: the second. An agent that takes files names their types in `input_modes(Types)`.
 
 ## Spec points
 

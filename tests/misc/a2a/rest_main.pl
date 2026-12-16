@@ -497,11 +497,8 @@ routes :-
 streams :-
 	message("stream", [], M1),
 	stream(post, 3488, "/a2a/message:stream", M1, stream),
-	send(3488, [], "ask", [], _, J2),
-	task_ids(J2, Id2, _),
-	format(chars(S2), "/a2a/tasks/~s:subscribe", [Id2]),
-	stream(get, 3488, S2, none, subscribe_get),
-	stream(post, 3488, S2, none, subscribe_post),
+	subscribe_answered(get, subscribe_get),
+	subscribe_answered(post, subscribe_post),
 	send(3488, [], "hold s3", ",\"configuration\":{\"returnImmediately\":true}", _, J3),
 	task_ids(J3, Id3, _),
 	until(state_is(3488, [], Id3, 'WORKING'), 200),
@@ -518,6 +515,19 @@ streams :-
 	stream(post, 3488, "/a2a/message:stream", "{\"message\":{}}", stream_bad),
 	a2a:sse(user_output, result(rest, pairs([string("statusUpdate")-pairs([])]))),
 	a2a:sse(user_output, error(rest, -32001, "Task not found")).
+
+% A subscription to a task waiting for input stays open till the answer ends the task.
+
+subscribe_answered(Method, Label) :-
+	send(3488, [], "ask", [], _, J),
+	task_ids(J, Id, _),
+	format(chars(S), "/a2a/tasks/~s:subscribe", [Id]),
+	retractall(first_event),
+	thread_create(stream(Method, 3488, S, none, Label), T, []),
+	until(first_event, 200),
+	format(chars(X), ",\"taskId\":\"~s\"", [Id]),
+	send(3488, [], "Bob", X, _, _),
+	thread_join(T, _).
 
 % Without a token a GET must name a loopback host or url(URL)'s, and with one any; POSTs are guarded by Origin; the
 % token server's body limits; and max_tasks on 3491.

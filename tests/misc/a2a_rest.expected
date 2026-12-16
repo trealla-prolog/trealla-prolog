@@ -89,8 +89,12 @@ stream: 200 text/event-stream
   status COMPLETED "done"
 subscribe_get: 200 text/event-stream
   task INPUT_REQUIRED "Your name?", history 2, artifacts none
+  status WORKING "-"
+  status COMPLETED "Hello, Bob"
 subscribe_post: 200 text/event-stream
   task INPUT_REQUIRED "Your name?", history 2, artifacts none
+  status WORKING "-"
+  status COMPLETED "Hello, Bob"
 subscribe_held: 200 text/event-stream
   task WORKING "-", history 1, artifacts none
   status COMPLETED "released"

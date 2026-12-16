@@ -733,7 +733,8 @@ tool_line(T, M) :-
 
 main :-
 	Card = card(tester, "Runs test tasks", '1.2.3', [skill(echo, "Echo", "Says it back", [test], ["echo hi"])],
-		[provider('Example', 'https://example.org')]),
+		[provider('Example', 'https://example.org'),
+			input_modes(["text/plain", "text/html", "application/json", "application/octet-stream"])]),
 	thread_create(a2a_serve(http(3484), goal(agent), [card(Card), keep_alive(1), started(ready)]), T1, []),
 	thread_create(a2a_serve(http(3485), goal(agent), [token(tok), started(ready)]), T2, []),
 	thread_create(http_server(stub, [port('127.0.0.1':3486), started(ready)]), T3, []),
