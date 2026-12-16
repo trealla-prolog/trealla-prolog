@@ -838,11 +838,31 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 		if (is_var(c) && copy_attrs && c->tmp_attrs) {
 			const frame *f = GET_FRAME(c->val_ctx);
 			slot *e = get_slot(q, f, c->var_num);
-			e->c.val_attrs = c->tmp_attrs;
-			q->attrs_used = true;
+			cell *attrs = c->tmp_attrs;
 			c->tmp_attrs = NULL;
-			if (!add_trail(q, c->val_ctx, c->var_num, NULL))
+
+			// A target older than this frame outlives its heap, gone on return or a tail call: copy as put_atts/2
+
+			if (c->val_ctx != q->st.cur_ctx) {
+				cell *l = TPL_malloc(sizeof(cell)*attrs->num_cells);
+				if (!l) return NULL;
+				dup_cells(l, attrs, attrs->num_cells);
+
+				if (!undo_on_backtrack(q, l, UNDO_CELLS)) {
+					unshare_cells(l, l->num_cells);
+					TPL_free(l);
+					return NULL;
+				}
+
+				pin_refs(q, l, l->num_cells, c->val_ctx+1);
+				attrs = l;
+			}
+
+			if (!add_trail(q, c->val_ctx, c->var_num, e->c.val_attrs))
 				return NULL;
+
+			e->c.val_attrs = attrs;
+			q->attrs_used = true;
 		}
 	}
 
