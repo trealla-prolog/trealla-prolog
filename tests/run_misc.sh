@@ -3,7 +3,7 @@
 # See tests/run.sh: a test passes only if its output matches AND it
 # exited cleanly, so a crash after correct output cannot score as a pass.
 
-TPL=./tpl
+TPL=${TPL:-./tpl}
 
 TMP=tmp.out
 

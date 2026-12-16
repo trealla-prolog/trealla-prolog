@@ -8,7 +8,7 @@
 # test107 was invisible here for exactly this reason. Every test runs
 # under `-g halt`, so a clean run always exits 0 and this adds no noise.
 
-TPL=./tpl
+TPL=${TPL:-./tpl}
 
 TMP=tmp.out
 
