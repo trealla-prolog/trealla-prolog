@@ -421,7 +421,10 @@ lowest began, may have built on the heap in between: a fact that returned with a
 It refuses under an open hook or residue scan, past a pinned frame or one holding an attributed variable (an
 attribute names its own frame by index, and the copy would pin it, so a `freeze/2` loop keeps its frames), with
 slots not together on top (once a slot page), and while the clause runs off the heap: a cut in a then-branch of an
-uncompiled clause, whose run-time body names the frame by index (`dup_cells_by_ref()`) and would be wound back. The
+uncompiled clause, whose run-time body names the frame by index (`dup_cells_by_ref()`) and would be wound back. That
+one is put off, not dropped: `proceed()` tries again as calls return, until the move is made or no frame lies under
+the current one, so an asserted `( N > 0 -> ! ; fail ), N1 is N-1, l(N1)` keeps 4 frames, not one a turn. A loop
+called from inside such a branch still keeps a frame a turn: no call returns between the cut and the next one. The
 to-do 51 loops at N=100000 went from a frame an iteration to 3, consulted, asserted and in a 600-clause predicate;
 an accumulator copies one list cell an iteration, as a vetoed tail call does. Chess runs 0.1% more instructions,
 memory unchanged; giso_07 is unchanged. The test is `tests/sundry/cut_collapse_frames.pl`. Found on the way, and

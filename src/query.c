@@ -2771,7 +2771,14 @@ static void collapse_cut_frame(query *q)
 	const pl_ctx cur = q->st.cur_ctx;
 	frame *f = GET_CURR_FRAME();
 
-	if ((cur <= FIRST_STACK_FRAME) || ((cur - 1) <= f->prev) || (q->st.fp != (cur + 1)) || !q->pl->opt)
+	if ((cur <= FIRST_STACK_FRAME) || ((cur - 1) <= f->prev) || !q->pl->opt) {
+		if (q->collapse_ctx == cur)
+			q->collapse_ctx = 0;
+
+		return;
+	}
+
+	if (q->st.fp != (cur + 1))
 		return;
 
 	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
@@ -2791,9 +2798,16 @@ static void collapse_cut_frame(query *q)
 	for (pl_ctx i = lo; i <= cur; i++)
 		n += GET_FRAME(i)->actual_slots;
 
-	if ((base < q->st.sp_page->slots) || (base > q->st.sp) || ((pl_idx)(q->st.sp - base) != n)
-		|| is_heap_since(q, f_lo, q->st.instr))
+	if ((base < q->st.sp_page->slots) || (base > q->st.sp) || ((pl_idx)(q->st.sp - base) != n))
 		return;
+
+	// A cut in a branch built on the heap, as an uncompiled clause runs its if-then-else: the wind would take the
+	// branch, so proceed() tries again in this frame, till this succeeds or no frame lies under this one.
+
+	if (is_heap_since(q, f_lo, q->st.instr)) {
+		q->collapse_ctx = cur;
+		return;
+	}
 
 	// The copy would pin the frame of an attributed variable it met, for good: give up before it can.
 
@@ -2875,6 +2889,7 @@ static void collapse_cut_frame(query *q)
 	q->st.cur_ctx = lo;
 	q->st.fp = lo + 1;
 	q->st.sp = base + num_vars;
+	q->collapse_ctx = 0;
 	wind_heap(q, f_lo);
 }
 
@@ -2937,6 +2952,11 @@ static void proceed(query *q)
 		q->st.m = module_by_id(q->pl, q->st.instr->mid);
 		q->st.instr = q->st.instr->ret_instr;
 	} while (is_end(q->st.instr) && q->st.instr->ret_instr);
+
+	// A cut put off moving this frame down while it ran off the heap: what it checked is checked again.
+
+	if (q->collapse_ctx && (q->collapse_ctx == q->st.cur_ctx))
+		collapse_cut_frame(q);
 }
 
 static bool can_view(query *q, uint64_t dbgen, const rule *r)
@@ -4529,6 +4549,7 @@ bool execute(query *q, cell *cells, unsigned num_vars)
 	q->cleanup_ball = NULL;
 	q->residue_depth = 0;
 	q->residue_sticky = false;
+	q->collapse_ctx = 0;
 	q->hook_tp = 0;
 
 	// Frame 0 is the query's own and the global store follows it, so the stack starts past both.
