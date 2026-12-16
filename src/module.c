@@ -2654,7 +2654,7 @@ static void mark_tail_call(cell *c)
 	c->flags |= FLAG_INTERNED_TAIL_CALL;
 }
 
-static void mark_tail_positions(cell *body)
+void mark_tail_positions(cell *body)
 {
 	// Each construct's last tail is looped rather than recursed, so a long conjunction can't exhaust the C stack
 
@@ -2688,6 +2688,23 @@ static void mark_tail_positions(cell *body)
 			cell *arg3 = arg2 + arg2->num_cells;
 			mark_tail_positions(arg2);				// if(_, Tail, _)
 			body = arg3;							// if(_, _, Tail)
+			continue;
+		}
+
+		// call/N run at run time hands its own mark on to the goal it builds (bif_iso_call_n())
+
+		if (is_named(body, g_call_s)) {
+			body->flags |= FLAG_INTERNED_TAIL_CALL;
+
+			if (get_arity(body) > 1)
+				return;
+
+			body = arg1;							// call(Tail)
+			continue;
+		}
+
+		if (is_named(body, g_colon_s) && (get_arity(body) == 2)) {
+			body = arg2;							// _:Tail
 			continue;
 		}
 

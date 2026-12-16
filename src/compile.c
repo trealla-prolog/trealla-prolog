@@ -376,7 +376,12 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 
 		if (target == save_dst)
 			calln_check(pr->m, save_dst);
+		cell *goal = *dst + (target - save_dst);
 		*dst += copy_cells(*dst, save_dst, save_dst->num_cells);
+		if (is_interned(goal)) {
+			goal->flags &= ~FLAG_INTERNED_TAIL_CALL;
+			goal->flags |= src0->flags & FLAG_INTERNED_TAIL_CALL;	// built from the closure: the call's own mark
+		}
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
 		set_block_length(save_dst1, *dst);
@@ -653,7 +658,7 @@ void reset_clause_marks(clause *cl)
 		if (is_var(c))
 			c->flags &= ~FLAG_VAR_FIRST;
 		else if (is_interned(c))
-			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL | FLAG_INTERNED_NEXT_CUT);
+			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL);
 	}
 
 	const unsigned n = cl->num_vars;

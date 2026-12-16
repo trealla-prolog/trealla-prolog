@@ -8,7 +8,7 @@
 # log. VG_RC is distinct from any status tpl produces, so the two cases
 # stay tellable apart.
 
-TPL=./tpl
+TPL=${TPL:-./tpl}
 #TPL=swipl
 
 VG_RC=99

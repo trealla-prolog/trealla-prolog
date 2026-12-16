@@ -2417,58 +2417,8 @@ static bool directive_term(parser *p, cell *c)
 	return true;
 }
 
-// Mark terms immediately followed by ! in a ,/2 chain. Conjunction is
-// xfy, so bodies nest as (A, (B, !)) — tag each goal whose next is cut.
-// Also walk ;/2, ->/2, *->/2 and if/3 so cuts inside those arms are seen.
-
-static bool starts_with_cut(const cell *c)
-{
-	while (is_interned(c) && (get_arity(c) == 2) && (c->val_off == g_conjunction_s))
-		c = c + 1;
-
-	return is_interned(c) && (c->val_off == g_cut_s);
-}
-
-static void mark_next_cut(cell *c)
-{
-	// Each construct's last argument is looped rather than recursed, so a long conjunction can't exhaust the C stack
-
-	for (;;) {
-		if (!is_interned(c) || !get_arity(c))
-			return;
-
-		cell *arg1 = c + 1;
-		cell *arg2 = arg1 + arg1->num_cells;
-
-		if (is_named(c, g_conjunction_s) && (get_arity(c) == 2)) {
-			if (starts_with_cut(arg2))
-				arg1->flags |= FLAG_INTERNED_NEXT_CUT;
-
-			mark_next_cut(arg1);
-			c = arg2;
-			continue;
-		}
-
-		if ((is_named(c, g_disjunction_s) || is_named(c, g_if_then_s) || is_named(c, g_soft_cut_s))
-			&& (get_arity(c) == 2)) {
-			mark_next_cut(arg1);
-			c = arg2;
-			continue;
-		}
-
-		if (is_named(c, g_if_s) && (get_arity(c) == 3)) {
-			mark_next_cut(arg1);
-			mark_next_cut(arg2);
-			c = arg2 + arg2->num_cells;
-			continue;
-		}
-
-		return;
-	}
-}
-
-// The marks cuts give a clause: each goal one follows, and a body that starts with one. Set as it enters the
-// database, by assert_begin(), whether consulted or asserted.
+// The mark a cut gives a clause: a body that starts with one. Set as it enters the database, by assert_begin(),
+// whether consulted or asserted.
 
 void mark_clause_cuts(clause *cl)
 {
@@ -2476,8 +2426,6 @@ void mark_clause_cuts(clause *cl)
 
 	if (!c)
 		return;
-
-	mark_next_cut(c);
 
 	if (is_interned(c) && !get_arity(c) && (c->val_off == g_cut_s)) {
 		cl->is_first_cut = true;

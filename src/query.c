@@ -2029,13 +2029,11 @@ static void restart_run(query *q, frame *f)
 // Note: TCO's clause might not be the caller clause, nor even the caller's
 // predicate... hence passing num_vars.
 
-static void reuse_frame(query *q, unsigned num_vars)
+static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 {
-	cell *c_next = q->st.instr + q->st.instr->num_cells;
+	// The barriers of the calls this one ends, as call/N's (is_last_call())
 
-	// This is if the last call was actually call/n
-
-	if (is_named(c_next, g_sys_drop_barrier_s))
+	while (barriers--)
 		drop_choice(q);
 
 	// Release all the current frame's slots before copying: the new frame's can overlap them...
@@ -2147,31 +2145,61 @@ static bool commit_any_choices(const query *q, unsigned skip)
 	return (ch->st.fp >= q->st.fp) || (ch->gen >= GET_CURR_FRAME()->chgen);
 }
 
-static bool is_last_call(const query *q, bool *has_barrier)
+// Does nothing but end this frame follow c? Landings, $module restores and the return cells that end a body run off
+// the heap do nothing once nothing else runs here, as returning restores what they would. A $drop_barrier is passed,
+// counted in barriers, for reuse_frame() to drop that barrier, which is_last_call() checks is the one it finds.
+
+bool leads_to_frame_end(const cell *c, unsigned *barriers)
 {
-	const cell *c = q->st.instr + q->st.instr->num_cells;
-	bool barrier = false;
+	unsigned n = 0;
 
-	// call/N plants nothing after the goal but a $drop_barrier, which is
-	// bookkeeping that reuse_frame() performs directly.
+	for (;;) {
+		c = skip_landings(c);
 
-	if (is_interned(c) && (c->val_off == g_sys_drop_barrier_s)) {
+		if (is_end(c)) {
+			if (!c->ret_instr)
+				break;
+
+			c = c->ret_instr;
+			continue;
+		}
+
+		if (!is_interned(c))
+			return false;
+
+		if (c->val_off == g_sys_drop_barrier_s)
+			n++;
+		else if (c->val_off != g_sys_module_s)
+			return false;
+
 		c += c->num_cells;
-		barrier = true;
 	}
 
-	if (has_barrier)
-		*has_barrier = barrier;
+	if (barriers)
+		*barriers = n;
 
-	// Past that, only the branch join points that compile_term() emits
-	// on the way to the clause end may be skipped: they do nothing.
+	return true;
+}
 
-	c = skip_landings(c);
+// The callee's clause choice is on top. Under it must lie the barriers the continuation drops, made in this frame:
+// commit_any_choices() then looks past them, and a choice still between them refuses.
 
-	if (!is_end(c))
+static bool is_last_call(const query *q, unsigned *barriers)
+{
+	if (!leads_to_frame_end(q->st.instr + q->st.instr->num_cells, barriers))
 		return false;
 
-	return barrier || !c->ret_instr;
+	if (q->st.cp < (*barriers + 1))
+		return false;
+
+	for (unsigned i = 0; i < *barriers; i++) {
+		const choice *ch = GET_CHOICE(q->st.cp - 2 - i);
+
+		if (!ch->barrier || (ch->st.cur_ctx != q->st.cur_ctx))
+			return false;
+	}
+
+	return true;
 }
 
 // A tail call head unification vetoed goes ahead once what it referred to is copied out of this frame. That costs more
@@ -2196,8 +2224,9 @@ static void commit_frame(query *q, bool head_has_vars)
 	// goal as called, may drop the clause choice before it has.
 
 	bool last_match = is_det || !has_next_key(q)
-		|| (!q->run_hook && (cl->is_first_cut || (is_next_cut(q->st.instr) && cl->is_fact)));
+		|| (!q->run_hook && cl->is_first_cut);
 	bool tco = false;
+	unsigned barriers = 0;
 	const bool tail = last_match && is_tail_call(q->st.instr);
 	const bool vetoed = tail && q->no_tco;
 
@@ -2235,10 +2264,8 @@ static void commit_frame(query *q, bool head_has_vars)
 		&& q->st.cur_ctx
 		&& (q->st.fp == (q->st.cur_ctx + 1))
 		) {
-		bool barrier = false;
-
-		tco = is_last_call(q, &barrier)
-			&& !commit_any_choices(q, barrier ? 2 : 1)
+		tco = is_last_call(q, &barriers)
+			&& !commit_any_choices(q, barriers + 1)
 			&& (!vetoed || globalize_tail_call(q, cl->num_vars))
 			&& !refs_trimmed_heap(q, f, cl->num_vars);
 
@@ -2263,7 +2290,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// where it did, and in the module it did.
 
 	if (reused)
-		reuse_frame(q, cl->num_vars);
+		reuse_frame(q, cl->num_vars, barriers);
 	else
 		push_frame(q, vetoed, caller_mid);
 
@@ -2567,6 +2594,7 @@ bool drop_barrier(query *q, pl_idx cp)
 }
 
 static void drop_cut_frames(query *q);
+static void collapse_cut_frame(query *q);
 
 void cut(query *q)
 {
@@ -2609,6 +2637,7 @@ void cut(query *q)
 	}
 
 	drop_cut_frames(q);
+	collapse_cut_frame(q);
 }
 
 static bool resume_any_choices(const query *q, const frame *f)
@@ -2732,6 +2761,124 @@ static void drop_cut_frames(query *q)
 	free_frames_from(q, lo);
 }
 
+// A call that left a choice for later clauses took a frame of its own though it ended its caller's (push_frame() sets it
+// to return past them): with the choice cut, nothing resumes the frames in between. Move this one down over them, as
+// reuse_frame() does for a tail call, once what its slots refer to in them or on the heap since is copied out. Not
+// under an open hook or residue scan, past a pinned frame, nor while this clause runs off the heap the move winds back.
+
+static void collapse_cut_frame(query *q)
+{
+	const pl_ctx cur = q->st.cur_ctx;
+	frame *f = GET_CURR_FRAME();
+
+	if ((cur <= FIRST_STACK_FRAME) || ((cur - 1) <= f->prev) || (q->st.fp != (cur + 1)) || !q->pl->opt)
+		return;
+
+	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
+	pl_ctx lo = cur;
+
+	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
+		&& !GET_FRAME(lo - 1)->no_recov)
+		lo--;
+
+	if ((lo == cur) || f->no_recov || q->run_hook || q->hook_tp || q->residue_depth || q->residue_sticky)
+		return;
+
+	frame *f_lo = GET_FRAME(lo);
+	slot *base = f_lo->slots;
+	pl_idx n = 0;
+
+	for (pl_ctx i = lo; i <= cur; i++)
+		n += GET_FRAME(i)->actual_slots;
+
+	if ((base < q->st.sp_page->slots) || (base > q->st.sp) || ((pl_idx)(q->st.sp - base) != n)
+		|| is_heap_since(q, f_lo, q->st.instr))
+		return;
+
+	// The copy would pin the frame of an attributed variable it met, for good: give up before it can.
+
+	for (pl_ctx i = lo; i <= cur; i++) {
+		const frame *g = GET_FRAME(i);
+
+		for (unsigned j = 0; j < g->actual_slots; j++) {
+			const cell *c = &get_slot(q, g, j)->c;
+
+			if (is_empty(c) && c->val_attrs)
+				return;
+		}
+	}
+
+	if (!globalize_collapse(q, lo))
+		return;
+
+	for (pl_ctx i = lo; i < cur; i++) {
+		const frame *g = GET_FRAME(i);
+
+		for (unsigned j = 0; j < g->actual_slots; j++) {
+			slot *e = get_slot(q, g, j);
+			unshare_cell(&e->c);
+			memset(e, 0, sizeof(slot));
+		}
+	}
+
+	// A move, as reuse_frame()'s: what refers to this frame now refers to frame lo. Every slot moves down or stays.
+
+	const unsigned num_vars = f->actual_slots;
+
+	for (unsigned i = 0; i < num_vars; i++) {
+		slot *from = get_slot(q, f, i);
+		cell *c = &from->c;
+
+		if ((is_ref(c) || is_indirect(c)) && (c->val_ctx == cur))
+			c->val_ctx = lo;
+
+		if (from != (base + i)) {
+			base[i] = *from;
+
+			if (from >= (base + num_vars))
+				memset(from, 0, sizeof(slot));
+		}
+	}
+
+	// Their trail entries, and this frame's, only ever released what the slots held: no choicepoint left can resume
+	// any of them, as free_frames_from() finds.
+
+	pl_idx w = f_lo->tp;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.tp > w))
+		w = GET_CURR_CHOICE()->st.tp;
+
+	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if ((tr->val_ctx >= lo) && (tr->val_ctx <= cur))
+			continue;
+
+		if (w != r)
+			*get_trail(q, w) = *tr;
+
+		w++;
+	}
+
+	while (q->st.tp > w)
+		pop_trail(q);
+
+	// Only this frame's heap goes, as its return would take it: a frame below lo, resumed since lo began, may have
+	// built on the heap in between.
+
+	const pl_idx tp = f_lo->tp;
+	*f_lo = *f;
+	f_lo->slots = base;
+	f_lo->ovf = q->slot_pages->slots;
+	f_lo->initial_slots = f_lo->actual_slots = num_vars;
+	f_lo->tp = tp;
+	q->total_recovs += cur - lo;
+	q->st.cur_ctx = lo;
+	q->st.fp = lo + 1;
+	q->st.sp = base + num_vars;
+	wind_heap(q, f_lo);
+}
+
 // Resume at next goal in previous clause...
 
 static bool resume_frame(query *q)
@@ -2747,25 +2894,6 @@ static bool resume_frame(query *q)
 		(unsigned)f->no_recov, (unsigned)resume_any_choices(q, f));
 #endif
 	Trace(q, get_head(f->instr), f->prev, EXIT);
-
-	// Call is followed by !: drop callee-internal choices the cut will
-	// kill so trim_frame can run. Stop at barriers (cut handles those,
-	// including setup_call_cleanup) and at the parent clause choice
-	// (gen < f->chgen) - that stays until the real cut.
-
-	if (f->instr && is_next_cut(f->instr)) {
-		while (q->st.cp) {
-			choice *ch = GET_CURR_CHOICE();
-
-			if (ch->barrier || (ch->gen < f->chgen))
-				break;
-
-			if (ch->owns_pr)
-				leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, false);
-
-			drop_choice(q);
-		}
-	}
 
 	if (q->pl->opt
 		&& !f->no_recov
@@ -3749,7 +3877,7 @@ bool match_head(query *q)
 
 			if (pr) {
 				c->match = pr;
-				// Keep NEXT_CUT / TCO hints; only drop builtin tags.
+				// Keep the tail-call mark; only drop builtin tags.
 				c->flags &= ~(FLAG_INTERNED_BUILTIN | FLAG_INTERNED_EVALUABLE);
 			}
 		}

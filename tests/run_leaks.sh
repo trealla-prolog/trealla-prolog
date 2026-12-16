@@ -21,7 +21,7 @@
 # gap (no --trace-children), just silently: valgrind's report on an
 # idle sh wrapper is a harmless "0 errors," not noise or a false leak.
 
-TPL=./tpl
+TPL=${TPL:-./tpl}
 
 TMP=tmp.out
 LEAKTMP=tmp.leaks.out

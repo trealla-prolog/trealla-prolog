@@ -756,6 +756,38 @@ bool globalize_tail_call(query *q, unsigned num_vars)
 	return escape_done(&x, ok) && !x.refused;
 }
 
+// A cut is to move the current frame down over frames lo and up, which its call ended (collapse_cut_frame()): copy out
+// what its slots refer to in them, or on the heap built since lo began, which can name them by index or be wound back.
+
+bool globalize_collapse(query *q, pl_ctx lo)
+{
+	const pl_ctx cur = q->st.cur_ctx;
+	const frame *f = GET_CURR_FRAME(), *f_lo = GET_FRAME(lo);
+	escape x = {.q = q, .nfew = 0};
+	bool ok = true;
+
+	for (unsigned i = 0; ok && (i < f->actual_slots); i++) {
+		cell *c = &get_slot(q, f, i)->c;
+		const bool below = (is_ref(c) || is_indirect(c)) && (c->val_ctx >= lo) && (c->val_ctx < cur);
+
+		if (is_ref(c) && below) {
+			cell dst;
+
+			if ((ok = escape_var(&x, &dst, c->val_ctx, c->var_num)))
+				*c = dst;
+		} else if (is_indirect(c) && (below || is_heap_since(q, f_lo, c->val_ptr))) {
+			cell *blk = escape_block(&x, c->val_ptr, c->val_ctx);
+
+			if (blk)
+				make_indirect(c, blk, KEPT_CTX);
+			else
+				ok = false;
+		}
+	}
+
+	return escape_done(&x, ok);
+}
+
 static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx)
 {
 	frame *f = GET_FRAME(c_ctx);

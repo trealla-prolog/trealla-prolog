@@ -1459,7 +1459,7 @@ void unmark_body(cell *c)
 
 	for (pl_idx n = body->num_cells; n--; body++) {
 		if (is_interned(body))
-			body->flags &= ~(FLAG_INTERNED_TAIL_CALL | FLAG_INTERNED_NEXT_CUT);
+			body->flags &= ~FLAG_INTERNED_TAIL_CALL;
 	}
 }
 
