@@ -1,0 +1,3 @@
+call_cleanup_1000-ok
+call_cleanup_100000-ok
+setup_call_cleanup_100000-ok

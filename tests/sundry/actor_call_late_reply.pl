@@ -22,8 +22,20 @@ dup(R/X) :-
 	( task_recv(Y, [timeout(0.1)]) -> R = got(Y) ; R = none ),
 	actor_exit(S, kill).
 
+% A ref naming its task as Id@Node, as a node's Pids do, takes a reply only while open.
+
+at_ref(R) :-
+	task_self(Me),
+	Ref = '$ref'('@'(Me, n), 1000),
+	'$task_call_ref'(Ref, true),
+	task_send(Me, '$reply'(Ref, open)),
+	'$task_call_ref'(Ref, false),
+	task_send(Me, '$reply'(Ref, closed)),
+	findall(X, (between(1, 3, _), task_recv('$reply'(Ref, X), [timeout(0)])), R).
+
 main :-
 	late([], A), write(task:A), nl,
 	( current_prolog_flag(threads, true) -> late([thread(true)], B) ; B = none/re(pong) ),
 	write(thread:B), nl,
-	dup(C), write(second_reply:C), nl.
+	dup(C), write(second_reply:C), nl,
+	at_ref(D), write(node_ref:D), nl.
