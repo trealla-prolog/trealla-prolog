@@ -1,0 +1,9 @@
+non_tail: right
+non_tail_sum: right
+then_cut: right
+disjunct_cut: right
+term_after_cut: right
+choices_after_cut: right
+catch_after_cut: right
+uncompiled_callee: right
+fails_back: right

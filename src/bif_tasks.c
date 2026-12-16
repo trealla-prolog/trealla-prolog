@@ -233,6 +233,7 @@ bool do_yield_on_read(query *q, stream *str)
 
 typedef struct task_msg_ {
 	lnode hdr;						// must be first
+	uint64_t seq;					// numbered as posted, so a receive passes over those it has tried
 	uint64_t from_qid;
 	cell c[];
 } task_msg;
@@ -2088,6 +2089,7 @@ static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
 	scheduler *s = sched_get(target);
 
 	if (s) sched_lock(s);
+	m->seq = ++target->mailbox_seq;
 	list_push_back(&target->mailbox, m);
 	if (s) sched_unlock(s);
 
@@ -2238,6 +2240,53 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 	return true;
 }
 
+// The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and leave the
+// receive's choice to fail, dropping it if the hooks left none. Only this task takes from its mailbox.
+
+static bool bif_sys_task_take_message_2(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	const uint64_t seq = (uint64_t)get_smallint(p1);
+	const pl_idx cp = (pl_idx)get_smallint(p2);
+	scheduler *s = sched_get(q);
+	if (s) sched_lock(s);
+	task_msg *m;
+
+	for (m = list_front(&q->mailbox); m && (m->seq != seq); m = list_next(m))
+		;
+
+	if (m)
+		list_remove(&q->mailbox, m);
+
+	if (s) sched_unlock(s);
+
+	if (!m)
+		return false;
+
+	unshare_cells(m->c, m->c->num_cells);
+	TPL_free(m);
+
+	if (q->st.cp == (cp + 1))
+		drop_choice(q);
+	else
+		GET_CHOICE(cp)->fail_on_retry = true;
+
+	return true;
+}
+
+// A hook a receive's match woke may refuse it, as in SWI's thread_get_message/2: the message stays, for
+// '$task_take_message'/2 once the hooks accept it, and the receive's choice is kept for a refusal to go on.
+
+static bool defer_task_take(query *q, const task_msg *m)
+{
+	cell goal[3];
+	make_instr(goal, new_atom(q->pl, "$task_take_message"), bif_sys_task_take_message_2, 2, 2);
+	make_uint(goal+1, m->seq);
+	make_uint(goal+2, q->st.cp - 1);
+	return do_post_unify_hook_then(q, true, goal);
+}
+
 static bool bif_task_recv_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -2250,14 +2299,25 @@ static bool bif_task_recv_1(query *q)
 
 	task_msg *m = list_front(&q->mailbox);
 	const frame *f = GET_CURR_FRAME();
+	const uint64_t seen = q->retry ? (uint64_t)q->st.cnt : 0;
+
+	while (m && (m->seq <= seen))
+		m = list_next(m);
 
 	while (m) {
+		q->st.cnt = (int64_t)m->seq;
 		CHECKED(push_choice(q), if (s) sched_unlock(s));
 		cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 		CHECKED(tmp, if (s) sched_unlock(s));
 
 		if (unify(q, p1, p1_ctx, tmp, q->st.cur_ctx)) {
 			q->cur_task_qid = m->from_qid;
+
+			if (q->run_hook) {
+				if (s) sched_unlock(s);
+				return defer_task_take(q, m);
+			}
+
 			list_remove(&q->mailbox, m);
 			if (s) sched_unlock(s);
 			unshare_cells(m->c, m->c->num_cells);
@@ -2451,6 +2511,11 @@ static bool do_task_recv(query *q, bool actor)
 
 	const uint64_t deadline = q->msg_deadline;
 
+	// The messages tried are passed over after a wait, or a match a hook refused: a parked task and that refusal
+	// retry this, with q->st.cnt as its choice kept it.
+
+	uint64_t seen = q->retry ? (uint64_t)q->st.cnt : 0;
+
 	while (!q->halt && !q->abort) {
 		scheduler *s = sched_get(q);
 		if (s) sched_lock(s);
@@ -2458,7 +2523,12 @@ static bool do_task_recv(query *q, bool actor)
 		task_msg *m = list_front(&q->mailbox);
 		const frame *f = GET_CURR_FRAME();
 
+		while (m && (m->seq <= seen))
+			m = list_next(m);
+
 		while (m) {
+			seen = m->seq;
+			q->st.cnt = (int64_t)seen;
 			CHECKED(push_choice(q), if (s) sched_unlock(s));
 			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, if (s) sched_unlock(s));
@@ -2467,6 +2537,12 @@ static bool do_task_recv(query *q, bool actor)
 
 			if (ok) {
 				q->cur_task_qid = m->from_qid;
+
+				if (q->run_hook) {
+					if (s) sched_unlock(s);
+					return defer_task_take(q, m);
+				}
+
 				list_remove(&q->mailbox, m);
 				if (s) sched_unlock(s);
 				unshare_cells(m->c, m->c->num_cells);
@@ -2480,7 +2556,7 @@ static bool do_task_recv(query *q, bool actor)
 		}
 
 		if (s) sched_unlock(s);
-
+		q->st.cnt = (int64_t)seen;
 		uint64_t now = monotonic_time_in_usec() / 1000;
 
 		if (deadline && (now >= deadline))
@@ -2541,6 +2617,7 @@ builtins g_tasks_bifs[] =
 	{"$task_send_after", 4, bif_sys_task_send_after_4, "+integer,+integer,+term,-integer", false, false, BLAH},
 	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
+	{"$task_take_message", 2, bif_sys_task_take_message_2, "+integer,+integer", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},

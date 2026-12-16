@@ -67,6 +67,7 @@ void release_lock(lock *l) {}
 
 typedef struct msg_ {
 	lnode hdr;						// must be first
+	uint64_t seq;					// numbered as queued, so a receive passes over those it has tried
 	int from_chan;
 	cell c[];
 } msg;
@@ -909,6 +910,7 @@ static bool queue_to_chan(thread *t, const cell *c, unsigned from_chan, bool is_
 	if (is_signal) {
 		list_push_back(&t->signals, m);
 	} else {
+		m->seq = ++t->msg_seq;
 		list_push_back(&t->queue, m);
 	}
 
@@ -1070,6 +1072,8 @@ static enum msg_wait do_wait_message(query *q, thread *t, uint64_t deadline)
 	return MSG_WAIT_AGAIN;
 }
 
+static bool bif_sys_thread_take_message_3(query *q);
+
 static bool do_match_message_(query *q, unsigned chan, bool is_peek, double timeout)
 {
 	GET_FIRST_ARG(pq,queue);
@@ -1087,6 +1091,11 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 	}
 
 	const uint64_t deadline = q->msg_deadline;
+
+	// As SWI's: the messages tried are passed over after a wait, or a match a hook refused. A parked task and that
+	// refusal retry this, with q->st.cnt as its choice kept it.
+
+	uint64_t seen = q->retry ? (uint64_t)q->st.cnt : 0;
 
 	while (!q->halt && !q->abort) {
 		// A surrounding call_with_time_limit/2's '$alarm'/2 only fires at
@@ -1113,6 +1122,8 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 			if (is_peek)
 				return false;
 
+			q->st.cnt = (int64_t)seen;
+
 			if (do_wait_message(q, t, deadline) != MSG_WAIT_AGAIN)
 				return false;
 
@@ -1122,7 +1133,12 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 		msg *m = list_front(&t->queue);
 		const frame *f = GET_CURR_FRAME();
 
+		while (m && !is_peek && (m->seq <= seen))
+			m = list_next(m);
+
 		while (m) {
+			seen = m->seq;
+			q->st.cnt = (int64_t)seen;
 			CHECKED(push_choice(q), release_lock(&t->guard));
 			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, release_lock(&t->guard));
@@ -1131,6 +1147,19 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 			if (unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 				q->cur_chan = m->from_chan;
+
+				// A hook the match woke may refuse it, as in SWI: the message stays, for '$thread_take_message'/3
+				// once the hooks accept it, and this choice is kept for a refusal to go on after it.
+
+				if (!is_peek && q->run_hook) {
+					release_lock(&t->guard);
+					cell goal[4];
+					make_instr(goal, new_atom(q->pl, "$thread_take_message"), bif_sys_thread_take_message_3, 3, 3);
+					make_uint(goal+1, chan);
+					make_uint(goal+2, m->seq);
+					make_uint(goal+3, q->st.cp - 1);
+					return do_post_unify_hook_then(q, true, goal);
+				}
 
 				if (!is_peek)
 					list_remove(&t->queue, m);
@@ -1155,6 +1184,8 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 		if (is_peek)
 			break;
 
+		q->st.cnt = (int64_t)seen;
+
 		// Nothing in the queue unified. Everything already there has
 		// been tried, so walking it again changes nothing until a new
 		// message arrives - and this is the only point at which a *non
@@ -1168,6 +1199,45 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 	}
 
 	return false;
+}
+
+// The hooks a receive's match woke accepted it: take the message, unless another reader has, so the receive goes on
+// after it, and leave the receive's choice to fail, dropping it if the hooks left none.
+
+static bool bif_sys_thread_take_message_3(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,integer);
+	thread *t = find_thread_by_id(q->pl, (unsigned)get_smallint(p1));
+	const uint64_t seq = (uint64_t)get_smallint(p2);
+	const pl_idx cp = (pl_idx)get_smallint(p3);
+	msg *m = NULL;
+
+	if (t) {
+		acquire_lock(&t->guard);
+
+		for (m = list_front(&t->queue); m && (m->seq != seq); m = list_next(m))
+			;
+
+		if (m)
+			list_remove(&t->queue, m);
+
+		release_lock(&t->guard);
+	}
+
+	if (!m)
+		return false;
+
+	unshare_cells(m->c, m->c->num_cells);
+	TPL_free(m);
+
+	if (q->st.cp == (cp + 1))
+		drop_choice(q);
+	else
+		GET_CHOICE(cp)->fail_on_retry = true;
+
+	return true;
 }
 
 // A task stays on the queue's waiter list only while it is parked. On
@@ -3267,6 +3337,7 @@ builtins g_threads_bifs[] =
 	{"thread_yield", 0, bif_thread_yield_0, "", false, false, BLAH},
 	{"thread_send_message", 2, bif_thread_send_message_2, "+queue,+term", false, false, BLAH},
 	{"thread_get_message", 2, bif_thread_get_message_2, "+queue,?term", false, false, BLAH},
+	{"$thread_take_message", 3, bif_sys_thread_take_message_3, "+integer,+integer,+integer", false, false, BLAH},
 	{"thread_peek_message", 2, bif_thread_peek_message_2, "+queue,?term", false, false, BLAH},
 	{"thread_property", 2, bif_thread_property_2, "?thread,?term", false, false, BLAH},
 

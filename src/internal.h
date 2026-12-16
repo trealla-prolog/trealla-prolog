@@ -968,6 +968,7 @@ struct thread_ {
 	query *q;
 	cell *goal, *exit_code, *at_exit_goal, *ball;
 	list signals, queue;
+	uint64_t msg_seq;					// the last message queued's number, under guard
 #if USE_THREADS
     pthread_t id;
     pthread_cond_t cond;
@@ -1223,6 +1224,7 @@ struct query_ {
 	uint64_t total_tcos, total_recovs, total_matched, total_no_recovs;
 	pl_idx hw_frames, hw_choices, hw_trails, hw_slots, hw_heap;	// highwater marks, for statistics
 	pl_ctx managed_hi;					// no frame from here up has holds_managed set
+	pl_ctx collapse_ctx;				// a cut on the heap left this frame's collapse to proceed(), or 0
 	uint64_t step, qid, tmo_msecs, chgen, cycle_error;
 	uint64_t push_clock;				// ticks with every choicepoint pushed
 	uint8_t residue_depth;				// marks set and not yet listed: their trail entries may be read back by frame index
@@ -1253,6 +1255,7 @@ struct query_ {
 	// qid is process-wide and uint64_t, would truncate if shared.
 
 	list mailbox;
+	uint64_t mailbox_seq;					// the last message posted's number, under its scheduler's lock
 	uint64_t cur_task_qid;
 	pl_atomic bool cancel_requested;
 	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once
