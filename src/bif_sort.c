@@ -253,15 +253,23 @@ static bool bif_iso_keysort_2(query *q)
 	if (is_iso_list(p2) && !check_list(q, p2, p2_ctx, &is_partial, &skip2) && !is_partial)
 		return throw_error(q, p2, p2_ctx, "type_error", "list");
 
-	if (is_iso_list(p2)) {
-		PROLOG_LIST_HANDLER(p2);
-		cell *tmp_h = PROLOG_LIST_HEAD(p2);
-		tmp_h = deref(q, tmp_h, p2_ctx);
-		pl_ctx tmp_h_ctx = q->latest_ctx;
-		PROLOG_LIST_TAIL(p2);
+	// As ISO and GNU: every element of a bound Sorted is a variable or a -/2 pair, not just the first.
 
-		if (!is_var(tmp_h) && (!is_compound(tmp_h) || strcmp(C_STR(q, tmp_h), "-")))
-			return throw_error(q, tmp_h, tmp_h_ctx, "type_error", "pair");
+	cell *s = p2;
+	pl_ctx s_ctx = p2_ctx;
+	PROLOG_LIST_HANDLER(s);
+
+	while (is_iso_list(s)) {
+		cell *h = PROLOG_LIST_HEAD(s);
+		h = deref(q, h, s_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (!is_var(h) && (!is_compound(h) || (get_arity(h) != 2) || strcmp(C_STR(q, h), "-")))
+			return throw_error(q, h, h_ctx, "type_error", "pair");
+
+		s = PROLOG_LIST_TAIL(s);
+		s = deref(q, s, s_ctx);
+		s_ctx = q->latest_ctx;
 	}
 
 	if (is_nil(p1))

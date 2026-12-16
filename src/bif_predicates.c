@@ -2463,8 +2463,10 @@ static bool do_copy_term(query *q, bool copy_attrs)
 
 	q->close_cycles = !copy_attrs;
 
-	if (is_var(p1r) && is_var(p2r))
-		tmp = copy_term_to_heap_with_replacement(q, p1, p1_ctx, copy_attrs, p1r, p1r_ctx, p2r, p2r_ctx);
+	// A variable copied into a variable is that variable: the one Copy ends at, not a bound one on its way there
+
+	if (is_var(p1r) && is_var(p2))
+		tmp = copy_term_to_heap_with_replacement(q, p1, p1_ctx, copy_attrs, p1r, p1r_ctx, p2, p2_ctx);
 	else
 		tmp = copy_term_to_heap(q, p1, p1_ctx, copy_attrs);
 
@@ -2481,7 +2483,12 @@ static bool do_copy_term(query *q, bool copy_attrs)
 
 	GET_FIRST_ARG(p1x,any);
 	GET_NEXT_ARG(p2x,any);
-	return unify(q, p2x, p2x_ctx, tmp, q->st.cur_ctx);
+
+	// The copy's variables carry their frames: read as this one's, a lone variable named the running clause's slot
+
+	cell *c = deref(q, tmp, q->st.cur_ctx);
+	pl_ctx c_ctx = q->latest_ctx;
+	return unify(q, p2x, p2x_ctx, c, c_ctx);
 }
 
 static bool bif_iso_copy_term_2(query *q)

@@ -1,0 +1,14 @@
+direct_cyclic-yes
+findall_cyclic-yes
+findall_acyclic-no
+findall_list-yes
+findall_cyclic2-yes
+bagof_cyclic-yes
+setof_cyclic-yes
+inner-yes
+open_tail-yes
+deep-yes
+copy_then-yes
+ground_c-yes
+acyclic_ok-yes
+two_solns-yes
