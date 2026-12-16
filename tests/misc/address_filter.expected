@@ -1,0 +1,17 @@
+tcp_loopback ok
+tcp_by_address ok
+tcp_refused ok
+tcp_ip_refused ok
+tcp_bare_port ok
+tcp_unknown_host ok
+first_error_connect ok
+first_error_refusal ok
+filter_sees_ip_terms ok
+http_loopback ok
+http_refused ok
+http_redirect_followed ok
+http_redirect_hop_checked ok
+http_unknown_host ok
+http_first_hop_allowed ok
+https_error_kept ok
+https_name_checked ok

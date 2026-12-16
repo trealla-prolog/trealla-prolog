@@ -154,12 +154,22 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_thread_body'(Goal, Spawner, Ref) :-
 	task_self(Me),
 	task_send(Spawner, '$actor_pid'(Ref, Me)),
-	task_recv('$actor_go', []),
-	(	catch(Goal, E, true)
-	->	( var(E) -> R = true ; R = exception(E) )
-	;	R = false
-	),
-	assertz('$actor_reason'(Me, R)).
+	(	'$actor_await_go'(Spawner)
+	->	(	catch(Goal, E, true)
+		->	( var(E) -> R = true ; R = exception(E) )
+		;	R = false
+		),
+		assertz('$actor_reason'(Me, R))
+	;	true
+	).
+
+% The spawner's go-ahead, or failure if it died before sending it, killed mid-spawn, so its goal never runs.
+
+'$actor_await_go'(Spawner) :-
+	(	task_recv('$actor_go', [timeout(1)]) -> true
+	;	'$task_alive'(Spawner) -> '$actor_await_go'(Spawner)
+	;	task_recv('$actor_go', [timeout(0)])
+	).
 
 % Runs on the thread's own query, the registered one, however the thread
 % ended. With no reason recorded its goal was cut short by thread_cancel/1

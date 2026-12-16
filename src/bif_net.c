@@ -343,6 +343,22 @@ static bool bif_sys_server_3(query *q)
 // handshake_ms, unless 0, bounds a TLS handshake as a whole, so a client that connects and says nothing, or too
 // little, can't hold the accepting thread for ever: the handshake fails, as one the client gave up on does.
 
+// An accepted connection given up on before it became a stream, as when no descriptor is left for its other half.
+
+static void drop_accepted(stream *str2)
+{
+	sl_destroy(str2->alias);
+	str2->alias = NULL;
+	TPL_free(str2->filename);
+	str2->filename = NULL;
+	TPL_free(str2->mode);
+	str2->mode = NULL;
+	TPL_free(str2->addr);
+	str2->addr = NULL;
+	str2->fp = str2->fp_in = str2->fp_out = NULL;
+	str2->is_active = false;
+}
+
 static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1_ctx, unsigned handshake_ms)
 {
 	int n = get_stream(q, pstr);
@@ -401,7 +417,7 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	if (n < 0) {
 		close(fd);
 		TPL_free(peer_addr);
-		return throw_error(q, p1, p1_ctx, "resource_error", "too_many_streams");
+		return throw_error(q, pstr, pstr_ctx, "resource_error", "too_many_streams");
 	}
 
 	stream *str2 = &q->pl->streams[n];
@@ -420,20 +436,22 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	str2->fp = str2->fp_in = fdopen(fd, "r");	// FIX 11: set fp as well
 
 	if (str2->fp_in == NULL) {
-		str2->is_active = false;
+		int e = errno;
 		close(fd);
-		return throw_error(q, p1, p1_ctx, "existence_error", "cannot_open_stream");
+		drop_accepted(str2);
+		return throw_error(q, pstr, pstr_ctx, "socket_error", tpl_socket_errname(e));
 	}
 
 #ifndef __wasi__
 	int fd2 = dup(fd);
-	str2->fp_out = fdopen(fd2, "w");
+	str2->fp_out = fd2 == -1 ? NULL : fdopen(fd2, "w");
 
 	if (str2->fp_out == NULL) {
-		close(fd2);
+		int e = errno;
+		if (fd2 != -1) close(fd2);
 		fclose(str2->fp_in);
-		str2->is_active = false;
-		return throw_error(q, p1, p1_ctx, "existence_error", "cannot_open_stream");
+		drop_accepted(str2);
+		return throw_error(q, pstr, pstr_ctx, "socket_error", tpl_socket_errname(e));
 	}
 #else
 	str2->fp_out = str2->fp_in;

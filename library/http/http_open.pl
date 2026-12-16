@@ -31,6 +31,11 @@ Options are those of SWI-Prolog, less proxies and keep-alive:
     port drops authorization/1 and the Authorization, Proxy-Authorization
     and Cookie request headers.
   * timeout(+Seconds): on the connection's reads.
+  * address_filter(:Filter): connect only to an address IP for which
+    call(Filter, Host, IP) succeeds, as tcp_connect/3 does, at every hop of
+    a redirect; ip_class/2 in library(socket) tells which are public, as in
+    address_filter(public) with public(_, IP) :- ip_class(IP, global).
+    Filter is called in user unless qualified.
   * cacert_file(+File): trust the CAs in File for https instead of the
     system store. cert_verify_hook(cert_accept_any) skips verifying the
     server's certificate and name, which is otherwise always done.
@@ -48,6 +53,7 @@ connection, for the protocol switched to. Close it when done.
 
 :- use_module(library(lists)).
 :- use_module(library(sockets)).
+:- use_module(library(socket), []).
 
 http_open(URL, Stream, Options0) :-
 	must_be_list(Options0),
@@ -267,8 +273,19 @@ credential_option(request_header(Name=_)) :-
 connect(url(Scheme, Host, Port, _), S, Options) :-
 	atom_chars(HostA, Host),
 	(Scheme == https -> tls_options(Options, TLSOpts), SockOpts = [ssl(true)|TLSOpts] ; SockOpts = []),
-	socket_client_open(HostA:Port, S, SockOpts),
+	(	memberchk(address_filter(Filter), Options) ->
+		socket:'$address_pairs'(HostA, Pairs),
+		(Scheme == https -> AtOpts = [server_name(HostA)|SockOpts] ; AtOpts = SockOpts),
+		socket:'$connect_allowed'(Pairs, HostA, Filter, http_open:connect_at(Port, AtOpts),
+			error(socket_error(enoent, HostA:Port), http_open/3), http_open/3, none, S)
+	;	socket_client_open(HostA:Port, S, SockOpts)
+	),
 	(memberchk(timeout(T), Options), T \== infinite -> set_stream(S, timeout(T)) ; true).
+
+% An address vetted, connected to by its number, TLS taking the name from the URL.
+
+connect_at(Port, Opts, Atom, S) :-
+	socket_client_open(inet(Atom, Port), S, Opts).
 
 tls_options(Options, TLSOpts) :-
 	(memberchk(cert_verify_hook(cert_accept_any), Options) -> TLSOpts = [verify(false)|T] ; TLSOpts = T),

@@ -155,14 +155,21 @@ http_stop_server(Port, _) :-
 
 % The timeout bounds the TLS handshake, then each read of the request.
 % An accept that fails is a client whose handshake failed or timed out,
-% such as plain HTTP sent to HTTPS: the next is waited for.
+% such as plain HTTP sent to HTTPS: the next is waited for. One that runs
+% out of streams or descriptors is reported, and the next is
+% waited for half a second later, so the server outlives the shortage.
 
 accept_loop(S, Goal, Scheme, Port, T, Max) :-
 	(	retract('$http_stop'(Port)) ->
 		true
 	;	( T == infinite -> Opts = [] ; Opts = [timeout(T)] ),
-		(	socket_server_accept(S, Peer, C, Opts) ->
-			serve(C, Peer, Goal, Scheme, Port, Max)
+		(	catch(socket_server_accept(S, Peer, C, Opts), error(E, Ctx), true) ->
+			(	var(E) -> serve(C, Peer, Goal, Scheme, Port, Max)
+			;	(E = resource_error(_) ; E = socket_error(N, _), memberchk(N, [emfile, enfile, unknown])) ->
+				report(error(E, Ctx)),
+				sleep(0.5)
+			;	throw(error(E, Ctx))
+			)
 		;	true
 		),
 		accept_loop(S, Goal, Scheme, Port, T, Max)
