@@ -63,7 +63,8 @@ they differ only in the interface they present. Use whichever suits.
 	tcp_host_to_address/2,
 	host_address/3,
 	gethostname/1,
-	ip_name/2
+	ip_name/2,
+	ip_class/2
 	]).
 
 :- use_module(library(error)).
@@ -208,7 +209,7 @@ they differ only in the interface they present. Use whichever suits.
 
 %% ip_name(?IP, ?Name).
 %
-% Between an `ip/4` or `ip/8` term and its textual form.
+% Between an `ip/4` or `ip/8` term and its textual form. IPv6 text may end in a dotted IPv4 address, as ::ffff:1.2.3.4.
 
 ip_name(IP, Name) :-
 	nonvar(IP), !,
@@ -216,10 +217,123 @@ ip_name(IP, Name) :-
 ip_name(IP, Name0) :-
 	'$must_be_text'(Name0, Name),
 	atom_chars(Name, Cs),
-	'$parse_ip4'(Cs, IP0), !,
+	(	'$parse_ip4'(Cs, IP0) -> true
+	;	'$parse_ip6'(Cs, IP0)
+	), !,
 	IP = IP0.
 ip_name(_, Name) :-
 	throw(error(domain_error(ip_address, Name), ip_name/2)).
+
+% Eight 16-bit groups, :: once at most for one or more zero groups, and the last two maybe a dotted IPv4 address.
+
+'$parse_ip6'(Cs, IP) :-
+	(	append(L, [':', ':'|R], Cs) ->
+		'$ip6_groups'(L, false, Gl),
+		'$ip6_groups'(R, true, Gr),
+		length(Gl, NL),
+		length(Gr, NR),
+		N is 8 - NL - NR,
+		N >= 1,
+		length(Z, N),
+		maplist(=(0), Z),
+		append([Gl, Z, Gr], Gs)
+	;	'$ip6_groups'(Cs, true, Gs),
+		length(Gs, 8)
+	),
+	IP =.. [ip|Gs].
+
+% Tail true lets the last field be a dotted IPv4 address, with no octet written with a leading zero.
+
+'$ip6_groups'([], _, []) :- !.
+'$ip6_groups'(Cs, Tail, Gs) :-
+	'$ip6_fields'(Cs, Fs),
+	'$ip6_values'(Fs, Tail, Gs).
+
+'$ip6_fields'(Cs, [F|Fs]) :-
+	(	append(F, [':'|R], Cs) -> '$ip6_fields'(R, Fs)
+	;	F = Cs, Fs = []
+	).
+
+'$ip6_values'([], _, []).
+'$ip6_values'([F|Fs], Tail, Gs) :-
+	(	Fs == [], Tail == true, '$parse_ip4'(F, ip(A,B,C,D)), \+ (append(_, ['.', '0', X|_], ['.'|F]), '$digit_val'(X, _)) ->
+		H is (A << 8) \/ B,
+		L is (C << 8) \/ D,
+		Gs = [H, L]
+	;	F = [_|_],
+		length(F, Len),
+		Len =< 4,
+		foldl('$hex_digit', F, 0, G),
+		Gs = [G|Gs1],
+		'$ip6_values'(Fs, Tail, Gs1)
+	).
+
+'$hex_digit'(C, N0, N) :-
+	char_code(C, X),
+	(	X >= 0'0, X =< 0'9 -> V is X - 0'0
+	;	X >= 0'a, X =< 0'f -> V is X - 0'a + 10
+	;	X >= 0'A, X =< 0'F -> V is X - 0'A + 10
+	),
+	N is N0 * 16 + V.
+
+%% ip_class(+IP, -Class).
+%
+% As SWI's: Class is global, loopback, private (with 100.64.0.0/10, fc00::/7 and fec0::/10), link_local, multicast,
+% unspecified or reserved (other special ranges, and IPv6 outside 2000::/3), for an ip/4 or ip/8 term. An IPv6 address
+% embedding an IPv4 one, ::ffff:0:0/96 or 64:ff9b::/96, is classed by that. For address_filter(Filter) to tell when a
+% connection made for an untrusted party is safe.
+
+ip_class(IP, _) :-
+	var(IP), !,
+	throw(error(instantiation_error, ip_class/2)).
+ip_class(IP, Class) :-
+	(	IP = ip(_,_,_,_) -> true
+	;	IP = ip(_,_,_,_,_,_,_,_) -> true
+	;	throw(error(domain_error(ip_address, IP), ip_class/2))
+	),
+	IP =.. [_|Ns],
+	(	member(N, Ns), var(N) -> throw(error(instantiation_error, ip_class/2))
+	;	member(N, Ns), \+ integer(N) -> throw(error(type_error(integer, N), ip_class/2))
+	;	true
+	),
+	'$ip_class'(IP, Class0),
+	Class = Class0.
+
+'$ip_class'(ip(A,B,C,D), Class) :- !, '$ip4_class'(A, B, C, D, Class).
+'$ip_class'(ip(0,0,0,0,0,0,0,0), unspecified) :- !.
+'$ip_class'(ip(0,0,0,0,0,0,0,1), loopback) :- !.
+'$ip_class'(ip(0,0,0,0,0,0xffff,H,L), Class) :- !, '$ip6_ip4_class'(H, L, Class).
+'$ip_class'(ip(0x64,0xff9b,0,0,0,0,H,L), Class) :- !, '$ip6_ip4_class'(H, L, Class).
+'$ip_class'(ip(0x2001,0xdb8,_,_,_,_,_,_), reserved) :- !.
+'$ip_class'(ip(W,_,_,_,_,_,_,_), Class) :- '$ip6_class'(W, Class).
+
+'$ip6_ip4_class'(H, L, Class) :-
+	A is H >> 8, B is H /\ 0xff,
+	C is L >> 8, D is L /\ 0xff,
+	'$ip4_class'(A, B, C, D, Class).
+
+'$ip4_class'(0, _, _, _, unspecified) :- !.
+'$ip4_class'(10, _, _, _, private) :- !.
+'$ip4_class'(100, B, _, _, private) :- B >= 64, B =< 127, !.
+'$ip4_class'(127, _, _, _, loopback) :- !.
+'$ip4_class'(169, 254, _, _, link_local) :- !.
+'$ip4_class'(172, B, _, _, private) :- B >= 16, B =< 31, !.
+'$ip4_class'(192, 0, 0, _, reserved) :- !.
+'$ip4_class'(192, 0, 2, _, reserved) :- !.
+'$ip4_class'(192, 168, _, _, private) :- !.
+'$ip4_class'(198, B, _, _, reserved) :- B >= 18, B =< 19, !.
+'$ip4_class'(198, 51, 100, _, reserved) :- !.
+'$ip4_class'(203, 0, 113, _, reserved) :- !.
+'$ip4_class'(A, _, _, _, multicast) :- A >= 224, A =< 239, !.
+'$ip4_class'(A, _, _, _, reserved) :- A >= 240, !.
+'$ip4_class'(_, _, _, _, global).
+
+'$ip6_class'(W, link_local) :- W >= 0xfe80, W =< 0xfebf, !.
+'$ip6_class'(W, private) :- W >= 0xfec0, W =< 0xfeff, !.
+'$ip6_class'(W, private) :- W >= 0xfc00, W =< 0xfdff, !.
+'$ip6_class'(W, multicast) :- W >= 0xff00, !.
+'$ip6_class'(W, global) :- W >= 0x2000, W =< 0x3fff, !.
+'$ip6_class'(_, reserved).
 
 % Parsed arithmetically off the characters rather than by splitting into
 % sub-atoms with atomic_list_concat/3. This runs on the receive path for
@@ -567,8 +681,28 @@ tcp_connect(Socket, Address) :-
 %% tcp_connect(+Address, -StreamPair, +Options).
 %
 % The modern form: creates the socket, connects, and hands back the
-% stream in one step. Options are accepted for compatibility.
+% stream in one step. address_filter(Filter) connects to Host:Port only
+% at an address IP for which call(Filter, Host, IP) succeeds, IP an ip/4
+% or ip/8 term, Filter called in user unless qualified; addresses it
+% refuses are skipped, and if none takes the connection the error is the
+% first met, as in SWI: permission_error(connect, address, Host:IP) for
+% one refused, or the error connecting to one allowed. It is checked on
+% the address connected to, so a name that resolves otherwise later
+% can't get past it. Other options are accepted for compatibility.
 
+tcp_connect(Address, StreamPair, Options) :-
+	must_be(list, Options),
+	memberchk(address_filter(Filter), Options), !,
+	(	var(Address) -> throw(error(instantiation_error, tcp_connect/3))
+	;	Address = Host:Port -> true
+	;	throw(error(permission_error(connect, address, Address), tcp_connect/3))
+	),
+	(	(var(Host) ; var(Port)) -> throw(error(instantiation_error, tcp_connect/3))
+	;	true
+	),
+	'$address_pairs'(Host, Pairs),
+	'$connect_allowed'(Pairs, Host, Filter, '$tcp_connect_at'(Port),
+		error(socket_error(enoent, 'no such host or file'), tcp_connect/3), tcp_connect/3, none, StreamPair).
 tcp_connect(Address, StreamPair, Options) :-
 	must_be(list, Options),
 	tcp_socket(Socket),
@@ -576,6 +710,43 @@ tcp_connect(Address, StreamPair, Options) :-
 	      E,
 	      ( catch(tcp_close_socket(Socket), _, true), throw(E) )),
 	tcp_open_socket(Socket, StreamPair).
+
+'$tcp_connect_at'(Port, Atom, StreamPair) :-
+	tcp_connect(Atom:Port, StreamPair, []).
+
+% Each address of Host as Atom-IP, Atom what to connect to and IP the ip/4 or ip/8 term a filter sees, an IPv6 zone
+% (%lo0) dropped there; none for a name that doesn't resolve.
+
+'$address_pairs'(Host, Pairs) :-
+	(	Host = ip(_,_,_,_) -> '$host_atom'(Host, A), Pairs = [A-Host]
+	;	Host = ip(_,_,_,_,_,_,_,_) -> '$host_atom'(Host, A), Pairs = [A-Host]
+	;	catch(findall(A-IP, (host_address(Host, Addr, []), '$address_pair'(Addr, A, IP)), Pairs),
+			error(existence_error(host, _), _), Pairs = [])
+	).
+
+'$address_pair'(ip(A,B,C,D), Atom, ip(A,B,C,D)) :- !, '$host_atom'(ip(A,B,C,D), Atom).
+'$address_pair'(Atom, Atom, IP) :-
+	atom_chars(Atom, Cs0),
+	(append(Cs, ['%'|_], Cs0) -> true ; Cs = Cs0),
+	'$parse_ip6'(Cs, IP).
+
+% call(Connect, Atom, S) at the first address Filter allows that takes the connection, else the first error met, as
+% SWI keeps it: a refusal, or a failure to connect; NoHost if Host has no address. Any other error, such as a TLS
+% handshake's on a connection made, is raised at once, as SWI runs TLS only once it has connected.
+
+'$connect_allowed'([], _, _, _, NoHost, _, E, _) :-
+	(E == none -> throw(NoHost) ; throw(E)).
+'$connect_allowed'([A-IP|Pairs], Host, Filter, Connect, NoHost, Ctx, E0, S) :-
+	(	call(Filter, Host, IP) ->
+		catch(call(Connect, A, S0), error(F, C), true),
+		(	var(F) -> S = S0
+		;	F \= socket_error(_, _) -> throw(error(F, C))
+		;	(E0 == none -> E = error(F, C) ; E = E0),
+			'$connect_allowed'(Pairs, Host, Filter, Connect, NoHost, Ctx, E, S)
+		)
+	;	(E0 == none -> E = error(permission_error(connect, address, Host:IP), Ctx) ; E = E0),
+		'$connect_allowed'(Pairs, Host, Filter, Connect, NoHost, Ctx, E, S)
+	).
 
 %% tcp_connect(+Socket, +Address, -Read, -Write).
 %

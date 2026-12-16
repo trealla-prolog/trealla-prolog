@@ -1,0 +1,7 @@
+short of streams: no reply
+streams free: hello
+server ended: true
+after no descriptor for accept: hello
+a descriptor for accept but not the stream: no reply
+after that: hello
+server ended: true

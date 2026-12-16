@@ -1116,7 +1116,7 @@ Files, networking and the system:
 	syslog       openlog/3, syslog/2,3, closelog/0
 	socket       SWI-Prolog's sockets: tcp_socket/1, tcp_connect/2-4, tcp_bind/2,
 	             tcp_listen/2, tcp_accept/3, udp_send/4, udp_receive/4,
-	             host_address/3 ... (a subset on freestanding builds)
+	             host_address/3, ip_class/2 ... (a subset on freestanding builds)
 	sockets      Scryer's: socket_client_open/3, socket_server_open/3,
 	             socket_server_accept/4
 	http         the HTTP client and server below together; see HTTP 1.1
@@ -2369,7 +2369,12 @@ and returns only when stopped. A connection whose
 TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given
 (or *infinite*), or which then sends nothing for as long, is closed, so
 it can't hold up the requests behind it. A failed TLS handshake, such as
-plain HTTP sent to HTTPS, drops that client and the server goes on.
+plain HTTP sent to HTTPS, drops that client and the server goes on, as
+it does half a second after running out of streams or file descriptors.
+For a URL from an untrusted party, *address_filter(Filter)* makes
+*http_open/3* connect only to an address *call(Filter, Host, IP)*
+allows, at every hop, as *tcp_connect/3* does; *ip_class/2* in
+library(socket) says which addresses are public.
 
 	:- use_module(library(http/http_open)).
 	:- use_module(library(http/http_client)).

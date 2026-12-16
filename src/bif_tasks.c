@@ -1627,8 +1627,9 @@ static query *lock_task(query *q, uint64_t task_id, thread **owner)
 	return (query*)v;
 }
 
-// Whether a task id, on any thread, names a task not yet '$task_actor_down'. Both go under the owner's
-// tasks_guard, so a link asserted before a live answer is seen by the notices sent after going down.
+// Whether a task id, on any thread, names a task not yet '$task_actor_down', on a thread that hasn't finished (one not
+// yet joined still has its tasks). Both go under the owner's tasks_guard, so a link asserted before a live answer is
+// seen by the notices sent after going down.
 
 static bool bif_sys_task_alive_1(query *q)
 {
@@ -1639,7 +1640,7 @@ static bool bif_sys_task_alive_1(query *q)
 	if (!task)
 		return false;
 
-	bool alive = !task->actor_down;
+	bool alive = !task->actor_down && !owner->is_finished;
 	release_lock(&owner->tasks_guard);
 	return alive;
 }
