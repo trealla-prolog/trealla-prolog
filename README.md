@@ -3137,6 +3137,14 @@ of quiet so that proxies keep it open. As with MCP it listens on
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.
 
+With `push(Options)` it also serves push notifications: a client registers
+a webhook for a task, with `CreateTaskPushNotificationConfig` or inside
+its message, and is POSTed the task and then each change till it ends,
+with retries, from one sender for each task, at most `max_tasks/1` of
+them. Webhooks get requests only at public addresses, unless
+`addresses/1` names other *ip_class/2* classes, checked at each connect
+through *http_open/3*'s `address_filter/1`.
+
 The calling side asks other A2A agents by the URL their card is under,
 through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2*
 fetches the card, kept while its `Cache-Control` and `Age` allow.

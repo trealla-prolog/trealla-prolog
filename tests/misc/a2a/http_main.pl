@@ -597,7 +597,7 @@ log :-
 	length(Chs, Len1),
 	format("log: seq ~d, ~d kept (~d)~n", [Seq, Len, Len1]),
 	Arts = [art("a", "out", none, [text("x", [])])],
-	T = t("t", "c", local, none, working, none, 0, Arts, [], Seq, false, log(Len, Chs)),
+	T = t("t", "c", local, none, working, none, 0, Arts, [], Seq, false, log(Len, Chs), []),
 	a2a:news(T, 1, events(Evs1, S1)),
 	maplist(change_text, Evs1, Ds1),
 	format("behind by 300: ~w at ~d~n", [Ds1, S1]),

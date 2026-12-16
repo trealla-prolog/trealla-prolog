@@ -12,7 +12,9 @@
 % /.well-known/agent-card.json, and SendMessage, SendStreamingMessage, GetTask, ListTasks, CancelTask and
 % SubscribeToTask POSTed to path(Path), '/a2a' by default, and over HTTP+JSON at paths under it: POST message:send
 % and message:stream, GET tasks and tasks/Id, POST tasks/Id:cancel, and GET or POST tasks/Id:subscribe, Id
-% percent-encoded. Each task runs in an actor with a thread of its own, so it needs threads. Agent is one of:
+% percent-encoded; with push(Options), the four push notification config methods too, at
+% tasks/Id/pushNotificationConfigs by POST and GET and under it by GET and DELETE. Each task runs in an actor with a
+% thread of its own, so it needs threads. Agent is one of:
 %
 %	goal(Goal)		call(Goal, Parts) runs each task, Parts the first message's. Goal succeeding completes the
 %				task, with the message given to a2a_reply/1 if any; failing or raising fails it, the error as text.
@@ -57,6 +59,14 @@
 %	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given, and at most
 %			a million characters of them
 %	keep_alive(Secs)	how long a stream may be quiet before it gets a comment, 15 unless given
+%	push(Options)	push notifications, each task having at most configs(N) webhooks, 10 unless given, each sent only to
+%			an address whose ip_class/2 is in addresses(Classes), [global] unless given, checked as the config is
+%			made and at each connect; timeout(Secs) for each POST, 10 unless given, retries(N) after a failure
+%			another try may mend, 3 unless given, and cacert_file(File) for https. One sender for each task, a
+%			thread of its own, posts each change to the task's webhooks in turn, and the task is kept while it
+%			runs; at most max_tasks(N) senders, a message or config that would start one more getting 503. A
+%			webhook whose post failed is sent the next change, retried only once one succeeds, and after 3
+%			failures in a row only the task's last change
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
 % A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. Each but the card's GET moves to a thread of its
@@ -72,9 +82,19 @@
 % SendStreamingMessage and SubscribeToTask reply with Server-Sent Events: the task, then each change to its status and
 % artifacts, till it ends or asks for input, with a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream
 % more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed; over
-% HTTP+JSON each event is a bare StreamResponse, and an error event holds the error as a reply would. The push
-% notification methods get PushNotificationNotSupportedError, and GetExtendedAgentCard
-% ExtendedAgentCardNotConfiguredError.
+% HTTP+JSON each event is a bare StreamResponse, and an error event holds the error as a reply would.
+% GetExtendedAgentCard gets ExtendedAgentCardNotConfiguredError.
+%
+% Without push(Options) the push notification methods get PushNotificationNotSupportedError, and a config in a message
+% is ignored. With it, a webhook URL must be http or https with no userinfo or fragment, and a config's id is the
+% client's, else the task's, one with the same id replaced; configs go with their task, and one made on a task ended is
+% kept but sent nothing. Each webhook is POSTed what a subscription gets, the task as it was when the config was made
+% and then each change, but on past input_required, each a bare StreamResponse as application/a2a+json, with the
+% config's token as X-A2A-Notification-Token and its authentication as Authorization: Scheme Credentials. A POST that
+% gets no reply in time, no connection, or 408, 429 or 5xx is tried again, a second later and twice as long each time
+% after, at the config as it then is, and not once it is deleted; a redirect, another status, an address refused or
+% the retries running out fails that change, and the webhook is sent the next. Get and List give the token and
+% credentials back, and List ignores paging.
 %
 % A gateway is a trust boundary: its clients get whatever its agent does.
 %
@@ -152,6 +172,7 @@
 :- use_module(library(http/thread_httpd)).
 :- use_module(library(http/http_client)).
 :- use_module(library(http/http_open)).
+:- use_module(library(socket)).
 
 a2a_serve(Transport, MAgent, Options) :-
 	Ctx = a2a_serve/3,
@@ -201,13 +222,14 @@ a2a_serve(Transport, MAgent, Options) :-
 		)
 	;	Bs = [jsonrpc, http_json]
 	),
+	push_option(Options, Ctx, Push),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
-	card_json(C0, Want, Bs, Ctx, CardUrl, CardJ),
+	card_json(C0, Want, Bs, Push, Ctx, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
-	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA), B, [thread(true)]),
+	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
-	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs),
+	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs, Push),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
 		catch(gen_server_stop(B, true, 10), _, true)).
@@ -248,6 +270,39 @@ int_option(Name, Os, Min, Default, V) :-
 	;	V = Default
 	).
 
+% none, or push(Classes, Timeout, Retries, MaxConfigs, TLSOptions) from push(Options).
+
+push_option(Os, Ctx, Push) :-
+	(	memberchk(push(POs), Os) ->
+		must_be(list, POs),
+		(	member(O, POs),
+			\+ (nonvar(O), functor(O, N, 1), memberchk(N, [addresses, timeout, retries, configs, cacert_file])) ->
+			throw(error(domain_error(a2a_push_option, O), Ctx))
+		;	true
+		),
+		(	memberchk(addresses(Cs), POs) ->
+			must_be(list, Cs),
+			(	member(C, Cs),
+				\+ (atom(C), memberchk(C, [global, loopback, private, link_local, multicast, unspecified, reserved])) ->
+				(var(C) -> throw(error(instantiation_error, Ctx)) ; throw(error(domain_error(ip_class, C), Ctx)))
+			;	true
+			)
+		;	Cs = [global]
+		),
+		(	memberchk(timeout(T), POs) ->
+			(	number(T), T > 0 -> true
+			;	var(T) -> throw(error(instantiation_error, Ctx))
+			;	throw(error(domain_error(timeout, T), Ctx))
+			)
+		;	T = 10
+		),
+		int_option(retries, POs, 0, 3, Retries),
+		int_option(configs, POs, 1, 10, MaxC),
+		(memberchk(cacert_file(F), POs) -> llm:text_(F, _, Ctx), TLS = [cacert_file(F)] ; TLS = []),
+		Push = push(Cs, T, Retries, MaxC, TLS)
+	;	Push = none
+	).
+
 passed(_, ssl(X), ssl(X)).
 passed(_, timeout(X), timeout(X)).
 passed(_, max_spawned(X), max_spawned(X)).
@@ -270,7 +325,7 @@ tpl_version(V) :-
 binding_name(jsonrpc, "JSONRPC").
 binding_name(http_json, "HTTP+JSON").
 
-card_json(C, Want, Bs, Ctx, Url, pairs(Fs)) :-
+card_json(C, Want, Bs, Push, Ctx, Url, pairs(Fs)) :-
 	(	nonvar(C), C = card(Name, Desc, Version, Skills, Os) -> true
 	;	throw(error(type_error(a2a_card, C), Ctx))
 	),
@@ -296,7 +351,8 @@ card_json(C, Want, Bs, Ctx, Url, pairs(Fs)) :-
 				pairs([string("bearer")-pairs([string("list")-list([])])])])])]
 	),
 	maplist(interface_json(Url), Bs, Interfaces),
-	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(false)]),
+	(Push == none -> PN = false ; PN = true),
+	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(PN)]),
 	append([[string("name")-string(N), string("description")-string(D),
 		string("supportedInterfaces")-list(Interfaces)], Provider, [string("version")-string(V)], Doc,
 		[string("capabilities")-Caps], Security, [string("defaultInputModes")-In, string("defaultOutputModes")-Out,
@@ -351,7 +407,7 @@ http_request(Srv, Request) :-
 % The body comes as text, decoded already. A route is rpc, JSON-RPC's endpoint, or rest(Op), one of HTTP+JSON's.
 
 serve(Srv, Request) :-
-	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs),
+	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs, _),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
@@ -375,7 +431,7 @@ serve(Srv, Request) :-
 		drain(Request, Len),
 		allow_line(Ms, A),
 		format("Status: 405 Method Not Allowed~nAllow: ~s~nContent-type: text/plain~n~n~s only~n", [A, A])
-	;	Len == none, (body_route(Route) ; memberchk(transfer_encoding(_), Request)) ->
+	;	Len == none, (body_route(Route, Method) ; memberchk(transfer_encoding(_), Request)) ->
 		format("Status: 411 Length Required~nContent-type: text/plain~n~nContent-Length required~n")
 	;	integer(Len), Len > MaxBody ->
 		drain(Request, Len),
@@ -429,8 +485,9 @@ rest_route(["tasks", S], Op) :-
 	;	seg_text(S, Id),
 		Op = get(Id)
 	).
-rest_route(["tasks", S, "pushNotificationConfigs"], push([get, head, post])) :- S \== [].
-rest_route(["tasks", S, "pushNotificationConfigs", C], push([get, head, delete])) :- S \== [], C \== [].
+rest_route(["tasks", S, "pushNotificationConfigs"], pushes(TId)) :- S \== [], seg_text(S, TId).
+rest_route(["tasks", S, "pushNotificationConfigs", C], push(TId, CId)) :-
+	S \== [], C \== [], seg_text(S, TId), seg_text(C, CId).
 rest_route(["extendedAgentCard"], card).
 
 % A path segment decoded: a plus is itself there, not a space as in a query.
@@ -450,12 +507,14 @@ allowed(rest(get(_)), [get, head]).
 allowed(rest(list), [get, head]).
 allowed(rest(cancel(_)), [post]).
 allowed(rest(subscribe(_)), [get, post]).
-allowed(rest(push(Ms)), Ms).
+allowed(rest(pushes(_)), [get, head, post]).
+allowed(rest(push(_, _)), [get, head, delete]).
 allowed(rest(card), [get, head]).
 
-body_route(rpc).
-body_route(rest(send)).
-body_route(rest(stream)).
+body_route(rpc, _).
+body_route(rest(send), _).
+body_route(rest(stream), _).
+body_route(rest(pushes(_)), post).
 
 allow_line([M], U) :- !, atom_chars(M, Cs), maplist(upper_char, Cs, U).
 allow_line([M|Ms], Line) :- allow_line([M], U), allow_line(Ms, L), append([U, ", ", L], Line).
@@ -504,7 +563,7 @@ caller(Want, Request, Caller) :-
 % The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
 
 card_reply(Srv, Request) :-
-	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _),
+	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _, _),
 	endpoint(Url0, Path, Request, Url),
 	copy_term(Card, card(Url, J)),
 	once(phrase(json_chars(J), Cs)),
@@ -599,8 +658,19 @@ rest_params(list, R, _, "ListTasks", Ps) :-
 		statusTimestampAfter-text, includeArtifacts-bool], Ps).
 rest_params(cancel(Id), _, _, "CancelTask", [string("id")-string(Id)]).
 rest_params(subscribe(Id), _, _, "SubscribeToTask", [string("id")-string(Id)]).
-rest_params(push(_), _, _, "CreateTaskPushNotificationConfig", []).
+rest_params(pushes(TId), R, Body, M, [string("taskId")-string(TId)|Ps]) :-
+	(	memberchk(method(post), R) ->
+		M = "CreateTaskPushNotificationConfig",
+		body_params(Body, Ps0),
+		exclude(key_is("taskId"), Ps0, Ps)
+	;	M = "ListTaskPushNotificationConfigs",
+		query_params(R, [pageSize-int, pageToken-text], Ps)
+	).
+rest_params(push(TId, CId), R, _, M, [string("taskId")-string(TId), string("id")-string(CId)]) :-
+	(memberchk(method(delete), R) -> M = "DeleteTaskPushNotificationConfig" ; M = "GetTaskPushNotificationConfig").
 rest_params(card, _, _, "GetExtendedAgentCard", []).
+
+key_is(K, string(K)-_).
 
 body_params(Body, Ps) :-
 	(	json_in(Body, J) -> (J = pairs(Ps) -> true ; bad("The body must be an object"))
@@ -704,16 +774,133 @@ method("SubscribeToTask", Srv, Caller, Id, Ps) :-
 	task_param(Ps, TId),
 	bridge(Srv, subscribe(Caller, TId), R),
 	(R = sub(Snap, Seq) -> stream(Srv, Caller, Id, none, Snap, Seq) ; answer(R, Id, none, get)).
-method(M, _, _, _, _) :-
+method(M, Srv, Caller, Id, Ps) :-
 	memberchk(M, ["CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
 		"ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig"]),
 	!,
-	throw(a2a_error(-32003, "Push notifications are not supported")).
+	(	arg(11, Srv, push(Classes, _, _, _, _)) -> push_method(M, Srv, Classes, Caller, Id, Ps)
+	;	throw(a2a_error(-32003, "Push notifications are not supported"))
+	).
 method("GetExtendedAgentCard", _, _, _, _) :-
 	!,
 	throw(a2a_error(-32007, "No extended agent card")).
 method(_, _, _, _, _) :-
 	throw(a2a_error(-32601, "Method not found")).
+
+% The push notification config methods, push(Options) given.
+
+push_method("CreateTaskPushNotificationConfig", Srv, Classes, Caller, Id, Ps) :-
+	push_task(Ps, TId),
+	push_config(Classes, Ps, PC),
+	bridge(Srv, push_set(Caller, TId, PC), R),
+	push_answer(R, Id).
+push_method("GetTaskPushNotificationConfig", Srv, _, Caller, Id, Ps) :-
+	push_task(Ps, TId),
+	push_id(Ps, CId),
+	bridge(Srv, push_get(Caller, TId, CId), R),
+	push_answer(R, Id).
+push_method("ListTaskPushNotificationConfigs", Srv, _, Caller, Id, Ps) :-
+	push_task(Ps, TId),
+	bridge(Srv, push_list(Caller, TId), R),
+	push_answer(R, Id).
+push_method("DeleteTaskPushNotificationConfig", Srv, _, Caller, Id, Ps) :-
+	push_task(Ps, TId),
+	push_id(Ps, CId),
+	bridge(Srv, push_delete(Caller, TId, CId), R),
+	push_answer(R, Id).
+
+push_answer(push(TId, PC), Id) :- !, config_json(TId, PC, J), reply(result(Id, J)).
+push_answer(pushes(TId, PCs), Id) :-
+	!,
+	maplist(config_json(TId), PCs, Js),
+	reply(result(Id, pairs([string("configs")-list(Js)]))).
+push_answer(deleted, Id) :- !, reply(result(Id, pairs([]))).
+push_answer(busy, Id) :- !, answer(busy, Id, none, set).
+push_answer(error(Code, M), Id) :- reply(error(Id, Code, M)).
+
+push_task(Ps, TId) :-
+	(memberchk(string("taskId")-string(T0), Ps), T0 \== [] -> pack(T0, TId) ; bad("taskId must be a non-empty string")).
+
+push_id(Ps, CId) :-
+	(memberchk(string("id")-string(C0), Ps), C0 \== [] -> pack(C0, CId) ; bad("id must be a non-empty string")).
+
+% A config as the bridge keeps it, pc(Id, Url, Token, Auth): Id none if not given, Token none or text, and Auth none or
+% auth(Scheme, Credentials), Credentials none or text, each fit for a header. Each is at most as long as a webhook
+% might take: an id 256 characters, a url 2048, a scheme 64, and a token or credentials 4096.
+
+push_config(Classes, Ps, pc(CId, Url, Token, Auth)) :-
+	(	memberchk(string("id")-J, Ps), J \== null ->
+		(J = string(C0) -> true ; bad("id must be a string")),
+		short_field("id", C0, 256),
+		(C0 == [] -> CId = none ; pack(C0, CId))
+	;	CId = none
+	),
+	(memberchk(string("url")-string(U0), Ps) -> true ; bad("url must be a string")),
+	short_field("url", U0, 2048),
+	push_url(Classes, U0, Url),
+	header_field("token", Ps, Token),
+	(	memberchk(string("authentication")-A, Ps), A \== null ->
+		(A = pairs(As) -> true ; bad("authentication must be an object")),
+		(	memberchk(string("scheme")-string(Sc), As), Sc \== [], maplist(token_char, Sc) -> true
+		;	bad("authentication.scheme must be an HTTP authentication scheme")
+		),
+		short_field("authentication.scheme", Sc, 64),
+		pack(Sc, Scheme),
+		header_field("credentials", As, Cr),
+		Auth = auth(Scheme, Cr)
+	;	Auth = none
+	).
+
+header_field(Key, Ps, V) :-
+	(	memberchk(string(Key)-J, Ps), J \== null ->
+		(	J = string(Cs), \+ (member(C, Cs), char_code(C, X), (X < 32 ; X =:= 127)) ->
+			short_field(Key, Cs, 4096),
+			(Cs == [] -> V = none ; pack(Cs, V))
+		;	format(chars(E), "~s must be a string with no control characters", [Key]), bad(E)
+		)
+	;	V = none
+	).
+
+short_field(Key, Cs, Max) :-
+	(	length(Cs, N), N =< Max -> true
+	;	format(chars(E), "~s must be at most ~d characters", [Key, Max]), bad(E)
+	).
+
+token_char(C) :-
+	(	C @>= a, C @=< z -> true
+	;	C @>= 'A', C @=< 'Z' -> true
+	;	C @>= '0', C @=< '9' -> true
+	;	memberchk(C, ['!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~'])
+	).
+
+% An http or https URL with no space, control character, userinfo or fragment, whose host has an address that
+% addresses(Classes) allows now; each POST checks the address it connects to as well. A host with no address at all
+% gets the same answer, so a client can't learn which names the server's network resolves.
+
+push_url(Classes, U0, Url) :-
+	(	append(Sc, [':', '/', '/'|R], U0), maplist(mcp:lower_char, Sc, Ls), memberchk(Ls, ["http", "https"]),
+		plain_url(U0), \+ memberchk('#', U0),
+		authority(R, A), \+ memberchk('@', A),
+		catch(http_open:url_parts(U0, url(_, Host, _, _)), _, fail), Host \== [] -> true
+	;	bad("url must be an http or https URL with no userinfo or fragment")
+	),
+	atom_chars(HostA, Host),
+	(	catch(socket:'$address_pairs'(HostA, Pairs), error(_, _), fail),
+		member(_-IP, Pairs), push_address(Classes, HostA, IP) ->
+		pack(U0, Url)
+	;	bad("url's host has no address push notifications may go to")
+	).
+
+push_address(Classes, _, IP) :- ip_class(IP, C), memberchk(C, Classes), !.
+
+config_json(TId, pc(CId, Url, Token, Auth), pairs(Fs)) :-
+	(Token == none -> F1 = [] ; F1 = [string("token")-string(Token)]),
+	(	Auth = auth(Sc, Cr) ->
+		(Cr == none -> AFs = [] ; AFs = [string("credentials")-string(Cr)]),
+		F2 = [string("authentication")-pairs([string("scheme")-string(Sc)|AFs])]
+	;	F2 = []
+	),
+	append([[string("id")-string(CId), string("taskId")-string(TId), string("url")-string(Url)], F1, F2], Fs).
 
 settled(Srv, Caller, TId, Seq, Snap) :-
 	bridge(Srv, wait(Caller, TId, Seq), R),
@@ -779,7 +966,7 @@ cancel_ball(E) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !.
 
 % The bridge answers at once but for wait and events, which it answers within keep_alive(Secs), and cancel, within 2.
 
-bridge(srv(B, _, _, _, _, _, _, _, KA, _), Req, R) :-
+bridge(srv(B, _, _, _, _, _, _, _, KA, _, _), Req, R) :-
 	T is KA + 60,
 	actor_call(B, Req, R, T).
 
@@ -863,7 +1050,7 @@ history_length(Ps, HL) :-
 	;	HL = none
 	).
 
-send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
+send_params(Srv, Ps, msg(MId, Parts, Ctx, TId, PC), HL, Now) :-
 	(memberchk(string("message")-pairs(Ms), Ps) -> true ; bad("message must be an object")),
 	(	memberchk(string("messageId")-string(MId0), Ms), MId0 \== [] -> pack(MId0, MId)
 	;	bad("messageId must be a non-empty string")
@@ -872,7 +1059,7 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
 	(	memberchk(string("parts")-list(PJs), Ms), PJs \== [] -> maplist(part_in, PJs, Parts)
 	;	bad("parts must be a non-empty list")
 	),
-	(	Srv = srv(_, _, _, _, _, _, _, tools, _, _), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
+	(	arg(8, Srv, tools), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
 		throw(a2a_error(-32005, "This agent takes text and data parts only"))
 	;	true
 	),
@@ -883,8 +1070,13 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
 		(	memberchk(string("returnImmediately")-R, Cs), R \== null ->
 			(R = boolean(Now) -> true ; bad("returnImmediately must be a boolean"))
 		;	Now = false
+		),
+		(	arg(11, Srv, push(Classes, _, _, _, _)),
+			memberchk(string("taskPushNotificationConfig")-P, Cs), P \== null ->
+			(P = pairs(PPs) -> push_config(Classes, PPs, PC) ; bad("taskPushNotificationConfig must be an object"))
+		;	PC = none
 		)
-	;	HL = none, Now = false
+	;	HL = none, Now = false, PC = none
 	).
 
 opt_id(Key, Ms, V) :-
@@ -898,14 +1090,17 @@ opt_id(Key, Ms, V) :-
 % The bridge: a gen_server on a thread of its own, holding the tables
 %
 % st(Conf, Tasks, Contexts, Waiters, Live, Finished, NextPrune):
-%	Tasks		Id -> t(Id, Ctx, Caller, Actor, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log), Actor
+%	Tasks		Id -> t(Id, Ctx, Caller, Actor, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log, Pcs), Actor
 %			a(Pid, Ref) till it ends, then none; ArtsR and HistR newest first, and each artifact's parts too,
 %			so an append costs only its own parts; Seq counts its changes, and Log is log(N, Changes), the
-%			latest N of them for streams, each Seq-Change, newest first
+%			latest N of them for streams, each Seq-Change, newest first; Pcs its push notification configs,
+%			each pc(Id, Url, Token, Auth), oldest first
 %	Contexts	Caller-Ctx -> cx(TurnsR, LastUsed), the turns of tools(Model, Tools), newest first
 %	Waiters		w(Deadline, Id, From, Kind), the calls held, Kind wait(Seen), events(Seen) or cancel
-%	Live		live(Ref, Pid, Id), a task actor running; one whose task is terminal is ending, and doesn't count
-%			against max_tasks(N)
+%	Live		live(Ref, Pid, Id), a task actor running, or sender(Ref, Pid, Id, V, New), the actor pushing a
+%			task's notifications to its configs, V counting changes to them and New the configs made since it
+%			last asked for them; a task actor whose task is terminal is ending, and doesn't count against
+%			max_tasks(N)
 %	Finished	End-Id, oldest first
 
 bridge(init(Conf, st(Conf, Tasks, Ctxs, [], [], [], Next))) :-
@@ -925,17 +1120,18 @@ bridge(info(Msg, S0, noreply(S, T))) :-
 	(catch(info(Msg, Now, S0, S1), E, (internal(E), fail)) -> true ; S1 = S0),
 	settle(Now, S1, S, T).
 bridge(terminate(_, st(_, _, _, _, Live, _, _))) :-
-	forall(member(live(_, Pid, _), Live), catch(actor_exit(Pid, kill), _, true)).
+	forall((member(L, Live), (L = live(_, Pid, _) ; L = sender(_, Pid, _, _, _))), catch(actor_exit(Pid, kill), _, true)).
 
 internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
 
-request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
+request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	!,
 	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(Agent, Max, AskT, KeepN, _, _, _),
+	Conf = bc(Agent, Max, AskT, KeepN, _, _, _, _),
 	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
 	length(Xs, N),
 	(	N >= Max -> S = S0, Reply = busy
+	;	PC \== none, senders_full(S0) -> S = S0, Reply = busy
 	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
 		new_id(Id),
 		actor_self(B),
@@ -943,32 +1139,79 @@ request(send(Caller, msg(MId, Parts, Ctx0, none)), _, Now, S0, S, Reply) :-
 		cap_contexts(KeepN, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
 			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false,
-				log(0, [])),
+				log(0, []), []),
 			put_assoc(Id, Tasks0, T, Tasks),
-			S = st(Conf, Tasks, Ctxs, W, [live(Ref, Pid, Id)|Live], Fin, NP),
+			S1 = st(Conf, Tasks, Ctxs, W, [live(Ref, Pid, Id)|Live], Fin, NP),
+			(PC == none -> S = S1 ; push_add(T, PC, S1, S, _)),
 			snap(T, Snap),
 			Reply = sent(Snap, 1)
 		;	S = S0, Reply = error(-32603, "Could not start the task")
 		)
 	).
-request(send(Caller, msg(MId, Parts, Ctx0, TId)), _, Now, S0, S, Reply) :-
+request(send(Caller, msg(MId, Parts, Ctx0, TId, PC)), _, Now, S0, S, Reply) :-
 	!,
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
-	;	task_of(S0, Caller, TId, t(_, Ctx, _, Actor, State, _, _, ArtsR, HistR, Seq, Cancel, Log0)),
+	;	task_of(S0, Caller, TId, t(_, Ctx, _, Actor, State, _, _, ArtsR, HistR, Seq, Cancel, Log0, Pcs)),
 		(	Ctx0 \== none, Ctx0 \== Ctx -> S = S0, Reply = error(-32602, "contextId does not match the task's")
 		;	terminal(State) -> S = S0, Reply = error(-32004, "The task has ended")
 		;	State \== input_required -> S = S0, Reply = error(-32004, "The task is not waiting for input")
+		;	PC \== none, push_full(PC, TId, Pcs, S0, E) -> S = S0, Reply = E
+		;	PC \== none, \+ sender_of(TId, S0, _), senders_full(S0) -> S = S0, Reply = busy
 		;	Actor = a(Pid, _),
 			maplist(user_part, Parts, UParts),
 			actor_send(Pid, '$a2a_input'(UParts)),
 			logged(status(working, none, Now), Seq, Log0, Seq1, Log),
 			HistR1 = [message(MId, user, Parts)|HistR],
-			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, HistR1, Seq1, Cancel, Log),
-			put_task(T, S0, S),
+			T = t(TId, Ctx, Caller, Actor, working, none, Now, ArtsR, HistR1, Seq1, Cancel, Log, Pcs),
+			put_task(T, S0, S1),
+			(PC == none -> S = S1 ; push_add(T, PC, S1, S, _)),
 			snap(T, Snap),
 			Reply = sent(Snap, Seq1)
 		)
 	).
+request(push_set(Caller, TId, PC), _, _, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	task_of(S0, Caller, TId, T), arg(13, T, Pcs), push_full(PC, TId, Pcs, S0, E) -> S = S0, Reply = E
+	;	task_of(S0, Caller, TId, T), arg(5, T, State), \+ terminal(State), \+ sender_of(TId, S0, _),
+		senders_full(S0) ->
+		S = S0, Reply = busy
+	;	task_of(S0, Caller, TId, T), push_add(T, PC, S0, S, Reply)
+	).
+request(push_get(Caller, TId, CId), _, _, S, S, Reply) :-
+	!,
+	(	\+ task_of(S, Caller, TId, _) -> Reply = error(-32001, "Task not found")
+	;	task_of(S, Caller, TId, T), arg(13, T, Pcs), member(PC, Pcs), PC = pc(CId, _, _, _) -> Reply = push(TId, PC)
+	;	Reply = error(-32001, "Push notification config not found")
+	).
+request(push_list(Caller, TId), _, _, S, S, Reply) :-
+	!,
+	(task_of(S, Caller, TId, T) -> arg(13, T, Pcs), Reply = pushes(TId, Pcs) ; Reply = error(-32001, "Task not found")).
+request(push_delete(Caller, TId, CId), _, _, S0, S, Reply) :-
+	!,
+	(	task_of(S0, Caller, TId, T0) ->
+		arg(13, T0, Pcs0),
+		exclude(config_named(CId), Pcs0, Pcs),
+		task_configs(T0, Pcs, T),
+		put_task(T, S0, S1),
+		push_dropped(TId, CId, Pcs, S1, S),
+		Reply = deleted
+	;	S = S0, Reply = error(-32001, "Task not found")
+	).
+request(push_sync(Caller, TId), _, _, S0, S, Reply) :-
+	!,
+	S0 = st(Conf, Tasks, Ctxs, W, Live0, Fin, NP),
+	(	task_of(S0, Caller, TId, T), select(sender(Ref, Pid, TId1, V, New), Live0, Live1), TId1 == TId ->
+		arg(13, T, Pcs), arg(10, T, Seq), Reply = sync(V, Pcs, New, Seq),
+		S = st(Conf, Tasks, Ctxs, W, [sender(Ref, Pid, TId, V, [])|Live1], Fin, NP)
+	;	S = S0, Reply = error(-32001, "Task not found")
+	).
+request(push_config(Caller, TId, CId), _, _, S, S, Reply) :-
+	!,
+	(task_of(S, Caller, TId, T), arg(13, T, Pcs), member(PC, Pcs), arg(1, PC, CId1), CId1 == CId -> Reply = config(PC) ; Reply = none).
+request(push_snap(Caller, TId), _, _, S, S, Reply) :-
+	!,
+	(task_of(S, Caller, TId, T) -> snap(T, Snap), arg(10, T, Seq), Reply = snap(Snap, Seq) ; Reply = error(-32001, "Task not found")).
 request(get(Caller, TId), _, _, S, S, Reply) :-
 	!,
 	(task_of(S, Caller, TId, T) -> snap(T, Snap), Reply = task(Snap) ; Reply = error(-32001, "Task not found")).
@@ -978,7 +1221,7 @@ request(list(Caller, Ctx, State, After, Off, Size, Arts), _, _, S, S, tasks(Tota
 	assoc_to_values(Tasks, Ts),
 	findall(Time-T,
 		(	member(T, Ts),
-			T = t(_, C, Caller, _, St, _, Time, _, _, _, _, _),
+			T = t(_, C, Caller, _, St, _, Time, _, _, _, _, _, _),
 			(Ctx == none -> true ; C == Ctx),
 			(State == none -> true ; St == State),
 			(After == none -> true ; Time >= After)
@@ -995,11 +1238,11 @@ request(cancel(Caller, TId), From, Now, S0, S, Reply) :-
 	!,
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
 	;	task_of(S0, Caller, TId, T0),
-		T0 = t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, _, Log),
+		T0 = t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, _, Log, Pcs),
 		(	terminal(State) -> S = S0, Reply = error(-32002, "The task has ended")
 		;	Actor = a(Pid, _),
 			catch(actor_exit(Pid, kill), _, true),
-			put_task(t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, true, Log), S0, S1),
+			put_task(t(Id, Ctx, C, Actor, State, Status, Time, ArtsR, HistR, Seq, true, Log, Pcs), S0, S1),
 			D is Now + 2,
 			S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
 			S = st(Conf, Tasks, Ctxs, [w(D, TId, From, cancel)|W], Live, Fin, NP),
@@ -1025,6 +1268,15 @@ request(events(Caller, TId, Seen), From, Now, S0, S, Reply) :-
 	;	hold(events(Seen), TId, From, Now, S0, S),
 		Reply = noreply
 	).
+request(push_events(Caller, TId, Seen, V), From, Now, S0, S, Reply) :-
+	!,
+	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
+	;	S0 = st(_, _, _, _, Live, _, _), member(sender(_, _, TId1, V1, _), Live), TId1 == TId, V1 > V ->
+		S = S0, Reply = idle
+	;	task_of(S0, Caller, TId, T), news_q(T, Seen, R) -> S = S0, Reply = R
+	;	hold(push_events(Seen), TId, From, Now, S0, S),
+		Reply = noreply
+	).
 
 % A call held till the task changes, or for keep_alive(Secs).
 
@@ -1040,6 +1292,108 @@ task_of(st(_, Tasks, _, _, _, _, _), Caller, Id, T) :-
 put_task(T, st(Conf, Tasks0, Ctxs, W, Live, Fin, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
 	arg(1, T, Id),
 	put_assoc(Id, Tasks0, T, Tasks).
+
+% A config named, its id the task's if the client gave none, and an error if it would be one more than configs(N)
+% allows; one with the same id is replaced.
+
+config_id(pc(CId0, U, Tk, A), TId, pc(CId, U, Tk, A)) :- (CId0 == none -> CId = TId ; CId = CId0).
+
+config_named(CId, pc(CId1, _, _, _)) :- CId1 == CId.
+
+push_full(PC0, TId, Pcs, st(bc(_, _, _, _, _, _, _, push(_, _, _, Max, _)), _, _, _, _, _, _), error(-32602, M)) :-
+	config_id(PC0, TId, pc(CId, _, _, _)),
+	\+ memberchk(pc(CId, _, _, _), Pcs),
+	length(Pcs, N),
+	N >= Max,
+	format(chars(M), "A task has at most ~d push notification configs", [Max]).
+
+task_configs(T0, Pcs, T) :-
+	T0 =.. [t|As0],
+	append(Front, [_], As0),
+	append(Front, [Pcs], As),
+	T =.. [t|As].
+
+% A config added to a task, or put in place of one with its id, and its task's sender told, or started if the task
+% hasn't ended and has none.
+
+push_add(T0, PC0, S0, S, push(TId, PC)) :-
+	arg(1, T0, TId),
+	arg(13, T0, Pcs0),
+	config_id(PC0, TId, PC),
+	PC = pc(CId, _, _, _),
+	(	append(Before, [Old|After], Pcs0), config_named(CId, Old) -> append(Before, [PC|After], Pcs), Had = true
+	;	append(Pcs0, [PC], Pcs), Had = false
+	),
+	task_configs(T0, Pcs, T),
+	put_task(T, S0, S1),
+	push_send(T, CId, Had, S1, S).
+
+% A sender asks for the task's configs as it needs them, so the bridge only counts each change to them, and keeps for
+% the sender's next asking the task as it was when each new one was made, Id-sn(Snap, Seq), or notes Id as late if the
+% task had ended, as such a config is sent nothing. A config replaced keeps what it had. One started is given all the
+% task's configs as new.
+
+push_send(T, CId, Had, S0, S) :-
+	T = t(TId, Ctx, Caller, _, State, _, _, _, _, Seq, _, _, Pcs),
+	(	sender_of(TId, S0, _) ->
+		(	Had == true -> New = []
+		;	terminal(State) -> New = [CId-late]
+		;	snap(T, Snap), New = [CId-sn(Snap, Seq)]
+		),
+		configs_changed(TId, New, none, S0, S)
+	;	terminal(State) -> S = S0
+	;	S0 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
+		Conf = bc(_, _, _, _, _, _, KA, Push),
+		actor_self(B),
+		snap(T, Snap),
+		findall(CId1-sn(Snap, Seq), member(pc(CId1, _, _, _), Pcs), New),
+		(	catch(actor_spawn(a2a:push_run(B, KA, Push, Caller, TId, Ctx), Pid, [thread(true), monitor(Ref)]), E,
+				(internal(E), fail)) ->
+			S = st(Conf, Tasks, Ctxs, W, [sender(Ref, Pid, TId, 0, New)|Live], Fin, NP)
+		;	S = S0
+		)
+	).
+
+% A change to a task's configs counted, so that its sender's next wait for changes is answered at once, and a wait it is
+% in answered now; New the ids to note, at most one entry each, and Gone one to forget or none.
+
+configs_changed(TId, New, Gone, st(Conf, Tasks, Ctxs, W0, Live0, Fin, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
+	select(sender(Ref, Pid, TId1, V0, New0), Live0, Live1),
+	TId1 == TId,
+	!,
+	V is V0 + 1,
+	append(New0, New, New1),
+	exclude(new_named(Gone), New1, New2),
+	Live = [sender(Ref, Pid, TId, V, New2)|Live1],
+	forall((member(Wt, W0), sender_wait(TId, Wt)), (arg(3, Wt, From), actor_reply(From, idle))),
+	exclude(sender_wait(TId), W0, W).
+
+new_named(CId, CId1-_) :- CId1 == CId.
+
+sender_wait(TId, w(_, TId1, _, push_events(_))) :- TId1 == TId.
+
+% A config deleted: its sender told, or stopped if the task has none left.
+
+push_dropped(TId, CId, Pcs, S0, S) :-
+	S0 = st(Conf, Tasks, Ctxs, W, Live0, Fin, NP),
+	(	select(sender(_, Pid, TId1, _, _), Live0, Live), TId1 == TId ->
+		(	Pcs == [] ->
+			catch(actor_exit(Pid, kill), _, true),
+			trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
+		;	configs_changed(TId, [], CId, S0, S)
+		)
+	;	S = S0
+	).
+
+sender_of(TId, st(_, _, _, _, Live, _, _), Pid) :- member(sender(_, Pid, TId1, _, _), Live), TId1 == TId, !.
+
+% No more senders than max_tasks(N).
+
+senders_full(st(Conf, _, _, _, Live, _, _)) :-
+	arg(2, Conf, Max),
+	findall(x, member(sender(_, _, _, _, _), Live), Xs),
+	length(Xs, N),
+	N >= Max.
 
 % The goal of a task's actor, and for tools(Model, Tools) the context touched.
 
@@ -1062,36 +1416,39 @@ info(down(Ref, _, Why), Now, S0, S) :-
 	S0 = st(Conf, Tasks, Ctxs, W, Live0, Fin, NP),
 	(	select(live(Ref, _, Id), Live0, Live) ->
 		S1 = st(Conf, Tasks, Ctxs, W, Live, Fin, NP),
-		(	get_assoc(Id, Tasks, t(_, Ctx, C, _, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0)) ->
+		(	get_assoc(Id, Tasks, t(_, Ctx, C, _, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0, Pcs)) ->
 			(	terminal(State) ->
-				put_task(t(Id, Ctx, C, none, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0), S1, S)
+				put_task(t(Id, Ctx, C, none, State, Status, Time, ArtsR, HistR, Seq, Cancel, Log0, Pcs), S1, S)
 			;	Cancel == true ->
 				logged(status(canceled, none, Now), Seq, Log0, Seq1, Log),
-				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel, Log), S1, S2),
+				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S1, S2),
 				finished(Id, Now, S2, S)
 			;	format(chars(Cs), "The task ended without an answer: ~q", [Why]),
 				agent_message(Cs, Msg),
 				logged(status(failed, Msg, Now), Seq, Log0, Seq1, Log),
-				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel, Log), S1, S2),
+				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel, Log, Pcs), S1, S2),
 				finished(Id, Now, S2, S)
 			)
 		;	S = S1
 		)
+	;	select(sender(Ref, _, TId, _, _), Live0, Live) ->
+		(memberchk(Why, [true, killed]) -> true ; internal(push_sender(TId, Why))),
+		trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
 	;	S = S0
 	).
 info(_, _, S, S).
 
-event(_, _, t(_, _, _, _, State, _, _, _, _, _, _, _), S, S) :-
+event(_, _, t(_, _, _, _, State, _, _, _, _, _, _, _, _), S, S) :-
 	terminal(State),
 	!.
-event(status(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0), S0, S) :-
+event(status(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0, Pcs), S0, S) :-
 	!,
 	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
 	logged(status(State, Msg, Now), Seq, Log0, Seq1, Log),
-	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log), S0, S).
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S0, S).
 event(artifact(AId, Name, Desc, Parts, Append0, Last), _, T0, S0, S) :-
 	!,
-	T0 = t(Id, Ctx, C, A, State, St, Time, ArtsR0, HistR, Seq, Cancel, Log0),
+	T0 = t(Id, Ctx, C, A, State, St, Time, ArtsR0, HistR, Seq, Cancel, Log0, Pcs),
 	reverse(Parts, PartsR),
 	(	Append0 == true, append(Newer, [art(AId, N, D, PsR0)|Older], ArtsR0) ->
 		append(PartsR, PsR0, PsR),
@@ -1101,21 +1458,21 @@ event(artifact(AId, Name, Desc, Parts, Append0, Last), _, T0, S0, S) :-
 		Append = false
 	),
 	logged(artifact(art(AId, Name, Desc, Parts), Append, Last), Seq, Log0, Seq1, Log),
-	put_task(t(Id, Ctx, C, A, State, St, Time, ArtsR, HistR, Seq1, Cancel, Log), S0, S).
-event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _, _), S0, S) :-
+	put_task(t(Id, Ctx, C, A, State, St, Time, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S0, S).
+event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _, _, _), S0, S) :-
 	!,
 	S0 = st(Conf, Tasks, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(_, _, _, KeepN, _, Max, _),
+	Conf = bc(_, _, _, KeepN, _, Max, _, _),
 	(get_assoc(C-Ctx, Ctxs0, cx(TurnsR0, _)) -> true ; TurnsR0 = []),
 	recent_turns([assistant-Reply, user-User|TurnsR0], Max, 1000000, TurnsR1),
 	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs1),
 	cap_contexts(KeepN, Ctxs1, Ctxs),
 	S = st(Conf, Tasks, Ctxs, W, Live, Fin, NP).
-event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0), S0, S) :-
+event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0, Pcs), S0, S) :-
 	!,
 	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
 	logged(status(State, Msg, Now), Seq, Log0, Seq1, Log),
-	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log), S0, S1),
+	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S0, S1),
 	finished(Id, Now, S1, S).
 event(_, _, _, S, S).
 
@@ -1127,16 +1484,32 @@ logged(Ch, Seq0, log(N0, Chs0), Seq, log(N, Chs)) :-
 	;	N = 100, length(Chs, 100), append(Chs, _, [Seq-Ch|Chs0])
 	).
 
-% A task in a terminal state goes on the finished list, from which the oldest beyond keep(N, _) are dropped.
+% A task in a terminal state goes on the finished list, from which the oldest beyond keep(N, _) are dropped. One whose
+% sender still runs is kept and not counted, and is counted again once its sender ends.
 
-finished(Id, Now, st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
-	Conf = bc(_, _, _, KeepN, _, _, _),
-	append(Fin0, [Now-Id], Fin1),
-	length(Fin1, N),
-	Drop is max(0, N - KeepN),
-	length(Old, Drop),
-	append(Old, Fin, Fin1),
+finished(Id, Now, st(Conf, Tasks, Ctxs, W, Live, Fin0, NP), S) :-
+	append(Fin0, [Now-Id], Fin),
+	trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S).
+
+trim_finished(st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
+	Conf = bc(_, _, _, KeepN, _, _, _, _),
+	findall(x, (member(_-Id, Fin0), \+ pushing(Id, Live)), Idle),
+	length(Idle, N),
+	Drop is N - KeepN,
+	drop_oldest(Fin0, Drop, Live, Old, Fin),
 	foldl(drop_task, Old, Tasks0, Tasks).
+
+drop_oldest(Fin0, D, Live, Old, Fin) :-
+	(	D =< 0 -> Old = [], Fin = Fin0
+	;	Fin0 = [] -> Old = [], Fin = []
+	;	Fin0 = [E|Es],
+		E = _-Id,
+		(	pushing(Id, Live) -> Fin = [E|Fin1], drop_oldest(Es, D, Live, Old, Fin1)
+		;	Old = [E|Old1], D1 is D - 1, drop_oldest(Es, D1, Live, Old1, Fin)
+		)
+	).
+
+pushing(Id, Live) :- member(sender(_, _, Id1, _, _), Live), Id1 == Id, !.
 
 drop_task(_-Id, Tasks0, Tasks) :-
 	(del_assoc(Id, Tasks0, _, Tasks1) -> Tasks = Tasks1 ; Tasks = Tasks0).
@@ -1177,12 +1550,12 @@ recent_turns_(_, _, _, _, []).
 settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, W, Live, Fin, NP), T) :-
 	held(W0, Now, Tasks0, W),
 	(	Now >= NP0 ->
-		Conf = bc(_, _, _, _, KeepS, _, _),
+		Conf = bc(_, _, _, _, KeepS, _, _, _),
 		Cut is Now - KeepS,
-		old_tasks(Fin0, Cut, Old, Fin),
+		old_tasks(Fin0, Cut, Live, Old, Fin),
 		foldl(drop_task, Old, Tasks0, Tasks1),
 		LogCut is Now - 60,
-		foldl(drop_log(LogCut), Fin, Tasks1, Tasks),
+		foldl(drop_log(LogCut, Live), Fin, Tasks1, Tasks),
 		assoc_to_list(Ctxs0, Cxs0),
 		exclude(idle_context(Cut), Cxs0, Cxs),
 		list_to_assoc(Cxs, Ctxs),
@@ -1192,13 +1565,20 @@ settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, 
 	foldl(earliest, W, NP, D),
 	T is max(0, D - Now).
 
-old_tasks([End-Id|Fin0], Cut, [End-Id|Old], Fin) :- End < Cut, !, old_tasks(Fin0, Cut, Old, Fin).
-old_tasks(Fin, _, [], Fin).
+old_tasks([E|Es], Cut, Live, Old, Fin) :-
+	E = End-Id,
+	End < Cut,
+	!,
+	(	pushing(Id, Live) -> Fin = [E|Fin1], old_tasks(Es, Cut, Live, Old, Fin1)
+	;	Old = [E|Old1], old_tasks(Es, Cut, Live, Old1, Fin)
+	).
+old_tasks(Fin, _, _, [], Fin).
 
-drop_log(Cut, End-Id, Tasks0, Tasks) :-
+drop_log(Cut, Live, End-Id, Tasks0, Tasks) :-
 	(	End < Cut,
-		get_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(N, _))), N > 0 ->
-		put_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(0, [])), Tasks)
+		\+ pushing(Id, Live),
+		get_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(N, _), Pcs)), N > 0 ->
+		put_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(0, []), Pcs), Tasks)
 	;	Tasks = Tasks0
 	).
 
@@ -1219,12 +1599,16 @@ held([W|Ws], Now, Tasks, Kept) :-
 % changed at all, and a cancel once the task is terminal; each when its time is up, otherwise.
 
 answered(wait(Seen), T, D, Now, R) :-
-	T = t(_, _, _, _, State, _, _, _, _, Seq, _, _),
+	T = t(_, _, _, _, State, _, _, _, _, Seq, _, _, _),
 	(	Seq > Seen, (terminal(State) ; State == input_required) -> snap(T, Snap), R = settled(Snap)
 	;	Now >= D -> R = idle
 	).
 answered(events(Seen), T, D, Now, R) :-
 	(	news(T, Seen, R0) -> R = R0
+	;	Now >= D -> R = idle
+	).
+answered(push_events(Seen), T, D, Now, R) :-
+	(	news_q(T, Seen, R0) -> R = R0
 	;	Now >= D -> R = idle
 	).
 answered(cancel, T, D, Now, task(Snap)) :-
@@ -1238,7 +1622,7 @@ terminal(failed).
 terminal(canceled).
 terminal(rejected).
 
-snap(t(Id, Ctx, _, _, State, Status, Time, ArtsR, HistR, _, _, _), snap(Id, Ctx, State, Status, Time, Arts, Hist)) :-
+snap(t(Id, Ctx, _, _, State, Status, Time, ArtsR, HistR, _, _, _, _), snap(Id, Ctx, State, Status, Time, Arts, Hist)) :-
 	arts(ArtsR, Arts),
 	reverse(HistR, Hist).
 
@@ -1249,27 +1633,239 @@ arts(ArtsR, Arts) :- foldl(art_in_order, ArtsR, [], Arts).
 art_in_order(art(AId, N, D, PsR), Arts, [art(AId, N, D, Ps)|Arts]) :- reverse(PsR, Ps).
 
 % The changes since Seen, from the log, or if it no longer reaches back that far, the whole artifacts and the status;
-% ended for a terminal task with none.
+% ended for a terminal task with none. news_q/3 gives them as Q-Changes, Q the count each brings the task to, one
+% change to each but the whole artifacts and status, which all come at the task's count.
 
 news(T, Seen, R) :-
-	T = t(_, _, _, _, State, Status, Time, ArtsR, _, Seq, _, log(_, Chs)),
+	news_q(T, Seen, R0),
+	(	R0 = events(Gs, Seq) -> maplist(group_changes, Gs, Evss), append(Evss, Evs), R = events(Evs, Seq)
+	;	R = R0
+	).
+
+group_changes(_-Evs, Evs).
+
+news_q(T, Seen, R) :-
+	T = t(_, _, _, _, State, Status, Time, ArtsR, _, Seq, _, log(_, Chs), _),
 	(	Seq > Seen ->
-		(	since(Chs, Seen, none, [], Evs) -> true
+		(	since(Chs, Seen, none, [], Gs) -> true
 		;	arts(ArtsR, Arts),
 			maplist(whole_artifact, Arts, Evs0),
-			append(Evs0, [status(State, Status, Time)], Evs)
+			append(Evs0, [status(State, Status, Time)], Evs),
+			Gs = [Seq-Evs]
 		),
-		R = events(Evs, Seq)
+		R = events(Gs, Seq)
 	;	terminal(State) -> R = ended
 	).
 
 whole_artifact(A, artifact(A, false, false)).
 
-since([Q-Ch|Chs], Seen, _, Acc, Evs) :- Q > Seen, !, since(Chs, Seen, Q, [Ch|Acc], Evs).
-since(_, Seen, Oldest, Evs, Evs) :- integer(Oldest), Oldest =:= Seen + 1.
+since([Q-Ch|Chs], Seen, _, Acc, Gs) :- Q > Seen, !, since(Chs, Seen, Q, [Q-[Ch]|Acc], Gs).
+since(_, Seen, Oldest, Gs, Gs) :- integer(Oldest), Oldest =:= Seen + 1.
 
 list_snap(true, Snap, Snap).
 list_snap(false, snap(Id, Ctx, State, Status, Time, _, Hist), snap(Id, Ctx, State, Status, Time, [], Hist)).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Push notifications: a sender actor for each task with configs, on a thread of its own, POSTs to each what a
+% subscription would get, the task and then each change, in order, till the task ends.
+
+% A task's sender: each change posted to the task's configs in turn, a config's first post, if it was made while the
+% task ran, the task as it then was. It asks the bridge for the configs before each post and each retry, so one replaced
+% is posted to as it now is and one deleted is not, and ends when the bridge finds the task ended and every config it
+% knows of has had every change, or when no config is left. Each config is c(Id, Config, Seen, Snap, Fails): Seen the
+% changes it has had, Snap the task to post to it first, sn(Task, Seq), now for the task as it is, or none, and Fails
+% the posts that have failed in a row.
+
+push_run(B, KA, Push, Caller, TId, Ctx) :-
+	push_loop(s(B, KA, Push, Caller, TId, Ctx), []).
+
+push_loop(S, Cs0) :-
+	(	push_synced(S, V, Cs0, Cs1) ->
+		(	Cs1 == [] -> true
+		;	member(c(_, _, _, Snap, _), Cs1), Snap \== none ->
+			push_each(S, Cs1, push_snap(S), Cs2),
+			push_loop(S, Cs2)
+		;	foldl(push_min_seen, Cs1, inf, Seen),
+			S = s(B, KA, _, Caller, TId, _),
+			T is KA + 60,
+			(catch(actor_call(B, push_events(Caller, TId, Seen, V), R, T), E, true) -> true ; E = failed),
+			(	var(E) ->
+				(	R == idle -> push_loop(S, Cs1)
+				;	R = events(Gs, _) -> foldl(push_groups(S), Gs, Cs1, Cs2), push_loop(S, Cs2)
+				;	true
+				)
+			;	cancel_ball(E) -> throw(E)
+			;	true
+			)
+		)
+	;	true
+	).
+
+push_min_seen(c(_, _, Seen, _, _), M0, M) :- (M0 == inf -> M = Seen ; M is min(M0, Seen)).
+
+% The task's configs as the bridge has them, at count V: one kept keeps what it has had, its fails forgotten if it was
+% replaced, and one new is to get the task as it was when made, unless made once it had ended. Fails if the bridge has
+% no such task.
+
+push_synced(S, V, Cs0, Cs) :-
+	push_ask(S, push_sync, sync(V, Pcs, New, Seq)),
+	maplist(push_merged(New, Seq, Cs0), Pcs, Cs).
+
+push_ask(s(B, KA, _, Caller, TId, _), F, R) :-
+	T is KA + 60,
+	Req =.. [F, Caller, TId],
+	catch(actor_call(B, Req, R0, T), E, (cancel_ball(E) -> throw(E) ; fail)),
+	R = R0.
+
+push_merged(New, Seq, Cs0, PC, C) :-
+	arg(1, PC, CId),
+	(	member(CId1-N, New), CId1 == CId -> (N = sn(_, Q) -> C = c(CId, PC, Q, N, 0) ; C = c(CId, PC, Seq, none, 0))
+	;	member(c(CId1, PC0, Seen, Snap, F0), Cs0), CId1 == CId -> (PC0 == PC -> F = F0 ; F = 0), C = c(CId, PC, Seen, Snap, F)
+	;	C = c(CId, PC, Seq, now, 0)
+	).
+
+% Goal run for each config in turn, the configs asked for before each, so one deleted meanwhile is left out.
+
+push_each(S, Cs0, G, Cs) :-
+	findall(CId, member(c(CId, _, _, _, _), Cs0), CIds),
+	foldl(push_one_of(S, G), CIds, Cs0, Cs).
+
+push_one_of(S, G, CId, Cs0, Cs) :-
+	(	push_synced(S, _, Cs0, Cs1) ->
+		(	append(Bf, [C0|Af], Cs1), arg(1, C0, CId1), CId1 == CId ->
+			call(G, C0, C),
+			append(Bf, [C|Af], Cs)
+		;	Cs = Cs1
+		)
+	;	Cs = Cs0
+	).
+
+% The task as it was, or now is, to a config yet to have it, which then has had the changes it holds.
+
+push_snap(S, C0, C) :-
+	C0 = c(CId, PC, Seen0, Snap, F0),
+	(	Snap == none -> C = C0
+	;	(Snap == now -> (push_ask(S, push_snap, R) -> true ; R = none) ; R = Snap),
+		(	(R = sn(Sn, Seq) ; R = snap(Sn, Seq)) ->
+			task_json(none, Sn, J),
+			push_post_counted(S, false, pairs([string("task")-J]), c(CId, PC, Seq, none, F0), C)
+		;	C = c(CId, PC, Seen0, none, F0)
+		)
+	).
+
+% A change, Q-Changes, posted to each config that hasn't had it.
+
+push_groups(S, Q-Evs, Cs0, Cs) :- push_each(S, Cs0, push_group(S, Q, Evs), Cs).
+
+push_group(S, Q, Evs, C0, C) :-
+	push_snap(S, C0, C1),
+	C1 = c(CId, PC, Seen, _, F0),
+	(	Seen >= Q -> C = C1
+	;	foldl(push_event(S, Q), Evs, c(CId, PC, Seen, none, F0), C2),
+		C2 = c(_, PC2, _, _, F),
+		C = c(CId, PC2, Q, none, F)
+	).
+
+push_event(S, _, Ev, C0, C) :-
+	S = s(_, _, _, _, TId, Ctx),
+	event_json(Ev, TId, Ctx, J),
+	(Ev = status(State, _, _), terminal(State) -> Last = true ; Last = false),
+	push_post_counted(S, Last, J, C0, C).
+
+% A post to a config that has failed Fails times in a row: retried only if Fails is 0, and not tried if it is 3 or more
+% but for the task's last change. One whose config was deleted while it was retried counts for nothing.
+
+push_post_counted(S, Last, J, C0, C) :-
+	C0 = c(CId, PC, Seen, Snap, F0),
+	(	F0 >= 3, Last == false -> C = C0
+	;	S = s(_, _, push(_, _, Retries, _, _), _, _, _),
+		(F0 =:= 0 -> Left = Retries ; Left = 0),
+		push_tries(S, CId, PC, J, Left, 1, R, PC1),
+		(R == ok -> F = 0 ; R == gone -> F = F0 ; F is F0 + 1),
+		C = c(CId, PC1, Seen, Snap, F)
+	).
+
+% A POST tried at most 1 + Left times, a second apart and twice as long each time after, while it fails in a way
+% another try may mend: no connection, no reply in time, or 408, 429 or 5xx. Each try goes to the config as it then is;
+% R is ok, failed, or gone if it was deleted, and PC the config last tried.
+
+push_tries(S, CId, PC0, J, Left, Wait, R, PC) :-
+	S = s(_, _, Push, _, _, _),
+	push_try(Push, PC0, J, R0),
+	(	R0 == ok -> R = ok, PC = PC0
+	;	R0 == again, Left > 0 ->
+		sleep(Wait),
+		(	S = s(B, KA, _, Caller, TId, _),
+			T is KA + 60,
+			catch(actor_call(B, push_config(Caller, TId, CId), R1, T), E, (cancel_ball(E) -> throw(E) ; fail)),
+			R1 = config(PC1) ->
+			Left1 is Left - 1,
+			Wait1 is Wait * 2,
+			push_tries(S, CId, PC1, J, Left1, Wait1, R, PC)
+		;	R = gone, PC = PC0
+		)
+	;	R = failed, PC = PC0
+	).
+
+% One POST, on a thread of its own, killed after timeout(Secs), as neither connecting nor a TLS handshake heeds one, and
+% linked so that it ends with the sender; R is ok, again, or no for one another try won't mend.
+
+push_try(push(Classes, T, _, _, TLS), pc(_, Url, Token, Auth), J, R) :-
+	once(phrase(json_chars(J), Cs)),
+	(Token == none -> H1 = [] ; H1 = [request_header('X-A2A-Notification-Token'=Token)]),
+	(	Auth = auth(Sc, Cr) ->
+		(Cr == none -> V = Sc ; append([Sc, " ", Cr], V)),
+		H2 = [request_header('Authorization'=V)]
+	;	H2 = []
+	),
+	append([[method(post), post(chars('application/a2a+json', Cs)), redirect(false), timeout(T),
+		address_filter(a2a:push_address(Classes))], H1, H2, TLS], Opts),
+	actor_self(Me),
+	push_flush,
+	(	catch(actor_spawn(a2a:push_post(Me, Url, Opts, Classes), Pid, [thread(true), link(true), monitor(Ref)]), E,
+			(internal(E), fail)) ->
+		(	actor_recv(M, [any(['$a2a_posted'(Pid, _), down(Ref, Pid, _)]), timeout(T)]) ->
+			(M = '$a2a_posted'(_, R0) -> R = R0 ; R = again)
+		;	sig_atomic((actor_unlink(Pid), catch(actor_exit(Pid, kill), _, true))),
+			(actor_recv('$a2a_posted'(Pid, R0), [timeout(0)]) -> R = R0 ; R = again)
+		),
+		actor_demonitor(Ref, [flush])
+	;	R = again
+	).
+
+% An answer from a POST killed as it sent it.
+
+push_flush :- (actor_recv('$a2a_posted'(_, _), [timeout(0)]) -> push_flush ; true).
+
+% Whatever it meets but being killed, the POST answers, so that its sender, linked to it, doesn't die with it. An
+% address refused is one another try won't mend only if the URL's host has no address addresses(Classes) allows.
+
+push_post(Me, Url, Opts, Classes) :-
+	actor_self(Self),
+	catch((push_post_(Url, Opts, Classes, R0) -> R = R0 ; R = again), E, (cancel_ball(E) -> throw(E) ; R = again)),
+	actor_send(Me, '$a2a_posted'(Self, R)).
+
+push_post_(Url, Opts, Classes, R) :-
+	catch(http_open(Url, S, [status_code(Code)|Opts]), error(E, _), true),
+	(	var(E) -> catch(close(S), _, true), push_status(Code, R)
+	;	E = permission_error(connect, address, _), \+ push_host_allowed(Classes, Url) -> R = no
+	;	R = again
+	).
+
+push_host_allowed(Classes, Url) :-
+	http_open:url_parts(Url, url(_, Host, _, _)),
+	atom_chars(HostA, Host),
+	catch(socket:'$address_pairs'(HostA, Pairs), error(_, _), fail),
+	member(_-IP, Pairs),
+	push_address(Classes, HostA, IP),
+	!.
+
+push_status(C, R) :-
+	(	\+ integer(C) -> R = no
+	;	between(200, 299, C) -> R = ok
+	;	(C == 408 ; C == 429 ; C >= 500) -> R = again
+	;	R = no
+	).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Task actors, each on a thread of its own, telling the bridge each change as '$a2a'(Id, Event)

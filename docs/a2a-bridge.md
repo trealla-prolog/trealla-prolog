@@ -359,7 +359,7 @@ The card is a Prolog term, made JSON when served:
 
 - Each skill is `skill(Id, Name, Description, Tags, Examples)`.
 - `supportedInterfaces` has an entry for each binding the server speaks, `JSONRPC` and `HTTP+JSON`, both at the server's own URL with `protocolVersion` `1.0`.
-- `capabilities` says `streaming`, and not `pushNotifications`.
+- `capabilities` says `streaming`, and `pushNotifications` only when `push(Options)` is given.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
 - **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
   - The tool's JSON Schema has no field to go in. Options: put it in the skill's description, or accept `data` parts that fit it and say so in the description.
@@ -383,8 +383,46 @@ The card is a Prolog term, made JSON when served:
   - An error is `google.rpc.Status` as JSON, as the SDK sends it: `{"error": {"code", "status", "message", "details": [ErrorInfo]}}`, with the HTTP status as its `code`.
   - Each A2A error has the SDK's HTTP status, gRPC status and `ErrorInfo` reason: an unknown task and an unknown method 404, an internal error or a bad reply from the agent 500, the rest 400. A body that isn't JSON is 400 with the reason `INVALID_REQUEST`, as the SDK has it.
   - A path not known gets 404, and a method a path doesn't take 405 with `Allow`.
-  - The push-notification paths answer `PushNotificationNotSupportedError`, and `/extendedAgentCard` answers `ExtendedAgentCardNotConfiguredError`.
+  - Without `push(Options)` the push-notification paths answer `PushNotificationNotSupportedError`. `/extendedAgentCard` answers `ExtendedAgentCardNotConfiguredError`.
 - **Streams.** Each `data:` line holds a bare `StreamResponse`. An error during the stream is `event: error` holding the error as above; one before it is a plain JSON error with its HTTP status.
+
+### Push notifications
+
+`push(Options)` turns them on. Without it the four config methods answer `PushNotificationNotSupportedError`, and a config inside a message is ignored, as the SDK's server does when it has no config store.
+
+- **Configs.** `CreateTaskPushNotificationConfig`, and `configuration.taskPushNotificationConfig` in `SendMessage`, take a URL, a token and an `authentication` of a scheme and credentials.
+  - The id is the client's, else the task's, as in the SDK. A config with an id the task has already replaces it, again as in the SDK.
+  - A task has at most `configs(N)`, 10 unless given. One more is -32602, and a message whose config would be one more is refused before the task hears it.
+  - An id is at most 256 characters, a URL 2048, a scheme 64, and a token or credentials 4096, so a config can't hold the server's memory or send a header a webhook would refuse.
+  - A config made on a task that has ended is kept, and sent nothing.
+  - Configs are kept in the task's entry, so they go when it goes. `Get` of an unknown id is `TaskNotFoundError`, as the spec says; `Delete` of one succeeds, as the spec's idempotence asks; `List` gives them all, oldest first, with no `nextPageToken`.
+  - `Get` and `List` give the token and credentials back, as the SDK does. The spec asks that they be kept as secrets, but not that they be hidden from the client who set them.
+  - Delete answers `{}` over both bindings, the proto's `Empty`. The SDK answers `null` over JSON-RPC.
+- **What a webhook gets.** Each task with configs has a sender, an actor on a thread of its own, that POSTs to each config in turn what a subscription gets: the task as it was when the config came, then each change after, in order.
+  - Unlike a stream, it doesn't stop at `input_required`: a client that registered a webhook wants to hear the rest without asking again.
+  - It stops once the task has ended and each config has had every change, or when the task has no configs left. Stopping the server kills it.
+  - The sender asks the bridge for the task's configs before each POST and each retry, so it always works from them as they are. The bridge keeps for it only the task as it was when each config it hasn't yet seen came: at most `configs(N)` copies, however many requests a client sends.
+  - A config replaced, by `Create` with its id or by a message carrying it, changes in place: the next POST, a retry included, goes to its new URL, with its new token, and nothing already sent is sent again. A POST already on its way finishes.
+  - A config deleted is sent nothing more, not even a retry, but for a POST already on its way. One deleted and made again with the same id is a new config, and gets the task afresh.
+  - Each POST is a bare `StreamResponse`, as `application/a2a+json`, the spec's content type; the SDK sends `application/json`.
+  - The token goes as `X-A2A-Notification-Token`, as the SDK sends it, since the spec names no header. The `authentication` goes as `Authorization: Scheme Credentials`, as the spec says it MUST; the SDK sends it from 1.2.0.
+- **Failures.** A POST that gets 2xx is delivered.
+  - 408, 429, 5xx, no connection, or no reply within `timeout(Secs)` (10 unless given) is tried again, `retries(N)` times (3 unless given), a second later and twice as long each time after, but only while the webhook's last POST succeeded.
+  - A redirect, any other status, a reply whose status isn't an integer, or retries run out fails that change, and the webhook is sent the next.
+  - An address refused fails it at once if the URL's host now has no address allowed; otherwise it is tried again, as no connection is.
+  - After 3 failures in a row, a webhook is sent only the task's last change, so that its client still learns how the task ended. A webhook replaced starts afresh.
+  - The SDK doesn't retry, and sends every change whatever became of the last.
+  - Each POST runs on a thread of its own, linked to its sender, which kills it after `timeout(Secs)`: connecting and a TLS handshake heed no time limit in `http_open/3`.
+- **Which addresses.** A webhook gets requests only at an address whose `ip_class/2` is in `addresses(Classes)`, `[global]` unless given. Tests pass `[loopback]`.
+  - The URL must be `http` or `https`, with no space, control character, userinfo or fragment, and its host must have an address allowed, when the config is made; that gives the client an error at once.
+  - A host with no address at all gets the same answer as one whose addresses are all refused, so a client can't learn which names the server's network resolves.
+  - Each POST checks again, through `http_open/3`'s `address_filter(Filter)`, at the address it connects to. So a name that resolves first to a public address and then to a private one, as in DNS rebinding, still gets nothing.
+  - A POST follows no redirect, and the token and credentials can't hold a control character, so they can't add a header.
+- **Threads.** A sender holds a thread, and one more while a POST is on its way.
+  - There are at most `max_tasks(N)` senders, 100 unless given, so at most 200 threads with the defaults. A message with a config, or a config, that would start one more gets 503, as a message that would start one more task does.
+  - A webhook that is slow to answer holds up its task's others. One that answers just within `timeout(Secs)` holds them up by that much on every change.
+  - One that fails holds them up longest on the first change it fails after a success, which it is tried for again: `(1 + retries(N))` times `timeout(Secs)` and the waits between, 4 × 10 + 1 + 2 + 4 = 47 s with the defaults. On each of its next two failures, by up to `timeout(Secs)`; after that it is sent only the task's last change.
+  - A finished task whose sender still runs is kept, and not counted against `keep(N, Secs)`. Once its sender ends it is counted again, and dropped first if there are too many, as the oldest.
 
 ### Calling: remote agents as actors and tools
 
@@ -438,7 +476,7 @@ The card is a Prolog term, made JSON when served:
 - **Memory.** Text kept in tasks and contexts, ids included, is held as packed strings, a byte or so a character, where a list of characters takes a hundred bytes or more a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
   - An artifact's parts are kept newest first, so appending a chunk costs only the chunk. Appending to the end of a list copied the whole artifact each time, and 20,000 chunks took 40 seconds.
   - `library(mcp)` has no such cap yet.
-- **Push notifications** let a client make the server POST to a URL of its choosing. That needs the spec's address checks, or the server becomes a way to reach internal hosts. They come last.
+- **Push notifications** let a client make the server POST to a URL of its choosing. So the server checks each address it connects to, and sends only to public ones unless told otherwise. The threads they take are bounded by `max_tasks(N)` (*Push notifications*).
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
 
 ## What Trealla has, and what it lacks
@@ -502,6 +540,12 @@ Step 4's HTTP+JSON binding is in `tests/misc/a2a_rest.sh`, against servers with 
 - the `Host` rule, `Origin`, tokens, `max_body`, a missing length and `max_tasks`, and callers kept apart;
 - the calling side against an HTTP+JSON server: each predicate, the actor and the tool; the interface chosen in the card's order; the tenant and ids encoded in the path; and errors with a reason A2A doesn't name, plain HTTP errors, replies that aren't JSON, and stream errors, one with no code among them.
 
+Push notifications are in `tests/misc/a2a_push.sh`, against webhooks that `http_server/2` serves:
+- each config method over both bindings, their errors and length limits, and configs in a message, the inline config over the cap among them;
+- what each webhook gets: the task as it was when its config came, then each change; a config replaced on a running task and on an ended one while its sender is busy, a config deleted, and one made on a task that has ended;
+- headers, retries, redirects not followed, a webhook that fails each time and one that is gone, and no thread left behind;
+- the cap on senders, a continuation refused with 503 when it would start one more, a finished task kept while its sender runs, `https`, and an address refused at connect.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
@@ -531,7 +575,7 @@ Step 4's HTTP+JSON binding is in `tests/misc/a2a_rest.sh`, against servers with 
 3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_get/3`, `a2a_cancel/3`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent. Built and tested in the tree, and against the SDK's sample agent.
 4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths). Built, on both sides, and checked against the SDK both ways;
-   - push notifications;
+   - push notifications. Built, with `address_filter(Filter)` for `tcp_connect/3` and `http_open/3`, and `ip_class/2`, on main first. Checked against the SDK's client over both bindings, and each POST read as a `StreamResponse` by its protobuf parser;
    - the extended card;
    - signed cards, with JCS and signing done on main first.
 
@@ -581,6 +625,35 @@ Step 4's HTTP+JSON binding is in `tests/misc/a2a_rest.sh`, against servers with 
     - Option: both, JSON-RPC listed first, so a client that speaks either finds one, and the SDK's client, which takes JSON-RPC unless told otherwise, gets it.
     - Option: JSON-RPC only unless asked, which keeps the paths a server answers to fewer.
     - Built: both, with `bindings(Bs)` to choose.
+13. **How a push reaches only public addresses** (*Push notifications*).
+    - Option: `address_filter(:Filter)` in `tcp_connect/3` and `http_open/3`, with `ip_class/2`, as SWI-Prolog added them in December 2026, on main. The filter sees each address before connecting, so the check can't be raced.
+    - Option: a POST of the bridge's own, resolving the name, checking each address and connecting to it by address.
+    - Option: check the name's addresses when the config is made, and trust them after. DNS rebinding gets past that.
+    - Built: the first, with the check when the config is made as well, so the client hears of a bad URL at once.
+14. **Configs with the same id.**
+    - Option: replace it, as the SDK does.
+    - Option: refuse it. A2A has no error for that, and 0.3's `Set` became `Create` in 1.0, which hints at refusing.
+    - Built: replace, so a client that sends the same config with each message doesn't pile them up.
+    - How: first by stopping the config's follower and starting another, which sent the task afresh. Review found that this lost a finished task's last changes, and let two POSTs to one webhook race. Now the config changes in place, and its sender goes on from where it was.
+15. **When a webhook's notifications stop.**
+    - Option: at a terminal status, going on past `input_required`.
+    - Option: where a stream stops, at `input_required` too.
+    - Built: the first.
+    - And on failure. Option: at the first change that can't be delivered, as first built. The spec allows stopping only after a set number of failures in a row, and the SDK sends every change. Option: never, sending each change once whatever became of the last. Built: a change that fails is passed over, and after 3 in a row only the task's last is tried.
+16. **Retries.**
+    - Option: none, as the SDK has it.
+    - Option: a few, backing off, for failures another try may mend.
+    - Built: the second, `retries(N)`, 3 unless given, while a webhook's last POST succeeded, so a webhook that is down holds up the task's others less.
+17. **How POSTs are scheduled.**
+    - Option: a follower for each config, as first built. Review found nothing bounded them: they outlived their tasks, and a client could fill the server's threads and streams.
+    - Option: a follower for each config, with a cap across the server. No webhook holds up another, at up to `configs(N)` times the threads.
+    - Option: one sender for each task, posting to its configs in turn, with at most `max_tasks(N)` of them.
+    - Built: the third. A slow webhook holds up its task's others; see *Threads*.
+    - How the sender hears of a config changed: first by a message from the bridge with each change, carrying the task for a new one. Review found that these piled up, a whole task each, while a POST was on its way, and that a POST being retried went on to a config deleted or replaced. Now the sender asks the bridge for the configs before each POST and each retry, and the bridge keeps at most one copy of the task for each config the sender hasn't seen.
+18. **A finished task with notifications still to send.**
+    - Option: dropped by `keep(N, Secs)` like any other, as first built. Its sender then lost the changes it hadn't sent, the last one too.
+    - Option: kept while its sender runs, outside `keep`'s count.
+    - Built: the second.
 
 ## Spec points
 
