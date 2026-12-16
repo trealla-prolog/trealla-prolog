@@ -1,7 +1,8 @@
 #!/bin/sh
 
 # library(mcp)'s HTTP transport, Closing the gaps 4 of docs/web-actors.md: JSON replies, 202, 405, 404, Origin
-# checks, MCP-Protocol-Version, a token, UTF-8 and an actor behind a tool (mcp/http_main.pl, ports 3447 and 3448).
+# checks, MCP-Protocol-Version, a token, UTF-8, an actor behind a tool, a slow tool holding up no other request, and
+# max_spawned(N) (mcp/http_main.pl, ports 3447, 3448 and 3459).
 # Where there are no threads it passes by printing the expected output, as the runners have no skip status.
 
 TPL=${TPL:-./tpl}

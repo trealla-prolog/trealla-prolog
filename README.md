@@ -3111,15 +3111,16 @@ neither text nor JSON go back to the model as an error for it to correct. `messa
 llama-server takes tool calls by default, as do Ollama, LM Studio and
 hosted services; vLLM needs `--enable-auto-tool-choice`.
 
-*library(mcp)* serves the same tool list to Model Context Protocol hosts,
-such as Claude Desktop and IDEs, with *mcp_serve(Transport, Tools,
-Options)*. Over `stdio` the host starts `tpl` and stdout carries the
-protocol alone, so `user_output` is stderr while it serves. Over
+*library(mcp)* serves the same tool list to Model Context Protocol
+hosts, such as Claude Desktop and IDEs, with *mcp_serve(Transport,
+Tools, Options)*. Over `stdio` the host starts `tpl` and stdout carries
+the protocol alone, so `user_output` is stderr while it serves. Over
 `http(Port)` it answers POSTed JSON-RPC on `/mcp`, on 127.0.0.1 only
 unless `token(Token)` is given for clients to present as a bearer token,
 and refuses Origin headers that aren't loopback or listed in
-`origins/1`. A tool whose goal is an *actor_call/3* to `Name@Node` puts a
-whole cluster behind one endpoint:
+`origins/1`. Each POST is answered on a thread of its own, so a slow
+tool holds up no other request. A tool whose goal is an *actor_call/3*
+to `Name@Node` puts a whole cluster behind one endpoint:
 
 ```prolog
 	main :- mcp_serve(stdio, [tool(weather, "Weather in a city",

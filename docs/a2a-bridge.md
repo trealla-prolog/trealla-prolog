@@ -598,7 +598,7 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
 - `http_stream_reply/2`;
 - streaming reads of chunked bodies in `http_open/3`.
 
-`library(mcp)`'s HTTP side doesn't use `http_spawn/2` yet, so one slow tool call still holds up its server. That is a small change of its own, apart from the bridge.
+`library(mcp)`'s HTTP side answers each POST on a thread of its own with `http_spawn/2` too, and takes `max_spawned(N)`, so one slow tool call no longer holds up its server; a change of its own, apart from the bridge.
 
 **To do, on `nodes`**, since the bridge needs `library(llm)`'s tool loop and `library(mcp)`'s request handling, which are there:
 

@@ -23,6 +23,11 @@ origin_port: 403 Forbidden: /mcp
 bad_version: 400 unsupported MCP-Protocol-Version
 
 good_version: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+while_held: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+held: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
+over_max_spawned: 503 Service Unavailable: busy
+
+held_alone: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
 no_token: 401 unauthorized
 
 wrong_token: 401 unauthorized
@@ -30,4 +35,4 @@ wrong_token: 401 unauthorized
 token: 200 {"jsonrpc":"2.0","id":2,"result":{}}
 token_bad_version: 400 unsupported MCP-Protocol-Version
 
-stopped: true true
+stopped: true true true

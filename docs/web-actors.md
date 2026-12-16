@@ -247,7 +247,7 @@ The proposal:
 - Arguments that don't fit the schema, a tool that fails, one that raises an error and one whose result is neither text nor JSON give a result marked `isError`, as the 2025-11-25 revision of MCP asks, so the model can correct itself. An unknown tool is a protocol error (-32602). Any other ball ends the server.
 - Protocol versions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 are answered. A client asking for another gets the newest.
 - Over stdio, `user_output` is stderr only while the server runs, and is restored when the host closes stdin.
-- Over HTTP it answers each POST with JSON, without SSE streams, which the protocol allows. A notification gets 202, and other methods 405. A request whose Origin isn't loopback or listed in `origins/1` gets 403. An `MCP-Protocol-Version` header not answered here gets 400. Without `token/1` the server binds 127.0.0.1. With it, it binds every address and wants `Authorization: Bearer Token`.
+- Over HTTP it answers each POST with JSON, without SSE streams, which the protocol allows. Each POST is read and answered on a thread of its own with `http_spawn/2`, since 2026-12-17, so a slow tool holds up no other request; `max_spawned(N)` bounds them. A notification gets 202, and other methods 405. A request whose Origin isn't loopback or listed in `origins/1` gets 403. An `MCP-Protocol-Version` header not answered here gets 400. Without `token/1` the server binds 127.0.0.1. With it, it binds every address and wants `Authorization: Bearer Token`.
 
 The proposal:
 

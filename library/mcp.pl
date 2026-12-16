@@ -25,8 +25,11 @@
 % get its answer as JSON, or 202 for a notification; other methods get 405. It listens on 127.0.0.1 only, unless
 % token(Token) is given, which every request must then present as Authorization: Bearer Token, and then on every
 % address. A request with an Origin header is refused (403) unless it is a loopback one or listed in
-% origins(Origins), against DNS rebinding, and one naming an MCP-Protocol-Version not answered here gets 400.
-% ssl(SSL), timeout(Secs) and started(Goal) go to http_server/2, Goal run where the tools are.
+% origins(Origins), against DNS rebinding, and one naming an MCP-Protocol-Version not answered here gets 400. Each
+% POST is read and answered on a thread of its own with http_spawn/2, so a slow tool or client holds up no other
+% request, and tools may run at once, each with the globals of its own thread; max_spawned(N) bounds them, 100 unless
+% given, one more getting 503. ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal
+% run where the tools are.
 %
 % Other options: name(Name) and version(Version) for serverInfo, tpl and its version by default, and
 % instructions(Text) for the host.
@@ -205,6 +208,7 @@ serve_http(Port, S, Os, Ctx) :-
 
 passed(_, ssl(X), ssl(X)).
 passed(_, timeout(X), timeout(X)).
+passed(_, max_spawned(X), max_spawned(X)).
 passed(M, started(G), started(Q)) :- (nonvar(G), G = _:_ -> Q = G ; Q = M:G).
 
 lower_text(Ctx, T, L) :-
@@ -229,14 +233,16 @@ http_request(S, Path, Want, Origins, Request) :-
 		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
 	;	memberchk(mcp_protocol_version(V), Request), \+ (text_chars(V, Vs), protocol_version(Vs)) ->
 		format("Status: 400 Bad Request~nContent-type: text/plain~n~nunsupported MCP-Protocol-Version~n")
-	;	memberchk(method(post), Request) ->
-		http_read_data(Request, Body, [to(chars)]),
-		answer(S, Body, Reply),
-		(	Reply == none -> format("Status: 202 Accepted~n~n")
-		;	reply_text(Reply, Cs),
-			format("Content-type: application/json~n~n~s", [Cs])
-		)
+	;	memberchk(method(post), Request) -> http_spawn(post_reply(S, Request), [])
 	;	format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
+	).
+
+post_reply(S, Request) :-
+	http_read_data(Request, Body, [to(chars)]),
+	answer(S, Body, Reply),
+	(	Reply == none -> format("Status: 202 Accepted~n~n")
+	;	reply_text(Reply, Cs),
+		format("Content-type: application/json~n~n~s", [Cs])
 	).
 
 % Compares two texts in time that doesn't depend on where they differ.

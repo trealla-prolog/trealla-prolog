@@ -1,5 +1,5 @@
-% Driver for tests/misc/mcp_http.sh: library(mcp)'s HTTP transport on port 3447 (loopback, an extra origin) and
-% 3448 (a token and path /rpc), asked by http_client.
+% Driver for tests/misc/mcp_http.sh: library(mcp)'s HTTP transport on port 3447 (loopback, an extra origin), 3448 (a
+% token and path /rpc) and 3459 (max_spawned(1)), asked by http_client.
 
 :- use_module(library(mcp)).
 :- use_module(library(http/http_client)).
@@ -9,6 +9,8 @@
 :- consult(tools).
 
 :- dynamic(up/1).
+:- dynamic(held/1).
+:- dynamic(released/1).
 
 ready(Port) :- assertz(up(Port)).
 
@@ -20,6 +22,23 @@ wait_up(Port, N) :-
 
 url(3447, 'http://127.0.0.1:3447/mcp').
 url(3448, 'http://127.0.0.1:3448/rpc').
+url(3459, 'http://127.0.0.1:3459/mcp').
+
+until(G, N) :- (call(G) -> true ; N > 0 -> sleep(0.05), N1 is N - 1, until(G, N1)).
+
+% A tool that waits till its key is released, as a slow one would.
+
+hold(pairs(Ps), "released") :-
+	memberchk(string("key")-string(K), Ps),
+	assertz(held(K)),
+	until(released(K), 200).
+
+% Calls hold on a thread of the test's own, back once the tool is waiting.
+
+held_call(Port, Label, Key, T) :-
+	format(chars(B), "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"hold\",\"arguments\":{\"key\":\"~s\"}}}", [Key]),
+	thread_create(json(Port, Label, B, []), T, []),
+	until(held(Key), 200).
 
 json(Port, Label, Body, Headers) :-
 	url(Port, U),
@@ -41,12 +60,15 @@ main :-
 		(catch(G, error(E, _), true), format("error: ~q~n", [E]))),
 	mcp_serve(stdio, [], []),
 	format("after stdio: ok~n"),
-	tools(Ts),
+	tools(Ts0),
+	append(Ts0, [tool(hold, "Waits till released", '{"type":"object"}', hold)], Ts),
 	actor_spawn(echo, _, [name(echo), thread(true)]),
 	thread_create(mcp_serve(http(3447), Ts, [origins(['https://App.Example']), version('2.0'), started(user:ready)]), T1, []),
 	thread_create(mcp_serve(http(3448), Ts, [token("s3cret"), path('/rpc'), started(ready)]), T2, []),
+	thread_create(mcp_serve(http(3459), Ts, [max_spawned(1), started(ready)]), T3, []),
 	wait_up(3447, 100),
 	wait_up(3448, 100),
+	wait_up(3459, 100),
 
 	Init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}",
 	Ping = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}",
@@ -65,6 +87,14 @@ main :-
 	json(3447, origin_port, Ping, ['Origin'='http://localhost:']),
 	json(3447, bad_version, Ping, ['MCP-Protocol-Version'='1999-01-01']),
 	json(3447, good_version, Ping, ['MCP-Protocol-Version'='2025-06-18']),
+	held_call(3447, held, "k1", TH1),
+	json(3447, while_held, Ping, []),
+	assertz(released("k1")),
+	thread_join(TH1, _),
+	held_call(3459, held_alone, "k2", TH2),
+	json(3459, over_max_spawned, Ping, []),
+	assertz(released("k2")),
+	thread_join(TH2, _),
 
 	json(3448, no_token, Ping, []),
 	json(3448, wrong_token, Ping, ['Authorization'='Bearer nope']),
@@ -76,6 +106,10 @@ main :-
 	http_stop_server(3448, []),
 	url(3448, U2),
 	catch(http_get(U2, _, [status_code(_)]), _, true),
+	http_stop_server(3459, []),
+	url(3459, U3),
+	catch(http_get(U3, _, [status_code(_)]), _, true),
 	thread_join(T1, S1),
 	thread_join(T2, S2),
-	format("stopped: ~w ~w~n", [S1, S2]).
+	thread_join(T3, S3),
+	format("stopped: ~w ~w ~w~n", [S1, S2, S3]).
