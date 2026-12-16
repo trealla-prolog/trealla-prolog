@@ -367,6 +367,13 @@ The card is a Prolog term, made JSON when served:
   - Over HTTP+JSON it comes with `Cache-Control: private, max-age=300` and `Vary: Authorization`, as section 13.3 asks for caching headers and a goal's card is the caller's; there is no ETag, as a goal may give each call another card.
   - Errors, as section 3.3.4 has them and the SDK's server gives them: without the option, `UnsupportedOperationError`, first built as `ExtendedAgentCardNotConfiguredError`; a goal that fails for the caller, `ExtendedAgentCardNotConfiguredError`; one that raises, A2A's own errors too, or gives a term that isn't a card, an internal error, printed.
   - The calling side's `a2a_extended_card/3` asks only when the card says `extendedAgentCard`, as the SDK's client does, and otherwise gives the card itself. See decision 20 for what it does with the card.
+- **Signed cards.** `sign(Key, [kid(Kid)])` signs the card and the extended card with Key, a P-256, P-384 or P-521 key as `load_private_key/3` reads it, as ES256, ES384 or ES512. `jku(URL)` goes in the header too. Given more than once, each key signs, so a key can be rotated.
+  - It needs `url(URL)`: without it the card's interfaces come from each request's `Host`, and a server that signed them would sign whatever URL a client named. See decision 21.
+  - The payload is the card as section 8.4 has it: without `signatures`, without fields A2A's protobuf schema doesn't have, and without those at their defaults unless the schema marks them required or present when set, made canonical by `json_canonical//1`.
+  - The Python SDK makes it canonical otherwise: through protobuf, which drops a required field at its default too, then without every empty string, list and object. Its main branch writes that as JCS; a2a-sdk 1.1.0 writes it with Python's `json.dumps`, which sorts members by code point rather than UTF-16 unit, writes a struct's numbers as floats, `1.0` where JCS writes `1`, and escapes non-ASCII characters as `\uXXXX`. Where a form differs, the card carries a signature over it too, so a card can carry three for each key: one more when the SDK's form leaves out an empty value, such as no skills or the empty scope list in the bearer requirement every card served with a token has, and one more when 1.1.0's text differs again, as non-ASCII text makes it. See decision 22.
+  - The header is `{"alg", "kid", "typ": "JOSE"}`, with `jku` if given, as JCS. ECDSA signatures are random, so the public card is signed once, as the server starts, and keeps its ETag; a goal's extended card is signed on each request.
+  - The calling side's `keys([Kid-Key, ...])`, on `a2a_card/3` and every predicate that reads a card, takes only a card that a listed key signed: a signature whose `kid` is listed, whose `alg` is the one that key's curve has, that the key verifies over one of the forms. Anything else raises `permission_error(trust, a2a_card, URL)`. The card is then read from the form that signature is over: the spec's leaves out what A2A's schema hasn't, such as the 0.3 keys the SDK's server adds to a security scheme, and the SDK's leaves out every empty value too, so an empty field added beside a signature over the SDK's form isn't read. See decision 23.
+  - A card fetched without `keys(Keys)` isn't read for signatures at all. With them, the first 32 signatures are read, and a signature is hashed only when a listed key has its `kid` and `alg`.
 - **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
   - The tool's JSON Schema has no field to go in. Options: put it in the skill's description, or accept `data` parts that fit it and say so in the description.
   - Built so far: neither. A `data` part reaches the model as JSON text, and the model decides what to do with it.
@@ -494,13 +501,17 @@ The card is a Prolog term, made JSON when served:
 - actors on tasks or threads, monitors, process groups and nodes, and `actor_reply/2` for a call answered later;
 - `uuid/1`, `crypto_n_random_bytes/2`, `sha_hash/3`, `hmac_sha/4`, `base64/3` and `get_time/1`.
 
-**Lacks:**
-1. **Public-key signatures for signed cards.** Trealla has hashes and HMACs but no ES256 or RSA signing. Options:
-   - a C builtin over OpenSSL's EVP signing calls, in TLS builds only, named as SWI-Prolog's `library(crypto)` names them (`ecdsa_sign/4`);
+**Lacked, now built on main:**
+1. **Public-key signatures for signed cards.** Trealla had hashes and HMACs but no ES256 or RSA signing. Options:
+   - a C builtin over the TLS library's signing calls, in TLS builds only, named as SWI-Prolog's `library(crypto)` names them (`ecdsa_sign/4`);
    - the FFI to libcrypto;
    - sign the card outside tpl and serve it as given.
-2. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. A small predicate in Prolog.
-3. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover the clients that matter.
+
+   Built: the first, as `ecdsa_sign/4`, `ecdsa_verify/4`, `load_private_key/3` and `load_public_key/2`, on EC keys over P-256, P-384 and P-521, with each TLS library tpl builds with: OpenSSL 3 and 4, LibreSSL, wolfSSL and mbed TLS 3 and 4. SWI-Prolog verifies its signatures, and it verifies SWI-Prolog's and the `openssl` command's. RSA isn't there; A2A's example is ES256.
+2. **Canonical JSON (JCS)** for signing: sorted keys and ECMAScript number formatting. Built as `json_canonical//1` in `library(json)`, with `write/1` now giving the shortest digits for powers of two, where it gave 17, which JCS's numbers need, and `json_chars//1` reading a float as the double nearest its text, where it was often a unit off in the last place, so a card read and made canonical again keeps its numbers.
+
+**Lacks:**
+1. **gRPC:** HTTP/2 and protobuf. Not planned; the two HTTP bindings cover the clients that matter.
 
 ## Testing
 
@@ -558,12 +569,20 @@ The extended card is in `tests/misc/a2a_card.sh`:
 - a goal giving two callers their own cards, failing for a third, raising for a fourth, giving a fifth a term that isn't a card, and raising an A2A error with an atom for a sixth;
 - the calling side over each binding, an agent with no extended card, with and without a token, and the errors.
 
+Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_canonical//1` in `tests/sundry`:
+- the options' errors on both sides, a key that isn't hex among them;
+- the signatures in each form, their headers, P-521's among them, and an ETag that stays the same;
+- `keys(Keys)`: each of three keys, both, a `kid` or curve or key that doesn't match, no keys listed, an unsigned card, and no `keys` at all; the extended cards, a card given and a goal's, and one refused where the public card verifies; a message sent;
+- the card altered on its way: its text, its signatures dropped or garbled, 0.3 fields added, fields at their defaults added, a key the schema hasn't in a security scheme and empty fields the SDK's form leaves out, neither read; each signature alone; and one labelled ES384 made with a P-256 key;
+- a card signed over the Python SDK's form (its `_canonicalize_agent_card`, with `cryptography` doing what PyJWT does), as its server serves it with its 0.3 fields, verified and read without them.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
 - **The calling side** is checked against a sample agent of the Python SDK.
 - **HTTP+JSON** was checked both ways against a2a-sdk 1.1.0: its client, forced to `HTTP+JSON`, against `a2a_serve/3`, and the calling side against its REST server, with and without a tenant.
 - **The extended card** was checked both ways against a2a-sdk 1.1.0 over each binding: its client against a card given, a goal's card, a caller with none and a missing token, and the calling side against its server with an extended card, with none configured, and with the capability off.
+- **Signed cards** were checked both ways against a2a-sdk 1.1.0's canonical form, its `_canonicalize_agent_card` run as published, with `cryptography` doing what PyJWT, which wasn't installed, does: its verifier's steps on cards `a2a_serve/3` signed, with non-ASCII text, no skills, two keys, the wrong key, and a struct's integers and astral keys; and the calling side on cards signed as its signer signs them and served as its server serves them, with and without 0.3 fields, and with a struct's integers and astral keys.
 
 ## Order of work
 
@@ -590,7 +609,7 @@ The extended card is in `tests/misc/a2a_card.sh`:
    - the HTTP+JSON binding (the same handlers behind other paths). Built, on both sides, and checked against the SDK both ways;
    - push notifications. Built, with `address_filter(Filter)` for `tcp_connect/3` and `http_open/3`, and `ip_class/2`, on main first. Checked against the SDK's client over both bindings, and each POST read as a `StreamResponse` by its protobuf parser;
    - the extended card. Built, on both sides, and checked against the SDK both ways;
-   - signed cards, with JCS and signing done on main first.
+   - signed cards, with JCS and signing done on main first. Built, on both sides, and checked against the SDK's canonical form both ways.
 
 ## Decisions
 
@@ -624,7 +643,8 @@ The extended card is in `tests/misc/a2a_card.sh`:
    - Option: in memory, with a cap and an age.
    - Option: on disk, as SQLite, so they survive a restart.
    - Suggested: in memory first.
-9. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla lacks*, 1, when they're wanted.
+9. **Signed cards.** Leave them out of the first steps, and pick an option from *What Trealla has, and what it lacks*, 1, when they're wanted.
+   - Built: the C builtin, in TLS builds. The FFI to libcrypto and signing outside tpl remain options, the second for a card served as given.
 10. **Where it lives.**
     - Option: a new `library(a2a)`, beside `library(mcp)`.
     - Option: inside `library(actors/webnodes)`.
@@ -675,6 +695,22 @@ The extended card is in `tests/misc/a2a_card.sh`:
     - Option: give it, and go on calling by the public card, as built.
     - Option: keep it for each token, and call by its interfaces, as the spec says a client should replace the public card with it for the authenticated session.
     - Built: the first. A server built here lists the same interfaces in both; another's may not, and the public card's still work.
+
+21. **Signing a card whose URL comes from the request** (*The card*).
+    - Option: require `url(URL)` with `sign(...)`, raising `existence_error(option, url)`.
+    - Option: sign each card as it is served, with the URL from `Host`. Anyone who can reach the server could then have it sign a card naming their own endpoint.
+    - Option: sign the card without its interfaces. A2A's payload is the whole card.
+    - Built: the first.
+22. **Which canonical form is signed** (*The card*).
+    - Option: section 8.4's only. The SDK's verifier then refuses a card with non-ASCII text or an empty required field.
+    - Option: the SDK's only. A verifier that follows the spec then refuses those cards.
+    - Option: each form that differs, a signature over each, as both verifiers accept a card if any signature is good.
+    - Built: the third. A card served with a token has at least two forms, the SDK's leaving out its bearer requirement's empty scopes; the calling side tries each.
+23. **What the calling side does with a card that keys(Keys) doesn't verify** (*The card*).
+    - Option: raise `permission_error(trust, a2a_card, URL)`, as built.
+    - Option: fail, or give the card marked unverified.
+    - Option: a hook that decides, as the SDK's `signature_verifier` is.
+    - And which card it gives: the card as served; the spec's form whatever signature verifies; or, as built, the form the signature that verified is over. Keys come as `Kid-Key` pairs; `jku` isn't fetched, as a key the card names is only as good as the card.
 
 ## Spec points
 

@@ -3177,8 +3177,15 @@ With `extended_card(Card)` and a token it serves an extended card to
 callers with a token, through `GetExtendedAgentCard`: a card term, or a
 goal giving each caller its own, and the public card says so.
 
+With `sign(Key, [kid(Kid)])` and `url(URL)` it signs its cards, as A2A's
+section 8.4 has it: a JWS over the card made canonical by
+*json_canonical//1*, with a P-256, P-384 or P-521 key that
+*load_private_key/3* reads, and over the Python SDK's form of it too
+where that differs. A client given `keys([Kid-Key, ...])` takes only a
+card that one of those keys signed.
+
 The calling side asks other A2A agents by the URL their card is under,
-through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2*
+through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2,3*
 fetches the card, kept while its `Cache-Control` and `Age` allow, and
 *a2a_extended_card/3* the extended card, given a token.
 *a2a_send(URL, Parts, Reply, Options)* sends a message and gives

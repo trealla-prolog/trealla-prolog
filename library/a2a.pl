@@ -1,5 +1,5 @@
 :- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_reply/1,
-	a2a_reject/1, a2a_card/2, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3, a2a_get/4,
+	a2a_reject/1, a2a_card/2, a2a_card/3, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3, a2a_get/4,
 	a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2, a2a_actor/3, a2a_tool/2, a2a_tool/3]).
 
 % Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC and HTTP+JSON bindings; see docs/a2a-bridge.md
@@ -49,6 +49,10 @@
 %			tokens(...) names it, or default; it needs token(Token) or tokens(...), and the card then says
 %			extendedAgentCard
 %	url(URL)		the endpoint the card names, else the request's scheme, host and port, and Path
+%	sign(Key, Opts)	the card and the extended card signed with Key, private_key(ec(D, Q, Curve)) as
+%			load_private_key/3 gives it, Curve prime256v1, secp384r1 or secp521r1, as ES256, ES384 or ES512;
+%			Opts holds kid(Kid) and may hold jku(URL). It needs url(URL) and a TLS build; given more than once,
+%			each key signs
 %	bindings(Bs)	the bindings served and listed in the card, in that order, a non-empty list of jsonrpc and
 %			http_json; [jsonrpc, http_json] unless given
 %	token(Token)	every request but the card's must present Authorization: Bearer Token, and the server listens on
@@ -105,6 +109,12 @@
 % the retries running out fails that change, and the webhook is sent the next. Get and List give the token and
 % credentials back, and List ignores paging.
 %
+% With sign(Key, Opts), each signature is a JWS over the card as A2A's section 8.4 makes it canonical: without its
+% signatures, fields A2A's schema doesn't have, or those at their defaults unless required or present when set, as
+% JCS text. Where the Python SDK's forms differ, every empty value left out, as JCS or as a2a-sdk 1.1.0's json.dumps
+% writes it, there is a signature over each too. The card is signed as the server starts, and a goal's extended card
+% on each request.
+%
 % A gateway is a trust boundary: its clients get whatever its agent does.
 %
 % The calling side asks other agents, each by the URL its card is under, through the first interface in the card's
@@ -119,7 +129,8 @@
 %					interfaces. It is kept while its Cache-Control and Age allow, then asked for again
 %					with If-None-Match. A card asked for over https that a redirect at any hop brings
 %					over http, or after more than ten redirects, raises permission_error(redirect,
-%					a2a_card, URL), URL the one redirected to.
+%					a2a_card, URL), URL the one redirected to. a2a_card/3 takes Options, its
+%					timeout 30 unless given.
 %	a2a_extended_card(+URL, -Card)	GetExtendedAgentCard, the card as a2a_card/2 gives it, asked for only if the
 %					card says extendedAgentCard, as the SDK's client does, else that card itself; it
 %					isn't kept, and calls after it go by the card. a2a_extended_card/3 takes Options.
@@ -167,12 +178,16 @@
 % over https, else raising permission_error(send, a2a_token, URL); timeout(Secs) for each read, 300 unless given, or
 % infinite; history_length(N), which CancelTask doesn't take, so a2a_cancel/4 cuts the history it gives; and for
 % SendMessage context(Id) and task(Id), the context and the task the message continues, return_immediately(Bool) and
-% accepted_output_modes(Types). An actor or a tool takes them but those of one message: context, task and
-% return_immediately. A JSON-RPC error raises a2a_error(Code, Message), with another HTTP status than 200 only if
-% the reply is JSON-RPC 2.0's, and an HTTP+JSON error whose ErrorInfo reason A2A names raises it with that reason's
-% code; another HTTP status raises a2a_error(http(Code), Text), Text the error's message if it has one, a reply A2A
-% doesn't allow a2a_error(-32006, Text), and an agent with no interface the client can use a2a_error(-32009, Text),
-% each as error(E, Predicate).
+% accepted_output_modes(Types); and keys([Kid-Key, ...]), each Key public_key(ec(-, Q, Curve)) as load_public_key/2
+% gives it, for a card and an extended card one of them signed: one of its signatures must name a listed Kid, have
+% the algorithm that key's curve has, and verify, else permission_error(trust, a2a_card, URL); the card is then read
+% from the form that signature is over, so a field A2A's schema hasn't, such as the 0.3 keys the SDK's server adds,
+% isn't used, nor an empty field the SDK's form leaves out when that is the form. An actor or a tool takes them but
+% those of one message: context, task and return_immediately. A JSON-RPC error raises a2a_error(Code, Message), with
+% another HTTP status than 200 only if the reply is JSON-RPC 2.0's, and an HTTP+JSON error whose ErrorInfo reason A2A
+% names raises it with that reason's code; another HTTP status raises a2a_error(http(Code), Text), Text the error's
+% message if it has one, a reply A2A doesn't allow a2a_error(-32006, Text), and an agent with no interface the client
+% can use a2a_error(-32009, Text), each as error(E, Predicate).
 
 :- use_module(library(lists)).
 :- use_module(library(assoc)).
@@ -235,10 +250,12 @@ a2a_serve(Transport, MAgent, Options) :-
 	;	Bs = [jsonrpc, http_json]
 	),
 	push_option(Options, Ctx, Push),
-	extended_option(Options, M, Want, Bs, Push, Ctx, Ext),
+	sign_options(Options, Url, Ctx, Signers),
+	extended_option(Options, M, Want, Bs, Push, Url, Signers, Ctx, Ext),
 	(Ext == none -> XC = false ; XC = true),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
-	card_json(C0, Want, Bs, Push, XC, Ctx, CardUrl, CardJ),
+	card_json(C0, Want, Bs, Push, XC, Ctx, CardUrl0, CardJ0),
+	signed_card(Signers, Url, CardUrl0, CardJ0, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
 	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
@@ -317,14 +334,18 @@ push_option(Os, Ctx, Push) :-
 	;	Push = none
 	).
 
-% none, card(Url, JSON) for a card given, or goal(Goal) for a card for each caller; the operation must ask for a token.
+% none, card(Url, JSON) for a card given, signed now if it is to be, or goal(Goal, Signers) for a card for each
+% caller; the operation must ask for a token.
 
-extended_option(Os, M, Want, Bs, Push, Ctx, Ext) :-
+extended_option(Os, M, Want, Bs, Push, Url, Signers, Ctx, Ext) :-
 	(	memberchk(extended_card(X), Os) ->
 		(Want == none -> throw(error(existence_error(option, token), Ctx)) ; true),
 		(	var(X) -> throw(error(instantiation_error, Ctx))
-		;	functor(X, card, _) -> card_json(X, Want, Bs, Push, true, Ctx, XUrl, XJ), Ext = card(XUrl, XJ)
-		;	callable(X) -> (X = _:_ -> Ext = goal(X) ; Ext = goal(M:X))
+		;	functor(X, card, _) ->
+			card_json(X, Want, Bs, Push, true, Ctx, XUrl0, XJ0),
+			signed_card(Signers, Url, XUrl0, XJ0, XUrl, XJ),
+			Ext = card(XUrl, XJ)
+		;	callable(X) -> (X = _:_ -> Ext = goal(X, Signers) ; Ext = goal(M:X, Signers))
 		;	throw(error(type_error(callable, X), Ctx))
 		)
 	;	Ext = none
@@ -419,6 +440,354 @@ modes(Name, Os, Ctx, list(Js)) :-
 	functor(O, Name, 1),
 	(memberchk(O, Os) -> arg(1, O, L) ; L = ["text/plain"]),
 	texts(L, Ctx, Js).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Signed cards: JWS signatures over the card made canonical, as A2A's section 8.4 has them
+
+% Each curve ecdsa_sign/4 takes, its JWS algorithm, the hash that goes with it, and the length of r and of s.
+
+curve_alg(prime256v1, "ES256", sha256, 32).
+curve_alg(secp384r1, "ES384", sha384, 48).
+curve_alg(secp521r1, "ES512", sha512, 66).
+
+% The sign(Key, Options) options as signer(Protected, Key, Hash, N), Protected the header in base64url. Signing needs
+% url(URL), as a card named by the request's Host would have the server sign whatever URL a client named.
+
+sign_options(Os, Url, Ctx, Signers) :-
+	findall(K-SOs, member(sign(K, SOs), Os), KOs),
+	(	KOs == [] -> Signers = []
+	;	Url == none -> throw(error(existence_error(option, url), Ctx))
+	;	\+ predicate_property(ecdsa_sign(_, _, _, _), built_in) ->
+		throw(error(existence_error(procedure, ecdsa_sign/4), Ctx))
+	;	maplist(signer(Ctx), KOs, Signers)
+	).
+
+signer(Ctx, Key-Os, signer(H64, Key, Hash, N)) :-
+	(	nonvar(Key), Key = private_key(ec(_, _, C)), atom(C), curve_alg(C, Alg, Hash, N),
+		catch(ecdsa_sign(Key, "01", _, []), error(_, _), fail) -> true
+	;	var(Key) -> throw(error(instantiation_error, Ctx))
+	;	throw(error(domain_error(a2a_signing_key, Key), Ctx))
+	),
+	must_be(list, Os),
+	(	member(O, Os), \+ (nonvar(O), functor(O, F, 1), memberchk(F, [kid, jku])) ->
+		(var(O) -> throw(error(instantiation_error, Ctx)) ; throw(error(domain_error(a2a_sign_option, O), Ctx)))
+	;	true
+	),
+	(memberchk(kid(K0), Os) -> llm:text_(K0, Kid, Ctx) ; throw(error(existence_error(option, kid), Ctx))),
+	(memberchk(jku(J0), Os) -> llm:text_(J0, Jku, Ctx), JF = [string("jku")-string(Jku)] ; JF = []),
+	H = pairs([string("alg")-string(Alg), string("kid")-string(Kid), string("typ")-string("JOSE")|JF]),
+	once(phrase(json_canonical(H), Hs)),
+	b64url_text(Hs, H64).
+
+% A card as served: signed, its URL url(URL)'s, when there are signers; else with its URL left for the request.
+
+signed_card([], _, U, J, U, J) :- !.
+signed_card(Signers, Url, Url, J0, Url, J) :-
+	signed(Signers, J0, J).
+
+signed([], J, J) :- !.
+signed(Signers, pairs(Fs), pairs(Fs1)) :-
+	card_forms(pairs(Fs), VFs),
+	findall(P64, (member(_-F, VFs), b64url_text(F, P64)), P64s),
+	findall(Sig, (member(P64, P64s), member(Signer, Signers), signature(P64, Signer, Sig)), Sigs),
+	append(Fs, [string("signatures")-list(Sigs)], Fs1).
+
+signature(P64, signer(H64, Key, Hash, N), pairs([string("protected")-string(H64), string("signature")-string(S64)])) :-
+	append([H64, ".", P64], In),
+	crypto_data_hash(In, D, [algorithm(Hash)]),
+	ecdsa_sign(Key, D, Der, []),
+	der_raw(Der, N, Raw),
+	maplist(char_code, Cs, Raw),
+	b64url_bytes(Cs, S64).
+
+% The card as text in each form a signer may have used, each View-Text, View the view it is of: JCS of the spec view,
+% as A2A's section 8.4 has it; JCS of the sdk view, as the Python SDK's main branch writes it; and the sdk view as
+% a2a-sdk 1.1.0's json.dumps writes it, members in code point order, numbers as Python's floats and characters but
+% printable ASCII escaped. A signature is made over each that differs.
+
+card_forms(J, VFs) :-
+	card_view(spec, J, S),
+	card_view(sdk, J, K),
+	once(phrase(json_canonical(S), F1)),
+	once(phrase(json_canonical(K), F2)),
+	once(phrase(py_json(K), F30)),
+	ascii_escaped(F30, F3),
+	distinct_forms([spec-F1, sdk-F2, sdk-F3], VFs).
+
+distinct_forms([], []).
+distinct_forms([V-F|Fs], [V-F|Ds]) :- exclude(same_form(F), Fs, Fs1), distinct_forms(Fs1, Ds).
+
+same_form(F, _-F0) :- F0 == F.
+
+% JSON as Python's json.dumps(J, separators=(',', ':'), sort_keys=True) writes what MessageToDict made of it: a card's
+% only numbers are a Struct's, which it reads as floats. Characters are escaped as JCS does, then by ascii_escaped/2.
+
+py_json(pairs(Ps)) --> !,
+	{ findall(Cs-V, member(string(Cs)-V, Ps), KVs0), keysort(KVs0, KVs) },
+	"{", py_members(KVs), "}".
+py_json(list(Vs)) --> !, "[", py_elements(Vs), "]".
+py_json(number(N)) --> !, { F is float(N) }, py_float(F).
+py_json(J) --> json_canonical(J).
+
+py_members([]) --> [].
+py_members([Cs-V|KVs]) --> json_canonical(string(Cs)), ":", py_json(V), ( { KVs == [] } -> [] ; ",", py_members(KVs) ).
+
+py_elements([]) --> [].
+py_elements([V|Vs]) --> py_json(V), ( { Vs == [] } -> [] ; ",", py_elements(Vs) ).
+
+% A float as Python's repr/1 writes it: the shortest digits, in exponent form from 1e16 and below 1e-4.
+
+py_float(F) -->
+	(	{ F =:= 0 } -> "0.0"
+	;	{ F < 0 } -> "-", { G is -F }, py_float(G)
+	;	{ json:jcs_digits(F, Ds, N), length(Ds, K) },
+		(	{ N =< -4 ; N > 16 } ->
+			{ Ds = [D|Fs], E is N - 1, ( E < 0 -> S = (-) ; S = (+) ), A is abs(E),
+			  format(chars(As), "~|~`0t~d~2+", [A]) },
+			[D], ( { Fs == [] } -> [] ; ".", Fs ), [e, S], As
+		;	{ N =< 0 } -> "0.", { Z is -N, length(Zs, Z), maplist(=('0'), Zs) }, Zs, Ds
+		;	{ N >= K } -> Ds, { Z is N - K, length(Zs, Z), maplist(=('0'), Zs) }, Zs, ".0"
+		;	{ length(Is, N), append(Is, Fs, Ds) }, Is, ".", Fs
+		)
+	).
+
+% The card as signed, without its signatures and with only the fields A2A's protobuf schema has, as protobuf
+% would read it: spec leaves out a field at its default unless the schema marks it required or present when set;
+% sdk leaves out every field at its default and then empty text, lists and objects anywhere, as MessageToDict and
+% the Python SDK's _clean_empty do.
+
+card_view(Mode, pairs(Ps), V) :-
+	exclude(signatures_field, Ps, Ps1),
+	view(Mode, m(card), pairs(Ps1), V0),
+	(	Mode == sdk -> cleaned(V0, V1), (V1 == none -> V = pairs([]) ; V = V1)
+	;	V = V0
+	).
+
+signatures_field(string(K)-_) :- K == "signatures".
+
+view(Mode, m(M), pairs(Fs0), pairs(Fs)) :- !,
+	proto(M, S),
+	view_fields(Fs0, Mode, S, Fs).
+view(Mode, l(T), list(Vs0), list(Vs)) :- !, maplist(view(Mode, T), Vs0, Vs).
+view(Mode, map(T), pairs(Fs0), pairs(Fs)) :- !, findall(K-V, (member(K-V0, Fs0), view(Mode, T, V0, V)), Fs).
+view(_, _, V, V).
+
+view_fields([], _, _, []).
+view_fields([string(K)-V0|Fs0], Mode, S, Fs) :-
+	(	V0 \== null, member(N-T0, S), N == K ->
+		(T0 = r(T) -> Req = true ; T = T0, Req = false),
+		view(Mode, T, V0, V),
+		(	at_default(T, V), (Mode == sdk ; Req == false) -> Fs = Fs1
+		;	Fs = [string(K)-V|Fs1]
+		)
+	;	Fs = Fs1
+	),
+	view_fields(Fs0, Mode, S, Fs1).
+
+at_default(s, string(Cs)) :- Cs == [].
+at_default(b0, boolean(false)).
+at_default(l(_), list(Vs)) :- Vs == [].
+at_default(map(_), pairs(Fs)) :- Fs == [].
+
+% The card's messages in A2A 1.0's protobuf schema, each field r(Type) if required. A field is s, text; os, text
+% present when set; b, a boolean present when set; b0, a boolean that isn't; m(Message); l(Type), a list; map(Type),
+% an object of Type; or struct, any JSON.
+
+proto(card, ["name"-r(s), "description"-r(s), "supportedInterfaces"-r(l(m(interface))), "provider"-m(provider),
+	"version"-r(s), "documentationUrl"-os, "capabilities"-r(m(capabilities)), "securitySchemes"-map(m(scheme)),
+	"securityRequirements"-l(m(requirement)), "defaultInputModes"-r(l(s)), "defaultOutputModes"-r(l(s)),
+	"skills"-r(l(m(skill))), "iconUrl"-os]).
+proto(interface, ["url"-r(s), "protocolBinding"-r(s), "tenant"-s, "protocolVersion"-r(s)]).
+proto(provider, ["url"-r(s), "organization"-r(s)]).
+proto(capabilities, ["streaming"-b, "pushNotifications"-b, "extensions"-l(m(extension)), "extendedAgentCard"-b]).
+proto(extension, ["uri"-s, "description"-s, "required"-b0, "params"-struct]).
+proto(scheme, ["apiKeySecurityScheme"-m(api_key), "httpAuthSecurityScheme"-m(http_auth),
+	"oauth2SecurityScheme"-m(oauth2), "openIdConnectSecurityScheme"-m(open_id), "mtlsSecurityScheme"-m(mtls)]).
+proto(api_key, ["description"-s, "location"-r(s), "name"-r(s)]).
+proto(http_auth, ["description"-s, "scheme"-r(s), "bearerFormat"-s]).
+proto(oauth2, ["description"-s, "flows"-r(m(flows)), "oauth2MetadataUrl"-s]).
+proto(flows, ["authorizationCode"-m(code_flow), "clientCredentials"-m(client_flow), "implicit"-m(implicit_flow),
+	"password"-m(password_flow), "deviceCode"-m(device_flow)]).
+proto(code_flow, ["authorizationUrl"-r(s), "tokenUrl"-r(s), "refreshUrl"-s, "scopes"-r(map(s)), "pkceRequired"-b0]).
+proto(client_flow, ["tokenUrl"-r(s), "refreshUrl"-s, "scopes"-r(map(s))]).
+proto(implicit_flow, ["authorizationUrl"-s, "refreshUrl"-s, "scopes"-map(s)]).
+proto(password_flow, ["tokenUrl"-s, "refreshUrl"-s, "scopes"-map(s)]).
+proto(device_flow, ["deviceAuthorizationUrl"-r(s), "tokenUrl"-r(s), "refreshUrl"-s, "scopes"-r(map(s))]).
+proto(open_id, ["description"-s, "openIdConnectUrl"-r(s)]).
+proto(mtls, ["description"-s]).
+proto(requirement, ["schemes"-map(m(string_list))]).
+proto(string_list, ["list"-l(s)]).
+proto(skill, ["id"-r(s), "name"-r(s), "description"-r(s), "tags"-r(l(s)), "examples"-l(s), "inputModes"-l(s),
+	"outputModes"-l(s), "securityRequirements"-l(m(requirement))]).
+
+cleaned(pairs(Ps), J) :- !,
+	findall(K-V, (member(K-V0, Ps), cleaned(V0, V), V \== none), Qs),
+	(Qs == [] -> J = none ; J = pairs(Qs)).
+cleaned(list(Vs), J) :- !,
+	findall(V, (member(V0, Vs), cleaned(V0, V), V \== none), Ws),
+	(Ws == [] -> J = none ; J = list(Ws)).
+cleaned(string(Cs), none) :- Cs == [], !.
+cleaned(null, none) :- !.
+cleaned(J, J).
+
+% JCS's form as the Python SDK writes it, with json.dumps escaping every character but printable ASCII; its verifier
+% checks a signature over that, so a card with any other character is signed differently there.
+
+ascii_escaped([], []).
+ascii_escaped([C|Cs], Es) :-
+	char_code(C, X),
+	(	X < 127 -> Es = [C|Es1]
+	;	X > 0xffff ->
+		H is 0xd800 + ((X - 0x10000) >> 10),
+		L is 0xdc00 + ((X - 0x10000) /\ 0x3ff),
+		u_escape(H, Es, Es0),
+		u_escape(L, Es0, Es1)
+	;	u_escape(X, Es, Es1)
+	),
+	ascii_escaped(Cs, Es1).
+
+u_escape(X, ['\\', u|Hs], T) :-
+	format(chars(H4), "~|~`0t~16r~4+", [X]),
+	append(H4, T, Hs).
+
+% A card's signatures as signed(Sigs, P64s, J), for trusted/4: each of the first 32 signatures sig(Kid, Alg, H64, Der),
+% its header in base64url and its signature as DER for ecdsa_verify/4, and the card's forms View-P64 in base64url. A
+% signature that can't be read is left out, and a card that can't be made canonical has none. Nothing is hashed
+% here: trusted/4 hashes only for a signature whose kid and algorithm a key has.
+
+card_sigs(J, signed(Sigs, P64s, J)) :-
+	(	J = pairs(Ps), memberchk(string("signatures")-list(SJs0), Ps), SJs0 \== [],
+		catch(card_forms(J, VFs), error(_, _), fail) ->
+		findall(V-P64, (member(V-F, VFs), b64url_text(F, P64)), P64s),
+		length(SJs0, L), (L > 32 -> length(SJs, 32), append(SJs, _, SJs0) ; SJs = SJs0),
+		findall(S, (member(SJ, SJs), catch(sig_in(SJ, S), error(_, _), fail)), Sigs)
+	;	Sigs = [], P64s = []
+	).
+
+sig_in(pairs(Fs), sig(Kid, Alg, H64, Der)) :-
+	memberchk(string("protected")-string(H64), Fs),
+	memberchk(string("signature")-string(S64), Fs),
+	b64url_json(H64, pairs(Hd)),
+	memberchk(string("alg")-string(Alg), Hd),
+	memberchk(string("kid")-string(Kid), Hd),
+	curve_alg(_, A, _, N), A == Alg, !,
+	b64_decode(S64, Raw),
+	length(Raw, L), L =:= 2 * N,
+	maplist(char_code, Raw, Bs),
+	raw_der(Bs, N, Der).
+
+% keys(Keys) as [Kid-key(Alg, Key), ...], or none.
+
+keys_(Os, Ctx, Keys) :-
+	(	memberchk(keys(Ks), Os) ->
+		(	predicate_property(ecdsa_verify(_, _, _, _), built_in) -> true
+		;	throw(error(existence_error(procedure, ecdsa_verify/4), Ctx))
+		),
+		must_be(list, Ks),
+		maplist(key_in(Ctx), Ks, Keys)
+	;	Keys = none
+	).
+
+key_in(Ctx, P, Kid-key(Alg, Key)) :-
+	(	nonvar(P), P = K0-Key -> true
+	;	var(P) -> throw(error(instantiation_error, Ctx))
+	;	throw(error(type_error(pair, P), Ctx))
+	),
+	llm:text_(K0, Kid, Ctx),
+	(	nonvar(Key), Key = public_key(ec(_, _, C)), atom(C), curve_alg(C, Alg, _, _),
+		catch((ecdsa_verify(Key, "01", "3006020101020101", []) ; true), error(_, _), fail) -> true
+	;	var(Key) -> throw(error(instantiation_error, Ctx))
+	;	throw(error(domain_error(a2a_key, Key), Ctx))
+	).
+
+% The card and agent a key keys(Keys) names vouches for: read from the view whose form a signature of it verifies
+% over, with the algorithm the key's curve has, else permission_error(trust, a2a_card, URL).
+
+trusted(Keys, signed(Sigs, P64s, J), URL, Ctx, Card, A) :-
+	(	member(sig(Kid, Alg, H64, Der), Sigs),
+		member(K-key(Alg0, Key), Keys), K == Kid, Alg0 == Alg,
+		curve_alg(_, Alg1, Hash, _), Alg1 == Alg,
+		member(View-P64, P64s),
+		append([H64, ".", P64], In),
+		crypto_data_hash(In, H, [algorithm(Hash)]),
+		ecdsa_verify(Key, H, Der, []) -> true
+	;	throw(error(permission_error(trust, a2a_card, URL), Ctx))
+	),
+	card_view(View, J, V),
+	decoded(card_in(V, Card, A)).
+
+% An ECDSA signature as DER in hex, as ecdsa_sign/4 gives it, to r and s as JWS has them, each N bytes, and back.
+
+der_raw(Hex, N, Raw) :-
+	hex_bytes(Hex, [0x30|T0]),
+	der_len(T0, _, [0x02|T1]),
+	der_len(T1, RL, T2),
+	length(R, RL), append(R, [0x02|T3], T2),
+	der_len(T3, SL, S),
+	length(S, SL),
+	fixed(R, N, R1),
+	fixed(S, N, S1),
+	append(R1, S1, Raw).
+
+der_len([L|T], L, T) :- L < 128, !.
+der_len([0x81, L|T], L, T).
+
+fixed(Bs0, N, Bs) :-
+	drop_zeros(Bs0, Bs1),
+	length(Bs1, L),
+	L =< N,
+	Z is N - L,
+	length(Zs, Z), maplist(=(0), Zs),
+	append(Zs, Bs1, Bs).
+
+drop_zeros([0|Bs0], Bs) :- !, drop_zeros(Bs0, Bs).
+drop_zeros(Bs, Bs).
+
+raw_der(Raw, N, Hex) :-
+	length(R, N), append(R, S, Raw),
+	der_int(R, RI), der_int(S, SI),
+	append(RI, SI, C),
+	length(C, CL),
+	(CL < 128 -> Bs = [0x30, CL|C] ; Bs = [0x30, 0x81, CL|C]),
+	hex_bytes(Hex, Bs).
+
+der_int(Bs0, [0x02, L|Bs]) :-
+	drop_zeros(Bs0, Bs1),
+	(	Bs1 == [] -> Bs = [0]
+	;	Bs1 = [B|_], B >= 128 -> Bs = [0|Bs1]
+	;	Bs = Bs1
+	),
+	length(Bs, L).
+
+% base64url without padding, of text as UTF-8 or of bytes as characters, and a header's JSON back from it.
+
+b64url_text(Cs, B64) :-
+	base64(Cs, Std, []),
+	url_alphabet(Std, B64).
+
+b64url_bytes(Cs, B64) :-
+	b64_encode(Cs, Std),
+	url_alphabet(Std, B64).
+
+url_alphabet([], []).
+url_alphabet([C|Cs], Us) :-
+	(	C == '=' -> Us = Us1
+	;	C == (+) -> Us = [(-)|Us1]
+	;	C == (/) -> Us = ['_'|Us1]
+	;	Us = [C|Us1]
+	),
+	url_alphabet(Cs, Us1).
+
+b64url_json(B64, J) :-
+	maplist(std_char, B64, Std0),
+	length(Std0, L),
+	P is (4 - L mod 4) mod 4,
+	length(Pad, P), maplist(=('='), Pad),
+	append(Std0, Pad, Std),
+	base64(Text, Std, []),
+	json_in(Text, J).
+
+std_char(C, S) :- (C == (-) -> S = (+) ; C == '_' -> S = (/) ; S = C).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % HTTP
@@ -826,9 +1195,10 @@ extended_card(Srv, Caller, Request, J) :-
 	endpoint(Url0, Path, Request, Url),
 	(	Ext == none -> throw(a2a_error(-32004, "The agent has no extended card"))
 	;	Ext = card(_, _) -> copy_term(Ext, card(Url, J))
-	;	Ext = goal(G),
+	;	Ext = goal(G, Signers),
 		(	catch(call(G, Caller, C), E, (cancel_ball(E) -> throw(E) ; internal(E), throw(a2a_error(-32603, "Internal error")))) ->
-			card_json(C, Want, Bs, Push, true, a2a_serve/3, Url, J)
+			card_json(C, Want, Bs, Push, true, a2a_serve/3, Url, J0),
+			signed(Signers, J0, J)
 		;	throw(a2a_error(-32007, "No extended agent card"))
 		)
 	).
@@ -2304,15 +2674,21 @@ b64d([A, B, C, D|Vs], [X, Y, Z|Bs]) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % The calling side: remote agents' cards, tasks and streams, and remote agents as actors and tools
 
-% card_cache(Base, Tag, Fresh, MaxAge, Card, Agent): the card at Base, its ETag or none, good till Fresh, and the
-% max-age it came with. Agent is agent(Endpoint, Tenant, Streaming, Binding), the card's first 1.0 interface over
-% JSON-RPC or HTTP+JSON, Binding jsonrpc or http_json, or none.
+% card_cache(Base, Tag, Fresh, MaxAge, Card, Agent, Signed): the card at Base, its ETag or none, good till Fresh, and
+% the max-age it came with. Agent is agent(Endpoint, Tenant, Streaming, Binding), the card's first 1.0 interface over
+% JSON-RPC or HTTP+JSON, Binding jsonrpc or http_json, or none. Signed is json(J), the card as it came, or once a call
+% with keys(Keys) has read its signatures, as card_sigs/2 gives them.
 
-:- dynamic(card_cache/6).
+:- dynamic(card_cache/7).
 
 a2a_card(URL, Card) :-
-	Ctx = a2a_card/2,
-	client(Ctx, (remote(URL, Ctx, Base), card_(Base, 30, Ctx, C, _))),
+	a2a_card(URL, Card, []).
+
+a2a_card(URL, Card, Options) :-
+	Ctx = a2a_card/3,
+	must_be(list, Options),
+	(memberchk(timeout(_), Options) -> Os = Options ; Os = [timeout(30)|Options]),
+	client(Ctx, (opts_(Os, Ctx, O), remote(URL, Ctx, Base), card_(Base, O, Ctx, C, _))),
 	Card = C.
 
 a2a_extended_card(URL, Card) :-
@@ -2326,13 +2702,15 @@ a2a_extended_card(URL, Card, Options) :-
 % The extended card, asked for only if the card says there is one, as the SDK's client does; the card otherwise.
 
 extended_(URL, O, Ctx, Card) :-
-	O = o(_, T, _),
+	O = o(_, _, _, Keys),
 	remote(URL, Ctx, Base),
-	card_(Base, T, Ctx, Card0, A0),
+	card_(Base, O, Ctx, Card0, A0),
 	(	arg(5, Card0, Os), memberchk(extended_card(true), Os) ->
 		usable(Base, A0, O, Ctx, A),
 		rpc_(A, "GetExtendedAgentCard", [], O, R),
-		decoded(card_in(R, Card, _))
+		(	Keys == none -> decoded(card_in(R, Card, _))
+		;	card_sigs(R, S), trusted(Keys, S, Base, Ctx, Card, _)
+		)
 	;	Card = Card0
 	).
 
@@ -2403,14 +2781,13 @@ drop_slashes(['/'|Cs0], Cs) :- !, drop_slashes(Cs0, Cs).
 drop_slashes(Cs, Cs).
 
 remote_agent(URL, O, Ctx, A) :-
-	O = o(_, T, _),
 	remote(URL, Ctx, Base),
-	card_(Base, T, Ctx, _, A0),
+	card_(Base, O, Ctx, _, A0),
 	usable(Base, A0, O, Ctx, A).
 
 % The card's agent, if the client can call it, and may send it the token.
 
-usable(Base, A0, o(Hs, _, _), Ctx, A) :-
+usable(Base, A0, o(Hs, _, _, _), Ctx, A) :-
 	(	A0 == none -> throw(a2a_error(-32009, "The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0"))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
@@ -2431,25 +2808,39 @@ scheme(Cs0, S) :-
 	;	S = other
 	).
 
-% The card at Base, from the cache while it is fresh, else fetched, with the ETag kept if there was one.
+% The card at Base, from the cache while it is fresh, else fetched, with the ETag kept if there was one. With
+% keys(Keys) it is read from the view a signature they verify signs, else permission_error(trust, a2a_card, URL):
+% its signatures are read at the first such call and kept with the card.
 
-card_(Base, T, Ctx, Card, A) :-
+card_(Base, o(_, T, _, Keys), Ctx, Card, A) :-
 	get_time(Now),
-	(	card_cache(Base, Tag0, Fresh, MA0, Card0, A0) -> true
+	(	card_cache(Base, Tag0, Fresh, MA0, Card0, A0, S0) -> true
 	;	Tag0 = none, Fresh = 0, MA0 = 0
 	),
-	(	Now < Fresh -> Card = Card0, A = A0
+	(	Now < Fresh -> Card1 = Card0, A1 = A0, S = S0
 	;	fetch_card(Base, Tag0, MA0, T, Ctx, R),
-		(	R = unchanged(MA, Age) -> Tag = Tag0, Card = Card0, A = A0
+		(	R = unchanged(MA, Age) -> Tag = Tag0, Card1 = Card0, A1 = A0, S = S0
 		;	R = fetched(Tag, MA, Age, J),
-			decoded(card_in(J, Card, A))
+			decoded(card_in(J, Card1, A1)),
+			S = json(J)
 		),
 		Until is Now + max(0, MA - Age),
-		retractall(card_cache(Base, _, _, _, _, _)),
-		findall(B, card_cache(B, _, _, _, _, _), Bs),
+		retractall(card_cache(Base, _, _, _, _, _, _)),
+		findall(B, card_cache(B, _, _, _, _, _, _), Bs),
 		length(Bs, N),
-		(N >= 100 -> once(retract(card_cache(_, _, _, _, _, _))) ; true),
-		assertz(card_cache(Base, Tag, Until, MA, Card, A))
+		(N >= 100 -> once(retract(card_cache(_, _, _, _, _, _, _))) ; true),
+		assertz(card_cache(Base, Tag, Until, MA, Card1, A1, S))
+	),
+	(	Keys == none -> Card = Card1, A = A1
+	;	S = json(J1) ->
+		card_sigs(J1, S1),
+		(	clause(card_cache(Base, Tag1, U1, MA1, C1, A2, S2), true), S2 == S,
+			retract(card_cache(Base, Tag1, U1, MA1, C1, A2, S2)) ->
+			assertz(card_cache(Base, Tag1, U1, MA1, C1, A2, S1))
+		;	true
+		),
+		trusted(Keys, S1, Base, Ctx, Card, A)
+	;	trusted(Keys, S, Base, Ctx, Card, A)
 	).
 
 % The card, or unchanged, with its max-age and its Age. A 304 without Cache-Control keeps the max-age the card came
@@ -2616,9 +3007,9 @@ texts_in(Key, Ps, Ts) :-
 texts_of([], []).
 texts_of([string(Cs)|Js], [S|Ts]) :- pack(Cs, S), texts_of(Js, Ts).
 
-% o(Headers, Timeout, HistoryLength), from the options every call takes.
+% o(Headers, Timeout, HistoryLength, Keys), from the options every call takes.
 
-opts_(Os, Ctx, o(Hs, T, HL)) :-
+opts_(Os, Ctx, o(Hs, T, HL, Keys)) :-
 	must_be(list, Os),
 	(	memberchk(token(Tok), Os) ->
 		llm:text_(Tok, Ts, Ctx),
@@ -2639,7 +3030,8 @@ opts_(Os, Ctx, o(Hs, T, HL)) :-
 		must_be(integer, HL),
 		(HL >= 0 -> true ; throw(error(domain_error(history_length, HL), Ctx)))
 	;	HL = none
-	).
+	),
+	keys_(Os, Ctx, Keys).
 
 % SendMessage's params: the message, with the context and task it continues if given, and the configuration.
 
@@ -2651,7 +3043,7 @@ message_params(Parts, Os, O, Ctx, Ps) :-
 	append([string("messageId")-string(MId), string("role")-string("ROLE_USER"), string("parts")-list(PJs)], IdFs, Ms),
 	Ps = [string("message")-pairs(Ms)|CfFs].
 
-message_opts(Os, o(_, _, HL), Ctx, IdFs, CfFs) :-
+message_opts(Os, o(_, _, HL, _), Ctx, IdFs, CfFs) :-
 	opt_id_out(context, "contextId", Os, Ctx, CFs),
 	opt_id_out(task, "taskId", Os, Ctx, TFs),
 	append(CFs, TFs, IdFs),
@@ -2696,7 +3088,7 @@ send_(A, Parts, Os, O, Ctx, Reply) :-
 	decoded(send_result(R, Reply)).
 
 task_rpc(URL, Method, Id, O, Ctx, Task) :-
-	O = o(_, _, HL),
+	O = o(_, _, HL, _),
 	llm:text_(Id, Is, Ctx),
 	remote_agent(URL, O, Ctx, A),
 	(	HL \== none, Method == "GetTask" -> Ps = [string("id")-string(Is), string("historyLength")-number(HL)]
@@ -2721,7 +3113,7 @@ last_history(HL, task(Id, C, S, Info0), task(Id, C, S, Info)) :-
 
 % One call to the agent, and its result: a JSON-RPC call, or over HTTP+JSON a request to the method's path.
 
-rpc_(A, Method, Ps, o(Hs, T, _), Result) :-
+rpc_(A, Method, Ps, o(Hs, T, _, _), Result) :-
 	A = agent(Url0, _, _, B),
 	(	B == jsonrpc -> Url = Url0, request_body(A, Method, Ps, Body), Post = [post(chars('application/json', Body))]
 	;	rest_target(A, Method, Ps, Url, Post)
@@ -2989,7 +3381,7 @@ ev_state(status(_, _, S, _), S).
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Streams: SendStreamingMessage, read as Server-Sent Events, each event given to Goal as it comes
 
-stream_(A, Ps, o(Hs, T, _), Goal) :-
+stream_(A, Ps, o(Hs, T, _, _), Goal) :-
 	A = agent(Url0, _, _, B),
 	(	B == jsonrpc -> Url = Url0, request_body(A, "SendStreamingMessage", Ps, Body),
 		Post = [post(chars('application/json', Body))]
@@ -3349,7 +3741,7 @@ a2a_tool(URL, Tool, Options) :-
 	;	Os = Options, Name0 = none
 	),
 	whole_opts(Os, Ctx),
-	client(Ctx, (opts_(Os, Ctx, O), O = o(Hs, T, _), remote(URL, Ctx, Base), card_(Base, T, Ctx, Card, A0))),
+	client(Ctx, (opts_(Os, Ctx, O), O = o(Hs, _, _, _), remote(URL, Ctx, Base), card_(Base, O, Ctx, Card, A0))),
 	(	A0 == none -> throw(error(a2a_error(-32009, "The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0"), Ctx))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0

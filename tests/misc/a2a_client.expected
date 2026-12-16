@@ -53,15 +53,15 @@ task completed: hello back
 a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
 a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
 a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
-a2a_error -32006: The card is not JSON (a2a_card/2)
-a2a_error http(404): no such page (a2a_card/2)
+a2a_error -32006: The card is not JSON (a2a_card/3)
+a2a_error http(404): no such page (a2a_card/3)
 socket_error econnrefused
 == redirects
-error permission_error/3 (a2a_card/2)
-error permission_error/3 (a2a_card/2)
+error permission_error/3 (a2a_card/3)
+error permission_error/3 (a2a_card/3)
 credentials kept on the same origin: Stub agent
-error permission_error/3 (a2a_card/2)
-error permission_error/3 (a2a_card/2)
+error permission_error/3 (a2a_card/3)
+error permission_error/3 (a2a_card/3)
 redirected over https: Stub agent
 == sends
 task completed: hello history 2
@@ -102,7 +102,7 @@ a2a_error http(401): {"error":{"message":"Invalid API key","code":"invalid_api_k
 tenants: [t1]
 socket_error econnrefused
 a time limit ends a2a_send as itself
-a2a_error -32006: The card is not JSON (a2a_card/2)
+a2a_error -32006: The card is not JSON (a2a_card/3)
 a request that isn't UTF-8: Parse error
 error type_error/2 (a2a_send/4)
 error permission_error/3 (a2a_send/4)
