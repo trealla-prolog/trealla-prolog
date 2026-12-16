@@ -1,0 +1,37 @@
+option no_token: existence_error(option,token)
+option unbound: instantiation_error
+option number: type_error(callable,3)
+option wrong_arity: type_error(a2a_card,card(x))
+option bad_skills: type_error(list,nope)
+public card 3473: pub, "The public card", skills [s1], {"streaming":true,"pushNotifications":false,"extendedAgentCard":true}, doc -, interfaces [JSONRPC http://127.0.0.1:3473/a2a,HTTP+JSON http://127.0.0.1:3473/a2a]
+public card 3453: pub, "The public card", skills [s1], {"streaming":true,"pushNotifications":false}, doc -, interfaces [JSONRPC http://127.0.0.1:3453/a2a,HTTP+JSON http://127.0.0.1:3453/a2a]
+rpc: 200 pub, "The fuller card", skills [s1,s2], {"streaming":true,"pushNotifications":false,"extendedAgentCard":true}, doc http://127.0.0.1:3473/docs, interfaces [JSONRPC http://127.0.0.1:3473/a2a,HTTP+JSON http://127.0.0.1:3473/a2a]
+rpc_no_token: 401 unauthorized
+rpc_wrong_token: 401 unauthorized
+rest: 200 pub, "The fuller card", skills [s1,s2], {"streaming":true,"pushNotifications":false,"extendedAgentCard":true}, doc http://127.0.0.1:3473/docs, interfaces [JSONRPC http://127.0.0.1:3473/a2a,HTTP+JSON http://127.0.0.1:3473/a2a]
+rest Cache-Control: private, max-age=300, Vary: Authorization
+rest head: 200 []
+rest_post: 405 GET, HEAD only
+alice: 200 pub, "For Alice", skills [alices], {"streaming":true,"pushNotifications":false,"extendedAgentCard":true}, doc -, interfaces [HTTP+JSON http://127.0.0.1:3474/a2a]
+bob: 200 pub, "For Bob", skills [bobs], {"streaming":true,"pushNotifications":false,"extendedAgentCard":true}, doc -, interfaces [HTTP+JSON http://127.0.0.1:3474/a2a]
+carol: 400 error 400 FAILED_PRECONDITION No extended agent card
+% a2a: dave_has_no_card
+dave: 500 error 500 INTERNAL Internal error
+% a2a: error(type_error(a2a_card,not_a_card),a2a_serve/3)
+eve: 500 error 500 INTERNAL Internal error
+% a2a: a2a_error(-32007,'not for frank')
+frank: 500 error 500 INTERNAL Internal error
+rpc_not_served: 404 Not Found: /a2a
+none_rpc: 200 error -32004 The agent has no extended card
+none_rest: 400 error 400 FAILED_PRECONDITION The agent has no extended card
+client jsonrpc: pub "The fuller card" 1.0 skills [s1,s2] extended_card(true)
+client http_json_alice: pub "For Alice" 1.0 skills [alices] extended_card(true)
+client http_json_bob: pub "For Bob" 1.1 skills [bobs] extended_card(true)
+client no_extended: pub "The public card" 1.0 skills [s1] extended_card(none)
+client no_extended_no_token: pub "The public card" 1.0 skills [s1] extended_card(none)
+client carol: a2a_error -32007 No extended agent card
+% a2a: error(type_error(a2a_card,not_a_card),a2a_serve/3)
+client eve: a2a_error -32603 Internal error
+client no_token: a2a_error http(401) unauthorized
+client bad url: domain_error(url, ftp://x)
+stopped: [true,true,true]

@@ -26,7 +26,7 @@ bad_params: error -32602 params must be an object
 SendStreamingMessage: error -32602 message must be an object
 SubscribeToTask: error -32602 id must be a non-empty string
 CreateTaskPushNotificationConfig: error -32003 Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
-GetExtendedAgentCard: error -32007 No extended agent card (EXTENDED_AGENT_CARD_NOT_CONFIGURED)
+GetExtendedAgentCard: error -32004 The agent has no extended card (UNSUPPORTED_OPERATION)
 no_id: error -32602 id must be a non-empty string
 get: 405 POST only
 wrong path: 404 Not Found: /other

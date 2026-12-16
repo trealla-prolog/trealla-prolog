@@ -3145,9 +3145,14 @@ them. Webhooks get requests only at public addresses, unless
 `addresses/1` names other *ip_class/2* classes, checked at each connect
 through *http_open/3*'s `address_filter/1`.
 
+With `extended_card(Card)` and a token it serves an extended card to
+callers with a token, through `GetExtendedAgentCard`: a card term, or a
+goal giving each caller its own, and the public card says so.
+
 The calling side asks other A2A agents by the URL their card is under,
 through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2*
-fetches the card, kept while its `Cache-Control` and `Age` allow.
+fetches the card, kept while its `Cache-Control` and `Age` allow, and
+*a2a_extended_card/3* the extended card, given a token.
 *a2a_send(URL, Parts, Reply, Options)* sends a message and gives
 `task(Id, ContextId, State, Info)` or `message(Parts, Info)`, and
 *a2a_get/3* and *a2a_cancel/3* read and cancel a task. *a2a_stream/4*

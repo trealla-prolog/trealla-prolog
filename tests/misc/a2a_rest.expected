@@ -74,7 +74,7 @@ create_config: 400 error 400 FAILED_PRECONDITION Push notifications are not supp
 list_configs: 400 error 400 FAILED_PRECONDITION Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
 get_config: 400 error 400 FAILED_PRECONDITION Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
 delete_config: 400 error 400 FAILED_PRECONDITION Push notifications are not supported (PUSH_NOTIFICATION_NOT_SUPPORTED)
-extended_card: 400 error 400 FAILED_PRECONDITION No extended agent card (EXTENDED_AGENT_CARD_NOT_CONFIGURED)
+extended_card: 400 error 400 FAILED_PRECONDITION The agent has no extended card (UNSUPPORTED_OPERATION)
 head_list: HTTP/1.1 200 OK, no body
 head_get: HTTP/1.1 404 Not Found, no body
 head_subscribe: HTTP/1.1 405 Method Not Allowed, no body

@@ -359,8 +359,14 @@ The card is a Prolog term, made JSON when served:
 
 - Each skill is `skill(Id, Name, Description, Tags, Examples)`.
 - `supportedInterfaces` has an entry for each binding the server speaks, `JSONRPC` and `HTTP+JSON`, both at the server's own URL with `protocolVersion` `1.0`.
-- `capabilities` says `streaming`, and `pushNotifications` only when `push(Options)` is given.
+- `capabilities` says `streaming`, `pushNotifications` only when `push(Options)` is given, and `extendedAgentCard` only when `extended_card(Card)` is.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
+- **The extended card.** `extended_card(Card)` gives the card `GetExtendedAgentCard` answers with: a `card(...)` term, checked as the server starts, or a goal, `call(Goal, Caller, Card)`, giving each caller its own, as the spec allows and the SDK's `extended_card_modifier` does.
+  - Its interfaces, capabilities and `securitySchemes` are the server's, as for the public card; only the name, description, version, skills and options are its own.
+  - It needs `token(T)` or `tokens(Ts)`, as the spec says the operation must ask for authentication; see decision 19.
+  - Over HTTP+JSON it comes with `Cache-Control: private, max-age=300` and `Vary: Authorization`, as section 13.3 asks for caching headers and a goal's card is the caller's; there is no ETag, as a goal may give each call another card.
+  - Errors, as section 3.3.4 has them and the SDK's server gives them: without the option, `UnsupportedOperationError`, first built as `ExtendedAgentCardNotConfiguredError`; a goal that fails for the caller, `ExtendedAgentCardNotConfiguredError`; one that raises, A2A's own errors too, or gives a term that isn't a card, an internal error, printed.
+  - The calling side's `a2a_extended_card/3` asks only when the card says `extendedAgentCard`, as the SDK's client does, and otherwise gives the card itself. See decision 20 for what it does with the card.
 - **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
   - The tool's JSON Schema has no field to go in. Options: put it in the skill's description, or accept `data` parts that fit it and say so in the description.
   - Built so far: neither. A `data` part reaches the model as JSON text, and the model decides what to do with it.
@@ -383,7 +389,7 @@ The card is a Prolog term, made JSON when served:
   - An error is `google.rpc.Status` as JSON, as the SDK sends it: `{"error": {"code", "status", "message", "details": [ErrorInfo]}}`, with the HTTP status as its `code`.
   - Each A2A error has the SDK's HTTP status, gRPC status and `ErrorInfo` reason: an unknown task and an unknown method 404, an internal error or a bad reply from the agent 500, the rest 400. A body that isn't JSON is 400 with the reason `INVALID_REQUEST`, as the SDK has it.
   - A path not known gets 404, and a method a path doesn't take 405 with `Allow`.
-  - Without `push(Options)` the push-notification paths answer `PushNotificationNotSupportedError`. `/extendedAgentCard` answers `ExtendedAgentCardNotConfiguredError`.
+  - Without `push(Options)` the push-notification paths answer `PushNotificationNotSupportedError`, and without `extended_card(Card)` `/extendedAgentCard` answers `UnsupportedOperationError`.
 - **Streams.** Each `data:` line holds a bare `StreamResponse`. An error during the stream is `event: error` holding the error as above; one before it is a plain JSON error with its HTTP status.
 
 ### Push notifications
@@ -546,11 +552,18 @@ Push notifications are in `tests/misc/a2a_push.sh`, against webhooks that `http_
 - headers, retries, redirects not followed, a webhook that fails each time and one that is gone, and no thread left behind;
 - the cap on senders, a continuation refused with 503 when it would start one more, a finished task kept while its sender runs, `https`, and an address refused at connect.
 
+The extended card is in `tests/misc/a2a_card.sh`:
+- the option's errors, and the public card's `extendedAgentCard`;
+- the card over both bindings, `HEAD`, `Cache-Control` and `Vary`, a missing or wrong token, and `UnsupportedOperationError` without the option;
+- a goal giving two callers their own cards, failing for a third, raising for a fourth, giving a fifth a term that isn't a card, and raising an A2A error with an atom for a sixth;
+- the calling side over each binding, an agent with no extended card, with and without a token, and the errors.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
 - **The calling side** is checked against a sample agent of the Python SDK.
 - **HTTP+JSON** was checked both ways against a2a-sdk 1.1.0: its client, forced to `HTTP+JSON`, against `a2a_serve/3`, and the calling side against its REST server, with and without a tenant.
+- **The extended card** was checked both ways against a2a-sdk 1.1.0 over each binding: its client against a card given, a goal's card, a caller with none and a missing token, and the calling side against its server with an extended card, with none configured, and with the capability off.
 
 ## Order of work
 
@@ -576,7 +589,7 @@ Push notifications are in `tests/misc/a2a_push.sh`, against webhooks that `http_
 4. **Later, each on its own:**
    - the HTTP+JSON binding (the same handlers behind other paths). Built, on both sides, and checked against the SDK both ways;
    - push notifications. Built, with `address_filter(Filter)` for `tcp_connect/3` and `http_open/3`, and `ip_class/2`, on main first. Checked against the SDK's client over both bindings, and each POST read as a `StreamResponse` by its protobuf parser;
-   - the extended card;
+   - the extended card. Built, on both sides, and checked against the SDK both ways;
    - signed cards, with JCS and signing done on main first.
 
 ## Decisions
@@ -654,6 +667,14 @@ Push notifications are in `tests/misc/a2a_push.sh`, against webhooks that `http_
     - Option: dropped by `keep(N, Secs)` like any other, as first built. Its sender then lost the changes it hadn't sent, the last one too.
     - Option: kept while its sender runs, outside `keep`'s count.
     - Built: the second.
+19. **Who may get the extended card** (*The card*).
+    - Option: refuse `extended_card(Card)` without `token(T)` or `tokens(Ts)`, as the spec says the operation must ask for authentication.
+    - Option: serve it to anyone the server lets in, as the SDK's server does, leaving authentication to whatever is in front of it, such as a proxy.
+    - Built: the first, raising `existence_error(option, token)`. Without a token there is no caller to tell from another, and anyone on the host could read it.
+20. **What the calling side does with the extended card** (*The card*).
+    - Option: give it, and go on calling by the public card, as built.
+    - Option: keep it for each token, and call by its interfaces, as the spec says a client should replace the public card with it for the authenticated session.
+    - Built: the first. A server built here lists the same interfaces in both; another's may not, and the public card's still work.
 
 ## Spec points
 

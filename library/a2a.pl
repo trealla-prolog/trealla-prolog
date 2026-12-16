@@ -1,6 +1,6 @@
 :- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_reply/1,
-	a2a_reject/1, a2a_card/2, a2a_send/4, a2a_get/3, a2a_get/4, a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2,
-	a2a_actor/3, a2a_tool/2, a2a_tool/3]).
+	a2a_reject/1, a2a_card/2, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3, a2a_get/4,
+	a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2, a2a_actor/3, a2a_tool/2, a2a_tool/3]).
 
 % Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC and HTTP+JSON bindings; see docs/a2a-bridge.md
 %
@@ -44,6 +44,10 @@
 %			Opts holding provider(Organization, URL), documentation_url(URL), icon_url(URL), input_modes(Types) and
 %			output_modes(Types), ["text/plain"] unless given. Without it the card is tpl's, with a skill for each
 %			tool, or one for the goal.
+%	extended_card(Card)	the card GetExtendedAgentCard gives, a card(...) as card(...) takes, or else a goal,
+%			call(Goal, Caller, Card) giving each caller its own and failing for one that has none, Caller as
+%			tokens(...) names it, or default; it needs token(Token) or tokens(...), and the card then says
+%			extendedAgentCard
 %	url(URL)		the endpoint the card names, else the request's scheme, host and port, and Path
 %	bindings(Bs)	the bindings served and listed in the card, in that order, a non-empty list of jsonrpc and
 %			http_json; [jsonrpc, http_json] unless given
@@ -83,7 +87,12 @@
 % artifacts, till it ends or asks for input, with a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream
 % more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed; over
 % HTTP+JSON each event is a bare StreamResponse, and an error event holds the error as a reply would.
-% GetExtendedAgentCard gets ExtendedAgentCardNotConfiguredError.
+%
+% GetExtendedAgentCard, and over HTTP+JSON a GET of extendedAgentCard, gives extended_card(Card)'s card with the
+% interfaces, capabilities and security of the card, over HTTP+JSON with Cache-Control: private and Vary:
+% Authorization; a goal's card is checked as it is given, and one it can't be, or an error the goal raises, is an
+% internal error. Without extended_card(Card) it gets UnsupportedOperationError, and a caller the goal gives none
+% ExtendedAgentCardNotConfiguredError.
 %
 % Without push(Options) the push notification methods get PushNotificationNotSupportedError, and a config in a message
 % is ignored. With it, a webhook URL must be http or https with no userinfo or fragment, and a config's id is the
@@ -111,6 +120,9 @@
 %					with If-None-Match. A card asked for over https that a redirect at any hop brings
 %					over http, or after more than ten redirects, raises permission_error(redirect,
 %					a2a_card, URL), URL the one redirected to.
+%	a2a_extended_card(+URL, -Card)	GetExtendedAgentCard, the card as a2a_card/2 gives it, asked for only if the
+%					card says extendedAgentCard, as the SDK's client does, else that card itself; it
+%					isn't kept, and calls after it go by the card. a2a_extended_card/3 takes Options.
 %	a2a_send(+URL, +Parts, -Reply, +Options)	SendMessage, Reply a task or a message
 %	a2a_get(+URL, +TaskId, -Task)	GetTask, and a2a_cancel(+URL, +TaskId, -Task) CancelTask; /4 takes Options
 %	a2a_stream(+URL, +Parts, :Goal, +Options)	SendStreamingMessage, calling call(Goal, Event) once on each event
@@ -223,13 +235,15 @@ a2a_serve(Transport, MAgent, Options) :-
 	;	Bs = [jsonrpc, http_json]
 	),
 	push_option(Options, Ctx, Push),
+	extended_option(Options, M, Want, Bs, Push, Ctx, Ext),
+	(Ext == none -> XC = false ; XC = true),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
-	card_json(C0, Want, Bs, Push, Ctx, CardUrl, CardJ),
+	card_json(C0, Want, Bs, Push, XC, Ctx, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
 	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
-	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs, Push),
+	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs, Push, Ext),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
 		catch(gen_server_stop(B, true, 10), _, true)).
@@ -303,6 +317,19 @@ push_option(Os, Ctx, Push) :-
 	;	Push = none
 	).
 
+% none, card(Url, JSON) for a card given, or goal(Goal) for a card for each caller; the operation must ask for a token.
+
+extended_option(Os, M, Want, Bs, Push, Ctx, Ext) :-
+	(	memberchk(extended_card(X), Os) ->
+		(Want == none -> throw(error(existence_error(option, token), Ctx)) ; true),
+		(	var(X) -> throw(error(instantiation_error, Ctx))
+		;	functor(X, card, _) -> card_json(X, Want, Bs, Push, true, Ctx, XUrl, XJ), Ext = card(XUrl, XJ)
+		;	callable(X) -> (X = _:_ -> Ext = goal(X) ; Ext = goal(M:X))
+		;	throw(error(type_error(callable, X), Ctx))
+		)
+	;	Ext = none
+	).
+
 passed(_, ssl(X), ssl(X)).
 passed(_, timeout(X), timeout(X)).
 passed(_, max_spawned(X), max_spawned(X)).
@@ -325,7 +352,7 @@ tpl_version(V) :-
 binding_name(jsonrpc, "JSONRPC").
 binding_name(http_json, "HTTP+JSON").
 
-card_json(C, Want, Bs, Push, Ctx, Url, pairs(Fs)) :-
+card_json(C, Want, Bs, Push, XC, Ctx, Url, pairs(Fs)) :-
 	(	nonvar(C), C = card(Name, Desc, Version, Skills, Os) -> true
 	;	throw(error(type_error(a2a_card, C), Ctx))
 	),
@@ -352,7 +379,8 @@ card_json(C, Want, Bs, Push, Ctx, Url, pairs(Fs)) :-
 	),
 	maplist(interface_json(Url), Bs, Interfaces),
 	(Push == none -> PN = false ; PN = true),
-	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(PN)]),
+	(XC == true -> XF = [string("extendedAgentCard")-boolean(true)] ; XF = []),
+	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(PN)|XF]),
 	append([[string("name")-string(N), string("description")-string(D),
 		string("supportedInterfaces")-list(Interfaces)], Provider, [string("version")-string(V)], Doc,
 		[string("capabilities")-Caps], Security, [string("defaultInputModes")-In, string("defaultOutputModes")-Out,
@@ -407,7 +435,7 @@ http_request(Srv, Request) :-
 % The body comes as text, decoded already. A route is rpc, JSON-RPC's endpoint, or rest(Op), one of HTTP+JSON's.
 
 serve(Srv, Request) :-
-	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs, _),
+	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs, _, _),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
@@ -563,7 +591,7 @@ caller(Want, Request, Caller) :-
 % The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
 
 card_reply(Srv, Request) :-
-	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _, _),
+	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _, _, _),
 	endpoint(Url0, Path, Request, Url),
 	copy_term(Card, card(Url, J)),
 	once(phrase(json_chars(J), Cs)),
@@ -626,7 +654,9 @@ rpc_error(E, Id) :- internal(E), reply(error(Id, -32603, "Internal error")).
 rpc_call(Srv, Caller, Request, Id, Method, Params) :-
 	version_given(Request),
 	(Params = pairs(Ps) -> true ; bad("params must be an object")),
-	method(Method, Srv, Caller, Id, Ps).
+	(	Method == "GetExtendedAgentCard" -> extended_card(Srv, Caller, Request, J), reply(result(Id, J))
+	;	method(Method, Srv, Caller, Id, Ps)
+	).
 
 version_given(Request) :-
 	(	memberchk(a2a_version(V), Request), mcp:text_chars(V, Vs), version_1_0(Vs) -> true
@@ -647,8 +677,13 @@ rest(Srv, Caller, Request, Op, Body) :-
 
 rest_call(Srv, Caller, Request, Op, Body) :-
 	version_given(Request),
-	rest_params(Op, Request, Body, Method, Ps),
-	method(Method, Srv, Caller, rest, Ps).
+	(	Op == card ->
+		extended_card(Srv, Caller, Request, J),
+		once(phrase(json_chars(J), Cs)),
+		format("Content-type: application/json~nCache-Control: private, max-age=300~nVary: Authorization~n~n~s", [Cs])
+	;	rest_params(Op, Request, Body, Method, Ps),
+		method(Method, Srv, Caller, rest, Ps)
+	).
 
 rest_params(send, _, Body, "SendMessage", Ps) :- body_params(Body, Ps).
 rest_params(stream, _, Body, "SendStreamingMessage", Ps) :- body_params(Body, Ps).
@@ -668,7 +703,6 @@ rest_params(pushes(TId), R, Body, M, [string("taskId")-string(TId)|Ps]) :-
 	).
 rest_params(push(TId, CId), R, _, M, [string("taskId")-string(TId), string("id")-string(CId)]) :-
 	(memberchk(method(delete), R) -> M = "DeleteTaskPushNotificationConfig" ; M = "GetTaskPushNotificationConfig").
-rest_params(card, _, _, "GetExtendedAgentCard", []).
 
 key_is(K, string(K)-_).
 
@@ -781,11 +815,23 @@ method(M, Srv, Caller, Id, Ps) :-
 	(	arg(11, Srv, push(Classes, _, _, _, _)) -> push_method(M, Srv, Classes, Caller, Id, Ps)
 	;	throw(a2a_error(-32003, "Push notifications are not supported"))
 	).
-method("GetExtendedAgentCard", _, _, _, _) :-
-	!,
-	throw(a2a_error(-32007, "No extended agent card")).
 method(_, _, _, _, _) :-
 	throw(a2a_error(-32601, "Method not found")).
+
+% GetExtendedAgentCard: UnsupportedOperationError where there is none, as the spec says; the card a goal gives for
+% this caller, or ExtendedAgentCardNotConfiguredError if it fails. Anything the goal raises is an internal error.
+
+extended_card(Srv, Caller, Request, J) :-
+	Srv = srv(_, Path, Want, _, _, _, Url0, _, _, Bs, Push, Ext),
+	endpoint(Url0, Path, Request, Url),
+	(	Ext == none -> throw(a2a_error(-32004, "The agent has no extended card"))
+	;	Ext = card(_, _) -> copy_term(Ext, card(Url, J))
+	;	Ext = goal(G),
+		(	catch(call(G, Caller, C), E, (cancel_ball(E) -> throw(E) ; internal(E), throw(a2a_error(-32603, "Internal error")))) ->
+			card_json(C, Want, Bs, Push, true, a2a_serve/3, Url, J)
+		;	throw(a2a_error(-32007, "No extended agent card"))
+		)
+	).
 
 % The push notification config methods, push(Options) given.
 
@@ -966,7 +1012,7 @@ cancel_ball(E) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !.
 
 % The bridge answers at once but for wait and events, which it answers within keep_alive(Secs), and cancel, within 2.
 
-bridge(srv(B, _, _, _, _, _, _, _, KA, _, _), Req, R) :-
+bridge(srv(B, _, _, _, _, _, _, _, KA, _, _, _), Req, R) :-
 	T is KA + 60,
 	actor_call(B, Req, R, T).
 
@@ -2269,6 +2315,27 @@ a2a_card(URL, Card) :-
 	client(Ctx, (remote(URL, Ctx, Base), card_(Base, 30, Ctx, C, _))),
 	Card = C.
 
+a2a_extended_card(URL, Card) :-
+	a2a_extended_card(URL, Card, []).
+
+a2a_extended_card(URL, Card, Options) :-
+	Ctx = a2a_extended_card/3,
+	client(Ctx, (opts_(Options, Ctx, O), extended_(URL, O, Ctx, C))),
+	Card = C.
+
+% The extended card, asked for only if the card says there is one, as the SDK's client does; the card otherwise.
+
+extended_(URL, O, Ctx, Card) :-
+	O = o(_, T, _),
+	remote(URL, Ctx, Base),
+	card_(Base, T, Ctx, Card0, A0),
+	(	arg(5, Card0, Os), memberchk(extended_card(true), Os) ->
+		usable(Base, A0, O, Ctx, A),
+		rpc_(A, "GetExtendedAgentCard", [], O, R),
+		decoded(card_in(R, Card, _))
+	;	Card = Card0
+	).
+
 a2a_send(URL, Parts, Reply, Options) :-
 	Ctx = a2a_send/4,
 	client(Ctx, (opts_(Options, Ctx, O), remote_agent(URL, O, Ctx, A), send_(A, Parts, Options, O, Ctx, R))),
@@ -2335,9 +2402,15 @@ remote(URL, Ctx, Base) :-
 drop_slashes(['/'|Cs0], Cs) :- !, drop_slashes(Cs0, Cs).
 drop_slashes(Cs, Cs).
 
-remote_agent(URL, o(Hs, T, _), Ctx, A) :-
+remote_agent(URL, O, Ctx, A) :-
+	O = o(_, T, _),
 	remote(URL, Ctx, Base),
 	card_(Base, T, Ctx, _, A0),
+	usable(Base, A0, O, Ctx, A).
+
+% The card's agent, if the client can call it, and may send it the token.
+
+usable(Base, A0, o(Hs, _, _), Ctx, A) :-
 	(	A0 == none -> throw(a2a_error(-32009, "The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0"))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
@@ -2672,6 +2745,7 @@ rest_target(agent(Url0, Tenant, _, _), Method, Ps, Url, Post) :-
 	).
 
 rest_target_("SendMessage", Ps, "/message:send", Ps).
+rest_target_("GetExtendedAgentCard", _, "/extendedAgentCard", none).
 rest_target_("SendStreamingMessage", Ps, "/message:stream", Ps).
 rest_target_("GetTask", Ps, Path, none) :-
 	memberchk(string("id")-string(Id), Ps),
