@@ -288,7 +288,7 @@ How A2A's objects look to Prolog, on both sides of the bridge.
 
 ### Serving: what the agent writes
 
-There are two forms, both served by one predicate.
+There are three forms, all served by one predicate.
 
 **1. Model plus tools, no code.** The agent is `llm_agent/4` with a tool list, the same list `mcp_serve/3` takes.
 - Each message's text parts become a user message.
@@ -305,6 +305,8 @@ There are two forms, both served by one predicate.
 - `a2a_reply(Parts)`: the final message;
 - `a2a_reject(Parts)`: refuses the task, which ends `rejected`.
 
+**3. A process group.** Each task goes to one member of a group, as `a2a_forward(Group, Parts)` sends it; a goal can call that too. See *Gateways from groups*.
+
 How the task ends:
 - The goal succeeds: `completed`, with the message from `a2a_reply/1`, if it called it.
 - It fails or raises: `failed`, with the error as text.
@@ -313,7 +315,7 @@ The entry point mirrors `mcp_serve/3`:
 
 	a2a_serve(http(Port), Agent, Options)
 
-- **Agent** is `tools(Model, Tools)` for the first form, or `goal(Goal)` for the second.
+- **Agent** is `tools(Model, Tools)` for the first form, `goal(Goal)` for the second, or `group(Group)` for the third.
 - **Options** include:
   - `card(Card)`;
   - `path(Path)`, the JSON-RPC endpoint and the base of the HTTP+JSON paths (`/a2a` by default);
@@ -326,6 +328,7 @@ The entry point mirrors `mcp_serve/3`:
   - `max_tasks(N)`, and `max_spawned(N)` for `http_server/2` (*Threads it takes*);
   - `max_body(Bytes)` (*Trust*);
   - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
+  - `member_timeout(Secs)`, how long a call to a group's member waits, 300 unless given (*Gateways from groups*);
   - `keep(N, Secs)` for finished tasks and contexts, at most N of each;
   - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them;
   - `keep_alive(Secs)`, how long a stream may be quiet before it gets a comment, 15 unless given (*How a waiting request hears from its task*).
@@ -381,7 +384,7 @@ The card is a Prolog term, made JSON when served:
 - **From groups.** `docs/web-actors.md` (gap 2) has each group member carry a Card term, and says the bridge would publish it as an Agent Card. Two ways to do that:
   - Option: one gateway is one agent, its skills drawn from the members of chosen groups. A task is routed to a member by skill, through `actor_call/3`.
   - Option: one agent card per member, using A2A's `tenant` or a path per agent under one host.
-  - The first fits how A2A clients find agents, one card per domain.
+  - The first fits how A2A clients find agents, one card per domain. Built so far: a pool, whose card is fixed; see *Gateways from groups* and decision 28.
 
 ### HTTP+JSON
 
@@ -476,6 +479,44 @@ The card is a Prolog term, made JSON when served:
   - An agent whose card says it doesn't stream gets a `SendMessage`, and Goal its reply.
   - A chunk with bad framing makes the next read raise `io_error(read, S)`, which `a2a_stream/4` passes on.
 
+### Gateways from groups
+
+One A2A endpoint in front of the actors of chosen process groups (gap 2 of `docs/web-actors.md`). It is one agent per gateway (decision 7): one card, and the gateway decides which member takes a task, as `SendMessage` names no skill.
+
+**Three ways in** (decision 27):
+- **A pool:** `group(Group)` as the agent. Every task goes to one member of Group, with no model. Built.
+- **A goal:** `goal(G)` picks a group from the parts and calls `a2a_forward(Group, Parts)`. Built.
+- **A model:** `group(Group)` entries in `tools(Model, Tools)`, each distinct member card a tool the model may call, and the card's skills read from the same cards (decisions 28 to 30 and 35). Not built: step 2 of this section, below.
+- Not built: a client naming a skill in a message's metadata, and a card per member.
+
+**The call.** `a2a_forward(+Group, +Parts)`, only inside a task, asks one member and completes the task with its reply, as `a2a_reply/1` does, or rejects it, as `a2a_reject/1` does. `a2a_forward(+Group, +Parts, -Answer, +Options)` asks anywhere, a task, a tool's goal or any actor, Answer being `reply(Parts)` or `reject(Parts)`.
+- Options: `timeout(Secs)`, `member_timeout(Secs)` in a task and 300 elsewhere unless given, or `infinite`. `a2a_serve/3`'s `member_timeout(Secs)` is 300 unless given.
+- Group is a ground term, checked as `pg_join/3` checks it.
+
+**Which member** (decisions 31 to 33):
+- A member qualifies when `pg_members/2` lists it on this node or a trusted peer. A restricted peer's members are left out, as their replies to a task's Pid are dropped, and so would only time out.
+- A call starts at a random member and goes on to the next only past one the call never reached (`existence_error`, which a peer that restricts this node gives too, or the member's node refusing the message as larger than its `max_message_size`), or one that answered `error(busy)`. A member that took the call may have acted, so it isn't called again.
+- With none left, the call raises at once, and a task fails: "No member could take the task" (decision 37).
+- Where `library(actors/webnodes)` isn't loaded, no node can have started, so a group has no members; `library(a2a)` doesn't load it (decision 39).
+
+**A member** (decision 34):
+- It gets `actor_call(Pid, a2a(Group, Parts, Info), Answer, Secs)`. Parts are as a goal gets them. Info holds `task(Id)`, `context(Ctx)` and `caller(Caller)` in a task, and is `[]` elsewhere. A context id is the client's, so a member keeps a conversation's state under Caller and Ctx together.
+- It answers `reply(Parts)`, `reject(Parts)` or `error(E)`, `error(busy)` passing the call on.
+- It can't yet ask, or send status or artifacts. Options: `ask(Parts, Cont)`, and events sent to the task's Pid.
+
+**Errors** (decision 36) are `error(a2a_member(Group, Why), _)`, Why being `none`, `busy`, `too_big`, `timeout`, `ended`, `bad_answer` or `error(E)`. A task failing with one says why in plain text, naming no Pid, node or group: "No member could take the task", "Every member is busy", "The task is too large for any member", "No member answered in time", "The member ended before it answered", "The member's answer could not be read", or "The member failed: " and E.
+
+**The card.** The pool's default card is the goal form's, one skill `agent`, so no group name is published. It is built and signed once, as for the other forms, and keeps its ETag as members come and go. A live card is decision 28.
+
+**Lifecycle:**
+- A join is seen by the next task once `'$pg'` has it; seeds take up to 5 s.
+- A leave stops new work, and a call in flight finishes, as in Erlang's `pg`.
+- A member that dies mid-call, or whose node goes, ends the call as `ended`, and it isn't retried.
+- `CancelTask` kills the task actor, as now; the member's late reply is dropped. The member learns of the cancel only by monitoring the Pid in From (decision 38), and serves other tasks on.
+- A member on the gateway's node needs a thread of its own, as a task actor on the thread that runs `http_server/2` never runs (*Threads and requests*). `node_start/1` must come before the gateway, as before any actor.
+
+**Step 2, not built:** member cards `[name(N), description(D)]`, with `schema(S)`, `tags(Ts)` and `examples(Es)` optional, read at each task's start as the model's tools, equal cards being replicas of one tool and other cards with one name getting `_2`, `_3`; and the card's skills read from them at each GET, signed again only when they change.
+
 ### Trust
 
 - **A gateway is a trust boundary,** as `library(mcp)` is. Its clients get whatever its agent does, on trusted nodes.
@@ -492,6 +533,7 @@ The card is a Prolog term, made JSON when served:
   - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. So the server checks each address it connects to, and sends only to public ones unless told otherwise. The threads they take are bounded by `max_tasks(N)` (*Push notifications*).
 - **Other schemes.** OAuth2 and OpenID Connect are left to a reverse proxy in front, which the card can still declare.
+- **Groups.** Any actor on a trusted node that joins a gateway's group gets its clients' tasks, so a group's name is a capability among trusted nodes. Members on restricted peers are never called.
 
 ## What Trealla has, and what it lacks
 
@@ -578,6 +620,15 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
 - the card altered on its way: its text, its signatures dropped or garbled, 0.3 fields added, fields at their defaults added, a key the schema hasn't in a security scheme and empty fields the SDK's form leaves out, neither read; each signature alone; and one labelled ES384 made with a P-256 key;
 - a card signed over the Python SDK's form (its `_canonicalize_agent_card`, with `cryptography` doing what PyJWT does), as its server serves it with its 0.3 fields, verified and read without them.
 
+Gateways from groups are in `tests/misc/a2a_groups.sh`, node A with two gateways and peers B, C and D in processes of their own: B and A trust each other, A restricts C, and D restricts A:
+- the options' errors, and `a2a_forward/2,4`'s; a call before `node_start/1`, and a pool with no member;
+- a member on A and one on B; Info naming the task, its context and the caller; `reject`, `error(E)` and an answer that can't be read;
+- a busy member passing the call on, ten times, and all busy; two members both taken over 20 tasks; a member gone after `pg_leave/2`;
+- a member that crashes, ending the call without its being retried, over twenty groups so that some calls start at it; one that never answers, past `member_timeout(2)`;
+- a member leaving during a call, which it still answers; `CancelTask` during a call, the member seeing its caller killed and taking the next task;
+- C's member listed but never called, D's refusing the call and the next member taking it, ten times so that some calls start at D's; a message larger than B takes going to A's member, and with B's alone failing as too large; `a2a_forward/4` outside a task;
+- the pool's card unchanged as members join; B killed during a call, which ends it, and its members dropped.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.15 or later; a venv and `pip install -e .` do what uv would. Run it as `./run_tck.py --sut-host http://127.0.0.1:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
   - Its SUT does what the TCK's scenarios say for each prefix of a message's id. Here that is a goal on `a2a_message_id/1`, served with `path('/')` and `url("http://127.0.0.1:9999")`, as the TCK's clients add a slash to the interface's URL (a2a-tck #262 and #263), and with `push([addresses([global, loopback])])`, as one check names example.com and the others the TCK's own webhook.
@@ -617,6 +668,9 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
    - push notifications. Built, with `address_filter(Filter)` for `tcp_connect/3` and `http_open/3`, and `ip_class/2`, on main first. Checked against the SDK's client over both bindings, and each POST read as a `StreamResponse` by its protobuf parser;
    - the extended card. Built, on both sides, and checked against the SDK both ways;
    - signed cards, with JCS and signing done on main first. Built, on both sides, and checked against the SDK's canonical form both ways.
+5. **Gateways from groups** (*Gateways from groups*):
+   - step 1, the call, pools and goal routing: `group(Group)`, `a2a_forward/2,4` and `member_timeout(Secs)`. Built, tested by `tests/misc/a2a_groups.sh`;
+   - step 2, model routing and live cards. Not built.
 
 ## Decisions
 
@@ -647,6 +701,7 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
    - Option: one agent per gateway, its skills drawn from groups.
    - Option: an agent per tenant or path.
    - Suggested: one per gateway.
+   - Built: one per gateway (*Gateways from groups*).
 8. **Finished tasks and idle contexts.**
    - Option: in memory, with a cap and an age.
    - Option: on disk, as SQLite, so they survive a restart.
@@ -732,6 +787,101 @@ Signed cards are in `tests/misc/a2a_sign.sh`, with `ecdsa_sign/4` and `json_cano
     - Option: refuse a part whose `mediaType` the card's input modes don't name with `ContentTypeNotSupportedError`, as the SDK's main branch does and the TCK's CORE-SEND-003 checks. A part that names none is taken, and so is any part when the card names no modes.
     - Option: refuse only when the card was given `input_modes(Types)`, as its default, `text/plain`, wasn't chosen.
     - Built: the second. An agent that takes files names their types in `input_modes(Types)`.
+27. **How a task reaches a member** (*Gateways from groups*; refines decision 7).
+    - Option: a pool, `group(Group)`. Every task goes to one member of one group, with no model.
+    - Option: a goal routes. `goal(G)` picks a group from the parts, or asks the client with `a2a_ask/2`, and calls `a2a_forward/2`.
+    - Option: a model routes. `group(Group)` entries in `tools(Model, Tools)` give a tool for each distinct member card.
+    - Option: a new agent form, `groups(Model, Groups)`, for the model's case.
+    - Option: the client names the skill, as `"skillId"` in the message's or `SendMessage`'s metadata, a first data part, or an A2A extension. A task naming none, or one not on the card, is rejected listing the ids, asked which, or given the first skill.
+    - Option: an agent card per member, under a tenant or a path, so that the client routes.
+    - Suggested: the first three. A2A leaves the choice to the agent, a skill named in metadata is a convention generic clients never send, and cards per member would come and go with members while tenants aren't served.
+    - Built: the first two; the third is step 2.
+28. **What the card says as members join, leave and die** (*The card*).
+    - Option: fixed, built and signed once at start from `card(Card)` or the default.
+    - Option: live, its skills read from member cards at each GET, signed again only when they change, the last signed card kept for each server.
+    - Option: live, rebuilt when `'$pg'` reports a change. That needs a subscription `'$pg'` doesn't offer.
+    - Option: live, signed at each GET. The ETag would then change every time.
+    - Option: live, with `sign(...)` refused.
+    - Option: a snapshot at start. It usually lists none, as peers' members come with the nodeup sync.
+    - Option: for a live card, a shorter max-age and a hash of the skills as semver build metadata.
+    - Suggested: fixed unless the card's skills name `group(Group)`, as the tools form's default would when Tools has group entries; then live, signed on change, with max-age 300 and the version as given.
+    - Built: fixed, for the pool. A live card is step 2.
+29. **What a member card says** (*Gateways from groups*).
+    - Option: a property list, `[name(N), description(D) | schema(S), tags(Ts), examples(Es)]`, with other elements left for other readers.
+    - Option: `skill(Id, Name, Description, Tags, Examples)` as `card(...)` takes it, or `skill(Id)`, with a schema beside it.
+    - Option: `tool(Name, Description, Schema)`.
+    - Option: the group is the skill, whatever the card.
+    - Option: nothing, as the gateway never reads it.
+    - Option, for a card that is `[]` or not understood: left out, or a generic tool named after the group with the message schema.
+    - Suggested: the property list for member tools and live skills, with other cards left out; pools and `a2a_forward` read no cards, as built. A Card is shared by every reader of a group, and a list lets each take its own keys.
+30. **Replicas and name clashes** (*Gateways from groups*, step 2).
+    - Option: members with equal cards are one tool. Different cards with one name get `_2`, `_3` in standard order.
+    - Option: one tool per name, with its first card's description and schema.
+    - Option: one tool per member, its name made unique with a suffix.
+    - Suggested: the first. A call then goes only to members whose schema the model saw, and the list doesn't grow with replicas.
+31. **Which member takes a call.**
+    - Option: a random start, then the rest in order, from `random_integer/3`, as tpl has no `random_member/2` or `random_permutation/2`.
+    - Option: the first in standard order.
+    - Option: round robin, with a counter for each group.
+    - Option: this node's members first.
+    - Option: the member with the fewest calls in flight from this gateway.
+    - Option: a pick goal, `call(P, Members, Pid)`.
+    - Built: a random start. It keeps no state and spreads load; a goal wanting another policy can call `pg_members/2` and `actor_call/4` itself.
+32. **When to try another member.**
+    - Option: only after `existence_error(actor, _)` or an `error(busy)` answer.
+    - Option: never.
+    - Option: also after a member dies mid-call, so each request is delivered at least once.
+    - Option: also after a timeout.
+    - Option: a separate start call, retried on a refusal or on no answer in 5 s.
+    - Built: the first, a node refusing a message larger than its `max_message_size` counting as never reached. Only then can the first member not have acted.
+33. **Which nodes' members a gateway takes.**
+    - Option: every member `pg_members/2` gives, including restricted peers whose list names `'$pg'`. Their calls time out, as their replies to a Pid are dropped.
+    - Option: this node's members and trusted peers'.
+    - Option: a `nodes(Patterns)` option.
+    - Option: a relay through a registered name that the peer's list allows.
+    - Option, for reading a peer's level: the internal `webnodes:level_of/2`, or an exported `node_level/2`.
+    - Built: this node's and trusted peers', read through `level_of/2` and pinned by `tests/misc/a2a_groups.sh`. A restricted peer can't answer a task's Pid, and shouldn't write onto the public card.
+34. **What a pool member gets and answers** (*Gateways from groups*).
+    - Option: `a2a(Group, Parts, Info)`, answered by `reply(Parts)`, `reject(Parts)` or `error(E)`.
+    - Option: Parts alone, with `a2a_actor/2`'s answers taken too, so that a proxy for a remote A2A agent can join as it is.
+    - Option: the tool convention. Text parts go as `{"message": Text}` and a data object as the arguments, and the result is the reply, as `a2a_tool/2` maps the other way.
+    - Option: also `ask(Parts, Cont)` for `input_required`, answered by a second call to the same member.
+    - Option: also status messages and artifacts sent to the task's Pid during the call, relayed with `a2a_status/1` and `a2a_artifact/3`.
+    - Option: a full protocol, with a member runtime `a2a_member/1,2`, a worker per task, and asks as calls back.
+    - Option: pull, where each event answers a call from the task.
+    - Option, for Info: `task(Id)`, `context(Ctx)` and `caller(Caller)`; also `from(Pid)`, which From already holds; or nothing.
+    - Built: `a2a(Group, Parts, Info)` with task, context and caller, answered by `reply`, `reject` or `error`; asks, status and artifacts can come later, one at a time. Each answer maps onto an ending A2A has, `actor_call/4` is all it needs, and only Caller and Ctx together name a conversation. Caller shows the operator's caller terms, `local` or `default` unless `tokens(...)` names them, to members on trusted nodes.
+35. **What a member tool's call carries** (model routing, step 2).
+    - Option: the model's arguments, as an MCP tool with goal `actor_call(Name@Node)` gets them, answered by text, JSON or `error(E)`.
+    - Option: the pool's `a2a(Group, [data(Args)], Info)`, answered as a pool member answers.
+    - Option: `a2a(Args, Info)`, with Info turned on by a card property.
+    - Option, for what comes back: the result only; or `reply(Result, Artifacts)`, its artifacts emitted on the task; or every result also an artifact.
+    - Suggested: the model's arguments, and the result only. One member then serves `mcp_serve/3` and this gateway alike.
+36. **Member errors as clients and models see them.**
+    - Option: as `actor_call/4` raises them, naming the Pid as `Id@Node`.
+    - Option: mapped to `a2a_member(Group, Why)`, Why being `none`, `busy`, `too_big`, `timeout`, `ended`, `bad_answer` or `error(E)`, with a failed task's text naming none of these.
+    - Built: mapped. A Pid leaks the cluster's layout, which is why task ids aren't Pids. The text for `error(E)` repeats E, the member's own term.
+37. **No member to take a task.**
+    - Option: fail the task at once.
+    - Option: wait up to `wait(Secs)`, reading the groups again.
+    - Option: for a pool, answer 503 before the task is made.
+    - Option: reject the task.
+    - Option, for a model left with no tools: call it without tools. Some servers refuse `"tools": []`.
+    - Built: fail at once. Having no member is the cluster's state, not a refusal, and `'$pg'` gives no notice to wait on.
+38. **How CancelTask reaches a member.**
+    - Option: the member monitors the Pid in From.
+    - Option: Info carries `from(Pid)`.
+    - Option: the task actor's cleanup sends the member a cancel message.
+    - Option: the gateway kills the member.
+    - Option: a worker per task, which the gateway kills.
+    - Built: the monitor. It covers every way a task ends, the gateway's node going down included, and a member serves other tasks too.
+39. **Where the call to a member lives.**
+    - Option: `a2a_forward/2,4` in `library(a2a)`.
+    - Option: a general call to a group member in `library(actors/webnodes)`.
+    - Option: nothing new, users writing `pg_members/2` and `actor_call/4` themselves.
+    - Option, for `library(actors/webnodes)`: loaded by `library(a2a)` always, or when a group is named; or never, its groups read only where it is loaded already.
+    - Option, for the member-tool builder of step 2: exported for goal agents and `mcp_serve/3`, or kept internal.
+    - Built: `a2a_forward` in `library(a2a)`, which never loads webnodes: without it no node can have started, so a group has no members, and nothing is loaded from a task's thread. Answers and failover are A2A's.
 
 ## Spec points
 

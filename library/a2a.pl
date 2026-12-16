@@ -1,5 +1,5 @@
 :- module(a2a, [a2a_serve/3, a2a_status/1, a2a_artifact/2, a2a_artifact/3, a2a_ask/2, a2a_task/2, a2a_message_id/1,
-	a2a_reply/1, a2a_reject/1, a2a_card/2, a2a_card/3, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3,
+	a2a_reply/1, a2a_reject/1, a2a_forward/2, a2a_forward/4, a2a_card/2, a2a_card/3, a2a_extended_card/2, a2a_extended_card/3, a2a_send/4, a2a_get/3,
 	a2a_get/4, a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2, a2a_actor/3, a2a_tool/2, a2a_tool/3]).
 
 % Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC and HTTP+JSON bindings; see docs/a2a-bridge.md
@@ -21,6 +21,8 @@
 %	tools(Model, Tools)	llm_agent/4 with Tools, as mcp_serve/3 takes them, and Model its options, where system(Text)
 %				is a system prompt. Each message is a task of its own: its text and data parts are the user's
 %				turn, the model's reply the task's message, and the turns before it in its context the history.
+%	group(Group)		each task goes to one member of the process group Group, as a2a_forward(Group, Parts)
+%				sends it; Group is a ground term, as pg_join/3 takes it
 %
 % Goal and Tools run in user unless qualified, or Agent given as Module:Agent. Inside a task, Goal may call:
 %
@@ -34,6 +36,21 @@
 %	a2a_message_id(-Id)		the id of the message the task last took, the first or a2a_ask/2's reply, as a string
 %	a2a_reply(+Parts)		the message the task completes with
 %	a2a_reject(+Parts)		ends the task rejected, with Parts as its message
+%	a2a_forward(+Group, +Parts)	asks one member of Group, completing the task with its reply as a2a_reply/1 does,
+%					or rejecting it as a2a_reject/1 does
+%
+% a2a_forward(+Group, +Parts, -Answer, +Options) asks anywhere, Answer reply(Parts) or reject(Parts), Options holding
+% timeout(Secs), member_timeout(Secs) in a task and 300 elsewhere unless given, or infinite. A member is an actor that
+% pg_join/2,3 put in Group, on this node or a trusted peer, as a restricted peer's replies to a task are dropped. It
+% is sent actor_call(Pid, a2a(Group, Parts, Info), Answer, Secs), Parts as a goal gets them and Info, in a task,
+% [task(Id), context(ContextId), caller(Caller)], Caller as tokens(...) names it, default under token(Token) and local
+% without one, else []; a context id is the client's, so a member keeps a conversation under Caller and ContextId
+% together. It answers reply(Parts),
+% reject(Parts) or error(E), error(busy) passing the call on. The call starts at a random member and goes on to the
+% next only past one it never reached, one whose node refused the message as too large among them, or one busy: a
+% member that took it may have acted. A cancel ends the task's actor, and a member learns of it by monitoring the Pid
+% in From. A member's failures are error(a2a_member(Group, Why), _), Why none, busy, too_big, timeout, ended,
+% bad_answer or error(E), and a task failing with one says why without naming a member.
 %
 % Parts are a list of text(String), data(JSON), url(URL, Opts) and raw(Bytes, Opts), Bytes a string of byte values,
 % sent as base64, and Opts holding media_type(Type), filename(Name) and metadata(JSON); text/2 and data/2 take Opts
@@ -63,6 +80,7 @@
 %	max_tasks(N)	at most N tasks running, 100 unless given; a message that would start one more gets 503
 %	max_body(Bytes)	a larger request gets 413, and one with a body but no Content-Length 411; 1 MB unless given
 %	ask_timeout(Secs)	how long a2a_ask/2 waits, 3600 unless given, or infinite
+%	member_timeout(Secs)	how long a2a_forward/2 waits for a member, 300 unless given, or infinite
 %	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of them for at most Secs, and contexts
 %			likewise, the least recently used dropped first; keep(100, 3600) unless given
 %	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given, and at most
@@ -193,6 +211,7 @@
 % can use a2a_error(-32009, Text), each as error(E, Predicate).
 
 :- use_module(library(lists)).
+:- use_module(library(random)).
 :- use_module(library(assoc)).
 :- use_module(library(json)).
 :- use_module(library(llm)).
@@ -232,6 +251,14 @@ a2a_serve(Transport, MAgent, Options) :-
 		)
 	;	AskT = 3600
 	),
+	(	memberchk(member_timeout(MT), Options) ->
+		(	MT == infinite -> true
+		;	number(MT), MT > 0 -> true
+		;	var(MT) -> throw(error(instantiation_error, Ctx))
+		;	throw(error(domain_error(member_timeout, MT), Ctx))
+		)
+	;	MT = 300
+	),
 	(	memberchk(keep_alive(KA), Options) ->
 		(	number(KA), KA > 0 -> true
 		;	var(KA) -> throw(error(instantiation_error, Ctx))
@@ -261,7 +288,7 @@ a2a_serve(Transport, MAgent, Options) :-
 	signed_card(Signers, Url, CardUrl0, CardJ0, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
-	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
+	gen_server_start(a2a:bridge, bc(ag(Agent, MT), MaxTasks, AskT, KeepN, KeepS, Turns, KA, Push), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Kind = tools ; Kind = goal),
 	input_modes(CardJ0, Modes),
 	Form = form(Kind, Modes),
@@ -281,7 +308,14 @@ agent(tools(Model, Tools0), M, Ctx, tools(TM, Opts, System, Tools)) :-
 	(	select(system(S), Model, Opts) -> llm:text_(S, System, Ctx)
 	;	Opts = Model, System = none
 	).
+agent(group(G), _, Ctx, group(G)) :- !, group_(G, Ctx).
 agent(A, _, Ctx, _) :- throw(error(domain_error(a2a_agent, A), Ctx)).
+
+group_(G, Ctx) :-
+	(	var(G) -> throw(error(instantiation_error, Ctx))
+	;	ground(G), acyclic_term(G) -> true
+	;	throw(error(type_error(ground, G), Ctx))
+	).
 
 % none, or the Authorization headers taken, each "Bearer Token"-Caller.
 
@@ -366,6 +400,7 @@ passed(M, started(G), started(Q)) :- (nonvar(G), G = _:_ -> Q = G ; Q = M:G).
 
 default_card(goal(_), card(tpl, "A Trealla Prolog agent", V, [skill(agent, "Agent", "Takes a task", [], [])], [])) :-
 	tpl_version(V).
+default_card(group(_), C) :- default_card(goal(_), C).
 default_card(tools(_, _, _, Tools), card(tpl, "A Trealla Prolog agent", V, Skills, [])) :-
 	tpl_version(V),
 	findall(skill(N, N, D, [], []), member(tool(N, D, _, _), Tools), Skills).
@@ -1571,7 +1606,7 @@ internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
 request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	!,
 	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
-	Conf = bc(Agent, Max, AskT, KeepN, _, _, _, _),
+	Conf = bc(ag(Agent, MT), Max, AskT, KeepN, _, _, _, _),
 	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
 	length(Xs, N),
 	(	N >= Max -> S = S0, Reply = busy
@@ -1579,7 +1614,7 @@ request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
 		new_id(Id),
 		actor_self(B),
-		task_goal(Agent, B, Id, Ctx, Caller, MId, Parts, AskT, Now, Ctxs0, Ctxs1, Goal),
+		task_goal(Agent, B, Id, Ctx, Caller, MId, Parts, AskT, MT, Now, Ctxs0, Ctxs1, Goal),
 		cap_contexts(KeepN, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
 			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false,
@@ -1841,15 +1876,18 @@ senders_full(st(Conf, _, _, _, Live, _, _)) :-
 
 % The goal of a task's actor, and for tools(Model, Tools) the context touched.
 
-task_goal(goal(G), B, Id, Ctx, _, MId, Parts, AskT, _, Ctxs, Ctxs, Goal) :-
+task_goal(goal(G), B, Id, Ctx, Caller, MId, Parts, AskT, MT, _, Ctxs, Ctxs, Goal) :-
 	maplist(user_part, Parts, UParts),
-	Goal = task_run(B, Id, Ctx, AskT, MId, call(G, UParts)).
-task_goal(tools(M, Opts, System, Tools), B, Id, Ctx, Caller, MId, Parts, AskT, Now, Ctxs0, Ctxs, Goal) :-
+	Goal = task_run(B, Id, Ctx, AskT, MId, m(Caller, MT), call(G, UParts)).
+task_goal(group(G), B, Id, Ctx, Caller, MId, Parts, AskT, MT, _, Ctxs, Ctxs, Goal) :-
+	maplist(user_part, Parts, UParts),
+	Goal = task_run(B, Id, Ctx, AskT, MId, m(Caller, MT), a2a_forward(G, UParts)).
+task_goal(tools(M, Opts, System, Tools), B, Id, Ctx, Caller, MId, Parts, AskT, MT, Now, Ctxs0, Ctxs, Goal) :-
 	(get_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, _)) -> true ; TurnsR = []),
 	put_assoc(Caller-Ctx, Ctxs0, cx(TurnsR, Now), Ctxs),
 	reverse(TurnsR, Turns),
 	parts_text(Parts, Text),
-	Goal = task_run(B, Id, Ctx, AskT, MId, tools_turn(B, Id, M, Opts, System, Tools, Turns, Text)).
+	Goal = task_run(B, Id, Ctx, AskT, MId, m(Caller, MT), tools_turn(B, Id, M, Opts, System, Tools, Turns, Text)).
 
 info('$a2a'(Id, Ev), Now, S0, S) :-
 	!,
@@ -2315,8 +2353,9 @@ push_status(C, R) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Task actors, each on a thread of its own, telling the bridge each change as '$a2a'(Id, Event)
 
-task_run(B, Id, Ctx, AskT, MId, Goal) :-
+task_run(B, Id, Ctx, AskT, MId, In, Goal) :-
 	nb_setval('$a2a_task', t(B, Id, Ctx, AskT)),
+	nb_setval('$a2a_member', In),
 	nb_setval('$a2a_mid', MId),
 	nb_setval('$a2a_reply', none),
 	nb_setval('$a2a_names', []),
@@ -2330,6 +2369,11 @@ task_run(B, Id, Ctx, AskT, MId, Goal) :-
 outcome(E, _, done(completed, R)) :- var(E), !, nb_getval('$a2a_reply', R).
 outcome(E, _, _) :- cancel_ball(E), !, throw(E).
 outcome('$a2a_reject'(Msg), _, done(rejected, Msg)) :- !.
+outcome(error(a2a_member(_, Why), _), _, done(failed, Msg)) :-
+	nonvar(Why),
+	why_text(Why, Cs),
+	!,
+	agent_message(Cs, Msg).
 outcome('$a2a_failed', _, done(failed, Msg)) :- !, agent_message("The task's goal failed", Msg).
 outcome('$a2a_no_reply', AskT, done(failed, Msg)) :-
 	!,
@@ -2417,6 +2461,89 @@ a2a_reject(P) :-
 	in_task(_, Ctx),
 	parts_message(P, Ctx, Msg),
 	throw('$a2a_reject'(Msg)).
+
+a2a_forward(Group, Parts) :-
+	in_task(_, a2a_forward/2),
+	a2a_forward(Group, Parts, A, []),
+	(	A = reply(Ps) -> a2a_reply(Ps)
+	;	A = reject(Ps), a2a_reject(Ps)
+	).
+
+a2a_forward(Group, P, Answer, Opts) :-
+	Ctx = a2a_forward/4,
+	group_(Group, Ctx),
+	parts_(P, Parts0, Ctx),
+	maplist(user_part, Parts0, Parts),
+	must_be(list, Opts),
+	maplist(forward_opt(Ctx), Opts),
+	(	catch(nb_getval('$a2a_task', T), _, fail), nonvar(T), T = t(_, Id, C, _), nb_getval('$a2a_member', m(Caller, MT0)) ->
+		Info = [task(Id), context(C), caller(Caller)]
+	;	Info = [], MT0 = 300
+	),
+	(memberchk(timeout(MT), Opts) -> true ; MT = MT0),
+	members(Group, Ps0),
+	rotated(Ps0, Ps),
+	member_call(Ps, none, Group, a2a(Group, Parts, Info), MT, A0),
+	(	nonvar(A0), A0 = error(E) -> throw(error(a2a_member(Group, error(E)), Ctx))
+	;	answer_(A0, A) -> Answer = A
+	;	throw(error(a2a_member(Group, bad_answer), Ctx))
+	).
+
+forward_opt(Ctx, O) :- var(O), !, throw(error(instantiation_error, Ctx)).
+forward_opt(Ctx, timeout(T)) :- var(T), !, throw(error(instantiation_error, Ctx)).
+forward_opt(_, timeout(T)) :- (T == infinite ; number(T), T > 0), !.
+forward_opt(Ctx, O) :- throw(error(domain_error(a2a_forward_option, O), Ctx)).
+
+answer_(A, _) :- var(A), !, fail.
+answer_(reply(P), reply(Ps)) :- catch((parts_(P, Ps0, a2a_forward/4), maplist(user_part, Ps0, Ps)), _, fail).
+answer_(reject(P), reject(Ps)) :- catch((parts_(P, Ps0, a2a_forward/4), maplist(user_part, Ps0, Ps)), _, fail).
+
+% Group's members on this node and trusted peers, none where webnodes isn't loaded, as no node can have started.
+
+members(Group, Ps) :-
+	(	current_module(webnodes) ->
+		webnodes:pg_members(Group, Ms),
+		findall(P, (member(P-_, Ms), member_here(P)), Ps0),
+		sort(Ps0, Ps)
+	;	Ps = []
+	).
+
+member_here(P) :- integer(P), !.
+member_here('@'(_, N)) :- (webnodes:node_self(N) -> true ; webnodes:level_of(N, trusted)).
+
+rotated(Ps, Rs) :-
+	length(Ps, N),
+	(	N < 2 -> Rs = Ps
+	;	random_integer(0, N, I), length(F, I), append(F, R, Ps), append(R, F, Rs)
+	).
+
+% The next member only past one the call never reached, or one busy: a member that took the call may have acted. Why
+% is what to say when none is left: busy if one was, else too_big if one's node refused the message, else none.
+
+member_call([], Why, Group, _, _, _) :-
+	throw(error(a2a_member(Group, Why), a2a_forward/4)).
+member_call([P|Ps], Why0, Group, Req, T, A) :-
+	catch(actor_call(P, Req, A0, T), error(E, _), true),
+	(	nonvar(E) ->
+		(	E = existence_error(actor, _) -> member_call(Ps, Why0, Group, Req, T, A)
+		;	E = resource_error(max_message_size) ->
+			(Why0 == busy -> Why = busy ; Why = too_big),
+			member_call(Ps, Why, Group, Req, T, A)
+		;	E = timeout_error(_, _) -> throw(error(a2a_member(Group, timeout), a2a_forward/4))
+		;	E = actor_error(_, _) -> throw(error(a2a_member(Group, ended), a2a_forward/4))
+		;	throw(error(E, a2a_forward/4))
+		)
+	;	A0 == error(busy) -> member_call(Ps, busy, Group, Req, T, A)
+	;	A = A0
+	).
+
+why_text(none, "No member could take the task").
+why_text(busy, "Every member is busy").
+why_text(too_big, "The task is too large for any member").
+why_text(timeout, "No member answered in time").
+why_text(ended, "The member ended before it answered").
+why_text(bad_answer, "The member's answer could not be read").
+why_text(error(E), Cs) :- format(chars(Cs), "The member failed: ~q", [E]).
 
 parts_message(P, Ctx, message(MId, agent, Parts)) :-
 	parts_(P, Parts, Ctx),

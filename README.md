@@ -3170,6 +3170,12 @@ open. As with MCP it listens on 127.0.0.1 only unless given
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.
 
+`group(Group)` as the Agent puts a process group's members behind one
+endpoint: each task goes to one member on this node or a trusted peer,
+which gets `a2a(Group, Parts, Info)` and answers `reply(Parts)`,
+`reject(Parts)` or `error(E)`, as *a2a_forward/2,4* sends it; a goal
+may call that to route a task itself.
+
 With `push(Options)` it also serves push notifications: a client registers
 a webhook for a task, with `CreateTaskPushNotificationConfig` or inside
 its message, and is POSTed the task and then each change till it ends,

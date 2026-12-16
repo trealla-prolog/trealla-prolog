@@ -265,7 +265,7 @@ The proposal:
 **A2A, after MCP.**
 - A task's id names the actor running it. `message/send` starts or continues it, `tasks/get` reads its state, and cancelling it is `actor_exit/2`.
 - One `actor_call/3` per task would block for as long as the task runs.
-- The group Cards (2) are published as Agent Cards.
+- The group Cards (2) are published as Agent Cards. Built so far: a gateway that sends each task to one member of a group, `group(Group)` and `a2a_forward/2,4`, with a fixed card; see *Gateways from groups* in `docs/a2a-bridge.md`.
 
 **Outside the node wire.**
 - Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.
