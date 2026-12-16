@@ -8,7 +8,7 @@ error: type_error(a2a_card,nope)
 error: type_error(pair,nope)
 error: type_error(tool,bad)
 outside a task: existence_error(a2a_task,self)
-card: 200 {"name":"tester","description":"Runs test tasks","supportedInterfaces":[{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"provider":{"url":"https:\/\/example.org","organization":"Example"},"version":"1.2.3","capabilities":{"streaming":true,"pushNotifications":false},"defaultInputModes":["text\/plain"],"defaultOutputModes":["text\/plain"],"skills":[{"id":"echo","name":"Echo","description":"Says it back","tags":["test"],"examples":["echo hi"]}]}
+card: 200 {"name":"tester","description":"Runs test tasks","supportedInterfaces":[{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"},{"url":"http:\/\/127.0.0.1:3449\/a2a","protocolBinding":"HTTP+JSON","protocolVersion":"1.0"}],"provider":{"url":"https:\/\/example.org","organization":"Example"},"version":"1.2.3","capabilities":{"streaming":true,"pushNotifications":false},"defaultInputModes":["text\/plain"],"defaultOutputModes":["text\/plain"],"skills":[{"id":"echo","name":"Echo","description":"Says it back","tags":["test"],"examples":["echo hi"]}]}
 cache: max-age=300
 card again: 304
 card posted: 405 GET only

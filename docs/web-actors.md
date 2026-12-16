@@ -43,7 +43,7 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 | Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)`, its code sent by hash with `code(Modules)`; process groups with `pg_join/3` and `pg_members/2`, and `monitor_nodes/1` |
 | Connections | a handshake with MACs over the URL dialled, keyed per peer, which guards only the handshake, so frames after it need `wss://`; trusted and restricted peers; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
 | Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings, and tool calls run by `llm_agent/4` |
-| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP, and `library(a2a)`, which serves a goal or a model with tools to A2A clients over JSON-RPC |
+| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP, and `library(a2a)`, which serves a goal or a model with tools to A2A clients over JSON-RPC and HTTP+JSON |
 | Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
 | Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
 | Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |

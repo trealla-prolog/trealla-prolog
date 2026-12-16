@@ -1142,7 +1142,8 @@ Files, networking and the system:
 	             embeddings
 	mcp          the same tools served to MCP hosts over stdio or HTTP: mcp_serve/3
 	a2a          a goal or a model with tools served to A2A (Agent2Agent) clients
-	             over JSON-RPC: a2a_serve/3, a2a_ask/2, a2a_artifact/2,3 ...;
+	             over JSON-RPC and HTTP+JSON: a2a_serve/3, a2a_ask/2,
+	             a2a_artifact/2,3 ...;
 	             other agents called: a2a_send/4, a2a_stream/4, a2a_actor/2,
 	             a2a_tool/2 ...
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
@@ -3101,8 +3102,11 @@ other agent frameworks, with *a2a_serve(http(Port), Agent, Options)*: its
 Agent Card at `/.well-known/agent-card.json`, and A2A 1.0's JSON-RPC
 methods `SendMessage`, `GetTask`, `ListTasks`, `CancelTask`,
 `SendStreamingMessage` and `SubscribeToTask` on `/a2a`, the last two as
-Server-Sent Events. Each task is an actor on a thread of its own, so it
-needs threads. Agent is `tools(Model, Tools)`, the tools *llm_agent/4*
+Server-Sent Events, and the same over HTTP+JSON at paths under it, such as
+`POST /a2a/message:send` and `GET /a2a/tasks/{id}`; `bindings/1` serves
+one of them, or sets their order in the card. Each task is an actor on a
+thread of its own, so it needs threads. Agent is `tools(Model, Tools)`,
+the tools *llm_agent/4*
 takes and Model its options, each message a task with the turns before
 it in its context as history, or `goal(Goal)`, called as
 `call(Goal, Parts)` for each task, which may ask the client and wait for
@@ -3128,9 +3132,10 @@ of quiet so that proxies keep it open. As with MCP it listens on
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
 clients can hold.
 
-The calling side asks other A2A agents by the URL their card is under.
-*a2a_card/2* fetches the card, kept while its `Cache-Control` and `Age`
-allow. *a2a_send(URL, Parts, Reply, Options)* sends a message and gives
+The calling side asks other A2A agents by the URL their card is under,
+through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2*
+fetches the card, kept while its `Cache-Control` and `Age` allow.
+*a2a_send(URL, Parts, Reply, Options)* sends a message and gives
 `task(Id, ContextId, State, Info)` or `message(Parts, Info)`, and
 *a2a_get/3* and *a2a_cancel/3* read and cancel a task. *a2a_stream/4*
 calls a goal on each event of a stream as it comes. *a2a_actor/2* makes

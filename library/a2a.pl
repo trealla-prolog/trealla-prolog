@@ -2,7 +2,7 @@
 	a2a_reject/1, a2a_card/2, a2a_send/4, a2a_get/3, a2a_get/4, a2a_cancel/3, a2a_cancel/4, a2a_stream/4, a2a_actor/2,
 	a2a_actor/3, a2a_tool/2, a2a_tool/3]).
 
-% Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC binding; see docs/a2a-bridge.md
+% Prolog agents for A2A (Agent2Agent) clients, over A2A 1.0's JSON-RPC and HTTP+JSON bindings; see docs/a2a-bridge.md
 %
 %	greet(_) :- a2a_ask("Your name?", [text(Name)|_]), format(string(S), "Hello, ~s", [Name]), a2a_reply(S).
 %
@@ -10,8 +10,9 @@
 %
 % a2a_serve(http(Port), +Agent, +Options) serves Agent till http_stop_server/2: its Agent Card at
 % /.well-known/agent-card.json, and SendMessage, SendStreamingMessage, GetTask, ListTasks, CancelTask and
-% SubscribeToTask POSTed to path(Path), '/a2a' by default. Each task runs in an actor with a thread of its own, so it
-% needs threads. Agent is one of:
+% SubscribeToTask POSTed to path(Path), '/a2a' by default, and over HTTP+JSON at paths under it: POST message:send
+% and message:stream, GET tasks and tasks/Id, POST tasks/Id:cancel, and GET or POST tasks/Id:subscribe, Id
+% percent-encoded. Each task runs in an actor with a thread of its own, so it needs threads. Agent is one of:
 %
 %	goal(Goal)		call(Goal, Parts) runs each task, Parts the first message's. Goal succeeding completes the
 %				task, with the message given to a2a_reply/1 if any; failing or raising fails it, the error as text.
@@ -42,12 +43,14 @@
 %			output_modes(Types), ["text/plain"] unless given. Without it the card is tpl's, with a skill for each
 %			tool, or one for the goal.
 %	url(URL)		the endpoint the card names, else the request's scheme, host and port, and Path
+%	bindings(Bs)	the bindings served and listed in the card, in that order, a non-empty list of jsonrpc and
+%			http_json; [jsonrpc, http_json] unless given
 %	token(Token)	every request but the card's must present Authorization: Bearer Token, and the server listens on
 %			every address, not 127.0.0.1 only; tokens([Token-Caller, ...]) gives each caller a token of its own, and
 %			tasks and contexts of its own
 %	origins(Origins)	as for mcp_serve/3: a request whose Origin header is neither loopback nor listed gets 403
 %	max_tasks(N)	at most N tasks running, 100 unless given; a message that would start one more gets 503
-%	max_body(Bytes)	a larger request gets 413, and one with no Content-Length 411; 1 MB unless given
+%	max_body(Bytes)	a larger request gets 413, and one with a body but no Content-Length 411; 1 MB unless given
 %	ask_timeout(Secs)	how long a2a_ask/2 waits, 3600 unless given, or infinite
 %	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of them for at most Secs, and contexts
 %			likewise, the least recently used dropped first; keep(100, 3600) unless given
@@ -59,18 +62,26 @@
 % A request needs A2A-Version: 1.0, or gets VersionNotSupportedError. Each but the card's GET moves to a thread of its
 % own with http_spawn/2, its body read there, so a slow client, a large message, a SendMessage that waits for its
 % task, as it does unless configuration.returnImmediately, or a stream holds up no other; max_spawned(N) bounds them,
-% one more getting 503. A body refused is read and dropped first, up to 1 MB.
+% one more getting 503. A body refused is read and dropped first, up to 1 MB. Without a token, a GET or HEAD but the
+% card's whose Host is neither loopback nor url(URL)'s host gets 403, as a browser sends no Origin with a same-origin
+% GET.
+%
+% Over HTTP+JSON a result is sent bare, and an error as a google.rpc.Status in JSON with the HTTP status, gRPC status
+% and ErrorInfo reason the Python SDK gives it. A query's last value of a field is taken, and an empty one is none.
 %
 % SendStreamingMessage and SubscribeToTask reply with Server-Sent Events: the task, then each change to its status and
 % artifacts, till it ends or asks for input, with a comment, ": keep-alive", after keep_alive(Secs) of quiet. A stream
-% more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed. The push
+% more than 100 changes behind gets the task's whole artifacts and its status in place of those it missed; over
+% HTTP+JSON each event is a bare StreamResponse, and an error event holds the error as a reply would. The push
 % notification methods get PushNotificationNotSupportedError, and GetExtendedAgentCard
 % ExtendedAgentCardNotConfiguredError.
 %
 % A gateway is a trust boundary: its clients get whatever its agent does.
 %
-% The calling side asks other agents, each by the URL its card is under, through the card's first JSON-RPC interface
-% for A2A 1.0 with an http or https URL with no space or control character in it, its tenant sent with each request:
+% The calling side asks other agents, each by the URL its card is under, through the first interface in the card's
+% order over JSON-RPC or HTTP+JSON for A2A 1.0 with an http or https URL with no space or control character in it, and
+% over HTTP+JSON no query or fragment. Its tenant goes with each request, over HTTP+JSON as the first path segment,
+% and ids and the tenant are percent-encoded in the path:
 %
 %	a2a_card(+URL, -Card)		the agent's card, card(Name, Description, Version, Skills, Opts) as for card(...),
 %					Opts also holding interfaces([interface(URL, Binding, Version), ...]), streaming(Bool),
@@ -126,9 +137,10 @@
 % SendMessage context(Id) and task(Id), the context and the task the message continues, return_immediately(Bool) and
 % accepted_output_modes(Types). An actor or a tool takes them but those of one message: context, task and
 % return_immediately. A JSON-RPC error raises a2a_error(Code, Message), with another HTTP status than 200 only if
-% the reply is JSON-RPC 2.0's; another HTTP status raises a2a_error(http(Code), Text), a reply A2A doesn't allow
-% a2a_error(-32006, Text), and an agent with no interface the client can use a2a_error(-32009, Text), each as
-% error(E, Predicate).
+% the reply is JSON-RPC 2.0's, and an HTTP+JSON error whose ErrorInfo reason A2A names raises it with that reason's
+% code; another HTTP status raises a2a_error(http(Code), Text), Text the error's message if it has one, a reply A2A
+% doesn't allow a2a_error(-32006, Text), and an agent with no interface the client can use a2a_error(-32009, Text),
+% each as error(E, Predicate).
 
 :- use_module(library(lists)).
 :- use_module(library(assoc)).
@@ -181,13 +193,21 @@ a2a_serve(Transport, MAgent, Options) :-
 		(KeepN >= 1, KeepS >= 0 -> true ; throw(error(domain_error(keep, keep(KeepN, KeepS)), Ctx)))
 	;	KeepN = 100, KeepS = 3600
 	),
+	(	memberchk(bindings(Bs), Options) ->
+		must_be(list, Bs),
+		(	member(X, Bs), var(X) -> throw(error(instantiation_error, Ctx))
+		;	Bs \== [], maplist(binding_name, Bs, _), sort(Bs, Bs1), length(Bs1, N), length(Bs, N) -> true
+		;	throw(error(domain_error(a2a_bindings, Bs), Ctx))
+		)
+	;	Bs = [jsonrpc, http_json]
+	),
 	(memberchk(card(C0), Options) -> true ; default_card(Agent, C0)),
-	card_json(C0, Want, Ctx, CardUrl, CardJ),
+	card_json(C0, Want, Bs, Ctx, CardUrl, CardJ),
 	(current_prolog_flag(threads, true) -> true ; throw(error(resource_error(threads), Ctx))),
 	findall(O, (member(O0, Options), passed(M, O0, O)), Passed),
 	gen_server_start(a2a:bridge, bc(Agent, MaxTasks, AskT, KeepN, KeepS, Turns, KA), B, [thread(true)]),
 	(Agent = tools(_, _, _, _) -> Form = tools ; Form = goal),
-	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA),
+	Srv = srv(B, Path, Want, Origins, MaxBody, card(CardUrl, CardJ), Url, Form, KA, Bs),
 	setup_call_cleanup(true,
 		http_server(a2a:http_request(Srv), [port(Bind)|Passed]),
 		catch(gen_server_stop(B, true, 10), _, true)).
@@ -247,7 +267,10 @@ tpl_version(V) :-
 	;	V = "0"
 	).
 
-card_json(C, Want, Ctx, Url, pairs(Fs)) :-
+binding_name(jsonrpc, "JSONRPC").
+binding_name(http_json, "HTTP+JSON").
+
+card_json(C, Want, Bs, Ctx, Url, pairs(Fs)) :-
 	(	nonvar(C), C = card(Name, Desc, Version, Skills, Os) -> true
 	;	throw(error(type_error(a2a_card, C), Ctx))
 	),
@@ -272,13 +295,18 @@ card_json(C, Want, Ctx, Url, pairs(Fs)) :-
 			string("securityRequirements")-list([pairs([string("schemes")-
 				pairs([string("bearer")-pairs([string("list")-list([])])])])])]
 	),
-	Interface = pairs([string("url")-string(Url), string("protocolBinding")-string("JSONRPC"),
-		string("protocolVersion")-string("1.0")]),
+	maplist(interface_json(Url), Bs, Interfaces),
 	Caps = pairs([string("streaming")-boolean(true), string("pushNotifications")-boolean(false)]),
 	append([[string("name")-string(N), string("description")-string(D),
-		string("supportedInterfaces")-list([Interface])], Provider, [string("version")-string(V)], Doc,
+		string("supportedInterfaces")-list(Interfaces)], Provider, [string("version")-string(V)], Doc,
 		[string("capabilities")-Caps], Security, [string("defaultInputModes")-In, string("defaultOutputModes")-Out,
 		string("skills")-list(SJs)], Icon], Fs).
+
+% Every interface names the same URL: JSON-RPC is POSTed to it, and HTTP+JSON's paths go under it.
+
+interface_json(Url, B, pairs([string("url")-string(Url), string("protocolBinding")-string(Name),
+		string("protocolVersion")-string("1.0")])) :-
+	binding_name(B, Name).
 
 skill_json(Ctx, S, pairs(Fs)) :-
 	(	nonvar(S), S = skill(Id, Name, Desc, Tags, Examples) -> true
@@ -320,40 +348,140 @@ http_request(Srv, Request) :-
 	;	http_spawn(serve(Srv, Request), [])
 	).
 
-% The body comes as text, decoded already.
+% The body comes as text, decoded already. A route is rpc, JSON-RPC's endpoint, or rest(Op), one of HTTP+JSON's.
 
 serve(Srv, Request) :-
-	Srv = srv(_, Path, Want, Origins, MaxBody, _, _, _, _),
+	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
 	(caller(Want, Request, C) -> Auth = ok(C) ; Auth = none),
 	(memberchk(content_length(L), Request), integer(L) -> Len = L ; Len = none),
+	(route(P, Path, Bs, Request, R) -> Route = R ; Route = none),
 	(	P == "/.well-known/agent-card.json" ->
 		drain(Request, Len),
 		format("Status: 405 Method Not Allowed~nAllow: GET~nContent-type: text/plain~n~nGET only~n")
-	;	P \== Path -> drain(Request, Len), throw(http_reply(not_found(P0)))
+	;	Route == none -> drain(Request, Len), throw(http_reply(not_found(P0)))
 	;	memberchk(origin(O), Request), \+ (mcp:lower_text(a2a_serve/3, O, LO), mcp:allowed_origin(LO, Origins)) ->
+		drain(Request, Len),
+		throw(http_reply(forbidden(P0)))
+	;	Want == none, memberchk(Method, [get, head]), \+ local_host(Url, Request) ->
 		drain(Request, Len),
 		throw(http_reply(forbidden(P0)))
 	;	Auth == none ->
 		drain(Request, Len),
 		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
-	;	Method \== post ->
+	;	allowed(Route, Ms), \+ memberchk(Method, Ms) ->
 		drain(Request, Len),
-		format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
-	;	Len == none ->
+		allow_line(Ms, A),
+		format("Status: 405 Method Not Allowed~nAllow: ~s~nContent-type: text/plain~n~n~s only~n", [A, A])
+	;	Len == none, (body_route(Route) ; memberchk(transfer_encoding(_), Request)) ->
 		format("Status: 411 Length Required~nContent-type: text/plain~n~nContent-Length required~n")
-	;	Len > MaxBody ->
+	;	integer(Len), Len > MaxBody ->
 		drain(Request, Len),
 		format("Status: 413 Content Too Large~nContent-type: text/plain~n~nrequest too large~n")
 	;	Auth = ok(Caller),
-		catch(http_read_data(Request, Body, [to(chars)]), E, true),
-		(	var(E) -> rpc(Srv, Caller, Request, Body)
+		(	(Len == none ; Len =:= 0) -> Body = []
+		;	catch(http_read_data(Request, Body, [to(chars)]), E, true)
+		),
+		(	var(E) -> dispatch(Route, Srv, Caller, Request, Body)
 		;	E = unwind(_) -> throw(E)
 		;	format("Status: 400 Bad Request~nContent-type: text/plain~n~nincomplete body~n")
 		)
 	).
+
+dispatch(rpc, Srv, Caller, Request, Body) :- rpc(Srv, Caller, Request, Body).
+dispatch(rest(Op), Srv, Caller, Request, Body) :- rest(Srv, Caller, Request, Op, Body).
+
+% JSON-RPC's endpoint is Path itself. HTTP+JSON's paths go under it, and are taken from the request's own URI: Path's
+% segments are matched decoded, as clients encode them, and an id is decoded once split off, so that it may hold an
+% encoded slash, the colon before a verb being the last one not encoded; the other segments must come as they are.
+
+route(P, Path, Bs, _, rpc) :- P == Path, memberchk(jsonrpc, Bs), !.
+route(_, Path, Bs, Request, rest(Op)) :-
+	memberchk(http_json, Bs),
+	memberchk(request_uri(U0), Request),
+	mcp:text_chars(U0, U),
+	(append(Raw, ['?'|_], U) -> true ; Raw = U),
+	reverse(Path, RP0),
+	drop_slashes(RP0, RP),
+	reverse(RP, Base),
+	segments(Base, BSegs),
+	segments(Raw, RSegs),
+	append(Pre, Segs, RSegs),
+	same_length(Pre, BSegs),
+	!,
+	maplist(seg_text, Pre, BSegs),
+	rest_route(Segs, Op).
+
+segments(Cs, [S|Ss]) :-
+	(append(S, ['/'|Rest], Cs) -> segments(Rest, Ss) ; S = Cs, Ss = []).
+
+rest_route(["message:send"], send).
+rest_route(["message:stream"], stream).
+rest_route(["tasks"], list).
+rest_route(["tasks", S], Op) :-
+	S \== [],
+	(	append(IdR, [':'|VerbR], S), \+ memberchk(':', VerbR), IdR \== [],
+		memberchk(VerbR-F, ["cancel"-cancel, "subscribe"-subscribe]) ->
+		seg_text(IdR, Id),
+		Op =.. [F, Id]
+	;	seg_text(S, Id),
+		Op = get(Id)
+	).
+rest_route(["tasks", S, "pushNotificationConfigs"], push([get, head, post])) :- S \== [].
+rest_route(["tasks", S, "pushNotificationConfigs", C], push([get, head, delete])) :- S \== [], C \== [].
+rest_route(["extendedAgentCard"], card).
+
+% A path segment decoded: a plus is itself there, not a space as in a query.
+
+seg_text(Raw, Text) :-
+	foldl(plus_escaped, Raw, Cs, []),
+	pack(Cs, S),
+	(catch(urlenc(Text0, S, []), _, fail) -> Text = Text0 ; Text = Raw).
+
+plus_escaped('+', ['%', '2', 'B'|T], T) :- !.
+plus_escaped(C, [C|T], T).
+
+allowed(rpc, [post]).
+allowed(rest(send), [post]).
+allowed(rest(stream), [post]).
+allowed(rest(get(_)), [get, head]).
+allowed(rest(list), [get, head]).
+allowed(rest(cancel(_)), [post]).
+allowed(rest(subscribe(_)), [get, post]).
+allowed(rest(push(Ms)), Ms).
+allowed(rest(card), [get, head]).
+
+body_route(rpc).
+body_route(rest(send)).
+body_route(rest(stream)).
+
+allow_line([M], U) :- !, atom_chars(M, Cs), maplist(upper_char, Cs, U).
+allow_line([M|Ms], Line) :- allow_line([M], U), allow_line(Ms, L), append([U, ", ", L], Line).
+
+upper_char(C, U) :-
+	(	C @>= 'a', C @=< 'z' -> char_code(C, X), Y is X - 32, char_code(U, Y) ; U = C ).
+
+% Without a token, a GET must name a loopback host or url(URL)'s: a page whose name was rebound to 127.0.0.1 sends no
+% Origin with a GET to what it takes for its own origin.
+
+local_host(Url, Request) :-
+	(memberchk(host(H), Request) -> mcp:lower_text(a2a_serve/3, H, Hs) ; Hs = "localhost"),
+	(	memberchk(Hs, ["localhost", "127.0.0.1", "[::1]"]) -> true
+	;	Url \== none, url_host(Url, Hs)
+	).
+
+url_host(Url, Host) :-
+	append(_, [':', '/', '/'|R], Url),
+	!,
+	authority(R, A0),
+	(append(_, ['@'|A1], A0), \+ memberchk('@', A1) -> true ; A1 = A0),
+	(append(H0, [':'|Ds], A1), Ds \== [], maplist(mcp:digit, Ds) -> true ; H0 = A1),
+	maplist(mcp:lower_char, H0, Host).
+
+authority([], []).
+authority([C|Cs], As) :- (memberchk(C, ['/', '?', '#']) -> As = [] ; As = [C|As1], authority(Cs, As1)).
 
 % Up to 1 MB of a body refused is read and dropped first, as http_server/2 does before a 503: a socket closed with
 % input unread is reset, and the client could lose the reply to it.
@@ -376,7 +504,7 @@ caller(Want, Request, Caller) :-
 % The ETag is the card's SHA-256, or its term_hash/2 where there is no SHA-256.
 
 card_reply(Srv, Request) :-
-	Srv = srv(_, Path, _, _, _, Card, Url0, _, _),
+	Srv = srv(_, Path, _, _, _, Card, Url0, _, _, _),
 	endpoint(Url0, Path, Request, Url),
 	copy_term(Card, card(Url, J)),
 	once(phrase(json_chars(J), Cs)),
@@ -437,17 +565,76 @@ rpc_error(http_reply(R), _) :- !, throw(http_reply(R)).
 rpc_error(E, Id) :- internal(E), reply(error(Id, -32603, "Internal error")).
 
 rpc_call(Srv, Caller, Request, Id, Method, Params) :-
-	(	memberchk(a2a_version(V), Request), mcp:text_chars(V, Vs), version_1_0(Vs) -> true
-	;	throw(a2a_error(-32009, "Version not supported: this agent speaks A2A 1.0"))
-	),
+	version_given(Request),
 	(Params = pairs(Ps) -> true ; bad("params must be an object")),
 	method(Method, Srv, Caller, Id, Ps).
+
+version_given(Request) :-
+	(	memberchk(a2a_version(V), Request), mcp:text_chars(V, Vs), version_1_0(Vs) -> true
+	;	throw(a2a_error(-32009, "Version not supported: this agent speaks A2A 1.0"))
+	).
 
 % 1.0, or 1.0 with a patch number
 
 version_1_0(Vs) :-
 	append("1.0", Rest, Vs),
 	(Rest == [] -> true ; Rest = ['.'|Ds], Ds \== [], maplist(mcp:digit, Ds)).
+
+% HTTP+JSON: the same methods, with the id rest, their params from the path, the query or the body, as the Python
+% SDK's server takes them. A query's last value of a field is taken, and a field the method doesn't take is ignored.
+
+rest(Srv, Caller, Request, Op, Body) :-
+	catch(rest_call(Srv, Caller, Request, Op, Body), E, rpc_error(E, rest)).
+
+rest_call(Srv, Caller, Request, Op, Body) :-
+	version_given(Request),
+	rest_params(Op, Request, Body, Method, Ps),
+	method(Method, Srv, Caller, rest, Ps).
+
+rest_params(send, _, Body, "SendMessage", Ps) :- body_params(Body, Ps).
+rest_params(stream, _, Body, "SendStreamingMessage", Ps) :- body_params(Body, Ps).
+rest_params(get(Id), R, _, "GetTask", [string("id")-string(Id)|Ps]) :- query_params(R, [historyLength-int], Ps).
+rest_params(list, R, _, "ListTasks", Ps) :-
+	query_params(R, [contextId-text, status-enum, pageSize-int, pageToken-text, historyLength-int,
+		statusTimestampAfter-text, includeArtifacts-bool], Ps).
+rest_params(cancel(Id), _, _, "CancelTask", [string("id")-string(Id)]).
+rest_params(subscribe(Id), _, _, "SubscribeToTask", [string("id")-string(Id)]).
+rest_params(push(_), _, _, "CreateTaskPushNotificationConfig", []).
+rest_params(card, _, _, "GetExtendedAgentCard", []).
+
+body_params(Body, Ps) :-
+	(	json_in(Body, J) -> (J = pairs(Ps) -> true ; bad("The body must be an object"))
+	;	throw(a2a_error(-32700, "Parse error"))
+	).
+
+% A value of the wrong type goes on as a string, for the method to refuse as it refuses one in JSON-RPC's params, and
+% a status may be its enum's number. An empty value is no value, as proto3 takes an empty string, where the SDK refuses
+% an empty number or time.
+
+query_params(Request, Fields, Ps) :-
+	(memberchk(search(Q), Request) -> true ; Q = []),
+	findall(string(Ks)-J, (
+		member(K-Type, Fields),
+		findall(V, member(K=V, Q), Vs),
+		last(Vs, V0),
+		V0 \== [],
+		mcp:text_chars(V0, Cs),
+		query_value(Type, Cs, J),
+		atom_chars(K, Ks)
+	), Ps).
+
+query_value(int, Cs, J) :-
+	(	(Cs = ['-'|Ds] -> true ; Ds = Cs), Ds \== [], maplist(mcp:digit, Ds) -> number_chars(N, Cs), J = number(N)
+	;	J = string(Cs)
+	).
+query_value(bool, Cs, J) :-
+	maplist(mcp:lower_char, Cs, Ls),
+	(	Ls == "true" -> J = boolean(true)
+	;	Ls == "false" -> J = boolean(false)
+	;	J = string(Cs)
+	).
+query_value(text, Cs, string(Cs)).
+query_value(enum, Cs, J) :- (Cs \== [], maplist(mcp:digit, Cs) -> number_chars(N, Cs), J = number(N) ; J = string(Cs)).
 
 % A blocking SendMessage asks the bridge again each time it hears idle.
 
@@ -575,7 +762,7 @@ sse_events([Ev|Evs], Out, Id, TId, Ctx, End) :-
 	;	sse_events(Evs, Out, Id, TId, Ctx, End)
 	).
 
-% An event is a whole JSON-RPC response, and an error's is named error.
+% An event is a whole JSON-RPC response, or over HTTP+JSON the bare event, and an error's is named error.
 
 sse(Out, R) :-
 	reply_json(R, J),
@@ -592,7 +779,7 @@ cancel_ball(E) :- (E = unwind(_) ; actors:'$actor_cancel_ball'(E)), !.
 
 % The bridge answers at once but for wait and events, which it answers within keep_alive(Secs), and cancel, within 2.
 
-bridge(srv(B, _, _, _, _, _, _, _, KA), Req, R) :-
+bridge(srv(B, _, _, _, _, _, _, _, KA, _), Req, R) :-
 	T is KA + 60,
 	actor_call(B, Req, R, T).
 
@@ -603,21 +790,57 @@ answer(busy, _, _, _) :-
 	format("Status: 503 Service Unavailable~nRetry-After: 1~nContent-type: text/plain~n~nToo many tasks~n").
 answer(error(Code, M), Id, _, _) :- reply(error(Id, Code, M)).
 
+% Over HTTP+JSON an error has its HTTP status, and is a google.rpc.Status as JSON.
+
 reply(R) :-
 	reply_json(R, J),
 	once(phrase(json_chars(J), Cs)),
+	(	R = error(rest, Code, _) -> rest_status(Code, H, _, _), status_text(H, T), format("Status: ~d ~s~n", [H, T])
+	;	true
+	),
 	format("Content-type: application/json~n~n~s", [Cs]).
 
+reply_json(result(rest, R), R) :- !.
+reply_json(error(rest, Code, Msg), pairs([string("error")-pairs([string("code")-number(H), string("status")-string(St),
+		string("message")-string(Msg), string("details")-list([Info])])])) :-
+	!,
+	rest_status(Code, H, St, Reason),
+	error_info(Reason, Info).
 reply_json(result(Id, R), pairs([string("jsonrpc")-string("2.0"), string("id")-Id, string("result")-R])).
 reply_json(error(Id, Code, Msg), pairs([string("jsonrpc")-string("2.0"), string("id")-Id, string("error")-pairs(Fs)])) :-
 	E = [string("code")-number(Code), string("message")-string(Msg)],
 	(	reason(Code, Reason) ->
-		Info = pairs([string("@type")-string("type.googleapis.com/google.rpc.ErrorInfo"),
-			string("reason")-string(Reason), string("domain")-string("a2a-protocol.org"),
-			string("metadata")-pairs([])]),
+		error_info(Reason, Info),
 		append(E, [string("data")-list([Info])], Fs)
 	;	Fs = E
 	).
+
+error_info(Reason, pairs([string("@type")-string("type.googleapis.com/google.rpc.ErrorInfo"),
+	string("reason")-string(Reason), string("domain")-string("a2a-protocol.org"), string("metadata")-pairs([])])).
+
+% Each error's HTTP status, gRPC status and reason over HTTP+JSON, as the Python SDK has them; JSON-RPC's own parse
+% error is its INVALID_REQUEST, as there.
+
+rest_status(Code, H, St, R) :- (rest_status_(Code, H, St, R) -> true ; H = 500, St = "INTERNAL", R = "INTERNAL_ERROR").
+
+rest_status_(-32001, 404, "NOT_FOUND", "TASK_NOT_FOUND").
+rest_status_(-32002, 400, "FAILED_PRECONDITION", "TASK_NOT_CANCELABLE").
+rest_status_(-32003, 400, "FAILED_PRECONDITION", "PUSH_NOTIFICATION_NOT_SUPPORTED").
+rest_status_(-32004, 400, "FAILED_PRECONDITION", "UNSUPPORTED_OPERATION").
+rest_status_(-32005, 400, "INVALID_ARGUMENT", "CONTENT_TYPE_NOT_SUPPORTED").
+rest_status_(-32006, 500, "INTERNAL", "INVALID_AGENT_RESPONSE").
+rest_status_(-32007, 400, "FAILED_PRECONDITION", "EXTENDED_AGENT_CARD_NOT_CONFIGURED").
+rest_status_(-32008, 400, "FAILED_PRECONDITION", "EXTENSION_SUPPORT_REQUIRED").
+rest_status_(-32009, 400, "FAILED_PRECONDITION", "VERSION_NOT_SUPPORTED").
+rest_status_(-32600, 400, "INVALID_ARGUMENT", "INVALID_REQUEST").
+rest_status_(-32601, 404, "NOT_FOUND", "METHOD_NOT_FOUND").
+rest_status_(-32602, 400, "INVALID_ARGUMENT", "INVALID_PARAMS").
+rest_status_(-32603, 500, "INTERNAL", "INTERNAL_ERROR").
+rest_status_(-32700, 400, "INVALID_ARGUMENT", "INVALID_REQUEST").
+
+status_text(400, "Bad Request").
+status_text(404, "Not Found").
+status_text(500, "Internal Server Error").
 
 reason(-32001, "TASK_NOT_FOUND").
 reason(-32002, "TASK_NOT_CANCELABLE").
@@ -649,7 +872,7 @@ send_params(Srv, Ps, msg(MId, Parts, Ctx, TId), HL, Now) :-
 	(	memberchk(string("parts")-list(PJs), Ms), PJs \== [] -> maplist(part_in, PJs, Parts)
 	;	bad("parts must be a non-empty list")
 	),
-	(	Srv = srv(_, _, _, _, _, _, _, tools, _), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
+	(	Srv = srv(_, _, _, _, _, _, _, tools, _, _), member(P, Parts), functor(P, F, _), \+ memberchk(F, [text, data]) ->
 		throw(a2a_error(-32005, "This agent takes text and data parts only"))
 	;	true
 	),
@@ -1440,7 +1663,8 @@ b64d([A, B, C, D|Vs], [X, Y, Z|Bs]) :-
 % The calling side: remote agents' cards, tasks and streams, and remote agents as actors and tools
 
 % card_cache(Base, Tag, Fresh, MaxAge, Card, Agent): the card at Base, its ETag or none, good till Fresh, and the
-% max-age it came with. Agent is agent(Endpoint, Tenant, Streaming), the card's JSON-RPC 1.0 interface, or none.
+% max-age it came with. Agent is agent(Endpoint, Tenant, Streaming, Binding), the card's first 1.0 interface over
+% JSON-RPC or HTTP+JSON, Binding jsonrpc or http_json, or none.
 
 :- dynamic(card_cache/6).
 
@@ -1478,7 +1702,7 @@ a2a_stream(URL, Parts, Goal, Options) :-
 		opts_(Options, Ctx, O),
 		remote_agent(URL, O, Ctx, A),
 		message_params(Parts, Options, O, Ctx, Ps),
-		(	A = agent(_, _, true) -> stream_(A, Ps, O, Goal)
+		(	A = agent(_, _, true, _) -> stream_(A, Ps, O, Goal)
 		;	rpc_(A, "SendMessage", Ps, O, R),
 			decoded(send_result(R, Ev)),
 			once(call(Goal, Ev))
@@ -1518,14 +1742,14 @@ drop_slashes(Cs, Cs).
 remote_agent(URL, o(Hs, T, _), Ctx, A) :-
 	remote(URL, Ctx, Base),
 	card_(Base, T, Ctx, _, A0),
-	(	A0 == none -> throw(a2a_error(-32009, "The agent has no JSON-RPC interface for A2A 1.0"))
+	(	A0 == none -> throw(a2a_error(-32009, "The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0"))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
 	).
 
 % A token isn't sent but over TLS to the endpoint of a card that came over TLS.
 
-token_scheme(Base, agent(Url, _, _), Hs, Ctx) :-
+token_scheme(Base, agent(Url, _, _, _), Hs, Ctx) :-
 	(	Hs \== [], scheme(Base, https), \+ scheme(Url, https) ->
 		throw(error(permission_error(send, a2a_token, Url), Ctx))
 	;	true
@@ -1620,9 +1844,10 @@ digits_([D|Cs], [D|Ds]) :- mcp:digit(D), !, digits_(Cs, Ds).
 digits_(_, []).
 
 % A card as the term a2a_serve/3 takes, with interfaces(Is), each interface(URL, Binding, Version), the capabilities
-% and the security schemes besides, and the agent the first JSON-RPC 1.0 interface is, as the Python SDK picks it. As
-% the SDK's client does, it takes a field left out as empty, ProtoJSON leaving out empty ones, and a 0.3 card's
-% endpoint as its interfaces; only a field of the wrong type is refused.
+% and the security schemes besides, and the agent the first 1.0 interface in the card's order over JSONRPC or
+% HTTP+JSON is. An HTTP+JSON one's URL can't have a query or a fragment, as paths go after it. As the SDK's client
+% does, it takes a field left out as empty, ProtoJSON leaving out empty ones, and a 0.3 card's endpoint as its
+% interfaces; only a field of the wrong type is refused.
 
 card_in(pairs(Ps), card(Name, Desc, Version, Skills, Os), A) :-
 	!,
@@ -1655,9 +1880,10 @@ card_in(pairs(Ps), card(Name, Desc, Version, Skills, Os), A) :-
 	;	SO = []
 	),
 	append([[interfaces(Is)], PO, TOs, MOs, COs, SO], Os),
-	(	member(interface(Url, "JSONRPC", V)-Tenant, ITs), \+ scheme(Url, other), plain_url(Url), version_1_0(V) ->
+	(	member(interface(Url, BN, V)-Tenant, ITs), binding_name(B, BN), \+ scheme(Url, other), plain_url(Url),
+		version_1_0(V), (B == http_json -> \+ (member(C, Url), memberchk(C, ['?', '#'])) ; true) ->
 		(memberchk(streaming(true), COs) -> St = true ; St = false),
-		A = agent(Url, Tenant, St)
+		A = agent(Url, Tenant, St, B)
 	;	A = none
 	).
 card_in(_, _, _) :- invalid("The card must be an object").
@@ -1824,17 +2050,78 @@ last_history(HL, task(Id, C, S, Info0), task(Id, C, S, Info)) :-
 	;	Info = Info0
 	).
 
-% One JSON-RPC call to the agent, and its result.
+% One call to the agent, and its result: a JSON-RPC call, or over HTTP+JSON a request to the method's path.
 
 rpc_(A, Method, Ps, o(Hs, T, _), Result) :-
-	request_body(A, Method, Ps, Body),
-	append(Hs, [post(chars('application/json', Body)), request_header('A2A-Version'='1.0'), status_code(Code), timeout(T),
-		to(chars)], HOs),
-	A = agent(Url, _, _),
+	A = agent(Url0, _, _, B),
+	(	B == jsonrpc -> Url = Url0, request_body(A, Method, Ps, Body), Post = [post(chars('application/json', Body))]
+	;	rest_target(A, Method, Ps, Url, Post)
+	),
+	append([Hs, Post, [request_header('A2A-Version'='1.0'), status_code(Code), timeout(T), to(chars)]], HOs),
 	http_get(Url, Reply, HOs),
-	response(Code, Reply, Result).
+	(B == jsonrpc -> response(Code, Reply, Result) ; rest_response(Code, Reply, Result)).
 
-request_body(agent(_, Tenant, _), Method, Ps0, Body) :-
+% HTTP+JSON's URL for a method, under the interface's URL and its tenant, each segment encoded, and its body. The
+% params bound in the path, the tenant and the id, aren't in the body, as gRPC's transcoding has it.
+
+rest_target(agent(Url0, Tenant, _, _), Method, Ps, Url, Post) :-
+	reverse(Url0, R0),
+	drop_slashes(R0, R),
+	reverse(R, Base0),
+	(Tenant == none -> Base = Base0 ; path_enc(Tenant, TE), append([Base0, "/", TE], Base)),
+	rest_target_(Method, Ps, Path, PostPs),
+	append(Base, Path, Url),
+	(	PostPs == none -> Post = []
+	;	once(phrase(json_chars(pairs(PostPs)), Body)), Post = [post(chars('application/json', Body))]
+	).
+
+rest_target_("SendMessage", Ps, "/message:send", Ps).
+rest_target_("SendStreamingMessage", Ps, "/message:stream", Ps).
+rest_target_("GetTask", Ps, Path, none) :-
+	memberchk(string("id")-string(Id), Ps),
+	id_given(Id),
+	path_enc(Id, E),
+	(	memberchk(string("historyLength")-number(N), Ps) -> format(chars(Path), "/tasks/~s?historyLength=~d", [E, N])
+	;	append("/tasks/", E, Path)
+	).
+rest_target_("CancelTask", Ps, Path, []) :-
+	memberchk(string("id")-string(Id), Ps),
+	id_given(Id),
+	path_enc(Id, E),
+	append(["/tasks/", E, ":cancel"], Path).
+
+% An empty id would name another path, so it is refused as the server refuses it over JSON-RPC.
+
+id_given(Id) :- (Id == [] -> throw(a2a_error(-32602, "id must be a non-empty string")) ; true).
+
+% Text as a path segment: each byte of its UTF-8 but letters, digits, -, _ and ~ as %XX, a dot too, so that no id
+% is a dot segment.
+
+path_enc(Cs, E) :- foldl(enc_char, Cs, E, []).
+
+enc_char(C, E0, E) :-
+	(	(C @>= 'a', C @=< 'z' ; C @>= 'A', C @=< 'Z' ; C @>= '0', C @=< '9' ; memberchk(C, ['-', '_', '~'])) -> E0 = [C|E]
+	;	char_code(C, X), utf8_bytes(X, Bs), foldl(pct, Bs, E0, E)
+	).
+
+utf8_bytes(X, [X]) :- X < 0x80, !.
+utf8_bytes(X, [A, B]) :- X < 0x800, !, A is 0xC0 \/ (X >> 6), B is 0x80 \/ (X /\ 0x3F).
+utf8_bytes(X, [A, B, C]) :-
+	X < 0x10000,
+	!,
+	A is 0xE0 \/ (X >> 12), B is 0x80 \/ ((X >> 6) /\ 0x3F), C is 0x80 \/ (X /\ 0x3F).
+utf8_bytes(X, [A, B, C, D]) :-
+	A is 0xF0 \/ (X >> 18), B is 0x80 \/ ((X >> 12) /\ 0x3F), C is 0x80 \/ ((X >> 6) /\ 0x3F), D is 0x80 \/ (X /\ 0x3F).
+
+pct(B, ['%', H, L|E], E) :-
+	Hi is B >> 4,
+	Lo is B /\ 15,
+	hex_digit(Hi, H0),
+	hex_digit(Lo, L0),
+	upper_char(H0, H),
+	upper_char(L0, L).
+
+request_body(agent(_, Tenant, _, _), Method, Ps0, Body) :-
 	(Tenant == none -> Ps = Ps0 ; Ps = [string("tenant")-string(Tenant)|Ps0]),
 	once(phrase(json_chars(pairs([string("jsonrpc")-string("2.0"), string("id")-number(1),
 		string("method")-string(Method), string("params")-pairs(Ps)])), Body)).
@@ -1860,6 +2147,42 @@ rpc_error_in(Es) :-
 	(memberchk(string("code")-number(C), Es), integer(C) -> true ; invalid("An error's code must be an integer")),
 	(memberchk(string("message")-string(Ms), Es) -> pack(Ms, M) ; M = ""),
 	throw(a2a_error(C, M)).
+
+% Over HTTP+JSON a reply is the result itself, with a 2xx status, and an error a google.rpc.Status, whose first
+% ErrorInfo's reason, if A2A names it, gives the JSON-RPC code to raise, as the Python SDK's client reads it. Any
+% other refusal is refused over HTTP.
+
+rest_response(Code, Reply, Result) :-
+	(json_in(Reply, J) -> true ; J = none),
+	(	Code >= 200, Code =< 299 -> (J == none -> invalid("The reply is not JSON") ; Result = J)
+	;	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps), reason_code(Es, C) -> status_message(Es, M),
+		throw(a2a_error(C, M))
+	;	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps), memberchk(string("message")-string(Ms), Es) ->
+		pack(Ms, M),
+		throw(a2a_error(http(Code), M))
+	;	http_error(Code, Reply)
+	).
+
+% An error event's: an error by its reason, else by its own HTTP code, else one A2A doesn't allow, with its message.
+
+rest_error_in(Es) :-
+	status_message(Es, M),
+	(	reason_code(Es, C) -> throw(a2a_error(C, M))
+	;	memberchk(string("code")-number(H), Es), integer(H) -> throw(a2a_error(http(H), M))
+	;	M == "" -> invalid("An error event's error has no code")
+	;	format(string(T), "An error event's error has no code: ~s", [M]), invalid(T)
+	).
+
+reason_code(Es, C) :-
+	memberchk(string("details")-list(Ds), Es),
+	member(pairs(D), Ds),
+	memberchk(string("@type")-string("type.googleapis.com/google.rpc.ErrorInfo"), D),
+	!,
+	memberchk(string("reason")-string(R), D),
+	rest_status_(C, _, _, R),
+	!.
+
+status_message(Es, M) :- (memberchk(string("message")-string(Ms), Es) -> pack(Ms, M) ; M = "").
 
 % A reply refused over HTTP, with the start of its text.
 
@@ -1997,44 +2320,58 @@ ev_state(status(_, _, S, _), S).
 % Streams: SendStreamingMessage, read as Server-Sent Events, each event given to Goal as it comes
 
 stream_(A, Ps, o(Hs, T, _), Goal) :-
-	request_body(A, "SendStreamingMessage", Ps, Body),
-	A = agent(Url, _, _),
-	append(Hs, [post(chars('application/json', Body)), request_header('A2A-Version'='1.0'),
-		request_header('Accept'='text/event-stream'), status_code(Code), header(content_type, CT), timeout(T)], HOs),
-	setup_call_cleanup(http_open(Url, S, HOs), stream_reply(S, Code, CT, Goal), close(S)).
+	A = agent(Url0, _, _, B),
+	(	B == jsonrpc -> Url = Url0, request_body(A, "SendStreamingMessage", Ps, Body),
+		Post = [post(chars('application/json', Body))]
+	;	rest_target(A, "SendStreamingMessage", Ps, Url, Post)
+	),
+	append([Hs, Post, [request_header('A2A-Version'='1.0'), request_header('Accept'='text/event-stream'),
+		status_code(Code), header(content_type, CT), timeout(T)]], HOs),
+	setup_call_cleanup(http_open(Url, S, HOs), stream_reply(S, B, Code, CT, Goal), close(S)).
 
-% An error before the stream begins comes as a plain JSON-RPC reply, as may a whole reply from an agent that doesn't
-% stream after all.
+% An error before the stream begins comes as a plain reply, as may a whole reply from an agent that doesn't stream
+% after all.
 
-stream_reply(S, Code, CT0, Goal) :-
+stream_reply(S, B, Code, CT0, Goal) :-
 	maplist(mcp:lower_char, CT0, CT),
-	(	Code =:= 200, append("text/event-stream", _, CT) -> sse_loop(S, Goal)
+	(	Code =:= 200, append("text/event-stream", _, CT) -> sse_loop(S, B, Goal)
 	;	read_string(S, _, Body),
-		response(Code, Body, R),
+		(B == jsonrpc -> response(Code, Body, R) ; rest_response(Code, Body, R)),
 		decoded(event_in(R, Ev)),
 		once(call(Goal, Ev))
 	).
 
 % Events till one ends the stream; the stream ending first is an error, as is an error event.
 
-sse_loop(S, Goal) :-
-	sse_loop(S, false, none, Goal).
+sse_loop(S, B, Goal) :-
+	sse_loop(S, B, false, none, Goal).
 
-sse_loop(S, CR0, Last, Goal) :-
+sse_loop(S, B, CR0, Last, Goal) :-
 	sse_event(S, CR0, none, [], E, CR),
-	sse_next(E, S, CR, Last, Goal).
+	sse_next(E, S, B, CR, Last, Goal).
 
-sse_next(end, _, _, Last, _) :- !, (Last == auth_required -> true ; invalid("The stream ended before the task did")).
-sse_next(event(Name, Data), S, CR, Last0, Goal) :-
+sse_next(end, _, _, _, Last, _) :- !, (Last == auth_required -> true ; invalid("The stream ended before the task did")).
+sse_next(event(Name, Data), S, B, CR, Last0, Goal) :-
 	(json_in(Data, J) -> true ; invalid("An event is not JSON")),
+	event_result(B, Name, J, R),
+	decoded(event_in(R, Ev)),
+	once(call(Goal, Ev)),
+	(ev_state(Ev, Last) -> true ; Last = Last0),
+	(final(Ev) -> true ; sse_loop(S, B, CR, Last, Goal)).
+
+% An event's data: over JSON-RPC a whole response, its result the event or its error JSON-RPC's, and over HTTP+JSON
+% the event itself, or an error as a google.rpc.Status.
+
+event_result(jsonrpc, Name, J, R) :-
 	(	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps) -> rpc_error_in(Es)
 	;	Name = "error" -> invalid("An error event holds no error")
-	;	J = pairs(Ps), memberchk(string("result")-R, Ps) ->
-		decoded(event_in(R, Ev)),
-		once(call(Goal, Ev)),
-		(ev_state(Ev, Last) -> true ; Last = Last0),
-		(final(Ev) -> true ; sse_loop(S, CR, Last, Goal))
+	;	J = pairs(Ps), memberchk(string("result")-R0, Ps) -> R = R0
 	;	invalid("An event holds neither a result nor an error")
+	).
+event_result(http_json, Name, J, R) :-
+	(	J = pairs(Ps), memberchk(string("error")-pairs(Es), Ps) -> rest_error_in(Es)
+	;	Name = "error" -> invalid("An error event holds no error")
+	;	R = J
 	).
 
 % One event: its name and its data lines, joined by newlines. Comments are skipped, an event whose data is empty is
@@ -2343,7 +2680,7 @@ a2a_tool(URL, Tool, Options) :-
 	),
 	whole_opts(Os, Ctx),
 	client(Ctx, (opts_(Os, Ctx, O), O = o(Hs, T, _), remote(URL, Ctx, Base), card_(Base, T, Ctx, Card, A0))),
-	(	A0 == none -> throw(error(a2a_error(-32009, "The agent has no JSON-RPC interface for A2A 1.0"), Ctx))
+	(	A0 == none -> throw(error(a2a_error(-32009, "The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0"), Ctx))
 	;	token_scheme(Base, A0, Hs, Ctx),
 		A = A0
 	),

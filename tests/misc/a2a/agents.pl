@@ -1,5 +1,5 @@
-% Agents for tests/misc/a2a_http.sh and a2a_client.sh: one goal that does what the first word of its message says,
-% and tools for a model.
+% Agents for tests/misc/a2a_http.sh, a2a_client.sh and a2a_rest.sh: one goal that does what the first word of its
+% message says, and tools for a model.
 
 :- use_module(library(a2a)).
 :- use_module(library(json)).

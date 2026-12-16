@@ -157,6 +157,8 @@
             diff tests/misc/a2a_http.expected a2a_http.out
             bash tests/misc/a2a_client.sh > a2a_client.out
             diff tests/misc/a2a_client.expected a2a_client.out
+            bash tests/misc/a2a_rest.sh > a2a_rest.out
+            diff tests/misc/a2a_rest.expected a2a_rest.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

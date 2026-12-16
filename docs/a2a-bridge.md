@@ -101,7 +101,7 @@ Names are 1.0's, and over JSON-RPC they are the `method` strings exactly. The HT
 | `GetTask` | `tasks/get` | `GET /tasks/{id}` | a task, with `historyLength` |
 | `ListTasks` | (new) | `GET /tasks` | `{tasks, nextPageToken, pageSize, totalSize}`, filtered by context and state |
 | `CancelTask` | `tasks/cancel` | `POST /tasks/{id}:cancel` | asks for cancellation; the result is the task |
-| `SubscribeToTask` | `tasks/resubscribe` | `POST /tasks/{id}:subscribe` | a stream for an existing task, starting with the task |
+| `SubscribeToTask` | `tasks/resubscribe` | `GET /tasks/{id}:subscribe`; the SDK's client POSTs, and its server takes both | a stream for an existing task, starting with the task |
 | `Create/Get/List/DeleteTaskPushNotificationConfig` | `tasks/pushNotificationConfig/*` | `/tasks/{id}/pushNotificationConfigs` | webhooks |
 | `GetExtendedAgentCard` | `agent/getAuthenticatedExtendedCard` | `GET /extendedAgentCard` | the card for an authenticated caller |
 
@@ -315,7 +315,8 @@ The entry point mirrors `mcp_serve/3`:
 - **Agent** is `tools(Model, Tools)` for the first form, or `goal(Goal)` for the second.
 - **Options** include:
   - `card(Card)`;
-  - `path(Path)`, the JSON-RPC endpoint (`/a2a` by default);
+  - `path(Path)`, the JSON-RPC endpoint and the base of the HTTP+JSON paths (`/a2a` by default);
+  - `bindings(Bs)`, the bindings served and listed in the card, in that order (*HTTP+JSON*);
   - `url(URL)`, the endpoint the card names, if not the request's own scheme, host and port;
   - `token(Token)`: as in `mcp_serve/3`, bind every address and require `Authorization: Bearer Token`. Without it, bind 127.0.0.1 only;
   - `tokens([Token-Caller, ...])`, a caller per token (*Trust*);
@@ -357,7 +358,7 @@ The card is a Prolog term, made JSON when served:
 	card(Name, Description, Version, Skills, Options)
 
 - Each skill is `skill(Id, Name, Description, Tags, Examples)`.
-- `supportedInterfaces` comes from the server's own URL, the binding `JSONRPC` and `protocolVersion` `1.0`.
+- `supportedInterfaces` has an entry for each binding the server speaks, `JSONRPC` and `HTTP+JSON`, both at the server's own URL with `protocolVersion` `1.0`.
 - `capabilities` says `streaming`, and not `pushNotifications`.
 - `securitySchemes` comes from `token(_)`, as an HTTP bearer scheme.
 - **From tools.** With the `tools(...)` form and no `card(Card)`, each tool gives a skill: its name as `id` and `name`, its description, and no tags. A `card(Card)` names them instead.
@@ -368,18 +369,38 @@ The card is a Prolog term, made JSON when served:
   - Option: one agent card per member, using A2A's `tenant` or a path per agent under one host.
   - The first fits how A2A clients find agents, one card per domain.
 
+### HTTP+JSON
+
+`a2a_serve/3` speaks both bindings at the same path unless `bindings(Bs)` names them: a non-empty list of `jsonrpc` and `http_json`, in the card's order.
+
+- **Paths** are those of the Operations table, under the server's path, matched a segment at a time once decoded, so a server path holding a space or `é` is found as clients encode it. Each `GET` path but a subscription's takes `HEAD` too, as a `HEAD` there would start a stream. Tenants aren't served, so the card names none and a path with one gets 404.
+- **The same handlers.** Each path gives a JSON-RPC method and its params, read from the path, the query or the body as the SDK's server reads them:
+  - a query field's last value is taken, a field the method doesn't take is ignored, and a status may be its enum's number;
+  - an empty value is no value, as proto3 takes an empty string, where the SDK refuses an empty number or time;
+  - `CancelTask`'s body is ignored, as it holds only fields from the path;
+  - `SubscribeToTask` takes `GET`, as the proto has it, and `POST`, as the SDK's client sends it.
+- **Replies.** A result is sent as JSON-RPC's result is, bare, with 200.
+  - An error is `google.rpc.Status` as JSON, as the SDK sends it: `{"error": {"code", "status", "message", "details": [ErrorInfo]}}`, with the HTTP status as its `code`.
+  - Each A2A error has the SDK's HTTP status, gRPC status and `ErrorInfo` reason: an unknown task and an unknown method 404, an internal error or a bad reply from the agent 500, the rest 400. A body that isn't JSON is 400 with the reason `INVALID_REQUEST`, as the SDK has it.
+  - A path not known gets 404, and a method a path doesn't take 405 with `Allow`.
+  - The push-notification paths answer `PushNotificationNotSupportedError`, and `/extendedAgentCard` answers `ExtendedAgentCardNotConfiguredError`.
+- **Streams.** Each `data:` line holds a bare `StreamResponse`. An error during the stream is `event: error` holding the error as above; one before it is a plain JSON error with its HTTP status.
+
 ### Calling: remote agents as actors and tools
 
 - **The card.** `a2a_card(URL, Card)` fetches a remote card, and gives it as `card(...)` takes it, with the interfaces and capabilities added to its options.
   - It reads liberally, as the Python SDK does: a field left out or null is taken as empty, and only one of the wrong type is refused. A card with no `supportedInterfaces`, as 0.3's are, has its `url`, `preferredTransport` and `additionalInterfaces` taken as its interfaces.
   - It is kept for its `Cache-Control` max-age less its `Age`, then asked for again with `If-None-Match`. A 304 keeps it, with its old max-age if the 304 gives none. At most 100 cards are kept.
   - Its redirects are followed one at a time, ten at most. One to `http` of a card asked for over `https`, at any hop, is refused with `permission_error(redirect, a2a_card, URL)`, URL the one redirected to, as anyone on that hop could pick the card, and the card decides where a token goes. More than ten are refused the same way, as is one to a URL with a space or control character in it. Credentials in the card's URL go on only to the same origin, as `http_open/3`'s do.
-  - The client uses the first `JSONRPC` interface whose version is 1.0, with or without a patch number, and whose URL is `http://` or `https://` with no space or control character in it, as those would let the card write the request line and headers. It sends the interface's `tenant` with each request. `a2a_card/2` gives a card without one; a call to its agent raises `a2a_error(-32009, _)`.
+  - The client uses the first interface in the card's order that it speaks: `JSONRPC` or `HTTP+JSON`, its version 1.0, with or without a patch number, and its URL `http://` or `https://` with no space or control character in it, as those would let the card write the request line and headers. An `HTTP+JSON` URL with a query or fragment is passed over, as paths go after it. `a2a_card/2` gives a card without one; a call to its agent raises `a2a_error(-32009, _)`.
+  - It sends the interface's `tenant` with each request: among the params over JSON-RPC, and as the first path segment over HTTP+JSON.
+  - Over HTTP+JSON, ids and the tenant go in the path with every byte but letters, digits, `-`, `_` and `~` percent-encoded, so that an id holding `/`, `:` or `.` stays one segment. The SDK's client sends them as they are. A server that decodes the path before routing it, as the SDK's does through Starlette, still can't route an id holding `/`, and answers its own 404.
 - `a2a_send(URL, Parts, Reply, Options)` makes one blocking `SendMessage`. Reply is as in *Terms*. A task without a `contextId`, which the Python SDK allows, gets `[]`.
   - Options: `context(Id)`, `task(Id)`, `token(T)`, `timeout(Secs)`, `history_length(N)`, `return_immediately(Bool)` and `accepted_output_modes(Types)`.
   - A token is sent to the endpoint of a card fetched over `https` only if that endpoint is `https` too; otherwise the call raises `permission_error(send, a2a_token, URL)`, as a card would otherwise send its caller's token in clear wherever it liked.
 - `a2a_get/3,4` and `a2a_cancel/3,4` map onto `GetTask` and `CancelTask`.
 - **Errors.** A JSON-RPC error raises `a2a_error(Code, Message)`: with HTTP status 200, or with another if the body is JSON-RPC 2.0's with an integer code. Any other HTTP status raises `a2a_error(http(Code), Text)`, as a gateway's own error body would otherwise pass for the agent's. A reply A2A doesn't allow raises `a2a_error(-32006, Text)`, as the Python SDK's `InvalidAgentResponseError`. Each comes as `error(E, Predicate)`.
+  - Over HTTP+JSON, an error whose first `ErrorInfo` has a reason A2A names raises `a2a_error(Code, Message)` with that reason's JSON-RPC code, as the SDK's client maps it; any other raises `a2a_error(http(Code), Text)`, Text the error's `message` if it has one. An `error` event in a stream is read the same way, its `code` as the HTTP status; one with no `code` raises `a2a_error(-32006, _)` with its message.
 - **As an actor:** `a2a_actor(URL, Pid)` spawns a proxy, a `gen_server` on a thread of its own, and `actor_call(Pid, Parts, Reply, Timeout)` runs a task. `actor_call/3`'s 5 seconds are too short for most agents.
   - Each call is a `SendMessage` on a thread of its own, so a slow agent holds up no other caller.
   - A call with parts starts a new task in its caller's context, kept for the caller's next calls.
@@ -409,8 +430,9 @@ The card is a Prolog term, made JSON when served:
 - **What it binds.** It listens on loopback unless given a token. It wants HTTPS (`ssl(...)`) whenever it listens beyond loopback.
 - **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks.
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
+- **Host.** A browser sends no `Origin` with a same-origin `GET`, so a page on a name rebound to loopback could read HTTP+JSON's `GET`s. A server with no token answers a `GET` or `HEAD` only when its `Host` is `localhost`, `127.0.0.1`, `[::1]` or the host of `url(URL)`, and gives the rest 403. A `POST` carries `Origin`, and the card is public.
 - **Request size.** File parts come base64 inside the JSON body, and `http_read_data/3` reads a body whole.
-  - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 1 MB unless given, gets 413, and one without a `Content-Length` gets 411.
+  - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 1 MB unless given, gets 413, and a JSON-RPC call, `message:send` or `message:stream` without a `Content-Length`, or any chunked request, gets 411.
   - Parsing a 1 MB message and writing it back as JSON takes about a second, on the request's own thread.
   - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 401, 404 or 413. One sending more may still see a reset.
 - **Memory.** Text kept in tasks and contexts, ids included, is held as packed strings, a byte or so a character, where a list of characters takes a hundred bytes or more a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
@@ -472,10 +494,19 @@ Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stu
 - the actor: an ask answered by its id, from the caller and from another, two callers in contexts of their own, a caller that gives up and the task it left cancelled, even when its next call raises, a second answer refused, a task being answered not counted by `keep(1)`, an answer that raises putting its task back, but not one the agent says has ended, with -32004 or -32602, and one refused while it works kept, a task a message answer names cancelled by stopping, the task answered and the task named by a message reply given up on cancelled, the tasks cancelled by stopping (waiting, answered badly, and asked by a call in flight), `keep(1)`'s cancels, `monitor(Ref)`, a linked actor's failure and an exit signal stopping it with its tasks cancelled, an exit signal `true` ignored, `link(true)` ending it with its starter, and a task waiting for authorization left to go on;
 - the tool: its name, description and schema, `mcp:listed/3`, each kind of reply through `llm`'s tool runner, files among them, a task that asks or waits for authorization, or that a message names, cancelled, and the agent's error given as an atom.
 
+Step 4's HTTP+JSON binding is in `tests/misc/a2a_rest.sh`, against servers with each set of bindings and a stub that sends what they never do:
+- the card's interfaces for each `bindings(Bs)`, and the option's errors;
+- each path and method, `HEAD`, the query's fields, their last value, empty values and a status by number, ids percent-encoded, a server path clients encode, and the 404s and 405s;
+- each error with its HTTP status, gRPC status and reason, a body that isn't JSON or isn't an object, and the version check, its header missing or empty;
+- streams of bare events, subscriptions by `GET` and `POST`, errors before a stream, and an error event as the server writes it;
+- the `Host` rule, `Origin`, tokens, `max_body`, a missing length and `max_tasks`, and callers kept apart;
+- the calling side against an HTTP+JSON server: each predicate, the actor and the tool; the interface chosen in the card's order; the tenant and ids encoded in the path; and errors with a reason A2A doesn't name, plain HTTP errors, replies that aren't JSON, and stream errors, one with no code among them.
+
 **By hand, outside the tree**, as websocat and Autobahn were for WebSockets. None of these go in CI.
 - **The A2A TCK** (github.com/a2aproject/a2a-tck) needs Python 3.11 or later and uv. Run it as `./run_tck.py --sut-host http://localhost:9999 --transport jsonrpc --level must`. It reads the card and tests the interfaces the card declares.
 - **The A2A Inspector** (github.com/a2aproject/a2a-inspector) is an interactive validator, a Go binary that needs Go 1.26.10 or later to build.
 - **The calling side** is checked against a sample agent of the Python SDK.
+- **HTTP+JSON** was checked both ways against a2a-sdk 1.1.0: its client, forced to `HTTP+JSON`, against `a2a_serve/3`, and the calling side against its REST server, with and without a tenant.
 
 ## Order of work
 
@@ -497,9 +528,9 @@ Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stu
    - both agent forms, with `a2a_ask/2` and a context's history;
    - the tests in the tree, then the TCK at the `must` level.
 2. **Streaming:** `SendStreamingMessage` and `SubscribeToTask`, with keep-alive comments. Built, likewise but for the TCK.
-3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_get/3`, `a2a_cancel/3`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent. Built and tested in the tree; the sample agent is still to do, as it needs the SDK installed.
+3. **The calling side:** `a2a_card/2`, `a2a_send/4`, `a2a_get/3`, `a2a_cancel/3`, `a2a_stream/4`, `a2a_actor/2` and `a2a_tool/2`, tested against the server of step 1, then against the Python SDK's sample agent. Built and tested in the tree, and against the SDK's sample agent.
 4. **Later, each on its own:**
-   - the HTTP+JSON binding (the same handlers behind other paths);
+   - the HTTP+JSON binding (the same handlers behind other paths). Built, on both sides, and checked against the SDK both ways;
    - push notifications;
    - the extended card;
    - signed cards, with JCS and signing done on main first.
@@ -514,6 +545,7 @@ Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stu
    - Option: JSON-RPC, which reuses `library(mcp)`'s request handling.
    - Option: HTTP+JSON, which needs no envelope.
    - Suggested: JSON-RPC.
+   - Settled: JSON-RPC first; HTTP+JSON followed in step 4.
 3. **Requests that wait** (*Threads and requests*).
    - Option: `workers(N)` in `http_server/2`.
    - Option: `http_spawn/2`.
@@ -545,6 +577,10 @@ Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stu
     - Option: a task that ends `rejected` at once. That tells the client this task was refused, not that the server is busy.
     - Option: JSON-RPC's -32603, internal error.
     - Suggested: 503, which says to try again later, as the server already does.
+12. **Which bindings a server speaks** (*HTTP+JSON*).
+    - Option: both, JSON-RPC listed first, so a client that speaks either finds one, and the SDK's client, which takes JSON-RPC unless told otherwise, gets it.
+    - Option: JSON-RPC only unless asked, which keeps the paths a server answers to fewer.
+    - Built: both, with `bindings(Bs)` to choose.
 
 ## Spec points
 
@@ -564,7 +600,8 @@ Step 3's are in `tests/misc/a2a_client.sh`, against the server of step 1 and stu
   - the server ends a stream on `TASK_STATE_INPUT_REQUIRED` as well as on the terminal states, though the spec names only the terminal; it does not end one on `TASK_STATE_AUTH_REQUIRED`;
   - its client yields every event it is given, and stops only when the stream closes or a `message` event comes.
 - **Errors** over JSON-RPC go with HTTP 200, with `data` as a list holding one `google.rpc.ErrorInfo`.
+- **Errors over HTTP+JSON** are `google.rpc.Status` as JSON, as *What's new in v1* says and the SDK sends, though one example in section 6 shows `application/problem+json`. The SDK's client maps them back by the first `ErrorInfo`'s reason.
+- **`SubscribeToTask` over HTTP+JSON** is `GET` in the proto, but the SDK's client POSTs, and its server takes both.
 
 **Still open:**
-- How errors are encoded over HTTP+JSON. *What's new in v1* says `google.rpc.Status` as JSON, but one example in section 6 shows `application/problem+json`. It matters only when that binding is built.
 - Which backward-compatible card fields the SDK adds when it serves a card, as 0.3 clients may look for them. That matters only if 0.3 is served.

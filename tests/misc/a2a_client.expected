@@ -18,6 +18,7 @@ error domain_error/2 (a2a_tool/3)
 tester, Runs test tasks, 1.2.3
 skill echo: Echo, Says it back, [test], [echo hi]
 interface http://127.0.0.1:3484/a2a JSONRPC 1.0
+interface http://127.0.0.1:3484/a2a HTTP+JSON 1.0
 provider Example https://example.org
 input_modes [text/plain]
 output_modes [text/plain]
@@ -26,7 +27,7 @@ push_notifications(false)
 trailing slashes: tester
 Stub agent
 skill s: Stubbing, Stubs, [stub], []
-interface http://127.0.0.1:3486/elsewhere HTTP+JSON 1.0
+interface http://127.0.0.1:3486/elsewhere GRPC 1.0
 interface http://127.0.0.1:3486/rpc JSONRPC 1.0
 documentation_url https://example.org/doc
 icon_url https://example.org/i.png
@@ -40,18 +41,18 @@ revalidated: [none,"v1"]
 /aged: [none,none,none]
 /bare: [none,"b1"]
 token server: security_schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
-interface http://127.0.0.1:3486/elsewhere HTTP+JSON 1.0
+interface http://127.0.0.1:3486/elsewhere GRPC 1.0
 interface http://127.0.0.1:3486/rpc JSONRPC 0.3
-a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
 Old agent
 interface http://127.0.0.1:3486/rpc JSONRPC 0.3.0
 interface http://127.0.0.1:3486/rest HTTP+JSON 0.3.0
-a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
 sparse: [] [] [] []
 task completed: hello back
-a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
-a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
-a2a_error -32009: The agent has no JSON-RPC interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
 a2a_error -32006: The card is not JSON (a2a_card/2)
 a2a_error http(404): no such page (a2a_card/2)
 socket_error econnrefused

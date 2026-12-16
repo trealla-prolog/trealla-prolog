@@ -158,7 +158,7 @@ big_limit(L) :-
 	L is (T1 - T0) + (T2 - T1) / 2.
 
 card(Streaming, Version, Headers) :-
-	format(chars(J), "{\"name\":\"Stub agent\",\"description\":\"A stub\",\"version\":\"0.1\",\"supportedInterfaces\":[{\"url\":\"http://127.0.0.1:3486/elsewhere\",\"protocolBinding\":\"HTTP+JSON\",\"protocolVersion\":\"1.0\"},{\"url\":\"http://127.0.0.1:3486/rpc\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"~s\",\"tenant\":\"t1\"}],\"capabilities\":{\"streaming\":~w,\"extendedAgentCard\":false},\"documentationUrl\":\"https://example.org/doc\",\"iconUrl\":\"https://example.org/i.png\",\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"s\",\"name\":\"Stubbing\",\"description\":\"Stubs\",\"tags\":[\"stub\"]}],\"extra\":{\"ignored\":true}}", [Version, Streaming]),
+	format(chars(J), "{\"name\":\"Stub agent\",\"description\":\"A stub\",\"version\":\"0.1\",\"supportedInterfaces\":[{\"url\":\"http://127.0.0.1:3486/elsewhere\",\"protocolBinding\":\"GRPC\",\"protocolVersion\":\"1.0\"},{\"url\":\"http://127.0.0.1:3486/rpc\",\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"~s\",\"tenant\":\"t1\"}],\"capabilities\":{\"streaming\":~w,\"extendedAgentCard\":false},\"documentationUrl\":\"https://example.org/doc\",\"iconUrl\":\"https://example.org/i.png\",\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"s\",\"name\":\"Stubbing\",\"description\":\"Stubs\",\"tags\":[\"stub\"]}],\"extra\":{\"ignored\":true}}", [Version, Streaming]),
 	format("Content-type: application/json~n"),
 	format(Headers),
 	format("~n~s", [J]).
@@ -515,11 +515,11 @@ sends :-
 			[0'", 255, 0'"], Rr),
 		(append(_, Sfx, Rr), append("-32700", _, Sfx) -> format("a request that isn't UTF-8: Parse error~n") ; format("~s~n", [Rr])))),
 	show(a2a_send(U, [foo], _, [])),
-	show(a2a:token_scheme("https://a.example", agent("http://a.example/rpc", none, false), [x], a2a_send/4)),
-	show(a2a:token_scheme("https://a.example", agent("a.example/rpc", none, false), [x], a2a_send/4)),
-	show((a2a:token_scheme("https://a.example", agent("https://b.example/rpc", none, false), [x], a2a_send/4),
-		a2a:token_scheme("http://a.example", agent("http://a.example/rpc", none, false), [x], a2a_send/4),
-		a2a:token_scheme("https://a.example", agent("http://a.example/rpc", none, false), [], a2a_send/4),
+	show(a2a:token_scheme("https://a.example", agent("http://a.example/rpc", none, false, jsonrpc), [x], a2a_send/4)),
+	show(a2a:token_scheme("https://a.example", agent("a.example/rpc", none, false, jsonrpc), [x], a2a_send/4)),
+	show((a2a:token_scheme("https://a.example", agent("https://b.example/rpc", none, false, jsonrpc), [x], a2a_send/4),
+		a2a:token_scheme("http://a.example", agent("http://a.example/rpc", none, false, jsonrpc), [x], a2a_send/4),
+		a2a:token_scheme("https://a.example", agent("http://a.example/rpc", none, false, jsonrpc), [], a2a_send/4),
 		format("token schemes otherwise allowed~n"))).
 
 streams :-
