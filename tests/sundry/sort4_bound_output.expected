@@ -1,0 +1,14 @@
+no
+yes
+no
+yes
+no
+no
+yes
+no
+yes
+yes
+no
+error(type_error(list,foo))
+error(type_error(pair,x))
+yes

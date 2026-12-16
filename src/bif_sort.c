@@ -390,19 +390,10 @@ static bool bif_sort_4(query *q)
 	if (is_partial)
 		return throw_error(q, p3, p3_ctx, "instantiation_error", "list");
 
+	// Unlike keysort/2's, the elements of a bound Sorted are not checked: a wrong one fails the unify, as in SWI
+
 	if (is_iso_list(p4) && !check_list(q, p4, p4_ctx, &is_partial, &skip2) && !is_partial)
 		return throw_error(q, p4, p4_ctx, "type_error", "list");
-
-	if (is_iso_list(p4)) {
-		PROLOG_LIST_HANDLER(p4);
-		cell *tmp_h = PROLOG_LIST_HEAD(p4);
-		tmp_h = deref(q, tmp_h, p4_ctx);
-		pl_ctx tmp_h_ctx = q->latest_ctx;
-		PROLOG_LIST_TAIL(p4);
-
-		if (!is_var(tmp_h) && (!is_compound(tmp_h) || strcmp(C_STR(q, tmp_h), "-")))
-			return throw_error(q, tmp_h, tmp_h_ctx, "type_error", "pair");
-	}
 
 	if (is_nil(p3))
 		return unify(q, p4, p4_ctx, make_nil(), q->st.cur_ctx);

@@ -2125,6 +2125,78 @@ static bool read_term_interrupted(query *q, stream *str)
 	return throw_read_timeout(q, str);
 }
 
+// An output looked up before an earlier one was bound may be that one: read_term(S, T, [variable_names(T)])
+
+static cell *refresh_output(query *q, cell *c, pl_ctx *c_ctx)
+{
+	if (!is_var(c))
+		return c;
+
+	c = deref(q, c, *c_ctx);
+	*c_ctx = q->latest_ctx;
+	return c;
+}
+
+// The positions/2 and line_counts/2 options, once the term or end of file is read: their arguments may be bound
+
+static bool unify_read_positions(query *q, stream *str, cell *p2, pl_ctx p2_ctx)
+{
+	cell *p22 = p2;
+	pl_ctx p22_ctx = p2_ctx;
+	PROLOG_LIST_HANDLER(p22);
+
+	while (is_list(p22)) {
+		cell *h = PROLOG_LIST_HEAD(p22);
+		h = deref(q, h, p22_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (is_var(h))
+			return throw_error(q, p2, p2_ctx, "instantiation_error", "read_option");
+
+		if (!CMP_STRING_TO_CSTR(q, h, "positions") && (get_arity(h) == 2)) {
+			cell *p = h+1;
+			p = deref(q, p, h_ctx);
+			pl_ctx p_ctx = q->latest_ctx;
+			cell tmp;
+			make_int(&tmp, str->p->pos_start);
+
+			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
+				return false;
+
+			p = h+2;
+			p = deref(q, p, h_ctx);
+			p_ctx = q->latest_ctx;
+			make_int(&tmp, stream_tell(str));
+
+			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
+				return false;
+		} else if (!CMP_STRING_TO_CSTR(q, h, "line_counts") && (get_arity(h) == 2)) {
+			cell *p = h+1;
+			p = deref(q, p, h_ctx);
+			pl_ctx p_ctx = q->latest_ctx;
+			cell tmp;
+			make_int(&tmp, str->p->line_num_start);
+
+			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
+				return false;
+
+			p = h+2;
+			p = deref(q, p, h_ctx);
+			p_ctx = q->latest_ctx;
+			make_int(&tmp, str->p->line_num);
+
+			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
+				return false;
+		}
+
+		p22 = PROLOG_LIST_TAIL(p22);
+		p22 = deref(q, p22, p22_ctx);
+		p22_ctx = q->latest_ctx;
+	}
+
+	return true;
+}
+
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
 	if (!str->p) {
@@ -2254,63 +2326,35 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 				if (str->eof_action == eof_action_reset)
 					stream_clearerr(str);
 
-				if (vars)
+				if (vars) {
+					vars = refresh_output(q, vars, &vars_ctx);
+
 					if (!unify(q, vars, vars_ctx, make_nil(), q->st.cur_ctx))
 						return false;
+				}
 
-				if (varnames)
+				if (varnames) {
+					varnames = refresh_output(q, varnames, &varnames_ctx);
+
 					if (!unify(q, varnames, varnames_ctx, make_nil(), q->st.cur_ctx))
 						return false;
+				}
 
-				if (sings)
+				if (sings) {
+					sings = refresh_output(q, sings, &sings_ctx);
+
 					if (!unify(q, sings, sings_ctx, make_nil(), q->st.cur_ctx))
 						return false;
-
-				cell *p22 = p2;
-				pl_ctx p22_ctx = p2_ctx;
-				PROLOG_LIST_HANDLER(p22);
-
-				while (is_list(p22)) {
-					cell *h = PROLOG_LIST_HEAD(p22);
-					h = deref(q, h, p22_ctx);
-					pl_ctx h_ctx = q->latest_ctx;
-
-					if (is_var(h))
-						return throw_error(q, p2, p2_ctx, "instantiation_error", "read_option");
-
-					if (!CMP_STRING_TO_CSTR(q, h, "positions") && (get_arity(h) == 2)) {
-						cell *p = h+1;
-						p = deref(q, p, h_ctx);
-						pl_ctx p_ctx = q->latest_ctx;
-						cell tmp;
-						make_int(&tmp, str->p->pos_start);
-						unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-						p = h+2;
-						p = deref(q, p, h_ctx);
-						p_ctx = q->latest_ctx;
-						make_int(&tmp, stream_tell(str));
-						unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-					} else if (!CMP_STRING_TO_CSTR(q, h, "line_counts") && (get_arity(h) == 2)) {
-						cell *p = h+1;
-						p = deref(q, p, h_ctx);
-						pl_ctx p_ctx = q->latest_ctx;
-						cell tmp;
-						make_int(&tmp, str->p->line_num_start);
-						unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-						p = h+2;
-						p = deref(q, p, h_ctx);
-						p_ctx = q->latest_ctx;
-						make_int(&tmp, str->p->line_num);
-						unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-					}
-
-					p22 = PROLOG_LIST_TAIL(p22);
-					p22 = deref(q, p22, p22_ctx);
-					p22_ctx = q->latest_ctx;
 				}
+
+				bool ok = unify_read_positions(q, str, p2, p2_ctx);
+
+				if (!ok || q->did_throw)
+					return ok;
 
 				cell tmp;
 				make_atom(&tmp, g_eof_s);
+				p1 = refresh_output(q, p1, &p1_ctx);
 				return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 			}
 
@@ -2375,62 +2419,15 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 
 	str->p->do_read_term = false;
 
-	cell *p22 = p2;
-	pl_ctx p22_ctx = p2_ctx;
-	PROLOG_LIST_HANDLER(p22);
+	bool ok = unify_read_positions(q, str, p2, p2_ctx);
 
-	while (is_list(p22)) {
-		cell *h = PROLOG_LIST_HEAD(p22);
-		h = deref(q, h, p22_ctx);
-		pl_ctx h_ctx = q->latest_ctx;
-
-		if (is_var(h))
-			return throw_error(q, p2, p2_ctx, "instantiation_error", "read_option");
-
-		if (!CMP_STRING_TO_CSTR(q, h, "positions") && (get_arity(h) == 2)) {
-			cell *p = h+1;
-			p = deref(q, p, h_ctx);
-			pl_ctx p_ctx = q->latest_ctx;
-			cell tmp;
-			make_int(&tmp, str->p->pos_start);
-
-			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
-				return false;
-
-			p = h+2;
-			p = deref(q, p, h_ctx);
-			p_ctx = q->latest_ctx;
-			make_int(&tmp, stream_tell(str));
-
-			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
-				return false;
-		} else if (!CMP_STRING_TO_CSTR(q, h, "line_counts") && (get_arity(h) == 2)) {
-			cell *p = h+1;
-			p = deref(q, p, h_ctx);
-			pl_ctx p_ctx = q->latest_ctx;
-			cell tmp;
-			make_int(&tmp, str->p->line_num_start);
-
-			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
-				return false;
-
-			p = h+2;
-			p = deref(q, p, h_ctx);
-			p_ctx = q->latest_ctx;
-			make_int(&tmp, str->p->line_num);
-
-			if (!unify(q, p, p_ctx, &tmp, q->st.cur_ctx))
-				return false;
-		}
-
-		p22 = PROLOG_LIST_TAIL(p22);
-		p22 = deref(q, p22, p22_ctx);
-		p22_ctx = q->latest_ctx;
-	}
+	if (!ok || q->did_throw)
+		return ok;
 
 	if (!str->p->cl->cidx) {
 		cell tmp;
 		make_atom(&tmp, g_eof_s);
+		p1 = refresh_output(q, p1, &p1_ctx);
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -2447,6 +2444,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		collect_vars(q, str->p->cl->cells, q->st.cur_ctx);
 
 	if (vars) {
+		vars = refresh_output(q, vars, &vars_ctx);
 		unsigned cnt = q->tab_idx;
 		unsigned idx = 0;
 
@@ -2484,6 +2482,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	}
 
 	if (varnames) {
+		varnames = refresh_output(q, varnames, &varnames_ctx);
 		unsigned cnt = 0;
 		CHECKED(init_tmp_heap(q));
 		unsigned idx = 0;
@@ -2536,6 +2535,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	}
 
 	if (sings) {
+		sings = refresh_output(q, sings, &sings_ctx);
 		unsigned cnt = 0;
 		CHECKED(init_tmp_heap(q));
 		unsigned idx = 0;
@@ -2600,7 +2600,9 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	// A term that is only a variable may be bound by now, by the unifications above.
 
 	cell *t = deref(q, tmp, q->st.cur_ctx);
-	bool ok = unify(q, p1, p1_ctx, t, q->latest_ctx);
+	pl_ctx t_ctx = q->latest_ctx;
+	p1 = refresh_output(q, p1, &p1_ctx);
+	ok = unify(q, p1, p1_ctx, t, t_ctx);
 	clear_clause(str->p->cl);
 	return ok;
 }
@@ -4658,15 +4660,13 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 
 	cell tmp;
 
-	if (*rest) {
-		const char *ptr = strstr(src, rest);
-		size_t off = ptr - src;
-		size_t len = srclen - off;
+	// The parser reads src in place, so what is left starts at rest: a search for its text could find it earlier
 
-		if (free_src)
+	if (*rest) {
+		if (free_src || (rest < src) || (rest > (src + srclen)))
 			make_string(&tmp, rest);
 		else
-			make_slice(q, &tmp, p_chars, off, len);
+			make_slice(q, &tmp, p_chars, rest - src, srclen - (rest - src));
 	} else {
 		make_atom(&tmp, g_nil_s);
 	}
@@ -4676,7 +4676,8 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 	if (free_src)
 		TPL_free(src);
 
-	unify(q, p_rest, p_rest_ctx, &tmp, q->st.cur_ctx);
+	p_rest = refresh_output(q, p_rest, &p_rest_ctx);
+	ok = unify(q, p_rest, p_rest_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }

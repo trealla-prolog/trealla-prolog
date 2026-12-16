@@ -1,0 +1,9 @@
+repeat_string-yes
+repeat_later-yes
+repeat_chars-yes
+repeat_utf8-yes
+repeat_opts-yes
+last_term-yes
+bound_rest_right-yes
+bound_rest_wrong-no
+rest_is_term-no

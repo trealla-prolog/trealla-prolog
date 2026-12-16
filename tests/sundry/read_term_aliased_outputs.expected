@@ -1,0 +1,14 @@
+atom_to_term-no
+atom_to_term_atom-no
+atom_to_term_plain-yes
+from_atom-no
+term_string-no
+names_singletons_differ-no
+names_singletons_same-yes
+vars_singletons_differ-no
+vars_names_empty-yes
+term_is_vars-no
+term_is_vars_nil-yes
+eof_term_is_vars-no
+eof_names_nil-no
+plain-yes

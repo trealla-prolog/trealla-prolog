@@ -2864,14 +2864,13 @@ static void collapse_cut_frame(query *q)
 		pop_trail(q);
 
 	// Only this frame's heap goes, as its return would take it: a frame below lo, resumed since lo began, may have
-	// built on the heap in between.
+	// built on the heap in between. No trail entry of theirs is left: later scans start at the top, not lo's start.
 
-	const pl_idx tp = f_lo->tp;
 	*f_lo = *f;
 	f_lo->slots = base;
 	f_lo->ovf = q->slot_pages->slots;
 	f_lo->initial_slots = f_lo->actual_slots = num_vars;
-	f_lo->tp = tp;
+	f_lo->tp = q->st.tp;
 	q->total_recovs += cur - lo;
 	q->st.cur_ctx = lo;
 	q->st.fp = lo + 1;

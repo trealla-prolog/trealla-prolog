@@ -1,0 +1,9 @@
+eof(end_of_file,1,1)
+eof_after_lines(end_of_file,3,3)
+term(f(x),3,4)
+eof_start_wrong-no
+eof_end_wrong-no
+eof_both_right-yes
+eof_term_is_start-no
+term_start_wrong-no
+term_both_right-yes

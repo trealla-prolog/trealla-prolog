@@ -239,13 +239,18 @@ static bool bif_findnsols_4(query *q)
 		if (check_body_callable(tmp2))
 			return throw_error(q, p2, p2_ctx, "type_error", "callable");
 
+		// No solutions are wanted, so Goal isn't called: one empty chunk, as in SWI
+
+		if (!nsols)
+			return unify(q, p3, p3_ctx, make_nil(), q->st.cur_ctx);
+
 		if (!grab_queuen(q))
 			return throw_error(q, p2, p2_ctx, "resource_error", "max_queues");
 
 		cell *tmp;
 		pl_idx num_cells;
 
-		tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+3+1+p3->num_cells+1);
+		tmp = prepare_call(q, CALL_NOSKIP, tmp2, p2_ctx, 1+p1->num_cells+3+1+p3->num_cells+2+1);
 		CHECKED(tmp, drop_queuen(q));
 		num_cells = tmp2->num_cells;
 		make_instr(tmp+num_cells++, g_sys_queue_s, bif_sys_queue_1, 1, p1->num_cells);
@@ -256,18 +261,18 @@ static bool bif_findnsols_4(query *q)
 
 		make_instr(tmp+num_cells++, g_sys_list_s, bif_sys_list_1, 1, p3->num_cells);
 		num_cells += dup_cells_by_ref(tmp+num_cells, p3, p3_ctx, p3->num_cells);
+
+		// A full chunk that leaves Goal no choices is the last: the barrier goes, and with it the retry below
+
+		make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
+		make_uint(tmp+num_cells++, q->st.cp);
 		make_call(q, tmp+num_cells);
 		CHECKED(push_barrier(q), drop_queuen(q));
 		q->st.instr = tmp;
 		return true;
 	}
 
-	if (!queuen_used(q)) {
-		drop_queuen(q);
-		return false;
-	}
-
-	// Retry takes the queue
+	// Goal has no more solutions: what is queued is the last chunk, empty if there were none or a chunk took them
 
 	cell *l = queue_to_list(q);
 	CHECKED(l);
