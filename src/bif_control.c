@@ -1768,6 +1768,8 @@ bool find_exception_handler_(query *q, cell *ball)
 			continue;
 		}
 
+		cell *hook_ball = q->ball;
+		pl_ctx hook_ball_ctx = q->ball_ctx;
 		q->ball = NULL;
 
 		// Phase 2: arm the recover goal. A nested throw during phase 1
@@ -1776,6 +1778,13 @@ bool find_exception_handler_(query *q, cell *ball)
 		if ((q->retry == QUERY_EXCEPTION) || (q->retry == QUERY_ABORT)) {
 			if (!fn(q))
 				continue;
+		}
+
+		// The catcher's match woke a hook, which decides before Recovery whether this catcher takes the ball.
+
+		if (q->run_hook && !do_catch_hook(q, hook_ball, hook_ball_ctx)) {
+			q->oom = q->error = true;
+			return false;
 		}
 
 		return true;

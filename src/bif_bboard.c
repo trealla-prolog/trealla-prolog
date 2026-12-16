@@ -559,7 +559,10 @@ static bool bif_bb_get_2(query *q)
 	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 }
 
-static bool bif_bb_delete_2(query *q)
+// '$bb_delete'(K, '$bb'(T), Mode): a match that woke a hook leaves the entry, binding a variable Mode to true for
+// bb_delete/2 to call again with Mode = commit once the hooks have accepted it, as SWI's retract/1 waits for them.
+
+static bool bif_sys_bb_delete_3(query *q)
 {
 	GET_FIRST_ARG(p1,nonvar);
 
@@ -615,12 +618,20 @@ static bool bif_bb_delete_2(query *q)
 
 	GET_FIRST_ARG(p1x,nonvar);
 	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
 
 	if (DO_DUMP) DUMP_TERM2("bb_delete", tmpbuf, tmp, q->st.cur_ctx, 1);
 
 	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 		prolog_unlock(q->pl);
 		return false;
+	}
+
+	if (q->run_hook && is_var(p3)) {
+		prolog_unlock(q->pl);
+		cell tmp2;
+		make_atom(&tmp2, g_true_s);
+		return unify(q, p3, p3_ctx, &tmp2, q->st.cur_ctx);
 	}
 
 	bool ok = sl_del(m->keyval, key);
@@ -634,11 +645,12 @@ static bool bif_bb_delete_2(query *q)
 	return ok;
 }
 
-// '$bb_update'(K, '$bb'(Old), '$bb'(New)) under one hold of the lock, so
+// '$bb_update'(K, '$bb'(Old), '$bb'(New), Mode) under one hold of the lock, so
 // no other thread's put lands between reading Old and storing New. New is
-// copied after unifying Old, so it sees what that bound.
+// copied after unifying Old, so it sees what that bound. Mode is as for
+// '$bb_delete'/3: a hook woken by Old's match is let run before the store.
 
-static bool bif_sys_bb_update_3(query *q)
+static bool bif_sys_bb_update_4(query *q)
 {
 	GET_FIRST_ARG(p1,nonvar);
 
@@ -697,11 +709,20 @@ static bool bif_sys_bb_update_3(query *q)
 	GET_FIRST_ARG(p1x,nonvar);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,any);
 
 	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 		prolog_unlock(q->pl);
 		TPL_free(key2);
 		return false;
+	}
+
+	if (q->run_hook && is_var(p4)) {
+		prolog_unlock(q->pl);
+		TPL_free(key2);
+		cell tmp2;
+		make_atom(&tmp2, g_true_s);
+		return unify(q, p4, p4_ctx, &tmp2, q->st.cur_ctx);
 	}
 
 	bool cyclic;
@@ -1075,8 +1096,8 @@ builtins g_bboard_bifs[] =
 	{"$bb_b_put", 2, bif_bb_b_put_2, ":atom,+term", false, false, BLAH},
 	{"$bb_put", 2, bif_bb_put_2, ":atom,+term", false, false, BLAH},
 	{"$bb_get", 2, bif_bb_get_2, ":atom,?term", false, false, BLAH},
-	{"$bb_delete", 2, bif_bb_delete_2, ":atom,?term", false, false, BLAH},
-	{"$bb_update", 3, bif_sys_bb_update_3, ":atom,?term,+term", false, false, BLAH},
+	{"$bb_delete", 3, bif_sys_bb_delete_3, ":atom,?term,?atom", false, false, BLAH},
+	{"$bb_update", 4, bif_sys_bb_update_4, ":atom,?term,+term,?atom", false, false, BLAH},
 	{"$gvar_put", 3, bif_sys_gvar_put_3, "+atom,+term,+atom", false, false, BLAH},
 	{"$gvar_get", 2, bif_sys_gvar_get_2, "+atom,?term", false, false, BLAH},
 	{"$gvar_del", 1, bif_sys_gvar_del_1, "+atom", false, false, BLAH},

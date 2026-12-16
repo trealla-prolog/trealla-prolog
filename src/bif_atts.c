@@ -531,7 +531,7 @@ static bool bif_sys_mark_start_1(query * q)
 // The hooks for the bindings since before_hook_tp, then 'after' if given: retract/1 erases its clause there, so a hook
 // that refuses the match leaves the clause in place for backtracking.
 
-bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
+static void arm_post_unify_hook(query *q)
 {
 	q->run_hook = false;
 	q->undo_lo_tp = q->before_hook_tp;
@@ -541,6 +541,11 @@ bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
 
 	q->hook_prev_tp = q->hook_tp;
 	q->hook_tp = q->st.tp;
+}
+
+bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
+{
+	arm_post_unify_hook(q);
 	//printf("*** post_unify_hook lo=%u, hi=%u\n", q->undo_lo_tp, q->undo_hi_tp);
 	const pl_idx n = after ? after->num_cells : 0;
 	cell *tmp = alloc_heap(q, 3 + n);
@@ -556,6 +561,31 @@ bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
 bool do_post_unify_hook(query *q, bool is_builtin)
 {
 	return do_post_unify_hook_then(q, is_builtin, NULL);
+}
+
+// The hooks a catcher's match with the ball woke, run before Recovery by '$catch_hook'(Ball), which throws the ball
+// on to the next catcher out if they refuse it, as SWI and Scryer do.
+
+bool do_catch_hook(query *q, cell *ball, pl_ctx ball_ctx)
+{
+	arm_post_unify_hook(q);
+	cell *tmp = alloc_heap(q, 3);
+	if (!tmp) return false;
+	make_instr(tmp, new_atom(q->pl, "$catch_hook"), NULL, 1, 1);
+
+	if (is_compound(ball))
+		make_indirect(tmp+1, ball, ball_ctx);
+	else {
+		tmp[1] = *ball;
+		share_cell(ball);
+	}
+
+	// Back to Recovery as the engine would have gone on: running the instruction armed, or stepping past it.
+
+	q->noskip ? make_call_redo(q, tmp+2) : make_call(q, tmp+2);
+	q->st.instr = tmp;
+	q->noskip = true;
+	return true;
 }
 
 builtins g_atts_bifs[] =

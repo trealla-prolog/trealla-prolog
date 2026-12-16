@@ -92,7 +92,10 @@ bb_get(K, T) :-
 	'$bb_get'(K, '$bb'(T)).
 
 bb_delete(K, T) :-
-	'$bb_delete'(K, '$bb'(T)).
+	'$bb_delete'(K, '$bb'(T), Hooked),
+	(	Hooked == true -> '$bb_delete'(K, '$bb'(T), commit)
+	;	true
+	).
 
 % call_with_inference_limit/3 as SWI has it: Result is ! for a deterministic
 % success, true with choicepoints left, inference_limit_exceeded when the
@@ -300,7 +303,10 @@ A =@= B :- variant(A, B).
 A \=@= B :- \+ variant(A, B).
 
 bb_update(K, O, N) :-
-	'$bb_update'(K, '$bb'(O), '$bb'(N)).
+	'$bb_update'(K, '$bb'(O), '$bb'(N), Hooked),
+	(	Hooked == true -> '$bb_update'(K, '$bb'(O), '$bb'(N), commit)
+	;	true
+	).
 
 :- help(writeln(+term), [iso(false),deprecated(true)]).
 :- help(writeln(+stream,+term), [iso(false),deprecated(true)]).
@@ -494,6 +500,13 @@ current_prolog_flag(P, A) :-
 
 argv(L) :- current_prolog_flag(argv, L).
 raw_argv(L) :- current_prolog_flag(raw_argv, L).
+
+% A catcher's match with the ball woke these hooks: if they refuse it, the next catcher out gets the ball.
+
+'$catch_hook'(Ball) :-
+	(	'$post_unify_hook' *-> true
+	;	throw(Ball)
+	).
 
 '$post_unify_hook' :-
 	'$undo_trail'(Vars, State),
