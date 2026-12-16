@@ -2,14 +2,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "prolog.h"
 #include "query.h"
+
+// Each element's key, the element itself or the argument sorted on, is found once, before sorting.
 
 typedef struct {
 	query *q;
-	cell *c;
-	pl_ctx c_ctx;
+	cell *c, *key;
+	pl_ctx c_ctx, key_ctx;
 	size_t order;
-	int8_t arg;
 	bool ascending:1;
 } basepair;
 
@@ -18,27 +20,7 @@ static int nodecmp_term(const void *ptr1, const void *ptr2)
 	const basepair *cp1 = (const basepair*)ptr1;
 	const basepair *cp2 = (const basepair*)ptr2;
 	bool ascending = cp1->ascending;
-	query *q = cp1->q;
-	int arg = cp1->arg;
-	cell *p1 = cp1->c, *p2 = cp2->c;
-	pl_ctx p1_ctx = cp1->c_ctx, p2_ctx = cp2->c_ctx;
-
-	if ((arg > 0) && (get_arity(p1) >= (uint32_t)arg)) {
-		p1 = p1 + 1;
-		p2 = p2 + 1;
-
-		while (--arg > 0) {
-			p1 += p1->num_cells;
-			p2 += p2->num_cells;
-		}
-
-		p1 = deref(q, p1, p1_ctx);
-		p1_ctx = q->latest_ctx;
-		p2 = deref(q, p2, p2_ctx);
-		p2_ctx = q->latest_ctx;
-	}
-
-	int ok = compare(q, p1, p1_ctx, p2, p2_ctx);
+	int ok = compare(cp1->q, cp1->key, cp1->key_ctx, cp2->key, cp2->key_ctx);
 
 	if (ascending)
 		return ok < 0 ? -1 : ok > 0 ? 1 : 0;
@@ -91,17 +73,21 @@ static cell *nodesort(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool keysor
 		base[idx].q = q;
 		base[idx].order = idx;
 		base[idx].ascending = true;
-		base[idx].arg = keysort ? 1 : 0;
+		base[idx].key = h;
+		base[idx].key_ctx = h_ctx;
 
 		if (is_compound(h))
 			vars++;
 
 		if (keysort) {
-			if (!is_compound(h) || strcmp(C_STR(q, h), "-")) {
+			if (!is_compound(h) || (get_arity(h) != 2) || strcmp(C_STR(q, h), "-")) {
 				*status = throw_error(q, h, h_ctx, "type_error", "pair");
 				TPL_free(base);
 				return NULL;
 			}
+
+			base[idx].key = deref(q, h+1, h_ctx);
+			base[idx].key_ctx = q->latest_ctx;
 		}
 
 		p1 = PROLOG_LIST_TAIL(p1);
@@ -286,8 +272,43 @@ static bool bif_iso_keysort_2(query *q)
 	return unify(q, p2x, p2x_ctx, l, p1x_ctx);
 }
 
-static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascending, int arg, bool *status)
+// SWI's error for an element without the Key'th argument, existence_error(argument, Key, Element): throw_error()
+// can't make it, as it makes atoms of the arguments after the first.
+
+static bool throw_no_key_arg(query *q, cell *k, cell *c, pl_ctx c_ctx)
 {
+	cell *tmp = alloc_heap(q, 7+c->num_cells);
+
+	if (!tmp)
+		return throw_error(q, c, c_ctx, "resource_error", "memory");
+
+	pl_idx n = 0;
+	make_instr(tmp+n++, g_error_s, NULL, 2, 6+c->num_cells);
+	make_instr(tmp+n++, new_atom(q->pl, "existence_error"), NULL, 3, 2+c->num_cells);
+	make_atom(tmp+n++, new_atom(q->pl, "argument"));
+	tmp[n++] = *k;
+	share_cell(k);
+	n += dup_cells_by_ref(tmp+n, c, c_ctx, c->num_cells);
+	make_instr(tmp+n, g_slash_s, NULL, 2, 2);
+	SET_OP(tmp+n, OP_YFX);
+	n++;
+	make_atom(tmp+n++, new_atom(q->pl, "sort"));
+	make_int(tmp+n, 4);
+	cell *img = make_ball_image(q, tmp, c_ctx);
+
+	if (!img)
+		return throw_error(q, c, c_ctx, "resource_error", "memory");
+
+	q->did_throw = true;
+	bool ok = find_exception_handler(q, img);
+	free_ball_image(img);
+	return ok;
+}
+
+static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascending, cell *k, bool *status)
+{
+	const pl_uint key = is_bigint(k) ? (pl_uint)-1 : (pl_uint)get_smallint(k);
+
 	pl_int max = PL_INT_MAX, skip = 0;
 	pl_ctx tmp_ctx = p1_ctx;
 	cell tmp = {0};
@@ -303,12 +324,40 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 	while (is_list(p1)) {
 		cell *h = deref(q, PROLOG_LIST_HEAD(p1), p1_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
+		base[idx].key = h;
+		base[idx].key_ctx = h_ctx;
+
+		// As SWI: every element has the Key'th argument, even one alone, checked in order before sorting. A string
+		// is the list it stands for.
+
+		if (key && is_string(h)) {
+			h = string_to_chars_list(q, h);
+			h_ctx = q->st.cur_ctx;
+		}
+
+		if (key && (is_var(h) || !is_compound(h) || (get_arity(h) < key))) {
+			*status = is_var(h) ? throw_error(q, h, h_ctx, "instantiation_error", "not_sufficiently_instantiated")
+				: !is_compound(h) ? throw_error(q, h, h_ctx, "type_error", "compound")
+				: throw_no_key_arg(q, k, h, h_ctx);
+			TPL_free(base);
+			return NULL;
+		}
+
+		if (key) {
+			cell *a = h + 1;
+
+			for (pl_uint i = 1; i < key; i++)
+				a += a->num_cells;
+
+			base[idx].key = deref(q, a, h_ctx);
+			base[idx].key_ctx = q->latest_ctx;
+		}
+
 		base[idx].c = h;
 		base[idx].c_ctx = h_ctx;
 		base[idx].q = q;
 		base[idx].order = idx;
 		base[idx].ascending = ascending;
-		base[idx].arg = arg;
 
 		if (is_compound(h))
 			vars++;
@@ -374,7 +423,6 @@ static bool bif_sort_4(query *q)
 	if (is_integer(p1) && is_negative(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 
-	int arg = get_smallint(p1);
 	const char *src = C_STR(q, p2);
 
 	if (!strcmp(src, "@<")) {
@@ -409,8 +457,11 @@ static bool bif_sort_4(query *q)
 	if (skip1 && skip2 && (skip2 > skip1))
 		return false;
 
+	if (is_string(p3))
+		p3 = string_to_chars_list(q, p3);
+
 	bool status = false;
-	cell *l = nodesort4(q, p3, p3_ctx, dedup, ascending, arg, &status);
+	cell *l = nodesort4(q, p3, p3_ctx, dedup, ascending, p1, &status);
 	if (!l) return status;
 	GET_FIRST_ARG(p1x,integer);
 	GET_NEXT_ARG(p2x,atom);
