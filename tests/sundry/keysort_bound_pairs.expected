@@ -1,0 +1,16 @@
+first-caught(type_error(pair,x))
+second-caught(type_error(pair,x))
+second_var-caught(type_error(pair,x))
+partial-caught(type_error(pair,x))
+arity1-caught(type_error(pair,-a))
+arity3-caught(type_error(pair,-(a,b,c)))
+atom_minus-caught(type_error(pair,-))
+ok_vars-yes
+(a-2)/(b-1)
+ok_mismatch-no
+longer-caught(type_error(pair,x))
+shorter-caught(type_error(pair,x))
+nil_in-caught(type_error(pair,x))
+not_list-caught(type_error(list,foo))
+in_bad-caught(type_error(pair,x))
+in_var-caught(instantiation_error)
