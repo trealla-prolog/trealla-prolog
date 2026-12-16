@@ -72,7 +72,7 @@ Closing the gaps, after the positioning, proposes a design for items 1 to 5, and
    - A Web Actors agent exposed through either becomes reachable from the mainstream agent tools.
    - Without one, the platform is an island.
 5. **A tool-calling loop.** `library(llm)` accepts `tool` messages but has no helper for the loop where a model picks a tool and Prolog runs it. Agents would write that loop themselves today.
-6. **Step 7.** The README and `help/1` entries. The runs are done: `ws://` and `wss://` between two machines and with Windows peers (Testing). Nothing should be called a platform until it's merged and documented.
+6. **Step 7.** The README and `help/1` entries. The runs are done: `ws://` and `wss://` between two machines and with Windows peers (Testing). Nothing should be called a platform until it's merged and documented. Done on 2026-12-17: the README's *Nodes* section, with an example run across two processes, its entry in the library list and a line in the features. `help/1` entries, and so rows in the reference table, were decided against.
 
 ### A demo to back it
 
@@ -88,13 +88,13 @@ It needs a language model server, so it would be a sample, not a CI test.
 
 ### Where this ends up
 
-The decision is open. Options:
+Options:
 
 - a README section once step 7 is done;
 - a site page;
 - a Show and tell discussion with the demo.
 
-Nothing is posted until that's decided.
+The README section is written (2026-12-17), so it reaches the site when nodes merges to main, as `util/split_readme.py` splits README into the site's pages. A Show and tell post waits for the demo and is posted only when asked.
 
 ## Closing the gaps
 
@@ -394,7 +394,7 @@ The form a user or a message sees isn't the form the library keeps internally:
 - **Internally,** facts and the C builtins keep a local actor as its integer and a remote one as `X@Node`. `'$actor_resolve'/3` takes any accepted form to the internal one. An integer, `Id@Self`, `Name` or `Name@Self` is local. `X@Node`, with `Node` not this node after aliases are looked up, is remote.
 - **`'$actor_pid'(+P, -Pid)`** takes an internal Pid to the visible one: an integer gives `Id` or `Id@Self`, and anything else is unchanged. It is in C (see C).
 
-The first `node_start/1` refuses once any actor has been spawned, as the sketch said. A supervisor started earlier holds its children as integers. Once a node is up their exits name them `Id@Self`, so `'$sup_msg'/4` would match none of them and would stop its whole tree at the first crash. A program starts its node in its first directive, before loading anything that spawns actors as it loads.
+The first `node_start/1` refuses once any actor has been spawned, as the sketch said. A supervisor started earlier holds its children as integers. Once a node is up their exits name them `Id@Self`, so `'$sup_msg'/4` would match none of them and would stop its whole tree at the first crash. A program starts its node before loading or running anything that spawns actors, as early as it can once the library is loaded.
 
 Where each form is made or matched:
 
@@ -726,7 +726,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `src/bif_predicates.c`: `'$byte_length'/2`.
 - `src/library.c` and `GNUmakefile`: embed `library/actors/webnodes.pl` (key `webnodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
 - `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run, in the Native job.
-- README's actors section, `help/1` entries, `site/pages.json`, and the reference table regenerated with `util/gen_reference.py`.
+- README: the Nodes section under Actors, its library-list entry and a features line. No `help/1` entries, so no reference-table rows. `site/src/remark-try-it.mjs` keeps `node_*` goals out of the playground, as tpl.wasm has no threads.
 - `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3464, with each node's program in `tests/misc/nodes/` (`main.pl`, `peer.pl`, `lifecycle.pl`), a folder `make misc` passes over.
 - `tests/misc/nodes_handshake.pl` and its `.expected`, step 2's test, on port 3461.
 - Closing the gaps: `library/llm.pl` for the tool loop; `library/mcp.pl`, new, embedded as `mcp`; `src/compile.c` and `src/bif_control.c`, so `call(M:G, A...)` keeps its extra arguments when G is unbound at compile time or `M:G` is nested, as a tool's goal is called; and the tests each item names, run by name in CI.
@@ -803,4 +803,4 @@ Each step can be tested alone:
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
-7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. The runs are done: the VM's over `ws://` and `wss://`, and two machines' over both (Testing).
+7. Docs, README, `help/1`, the reference table, the `wss://` run and the Windows VM. Done: the runs, the VM's over `ws://` and `wss://` and two machines' over both (Testing), and the README's *Nodes* section. `help/1` entries, and so the reference table's rows, were decided against.
