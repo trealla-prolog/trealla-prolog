@@ -32,16 +32,14 @@ For programming logic. An ISO Prolog interpreter in C.
 - Tabling
 - Socket(s) library
 
-With garbage collection Trealla Prolog has reached a stable state and is
-now feature-complete as much as is planned. Only bug fixes and incremental
-improvements are to be expected.
-
 Available from: [https://github.com/trealla-prolog/trealla](https://github.com/trealla-prolog/trealla).
 
 Website, with the docs and a playground that runs Trealla in the browser:
 [https://trealla-prolog.github.io/trealla-prolog/](https://trealla-prolog.github.io/trealla-prolog/).
 
 Runs with [Jupyter Notebooks](https://github.com/LogtalkDotOrg/logtalk-jupyter-kernel#readme).
+
+Development now is driven largely by supervised Clause Code sessions.
 
 
 Logo
