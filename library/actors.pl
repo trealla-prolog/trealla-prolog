@@ -382,7 +382,7 @@ actor_exit(P, Reason) :-
 % with Reply fails the call rather than being waited out. Timeout is in
 % seconds, or infinite. The ref is open only while the call waits, as an
 % Erlang alias is: a reply that comes after, such as one past the timeout,
-% is dropped on sending.
+% is dropped on sending. A send that raises leaves no monitor or open ref.
 
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
@@ -396,7 +396,8 @@ actor_call(P, Request, Reply, Timeout) :-
 	actor_monitor(Pid, Ref),
 	task_self(Me),
 	'$task_call_ref'(Ref, true),
-	actor_send(Pid, '$call'('$from'(Me, Ref), Request)),
+	catch(actor_send(Pid, '$call'('$from'(Me, Ref), Request)), E0,
+		('$task_call_ref'(Ref, false), actor_demonitor(Ref, [flush]), throw(E0))),
 	(	catch(task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts]), E,
 			('$task_call_ref'(Ref, false), throw(E)))
 	->	'$task_call_ref'(Ref, false),

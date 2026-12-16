@@ -1970,7 +1970,14 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	return m;
 }
 
-// The N of a ref '$ref'(Me, N) the task q made, else -1.
+// A Pid as Id@Node, as a node's Pids are.
+
+static bool is_at_pid(const cell *c)
+{
+	return is_compound(c) && is_named(c, g_at_s) && (get_arity(c) == 2);
+}
+
+// The N of a ref '$ref'(Me, N) the task q made, else -1. Me is q's id, the Id of an Id@Node its caller unwrapped.
 
 static pl_int own_ref_seq(const query *q, const cell *me, const cell *n)
 {
@@ -1993,7 +2000,8 @@ static bool is_stale_reply(const query *target, const cell *c)
 	if (!is_compound(c) || !is_named(c, g_sys_reply_s) || (get_arity(c) != 2) || !is_ref_term(c + 1))
 		return false;
 
-	const pl_int n = own_ref_seq(target, c + 2, c + 3);		// a message is flat, its ref's arguments in line
+	const cell *me = c + 2, *seq = me + me->num_cells;		// a message is flat, its ref's arguments in line
+	const pl_int n = own_ref_seq(target, is_at_pid(me) ? me + 1 : me, seq);
 
 	if (n < 0)
 		return false;
@@ -2019,6 +2027,11 @@ static bool bif_sys_task_call_ref_2(query *q)
 
 	cell *a1 = p1 + 1, *a2 = a1 + a1->num_cells;
 	const cell *me = deref(q, a1, p1_ctx);
+	pl_ctx me_ctx = q->latest_ctx;
+
+	if (is_at_pid(me))
+		me = deref(q, (cell*)me + 1, me_ctx);
+
 	const cell *seq = deref(q, a2, p1_ctx);
 	const pl_int n = own_ref_seq(q, me, seq);
 
