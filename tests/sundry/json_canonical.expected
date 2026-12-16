@@ -1,0 +1,48 @@
+number 0.0 ok
+number 0.0 ok
+number 5.0e-324 ok
+number -5.0e-324 ok
+number 1.7976931348623157e308 ok
+number -1.7976931348623157e308 ok
+number 9007199254740992 ok
+number -9007199254740992 ok
+number 2.9514790517935283e20 ok
+number 9.999999999999997e22 ok
+number 1.0e23 ok
+number 1.0e21 ok
+number 9.999999999999997e20 ok
+number 9.999999999999999e20 ok
+number 1.0e-6 ok
+number 9.999999999999997e-7 ok
+number 1.0e-7 ok
+number 333333333.33333325 ok
+number -3.3333333333333333e-6 ok
+number 1424953923781206.2 ok
+number 4.5 ok
+number 0.002 ok
+number 1.0e-27 ok
+number 1.0e30 ok
+number 100.0 ok
+number 42 ok
+number -42 ok
+number 9007199254740993 ok
+number 123456789012345678901234567890 ok
+number 7.120236347223045e-307 ok
+rfc_3_2_2 ok
+rfc_3_2_3_order ok
+nested ok
+controls ok
+no_slash_escape ok
+non_ascii_as_is ok
+empty_name ok
+duplicate_name ok
+not_a_value ok
+bad_member ok
+not_a_number ok
+unbound ok
+partial_list ok
+not_a_list ok
+lone_surrogate ok
+too_big ok
+read_back ok
+only_generates ok

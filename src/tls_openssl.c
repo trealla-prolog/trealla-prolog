@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if USE_WOLFSSL
 #include <wolfssl/options.h>
@@ -16,12 +17,32 @@
 #include <wolfssl/openssl/evp.h>
 #include <wolfssl/openssl/hmac.h>
 #include <wolfssl/openssl/x509v3.h>
+#include <wolfssl/openssl/pem.h>
+#include <wolfssl/openssl/ec.h>
+#include <wolfssl/openssl/ecdsa.h>
+#include <wolfssl/openssl/objects.h>
+#include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/ecc.h>
+#include <wolfssl/wolfcrypt/asn_public.h>
 #else
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/x509v3.h>
+#include <openssl/pem.h>
+#endif
+
+// OpenSSL 3 builds EC keys from parameters, where its EC_KEY calls are deprecated; LibreSSL and wolfSSL have only those.
+
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000L) && !defined(LIBRESSL_VERSION_NUMBER) && !USE_WOLFSSL
+#define TLS_EC_PARAMS 1
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
+#elif !USE_WOLFSSL
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/objects.h>
 #endif
 
 #if USE_THREADS
@@ -361,4 +382,373 @@ size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *
 		return HMAC(md, key, (int)keylen, data, len, out, &n) ? n : 0;
 
 	return EVP_Digest(data, len, out, &n, md, NULL) ? n : 0;
+}
+
+// ECDSA
+
+static const struct { const char *name; size_t bytes; } g_curves[] = {
+	{"prime256v1", 32}, {"secp384r1", 48}, {"secp521r1", 66}, {NULL, 0}
+};
+
+static const char *known_curve(const char *name)
+{
+	for (int i = 0; g_curves[i].name; i++) {
+		if (!strcmp(g_curves[i].name, name))
+			return g_curves[i].name;
+	}
+
+	return NULL;
+}
+
+static size_t curve_bytes(const char *curve)
+{
+	for (int i = 0; g_curves[i].name; i++) {
+		if (!strcmp(g_curves[i].name, curve))
+			return g_curves[i].bytes;
+	}
+
+	return 0;
+}
+
+// A BIGNUM as exactly n bytes, big-endian: false if it needs more.
+
+static bool bn_bytes(const BIGNUM *bn, unsigned char *out, size_t n)
+{
+	size_t len = (size_t)BN_num_bytes(bn);
+
+	if (len > n)
+		return false;
+
+	memset(out, 0, n - len);
+	BN_bn2bin(bn, out + (n - len));
+	return true;
+}
+
+#if TLS_EC_PARAMS
+
+static EVP_PKEY *ec_pkey(const char *curve, const unsigned char *priv, size_t privlen, const unsigned char *pub, size_t publen)
+{
+	OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+	OSSL_PARAM *params = NULL;
+	EVP_PKEY_CTX *ctx = NULL;
+	EVP_PKEY *pkey = NULL;
+	BIGNUM *bn = NULL;
+	bool ok = bld && OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, curve, 0);
+
+	if (ok && priv)
+		ok = (bn = BN_bin2bn(priv, (int)privlen, NULL)) && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, bn);
+
+	if (ok && pub)
+		ok = OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, pub, publen);
+
+	ok = ok && (params = OSSL_PARAM_BLD_to_param(bld)) && (ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL));
+
+	if (ok && ((EVP_PKEY_fromdata_init(ctx) <= 0)
+		|| (EVP_PKEY_fromdata(ctx, &pkey, priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params) <= 0)))
+		pkey = NULL;
+
+	OSSL_PARAM *d = params ? OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_PRIV_KEY) : NULL;
+
+	if (d)
+		OPENSSL_cleanse(d->data, d->data_size);
+
+	EVP_PKEY_CTX_free(ctx);
+	OSSL_PARAM_free(params);
+	OSSL_PARAM_BLD_free(bld);
+	BN_clear_free(bn);
+	return pkey;
+}
+
+size_t tls_ecdsa_sign(const char *curve, const unsigned char *priv, size_t privlen, const void *data, size_t len, unsigned char *sig)
+{
+	EVP_PKEY *pkey = known_curve(curve) ? ec_pkey(curve, priv, privlen, NULL, 0) : NULL;
+	EVP_PKEY_CTX *ctx = pkey ? EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL) : NULL;
+	size_t n = TLS_ECDSA_SIG_MAX;
+
+	if (!ctx || (EVP_PKEY_sign_init(ctx) <= 0) || (EVP_PKEY_sign(ctx, sig, &n, data, len) <= 0))
+		n = 0;
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return n;
+}
+
+int tls_ecdsa_verify(const char *curve, const unsigned char *pub, size_t publen, const void *data, size_t len, const unsigned char *sig, size_t siglen)
+{
+	EVP_PKEY *pkey = known_curve(curve) ? ec_pkey(curve, NULL, 0, pub, publen) : NULL;
+	EVP_PKEY_CTX *ctx = pkey ? EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL) : NULL;
+	int ok = -1;
+
+	if (ctx && (EVP_PKEY_verify_init(ctx) > 0))
+		ok = EVP_PKEY_verify(ctx, sig, siglen, data, len) == 1 ? 1 : 0;
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok;
+}
+
+static bool ec_parts(EVP_PKEY *pkey, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen)
+{
+	char name[64];
+	size_t namelen = 0, n;
+	BIGNUM *d = NULL, *x = NULL, *y = NULL;
+
+	if (!EVP_PKEY_get_group_name(pkey, name, sizeof(name), &namelen) || !(*curve = known_curve(name)))
+		return false;
+
+	n = curve_bytes(*curve);
+	bool ok = EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_EC_PUB_X, &x) && EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_EC_PUB_Y, &y)
+		&& bn_bytes(x, pub + 1, n) && bn_bytes(y, pub + 1 + n, n);
+
+	if (ok && private)
+		ok = EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_PRIV_KEY, &d) && bn_bytes(d, priv, n);
+
+	pub[0] = 4;
+	*publen = 1 + 2*n;
+	*privlen = private ? n : 0;
+	BN_clear_free(d);
+	BN_free(x);
+	BN_free(y);
+	return ok;
+}
+
+#else
+
+static EC_KEY *ec_key(const char *curve, const unsigned char *priv, size_t privlen, const unsigned char *pub, size_t publen)
+{
+	EC_KEY *k = EC_KEY_new_by_curve_name(OBJ_sn2nid(curve));
+	EC_POINT *pt = NULL;
+	BIGNUM *bn = NULL;
+	bool ok = k != NULL;
+
+	if (ok && priv)
+		ok = (bn = BN_bin2bn(priv, (int)privlen, NULL)) && EC_KEY_set_private_key(k, bn);
+
+	if (ok && pub)
+		ok = (pt = EC_POINT_new(EC_KEY_get0_group(k))) && EC_POINT_oct2point(EC_KEY_get0_group(k), pt, pub, publen, NULL)
+			&& EC_KEY_set_public_key(k, pt);
+
+	EC_POINT_free(pt);
+	BN_clear_free(bn);
+
+	if (!ok) {
+		EC_KEY_free(k);
+		return NULL;
+	}
+
+	return k;
+}
+
+// wolfSSL takes only a digest's length. Data made the curve's length, padded with zeros in front or cut, is the same
+// number to ECDSA; on secp521r1 it is padded to the longest digest, and longer data refused by tls_ecdsa_data_ok().
+
+#if USE_WOLFSSL
+static size_t wolf_digest_len(const char *curve)
+{
+	size_t n = curve_bytes(curve);
+	return n > WC_MAX_DIGEST_SIZE ? WC_MAX_DIGEST_SIZE : n;
+}
+#endif
+
+static const void *ecdsa_digest(const char *curve, const void *data, size_t *len, unsigned char *tmp)
+{
+#if USE_WOLFSSL
+	size_t n = wolf_digest_len(curve);
+
+	if (*len < n) {
+		memset(tmp, 0, n - *len);
+		memcpy(tmp + (n - *len), data, *len);
+		*len = n;
+		return tmp;
+	}
+
+	if (*len > n) {
+		if (curve_bytes(curve) > n)
+			return NULL;
+
+		*len = n;
+	}
+#else
+	(void)curve, (void)len, (void)tmp;
+#endif
+	return data;
+}
+
+size_t tls_ecdsa_sign(const char *curve, const unsigned char *priv, size_t privlen, const void *data, size_t len, unsigned char *sig)
+{
+	unsigned char tmp[TLS_EC_SCALAR_MAX];
+	data = known_curve(curve) ? ecdsa_digest(curve, data, &len, tmp) : NULL;
+	EC_KEY *k = data ? ec_key(curve, priv, privlen, NULL, 0) : NULL;
+	unsigned n = TLS_ECDSA_SIG_MAX;					// wolfSSL reads it as the room there is
+
+	if (!k || (ECDSA_size(k) > TLS_ECDSA_SIG_MAX) || !ECDSA_sign(0, data, (int)len, sig, &n, k))
+		n = 0;
+
+	EC_KEY_free(k);
+	ERR_clear_error();
+	return n;
+}
+
+int tls_ecdsa_verify(const char *curve, const unsigned char *pub, size_t publen, const void *data, size_t len, const unsigned char *sig, size_t siglen)
+{
+	unsigned char tmp[TLS_EC_SCALAR_MAX];
+	data = known_curve(curve) ? ecdsa_digest(curve, data, &len, tmp) : NULL;
+	EC_KEY *k = data ? ec_key(curve, NULL, 0, pub, publen) : NULL;
+	int ok = !k ? -1 : ECDSA_verify(0, data, (int)len, sig, (int)siglen, k) == 1 ? 1 : 0;
+	EC_KEY_free(k);
+	ERR_clear_error();
+	return ok;
+}
+
+#if USE_WOLFSSL
+// wolfSSL's EC_KEY loses a private key whose point isn't in the file; wolfCrypt reads it from the key's DER.
+
+static bool wolf_ec_parts(EVP_PKEY *pkey, size_t n, unsigned char *priv, unsigned char *pub, size_t *publen)
+{
+	unsigned char *der = NULL;
+	int len = i2d_PrivateKey(pkey, &der);
+	word32 idx = 0, pl = TLS_EC_POINT_MAX, dl = (word32)n;
+	ecc_key key;
+	bool ok = (len > 0) && !wc_ecc_init(&key);
+
+	if (ok) {
+		ok = !wc_EccPrivateKeyDecode(der, &idx, &key, (word32)len) && !wc_ecc_make_pub(&key, NULL)
+			&& !wc_ecc_export_x963(&key, pub, &pl) && !wc_ecc_export_private_only(&key, priv, &dl) && (dl == n);
+		wc_ecc_free(&key);
+	}
+
+	if (der) {
+		tls_cleanse(der, (size_t)len);
+		OPENSSL_free(der);
+	}
+
+	*publen = pl;
+	return ok;
+}
+#endif
+
+static bool ec_parts(EVP_PKEY *pkey, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen)
+{
+	EC_KEY *k = EVP_PKEY_get1_EC_KEY(pkey);
+	const EC_GROUP *g = k ? EC_KEY_get0_group(k) : NULL;
+	const char *name = g ? OBJ_nid2sn(EC_GROUP_get_curve_name(g)) : NULL;
+	const BIGNUM *d = k ? EC_KEY_get0_private_key(k) : NULL;
+	const EC_POINT *pt = k ? EC_KEY_get0_public_key(k) : NULL;
+	bool ok = name && (*curve = known_curve(name));
+	size_t n = ok ? curve_bytes(*curve) : 0;
+	*privlen = private ? n : 0;
+
+#if USE_WOLFSSL
+	if (ok && private && (!d || !pt || EC_POINT_is_at_infinity(g, pt))) {
+		EC_KEY_free(k);
+		return wolf_ec_parts(pkey, n, priv, pub, publen);
+	}
+#endif
+
+	ok = ok && pt && ((*publen = EC_POINT_point2oct(g, pt, POINT_CONVERSION_UNCOMPRESSED, pub, TLS_EC_POINT_MAX, NULL)) != 0);
+
+	if (ok && private)
+		ok = d && bn_bytes(d, priv, n);
+
+	EC_KEY_free(k);
+	return ok;
+}
+
+#endif
+
+bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len)
+{
+#if USE_WOLFSSL
+	const unsigned char *b = data;
+	size_t n = wolf_digest_len(curve), i = 0;
+
+	while ((i < len) && (i < n) && !b[i])			// the part ECDSA takes isn't zero
+		i++;
+
+	return (i < len) && (i < n) && ((curve_bytes(curve) <= n) || (len <= n));
+#else
+	(void)curve, (void)data, (void)len;
+	return true;
+#endif
+}
+
+void tls_cleanse(void *p, size_t n)
+{
+	OPENSSL_cleanse(p, n);
+}
+
+static int pem_password(char *buf, int size, int rwflag, void *u)
+{
+	(void)rwflag;
+	const char *pw = u ? u : "";
+	int n = (int)strlen(pw);
+
+	if (n > size)
+		return 0;
+
+	memcpy(buf, pw, n);
+	return n;
+}
+
+int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind)
+{
+	EVP_PKEY *pkey = NULL;
+	*curve = *kind = NULL;
+
+	for (int der = 0; !pkey && (der < 2); der++) {
+		BIO *bio = BIO_new_mem_buf((void*)data, (int)len);
+
+		if (!bio)
+			break;
+
+		if (private)
+			pkey = der ? d2i_PrivateKey_bio(bio, NULL) : PEM_read_bio_PrivateKey(bio, NULL, pem_password, (void*)password);
+		else
+			pkey = der ? d2i_PUBKEY_bio(bio, NULL) : PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
+
+		BIO_free(bio);
+	}
+
+	if (!pkey) {
+		ERR_clear_error();
+		return -1;
+	}
+
+	int id = EVP_PKEY_base_id(pkey), ok = 0;
+
+	if (id == EVP_PKEY_EC) {
+		ok = ec_parts(pkey, private, curve, priv, privlen, pub, publen) ? 1 : 0;
+
+		if (!ok)
+			*kind = "ec";
+	} else if (id == EVP_PKEY_RSA)
+		*kind = "rsa";
+#ifdef EVP_PKEY_RSA_PSS
+	else if (id == EVP_PKEY_RSA_PSS)
+		*kind = "rsa";
+#endif
+#ifdef EVP_PKEY_ED25519
+	else if (id == EVP_PKEY_ED25519)
+		*kind = "ed25519";
+#endif
+#ifdef EVP_PKEY_X25519
+	else if (id == EVP_PKEY_X25519)
+		*kind = "x25519";
+#endif
+#ifdef EVP_PKEY_DH
+	else if (id == EVP_PKEY_DH)
+		*kind = "dh";
+#endif
+#ifdef EVP_PKEY_DSA
+	else if (id == EVP_PKEY_DSA)
+		*kind = "dsa";
+#endif
+	else
+		*kind = "unknown";
+
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok;
 }

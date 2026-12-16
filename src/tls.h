@@ -49,6 +49,34 @@ enum tls_hash { TLS_SHA256, TLS_SHA384, TLS_SHA512 };
 
 extern size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *data, size_t len, unsigned char *out);
 
+// ECDSA on prime256v1, secp384r1 or secp521r1, as OpenSSL names them. A private key is its scalar, as long as the
+// curve's order, and a public one its point uncompressed (04, X, Y), both big-endian; a signature is DER, as
+// SWI-Prolog's library(crypto) has it, and the data is signed as it is, a hash. tls_ecdsa_sign() gives the
+// signature's length, 0 on failure; tls_ecdsa_verify() gives 1 for a good signature, 0 for a bad one and -1 when it
+// can't tell.
+
+#define TLS_EC_POINT_MAX 133
+#define TLS_EC_SCALAR_MAX 66
+#define TLS_ECDSA_SIG_MAX 141			// 139 at most, but wolfSSL asks for room for a sign byte r and s never need
+
+extern size_t tls_ecdsa_sign(const char *curve, const unsigned char *priv, size_t privlen, const void *data, size_t len, unsigned char *sig);
+extern int tls_ecdsa_verify(const char *curve, const unsigned char *pub, size_t publen, const void *data, size_t len, const unsigned char *sig, size_t siglen);
+
+// Whether the library can sign and verify data on curve: always but in wolfSSL, which refuses data that is zero, and
+// more than 64 bytes on secp521r1.
+
+extern bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len);
+
+// Zeroes key material where the compiler can't leave it out.
+
+extern void tls_cleanse(void *p, size_t n);
+
+// A key, PEM or DER, a private one decrypted with password if it is encrypted: 1 for an EC key on one of the curves
+// above, giving its curve, its point and, if private, its scalar; 0 for another kind, named in *kind (ec for another
+// curve, rsa, ed25519, x25519, dh, dsa or unknown); -1 if it doesn't load.
+
+extern int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind);
+
 #if defined(_WIN32)
 // Hands each certificate in Windows' ROOT store to add(), for a backend with no loader of its own: how many.
 extern int tls_windows_roots(void (*add)(void *arg, const unsigned char *der, size_t len), void *arg);

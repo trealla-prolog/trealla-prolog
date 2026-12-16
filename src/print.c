@@ -670,16 +670,62 @@ static void format_double_exact(double num, char *res, size_t reslen)
 	}
 }
 
+// Below a power of two the doubles are twice as close as above it, so the nearest prec digits can fall short while
+// the next ones up read back: 7.120236347223045e-307 for 2^-1017, as SWI-Prolog, Scryer and ECMAScript write it.
+
+static bool format_double_up(double num, int prec, char *res, size_t reslen)
+{
+	char tmp[64], d[24];
+	snprintf(tmp, sizeof(tmp), "%.*e", prec-1, fabs(num));
+	const char *e = strchr(tmp, 'e');
+
+	if (!e)
+		return false;
+
+	int exp10 = atoi(e+1), n = 0;
+
+	for (const char *s = tmp; (s < e) && (n < (int)sizeof(d)); s++) {
+		if (isdigit((unsigned char)*s))
+			d[n++] = *s;
+	}
+
+	int i = n - 1;
+
+	while ((i >= 0) && (d[i] == '9'))
+		d[i--] = '0';
+
+	if (i >= 0)
+		d[i]++;
+	else {
+		d[0] = '1';
+		exp10++;
+	}
+
+	while ((n > 1) && (d[n-1] == '0'))
+		n--;
+
+	snprintf(res, reslen, "%s%c%s%.*se%c%02d", num < 0 ? "-" : "", d[0], n > 1 ? "." : "", n-1, d+1,
+		exp10 < 0 ? '-' : '+', abs(exp10));
+	return strtod(res, NULL) == num;
+}
+
 // The fewest significant digits that read back as the same double: 1.0e-20, not 9.999999999999999e-21.
 // A normal double's shortest form of up to 15 digits is exactly what %.15g gives (DBL_DIG), so the
 // search starts there; a subnormal has fewer bits of precision, so it starts at one. Finite numbers only.
 
 void format_double(double num, char *res, size_t reslen)
 {
-	for (int prec = fpclassify(num) == FP_SUBNORMAL ? 1 : 15; prec <= 17; prec++) {
+	int e2;
+	bool normal = fpclassify(num) == FP_NORMAL;
+	bool pow2 = normal && (fabs(frexp(num, &e2)) == 0.5);
+
+	for (int prec = normal ? 15 : 1; prec <= 17; prec++) {
 		snprintf(res, reslen, "%.*g", prec, num);
 
 		if (strtod(res, NULL) == num)
+			return;
+
+		if (pow2 && format_double_up(num, prec, res, reslen))
 			return;
 	}
 
