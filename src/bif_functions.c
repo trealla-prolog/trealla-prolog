@@ -2278,6 +2278,30 @@ static pl_flt rnd(query *q)
 	return (pl_flt)tpl_rand_r(&q->rand_seed) / ((pl_flt)TPL_RAND_MAX + 1.0);	// [0.0,1.0), never 1.0 itself
 }
 
+// 64 random bits, from as many draws as it takes
+static uint64_t rnd_u64(query *q)
+{
+	uint64_t r = 0;
+
+	for (uint64_t m = UINT64_MAX; m; m /= ((uint64_t)TPL_RAND_MAX + 1))
+		r = r * ((uint64_t)TPL_RAND_MAX + 1) + tpl_rand_r(&q->rand_seed);
+
+	return r;
+}
+
+// Uniform in [0,span): draws below 2^64 mod span are dropped, as a plain modulo would favour the low values
+static uint64_t rnd_below(query *q, uint64_t span)
+{
+	const uint64_t skip = -span % span;
+	uint64_t r;
+
+	do {
+		r = rnd_u64(q);
+	} while (r < skip);
+
+	return r % span;
+}
+
 // A seed goes through murmur3's finaliser, as rand_r()'s first value is nearly proportional to it; the inverse lets get_seed/1 hand back one that restores the state
 
 static unsigned seed_mix(unsigned h)
@@ -2326,9 +2350,15 @@ static bool bif_random_between_3(query *q)
 	if (!is_smallint(p2))
 		return throw_error(q, p2, p2_ctx, "type_error", "integer");
 
+	// In [Low,High] including both, failing if High < Low, as in SWI
+	const pl_int lo = get_smallint(p1), hi = get_smallint(p2);
+
+	if (hi < lo)
+		return false;
+
+	const uint64_t span = (uint64_t)hi - (uint64_t)lo + 1;		// 0 for the whole 64-bit range
 	cell tmp;
-	pl_int r = rnd(q) * ((int64_t)TPL_RAND_MAX+1);
-	make_int(&tmp, get_smallint(p1) + (r % get_smallint(p2)));
+	make_int(&tmp, (pl_int)((uint64_t)lo + (span ? rnd_below(q, span) : rnd_u64(q))));
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
@@ -2409,72 +2439,77 @@ static bool bif_gcd_2(query *q)
 	return int_arith_2(q, &p1, &p2, mp_int_gcd, false);
 }
 
+// Q is X div Y and R is X mod Y, as in SWI: both floor, so X = Q*Y + R
+
 static bool bif_divmod_4(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
 	GET_NEXT_ARG(p3,integer_or_var);
 	GET_NEXT_ARG(p4,integer_or_var);
+	cell *raw4 = q->last_arg;
 
-	if (is_bigint(p1) && is_bigint(p2)) {
-		mp_int_div(&p1->val_bigint->ival, &p2->val_bigint->ival, &q->tmp_ival, NULL);
-		if (!accum_int(q)) return throw_oom(q, p1);
+	if (is_smallint(p2) && !p2->val_int)
+		return throw_error(q, p2, p2_ctx, "evaluation_error", "zero_divisor");
 
-		if (!unify(q, p3, p3_ctx, &q->accum, q->st.cur_ctx))
-			return false;
+	// INT64_MIN div -1 overflows, and traps on x86-64: the bigint path takes it
 
-		big_mod(&p1->val_bigint->ival, &p2->val_bigint->ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, p1);
-		return unify(q, p4, p4_ctx, &q->accum, q->st.cur_ctx);
-	} else if (is_bigint(p1) && is_smallint(p2)) {
-		mp_int_div_value(&p1->val_bigint->ival, p2->val_int, &q->tmp_ival, NULL);
-		if (!accum_int(q)) return throw_oom(q, p1);
+	if (is_smallint(p1) && is_smallint(p2) && !((p2->val_int == -1) && (p1->val_int == PL_INT_MIN))) {
+		pl_int quot = p1->val_int / p2->val_int, rem = p1->val_int % p2->val_int;
 
-        if (!unify(q, p3, p3_ctx, &q->accum, q->st.cur_ctx)) {
-			clr_accum(&q->accum);
-			return false;
+		if ((rem != 0) && ((rem ^ p2->val_int) < 0)) {
+			quot -= 1;
+			rem += p2->val_int;
 		}
-
-		mpz_t tmp;
-		mp_int_init_value(&tmp, p2->val_int);
-		big_mod(&p1->val_bigint->ival, &tmp, &q->tmp_ival);
-		mp_int_clear(&tmp);
-		if (!accum_int(q)) return throw_oom(q, p1);
-        return unify(q, p4, p4_ctx, &q->accum, q->st.cur_ctx);
-	} else if (is_bigint(p2) && is_smallint(p1)) {
-		mpz_t tmp;
-		mp_int_init_value(&tmp, p1->val_int);
-		mp_int_div(&tmp, &p2->val_bigint->ival, &q->tmp_ival, NULL);
-		if (!accum_int(q)) return throw_oom(q, p1);
-
-		if (!unify(q, p3, p3_ctx, &q->accum, q->st.cur_ctx)) {
-			mp_int_clear(&tmp);
-			return false;
-		}
-
-		big_mod(&tmp, &p2->val_bigint->ival, &q->tmp_ival);
-		mp_int_clear(&tmp);
-		if (!accum_int(q)) return throw_oom(q, p1);
-		return unify(q, p4, p4_ctx, &q->accum, q->st.cur_ctx);
-	} else if (is_smallint(p1) && is_smallint(p2)) {
-		if (p2->val_int == 0)
-			return throw_error(q, p2, q->st.cur_ctx, "evaluation_error", "zero_divisor");
 
 		cell tmp;
-        q->accum.val_int = p1->val_int / p2->val_int;
-        make_int(&tmp, q->accum.val_int);
+		make_int(&tmp, quot);
 
-        if (!unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx))
+		if (!unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx))
 			return false;
 
-        q->accum.val_int = mod(p1->val_int, p2->val_int);
-        make_int(&tmp, q->accum.val_int);
-        return unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	} else {
-		return throw_error(q, p1, q->st.cur_ctx, "type_error", "integer");
+		// Q and R may be one variable, bound now
+		p4 = deref(q, raw4, q->st.cur_ctx);
+		p4_ctx = q->latest_ctx;
+		make_int(&tmp, rem);
+		return unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	return true;
+	mpz_t a, b;
+
+	if (is_bigint(p1))
+		mp_int_init_copy(&a, &p1->val_bigint->ival);
+	else
+		mp_int_init_value(&a, p1->val_int);
+
+	if (is_bigint(p2))
+		mp_int_init_copy(&b, &p2->val_bigint->ival);
+	else
+		mp_int_init_value(&b, p2->val_int);
+
+	// The accumulator's bigint is freed after each unify unless a binding took it
+	bool oom = (mp_int_divfloor(&a, &b, &q->tmp_ival) != MP_OK) || !accum_int(q), ok = false;
+
+	if (!oom) {
+		ok = unify(q, p3, p3_ctx, &q->accum, q->st.cur_ctx);
+		clr_accum(&q->accum);
+	}
+
+	if (ok) {
+		big_mod(&a, &b, &q->tmp_ival);
+		oom = !accum_int(q);
+	}
+
+	if (ok && !oom) {
+		p4 = deref(q, raw4, q->st.cur_ctx);
+		p4_ctx = q->latest_ctx;
+		ok = unify(q, p4, p4_ctx, &q->accum, q->st.cur_ctx);
+		clr_accum(&q->accum);
+	}
+
+	mp_int_clear(&a);
+	mp_int_clear(&b);
+	return oom ? throw_oom(q, p1) : ok;
 }
 
 builtins g_evaluable_bifs[] =

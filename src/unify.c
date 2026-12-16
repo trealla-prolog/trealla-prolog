@@ -889,7 +889,10 @@ void reset_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx)
 
 static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth);
 
-static bool unify_string_to_list(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth)
+// p1 is the string and p2 the list. When the list was the caller's p1, the goal's side in a head match, a variable
+// of it bound here is one of the goal's, which commit_frame() must hear of through has_vars, as unify_internal() does.
+
+static bool unify_string_to_list(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, bool list_was_p1)
 {
 	PROLOG_LIST_HANDLER(p1);
 	PROLOG_LIST_HANDLER(p2);
@@ -902,6 +905,9 @@ static bool unify_string_to_list(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl
 		c2 = deref(q, c2, p2_ctx);
 		pl_ctx c2_ctx = q->latest_ctx;
 
+		if (list_was_p1 && is_var(c2))
+			q->has_vars = true;
+
 		if (!unify_internal(q, c1, c1_ctx, c2, c2_ctx, 0))
 			return false;
 
@@ -912,6 +918,9 @@ static bool unify_string_to_list(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl
 		p2 = deref(q, c2, p2_ctx);
 		p2_ctx = q->latest_ctx;
 	}
+
+	if (list_was_p1 && is_var(p2))
+		q->has_vars = true;
 
 	return unify_internal(q, p1, p1_ctx, p2, p2_ctx, 0);
 }
@@ -1375,18 +1384,18 @@ static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 			if (is_bytes(p1) == is_bytes(p2))
 				return unify_cstrings(q, p1, p1_ctx, p2, p2_ctx, depth);
 
-			return unify_string_to_list(q, p1, p1_ctx, p2, p2_ctx, depth);
+			return unify_string_to_list(q, p1, p1_ctx, p2, p2_ctx, false);
 		}
 
 		if (is_iso_list(p2))
-			return unify_string_to_list(q, p1, p1_ctx, p2, p2_ctx, depth);
+			return unify_string_to_list(q, p1, p1_ctx, p2, p2_ctx, false);
 
 		return false;
 	}
 
 	if (is_string(p2)) {
 		if (is_iso_list(p1))
-			return unify_string_to_list(q, p2, p2_ctx, p1, p1_ctx, depth);
+			return unify_string_to_list(q, p2, p2_ctx, p1, p1_ctx, true);
 
 		return false;
 	}
