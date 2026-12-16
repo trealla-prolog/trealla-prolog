@@ -370,7 +370,9 @@ actor_exit(P, Reason) :-
 % '$call'(From, Request) and answers with actor_reply(From, Reply). The
 % reply is matched by its ref and unified after, so one that does not unify
 % with Reply fails the call rather than being waited out. Timeout is in
-% seconds, or infinite.
+% seconds, or infinite. The ref is open only while the call waits, as an
+% Erlang alias is: a reply that comes after, such as one past the timeout,
+% is dropped on sending.
 
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
@@ -383,9 +385,12 @@ actor_call(P, Request, Reply, Timeout) :-
 	),
 	actor_monitor(Pid, Ref),
 	task_self(Me),
+	'$task_call_ref'(Ref, true),
 	actor_send(Pid, '$call'('$from'(Me, Ref), Request)),
-	(	task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts])
-	->	actor_demonitor(Ref, [flush]),
+	(	catch(task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts]), E,
+			('$task_call_ref'(Ref, false), throw(E)))
+	->	'$task_call_ref'(Ref, false),
+		actor_demonitor(Ref, [flush]),
 		(	M = '$reply'(_, R)
 		->	Reply = R
 		;	M = down(_, _, noproc)
@@ -393,7 +398,8 @@ actor_call(P, Request, Reply, Timeout) :-
 		;	M = down(_, _, Why),
 			throw(error(actor_error(Pid, Why), actor_call/4))
 		)
-	;	actor_demonitor(Ref, [flush]),
+	;	'$task_call_ref'(Ref, false),
+		actor_demonitor(Ref, [flush]),
 		ignore(task_recv('$reply'(Ref, _), [timeout(0)])),
 		throw(error(timeout_error(actor_call, Pid), actor_call/4))
 	).

@@ -1904,6 +1904,10 @@ void drain_mailbox(query *q)
 
 	while ((m = list_pop_front(&q->mailbox)))
 		free_msg(m);
+
+	TPL_free(q->call_refs);
+	q->call_refs = NULL;
+	q->call_refs_n = q->call_refs_cap = 0;
 }
 
 static bool bif_task_self_1(query *q)
@@ -1965,6 +1969,91 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	return m;
 }
 
+// The N of a ref '$ref'(Me, N) the task q made, else -1.
+
+static pl_int own_ref_seq(const query *q, const cell *me, const cell *n)
+{
+	if (!is_smallint(me) || ((uint64_t)get_smallint(me) != q->task_id) || !is_smallint(n) || (get_smallint(n) < 0))
+		return -1;
+
+	return get_smallint(n);
+}
+
+static bool is_ref_term(const cell *c)
+{
+	return is_compound(c) && is_named(c, g_sys_ref_s) && (get_arity(c) == 2);
+}
+
+// A reply to a call of target's that is over, timed out or answered: dropped, as Erlang drops one sent to an alias
+// its call has deactivated. Under the owner's tasks_guard.
+
+static bool is_stale_reply(const query *target, const cell *c)
+{
+	if (!is_compound(c) || !is_named(c, g_sys_reply_s) || (get_arity(c) != 2) || !is_ref_term(c + 1))
+		return false;
+
+	const pl_int n = own_ref_seq(target, c + 2, c + 3);		// a message is flat, its ref's arguments in line
+
+	if (n < 0)
+		return false;
+
+	for (unsigned i = 0; i < target->call_refs_n; i++) {
+		if (target->call_refs[i] == n)
+			return false;
+	}
+
+	return true;
+}
+
+// '$task_call_ref'(Ref, Open): actor_call/4 awaits a reply to Ref while open, so post_msg() lets it in.
+
+static bool bif_sys_task_call_ref_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,atom);
+	thread *t = q->task_owner;				// the registry post_msg() finds q in, as unregister_task()'s
+
+	if (!is_ref_term(p1) || !t)
+		return true;
+
+	cell *a1 = p1 + 1, *a2 = a1 + a1->num_cells;
+	const cell *me = deref(q, a1, p1_ctx);
+	const cell *seq = deref(q, a2, p1_ctx);
+	const pl_int n = own_ref_seq(q, me, seq);
+
+	if (n < 0)
+		return true;
+
+	bool ok = true;
+	acquire_lock(&t->tasks_guard);
+
+	if (is_named(p2, g_true_s)) {
+		if (q->call_refs_n == q->call_refs_cap) {
+			unsigned cap = q->call_refs_cap ? q->call_refs_cap * 2 : 4;
+			pl_int *refs = TPL_realloc(q->call_refs, sizeof(pl_int) * cap);
+
+			if (refs) {
+				q->call_refs = refs;
+				q->call_refs_cap = cap;
+			} else
+				ok = false;
+		}
+
+		if (ok)
+			q->call_refs[q->call_refs_n++] = n;
+	} else {
+		for (unsigned i = 0; i < q->call_refs_n; i++) {
+			if (q->call_refs[i] == n) {
+				q->call_refs[i] = q->call_refs[--q->call_refs_n];
+				break;
+			}
+		}
+	}
+
+	release_lock(&t->tasks_guard);
+	return ok ? true : throw_error(q, p1, p1_ctx, "resource_error", "memory");
+}
+
 // Put m in the mailbox of owner's task task_id, resolved and delivered
 // under one hold of the owner's lock: dropping it in between is what let a
 // target be destroyed by its own thread between being found and being
@@ -1981,6 +2070,12 @@ static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
 	if (!target) {
 		release_lock(&owner->tasks_guard);
 		return false;
+	}
+
+	if (is_stale_reply(target, m->c)) {
+		release_lock(&owner->tasks_guard);
+		free_msg(m);
+		return true;
 	}
 
 	scheduler *s = sched_get(target);
@@ -2478,6 +2573,7 @@ builtins g_tasks_bifs[] =
 	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
 	{"$task_take_message", 2, bif_sys_task_take_message_2, "+integer,+integer", false, false, BLAH},
+	{"$task_call_ref", 2, bif_sys_task_call_ref_2, "+term,+atom", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
