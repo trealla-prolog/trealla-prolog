@@ -4686,15 +4686,13 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 
 	cell tmp;
 
-	if (*rest) {
-		const char *ptr = strstr(src, rest);
-		size_t off = ptr - src;
-		size_t len = srclen - off;
+	// The parser reads src in place, so what is left starts at rest: a search for its text could find it earlier
 
-		if (free_src)
+	if (*rest) {
+		if (free_src || (rest < src) || (rest > (src + srclen)))
 			make_string(&tmp, rest);
 		else
-			make_slice(q, &tmp, p_chars, off, len);
+			make_slice(q, &tmp, p_chars, rest - src, srclen - (rest - src));
 	} else {
 		make_atom(&tmp, g_nil_s);
 	}
@@ -4704,7 +4702,8 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 	if (free_src)
 		TPL_free(src);
 
-	unify(q, p_rest, p_rest_ctx, &tmp, q->st.cur_ctx);
+	p_rest = refresh_output(q, p_rest, &p_rest_ctx);
+	ok = unify(q, p_rest, p_rest_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }
