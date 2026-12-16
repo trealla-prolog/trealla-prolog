@@ -658,7 +658,7 @@ void reset_clause_marks(clause *cl)
 		if (is_var(c))
 			c->flags &= ~FLAG_VAR_FIRST;
 		else if (is_interned(c))
-			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL | FLAG_INTERNED_NEXT_CUT);
+			c->flags &= ~(FLAG_INTERNED_FIRST_VARS | FLAG_INTERNED_TAIL_CALL);
 	}
 
 	const unsigned n = cl->num_vars;

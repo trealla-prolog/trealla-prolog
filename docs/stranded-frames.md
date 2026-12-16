@@ -47,6 +47,9 @@ returns into the stranding clause without leaving a choice.
 
 ## The `Goal, !` shortcut, and how narrow it is
 
+The flag this section describes is gone (see Combining, under Fix options); the section stays as the record of what
+it did.
+
 `mark_next_cut()` (`src/parser.c`) sets `FLAG_INTERNED_NEXT_CUT` on a goal whose successor in a conjunction is `!`,
 looking into the arms of `;`, `->`, `*->` and `if/3` but not into `call/1` or `once/1`. It ran only from
 `check_first_cut()`, which only `process_term()` called: consulted files, `load_text/2`, includes, so `assertz/1`
@@ -425,12 +428,15 @@ memory unchanged; giso_07 is unchanged. The test is `tests/sundry/cut_collapse_f
 left: stranded frames whose slots run past a slot page aren't freed when the loop returns either, as
 `free_frames_from()` takes only slots on the current page, so 1,000 of them stay until the query ends.
 
-**Combining.** The three bugs are fixed and C is built, so what remains is B, with the wider test, the new bound and
-its gate, for the `is_fact` rule and the early drops; to-do 51 is built too. With C the next-cut flag could go, at
-two costs: a consulted fact matched before a cut would keep its clause choice until the cut instead of dropping it
-at the match, and under an open attribute hook, where C refuses, `Goal, !` would lose the trim of its top frame that
-the early drop gives today (`drop_frames()` refuses there, but `trim_frame()` still runs; read from the code, not
-measured). Measure the first with giso and the chess benchmark.
+**Combining.** The three bugs are fixed, and C and to-do 51 are built. With both, the next-cut flag went, so B,
+which would have widened it, is moot. It went at the two costs foreseen: a consulted fact matched before a cut keeps
+its clause choice until the cut instead of dropping it at the match, and under an open attribute hook, where C
+refuses, `Goal, !` loses the trim of its top frame that the early drop gave. Measured, neither shows: chess and
+giso_07 run the same instructions to within 0.2%, memory unchanged, and a `fct(_), !` loop over a three-fact
+predicate keeps the same frames and choices in the same time, as do the probe's 38 rows and loops whose goal before
+the cut binds a variable under `freeze/2`, `dif/2` or `when/2`. With the flag went `mark_next_cut()`, the early drop
+in `resume_frame()`, the `is_fact` term of `commit_frame()`'s `last_match` and the flag's clearing where copies
+leave the database.
 
 ## Tests
 

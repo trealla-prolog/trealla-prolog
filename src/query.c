@@ -2224,7 +2224,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// goal as called, may drop the clause choice before it has.
 
 	bool last_match = is_det || !has_next_key(q)
-		|| (!q->run_hook && (cl->is_first_cut || (is_next_cut(q->st.instr) && cl->is_fact)));
+		|| (!q->run_hook && cl->is_first_cut);
 	bool tco = false;
 	unsigned barriers = 0;
 	const bool tail = last_match && is_tail_call(q->st.instr);
@@ -2894,25 +2894,6 @@ static bool resume_frame(query *q)
 		(unsigned)f->no_recov, (unsigned)resume_any_choices(q, f));
 #endif
 	Trace(q, get_head(f->instr), f->prev, EXIT);
-
-	// Call is followed by !: drop callee-internal choices the cut will
-	// kill so trim_frame can run. Stop at barriers (cut handles those,
-	// including setup_call_cleanup) and at the parent clause choice
-	// (gen < f->chgen) - that stays until the real cut.
-
-	if (f->instr && is_next_cut(f->instr)) {
-		while (q->st.cp) {
-			choice *ch = GET_CURR_CHOICE();
-
-			if (ch->barrier || (ch->gen < f->chgen))
-				break;
-
-			if (ch->owns_pr)
-				leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, false);
-
-			drop_choice(q);
-		}
-	}
 
 	if (q->pl->opt
 		&& !f->no_recov
@@ -3896,7 +3877,7 @@ bool match_head(query *q)
 
 			if (pr) {
 				c->match = pr;
-				// Keep NEXT_CUT / TCO hints; only drop builtin tags.
+				// Keep the tail-call mark; only drop builtin tags.
 				c->flags &= ~(FLAG_INTERNED_BUILTIN | FLAG_INTERNED_EVALUABLE);
 			}
 		}
