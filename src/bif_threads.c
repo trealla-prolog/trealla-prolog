@@ -1079,18 +1079,15 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 	GET_FIRST_ARG(pq,queue);
 	thread *t = find_thread_by_id(q->pl, chan);
 
-	// The deadline is absolute and lives on the query, because a task
-	// that parks in here is retried from the top of the builtin: a
-	// deadline recomputed on re-entry would reset the clock every time
-	// and never expire. q->retry is what distinguishes a resumption
-	// from a fresh call.
+	// The deadline is absolute and in q->st.uv2, kept by each choice this pushes: a parked task and a match a hook
+	// refused retry from the top, where a new one would never expire, and on the query a hook's receive reset it.
 
 	if (!q->retry) {
 		pl_int tmo_ms = timeout * 1000;
-		q->msg_deadline = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
+		q->st.uv2 = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
 	}
 
-	const uint64_t deadline = q->msg_deadline;
+	const uint64_t deadline = q->st.uv2;
 
 	// As SWI's: the messages tried are passed over after a wait, or a match a hook refused. A parked task and that
 	// refusal retry this, with q->st.cnt as its choice kept it.
@@ -1149,7 +1146,8 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 				q->cur_chan = m->from_chan;
 
 				// A hook the match woke may refuse it, as in SWI: the message stays, for '$thread_take_message'/3
-				// once the hooks accept it, and this choice is kept for a refusal to go on after it.
+				// once the hooks accept it, and this choice is kept for a refusal to go on after it. As SWI's, the
+				// hooks run as once/1.
 
 				if (!is_peek && q->run_hook) {
 					release_lock(&t->guard);
@@ -1158,7 +1156,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 					make_uint(goal+1, chan);
 					make_uint(goal+2, m->seq);
 					make_uint(goal+3, q->st.cp - 1);
-					return do_post_unify_hook_then(q, true, goal);
+					return do_post_unify_hook_once_then(q, goal);
 				}
 
 				if (!is_peek)
@@ -1202,7 +1200,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 }
 
 // The hooks a receive's match woke accepted it: take the message, unless another reader has, so the receive goes on
-// after it, and leave the receive's choice to fail, dropping it if the hooks left none.
+// after it, and drop the receive's choice, which their once/1 left on top, else leave it to fail.
 
 static bool bif_sys_thread_take_message_3(query *q)
 {

@@ -514,6 +514,12 @@ raw_argv(L) :- current_prolog_flag(raw_argv, L).
 	'$redo_trail'(State),
 	maplist(call, Goals).
 
+% A receive's hooks, run as once/1 as SWI's thread_get_message/2 runs them.
+
+'$post_unify_hook_once' :-
+	'$post_unify_hook',
+	!.
+
 process_vars_([], Goals, Goals).
 process_vars_([Var-Val|Vars], SoFar, Goals) :-
 	(	get_atts(Var, Atts) ->

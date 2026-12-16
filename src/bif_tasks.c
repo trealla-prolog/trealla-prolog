@@ -2137,8 +2137,8 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 	return true;
 }
 
-// The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and leave the
-// receive's choice to fail, dropping it if the hooks left none. Only this task takes from its mailbox.
+// The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and drop the
+// receive's choice, which their once/1 left on top, else leave it to fail. Only this task takes from its mailbox.
 
 static bool bif_sys_task_take_message_2(query *q)
 {
@@ -2181,7 +2181,7 @@ static bool defer_task_take(query *q, const task_msg *m)
 	make_instr(goal, new_atom(q->pl, "$task_take_message"), bif_sys_task_take_message_2, 2, 2);
 	make_uint(goal+1, m->seq);
 	make_uint(goal+2, q->st.cp - 1);
-	return do_post_unify_hook_then(q, true, goal);
+	return do_post_unify_hook_once_then(q, goal);
 }
 
 static bool bif_task_recv_1(query *q)
@@ -2260,11 +2260,10 @@ static bool bif_task_recv_1(query *q)
 // does, since one of them may be what answers; with none ready it sleeps
 // on the wake pipe that task_send/2's sched_promote() writes to. It used
 // to nap 5 ms at a time, so its own tasks never ran and a reply from
-// another thread took up to a nap to be seen. The deadline still has to live
-// on the query (q->msg_deadline), not a local, because a parked task
-// is retried from the top of this function on its next entry, and a
-// deadline recomputed there would reset the clock every time; q->retry
-// - already true on that re-entry - is what stops that.
+// another thread took up to a nap to be seen. The deadline lives in
+// q->st.uv2, not a local, as for do_match_message_(): a parked task and a
+// match a hook refused retry from the top, and q->retry - true on that
+// re-entry - stops it being recomputed there.
 
 // Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
 // and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
@@ -2377,10 +2376,10 @@ static bool bif_task_recv_2(query *q)
 
 	if (!q->retry) {
 		pl_int tmo_ms = timeout >= 0 ? (pl_int)(timeout * 1000) : -1;
-		q->msg_deadline = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
+		q->st.uv2 = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
 	}
 
-	const uint64_t deadline = q->msg_deadline;
+	const uint64_t deadline = q->st.uv2;
 
 	// The messages tried are passed over after a wait, or a match a hook refused: a parked task and that refusal
 	// retry this, with q->st.cnt as its choice kept it.
