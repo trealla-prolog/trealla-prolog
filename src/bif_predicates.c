@@ -5894,6 +5894,385 @@ static bool bif_crypto_data_hash_3(query *q)
 	unshare_cell(&tmp);
 	return ok;
 }
+
+// Hex text, an atom, a string or a list of codes or chars, two digits of either case to a byte, as SWI's hex_bytes/2
+// reads it: its bytes into *out, which the caller frees, or domain_error(hex_encoding, Text). With odd, an odd count
+// is read with a 0 in front, as BN_hex2bn reads SWI's private scalars. *out has room for 2 * *outlen bytes.
+
+static int hex_digit(int ch)
+{
+	return (ch >= '0') && (ch <= '9') ? ch - '0' : (ch >= 'a') && (ch <= 'f') ? ch - 'a' + 10
+		: (ch >= 'A') && (ch <= 'F') ? ch - 'A' + 10 : -1;
+}
+
+static bool hex_text_(query *q, cell *p, pl_ctx p_ctx, bool odd, unsigned char **out, size_t *outlen, sha_err *e)
+{
+	char *s;
+	size_t n;
+
+	if (!sha_text(q, p, p_ctx, false, &s, &n, e))
+		return false;
+
+	if ((n % 2) && odd) {
+		char *t = TPL_malloc(n + 2);
+
+		if (t) {
+			t[0] = '0';
+			memcpy(t + 1, s, n);
+		}
+
+		tls_cleanse(s, n);
+		TPL_free(s);
+
+		if (!(s = t))
+			return sha_fail(e, "resource_error", "memory", p, p_ctx);
+
+		n++;
+	}
+
+	if (n % 2) {
+		TPL_free(s);
+		return sha_fail(e, "domain_error", "hex_encoding", p, p_ctx);
+	}
+
+	for (size_t i = 0; i < n; i += 2) {
+		int hi = hex_digit((unsigned char)s[i]), lo = hex_digit((unsigned char)s[i+1]);
+
+		if ((hi < 0) || (lo < 0)) {
+			TPL_free(s);
+			return sha_fail(e, "domain_error", "hex_encoding", p, p_ctx);
+		}
+
+		s[i/2] = (char)((hi << 4) | lo);
+	}
+
+	*out = (unsigned char*)s;
+	*outlen = n / 2;
+	return true;
+}
+
+static bool hex_text(query *q, cell *p, pl_ctx p_ctx, unsigned char **out, size_t *outlen, sha_err *e)
+{
+	return hex_text_(q, p, p_ctx, false, out, outlen, e);
+}
+
+// Bytes as a string of uppercase hex, as SWI gives keys and signatures.
+
+static bool unify_hex(query *q, cell *p, pl_ctx p_ctx, const unsigned char *b, size_t len)
+{
+	char *hex = TPL_malloc((len*2) + 1);
+	CHECKED(hex);
+
+	for (size_t i = 0; i < len; i++)
+		snprintf(hex+(i*2), 3, "%02X", b[i]);
+
+	hex[len*2] = '\0';
+	cell tmp;
+	bool ok = make_stringn(&tmp, hex, len*2);
+	tls_cleanse(hex, len*2);
+	TPL_free(hex);
+
+	if (!ok)
+		return false;
+
+	ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// The bytes of Data for ecdsa_sign/4 and ecdsa_verify/4: hex by default, else as encoding(octet), utf8 or text say.
+
+static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx opts_ctx, unsigned char **out, size_t *outlen, sha_err *e)
+{
+	const char *enc = "hex";
+	cell *l = opts;
+	pl_ctx l_ctx = opts_ctx;
+	PROLOG_LIST_HANDLER(l);
+
+	while (is_iso_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		h = deref(q, h, l_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (is_var(h))
+			return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", h, h_ctx);
+
+		if (is_compound(h) && (get_arity(h) == 1) && !CMP_STRING_TO_CSTR(q, h, "encoding")) {
+			cell *arg = h+1;
+			arg = deref(q, arg, h_ctx);
+			pl_ctx arg_ctx = q->latest_ctx;
+
+			if (is_var(arg))
+				return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", arg, arg_ctx);
+			else if (is_atom(arg) && (!CMP_STRING_TO_CSTR(q, arg, "hex") || !CMP_STRING_TO_CSTR(q, arg, "octet")
+				|| !CMP_STRING_TO_CSTR(q, arg, "utf8") || !CMP_STRING_TO_CSTR(q, arg, "text")))
+				enc = C_STR(q, arg);
+			else
+				return sha_fail(e, "domain_error", "encoding", arg, arg_ctx);
+		}
+
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	if (is_var(l))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", l, l_ctx);
+	else if (!is_nil(l))
+		return sha_fail(e, "type_error", "list", opts, opts_ctx);
+
+	if (!strcmp(enc, "hex"))
+		return hex_text(q, data, data_ctx, out, outlen, e);
+
+	return sha_text(q, data, data_ctx, !strcmp(enc, "octet"), (char**)out, outlen, e);
+}
+
+// private_key(ec(Private, Public, Curve)), or public_key(ec(_, Public, Curve)), as load_private_key/3 and
+// load_public_key/2 give them: the curve's name and, for a private key, the scalar padded to the curve's length, which
+// must be below the curve's order, and for a public one the point. A private key's point isn't needed to sign. The
+// caller wipes key->priv, success or not.
+
+typedef struct { const char *curve; size_t n, privlen, publen; unsigned char priv[TLS_EC_SCALAR_MAX], pub[TLS_EC_POINT_MAX]; } ec_key;
+
+static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *key, sha_err *e)
+{
+	static const struct { const char *name; size_t bytes; const char *order; } curves[] = {
+		{"prime256v1", 32, "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"},
+		{"secp384r1", 48, "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"},
+		{"secp521r1", 66, "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409"},
+		{NULL, 0, NULL}
+	};
+
+	const char *what = private ? "private_key" : "public_key";
+
+	if (is_var(k))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", k, k_ctx);
+
+	if (!is_compound(k) || (get_arity(k) != 1) || CMP_STRING_TO_CSTR(q, k, what))
+		return sha_fail(e, "domain_error", what, k, k_ctx);
+
+	cell *ec = deref(q, k+1, k_ctx);
+	pl_ctx ec_ctx = q->latest_ctx;
+
+	if (is_var(ec))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", ec, ec_ctx);
+
+	if (!is_compound(ec) || (get_arity(ec) != 3) || CMP_STRING_TO_CSTR(q, ec, "ec"))
+		return sha_fail(e, "domain_error", what, k, k_ctx);
+
+	cell *a1 = ec+1, *a2 = a1+a1->num_cells, *a3 = a2+a2->num_cells;
+	cell *d = deref(q, a1, ec_ctx);
+	pl_ctx d_ctx = q->latest_ctx;
+	cell *pt = deref(q, a2, ec_ctx);
+	pl_ctx pt_ctx = q->latest_ctx;
+	cell *c = deref(q, a3, ec_ctx);
+	pl_ctx c_ctx = q->latest_ctx;
+
+	if (is_var(c))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", c, c_ctx);
+
+	key->curve = NULL;
+	const char *order = NULL;
+
+	for (int i = 0; curves[i].name && is_atom(c); i++) {
+		if (!CMP_STRING_TO_CSTR(q, c, curves[i].name))
+			key->curve = curves[i].name, key->n = curves[i].bytes, order = curves[i].order;
+	}
+
+	if (!key->curve)
+		return sha_fail(e, "domain_error", "ec_curve", c, c_ctx);
+
+	unsigned char *b;
+	size_t len;
+	bool ok;
+
+	if (!private) {
+		if (!hex_text(q, pt, pt_ctx, &b, &len, e))
+			return false;
+
+		ok = (len == (1 + 2*key->n)) && (b[0] == 4);
+
+		if (ok)
+			memcpy(key->pub, b, len), key->publen = len;
+
+		TPL_free(b);
+		return ok ? true : sha_fail(e, "domain_error", what, k, k_ctx);
+	}
+
+	if (!hex_text_(q, d, d_ctx, true, &b, &len, e))
+		return false;
+
+	size_t skip = 0;
+
+	while ((skip < len) && !b[skip])
+		skip++;
+
+	ok = (len - skip) && ((len - skip) <= key->n);
+
+	if (ok) {
+		memset(key->priv, 0, key->n - (len - skip));
+		memcpy(key->priv + (key->n - (len - skip)), b + skip, len - skip);
+		key->privlen = key->n;
+	}
+
+	tls_cleanse(b, len*2);
+	TPL_free(b);
+
+	for (size_t i = 0; ok && (i < key->n); i++) {
+		int o = (hex_digit(order[i*2]) << 4) | hex_digit(order[i*2+1]);
+
+		if (key->priv[i] != o) {
+			ok = key->priv[i] < o;
+			break;
+		}
+
+		ok = i + 1 < key->n;					// the order itself isn't a key
+	}
+
+	return ok ? true : sha_fail(e, "domain_error", what, k, k_ctx);
+}
+
+// ecdsa_sign(+Key, +Data, -Signature, +Options), as SWI's library(crypto): Signature is the DER signature of Data,
+// meant to be a hash, as a string of hex; encoding(Enc) says how Data is read, hex unless given, octet, utf8 or text.
+
+static bool bif_ecdsa_sign_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	ec_key key;
+	unsigned char *data = NULL, sig[TLS_ECDSA_SIG_MAX];
+	size_t len = 0, n = 0;
+	sha_err e;
+	bool ok = ec_key_term(q, p1, p1_ctx, true, &key, &e) && ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e);
+	bool data_ok = ok && tls_ecdsa_data_ok(key.curve, data, len);
+
+	if (data_ok)
+		n = tls_ecdsa_sign(key.curve, key.priv, key.privlen, data, len, sig);
+
+	tls_cleanse(key.priv, sizeof(key.priv));
+	TPL_free(data);
+
+	if (!ok)
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!data_ok)
+		return throw_error(q, p2, p2_ctx, "representation_error", "ecdsa_data");
+
+	if (!n)
+		return throw_error(q, p1, p1_ctx, "domain_error", "private_key");
+
+	return unify_hex(q, p3, p3_ctx, sig, n);
+}
+
+// ecdsa_verify(+Key, +Data, +Signature, +Options), as SWI's library(crypto): true if Signature, DER as hex, is
+// Data's under Key; a signature that isn't DER fails.
+
+static bool bif_ecdsa_verify_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	ec_key key;
+	unsigned char *data, *sig;
+	size_t len, siglen;
+	sha_err e;
+
+	if (!ec_key_term(q, p1, p1_ctx, false, &key, &e) || !ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!hex_text(q, p3, p3_ctx, &sig, &siglen, &e)) {
+		TPL_free(data);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	if (!tls_ecdsa_data_ok(key.curve, data, len)) {
+		TPL_free(data);
+		TPL_free(sig);
+		return throw_error(q, p2, p2_ctx, "representation_error", "ecdsa_data");
+	}
+
+	int ok = tls_ecdsa_verify(key.curve, key.pub, key.publen, data, len, sig, siglen);
+	TPL_free(data);
+	TPL_free(sig);
+
+	if (ok < 0)
+		return throw_error(q, p1, p1_ctx, "domain_error", "public_key");
+
+	return ok == 1;
+}
+
+// '$load_ec_key'(+Bytes, +Password, +Private, -Kind, -Curve, -PrivateHex, -PublicHex), for load_private_key/3 and
+// load_public_key/2: Kind ec with the rest bound, or a kind with them unbound, ec for another curve; fails if Bytes
+// holds no key.
+
+static bool bif_sys_load_ec_key_7(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,atom);
+	GET_NEXT_ARG(p4,var);
+	GET_NEXT_ARG(p5,var);
+	GET_NEXT_ARG(p6,var);
+	GET_NEXT_ARG(p7,var);
+	bool private = !CMP_STRING_TO_CSTR(q, p3, "true");
+	char *data, *pw;
+	size_t len, pwlen;
+	sha_err e;
+
+	if (!sha_text(q, p1, p1_ctx, true, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!sha_text(q, p2, p2_ctx, false, &pw, &pwlen, &e)) {
+		TPL_free(data);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	char *pwz = TPL_malloc(pwlen + 1);
+
+	if (!pwz) {
+		TPL_free(data);
+		TPL_free(pw);
+		return throw_error(q, p2, p2_ctx, "resource_error", "memory");
+	}
+
+	memcpy(pwz, pw, pwlen);
+	pwz[pwlen] = '\0';
+	const char *curve, *kind;
+	unsigned char priv[TLS_EC_SCALAR_MAX], pub[TLS_EC_POINT_MAX];
+	size_t privlen = 0, publen = 0;
+	int r = tls_load_ec_key(data, len, pwz, private, &curve, priv, &privlen, pub, &publen, &kind);
+	tls_cleanse(pwz, pwlen);
+	tls_cleanse(pw, pwlen);
+	tls_cleanse(data, len);
+	TPL_free(pwz);
+	TPL_free(pw);
+	TPL_free(data);
+	bool ok = r >= 0;
+	cell tmp;
+
+	if (ok) {
+		make_atom(&tmp, new_atom(q->pl, r ? "ec" : kind));
+		ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	if (ok && r) {
+		size_t skip = 0;
+
+		while ((skip + 1 < privlen) && !priv[skip])		// as SWI gives it, without leading zero bytes
+			skip++;
+
+		make_atom(&tmp, new_atom(q->pl, curve));
+		ok = unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx)
+			&& (!private || unify_hex(q, p6, p6_ctx, priv + skip, privlen - skip))
+			&& unify_hex(q, p7, p7_ctx, pub, publen);
+	}
+
+	tls_cleanse(priv, sizeof(priv));
+	return ok;
+}
 #endif
 
 static int do_b64encode_2(query *q, const char *str, size_t len, cell *p2, pl_ctx p2_ctx)
@@ -8854,6 +9233,9 @@ builtins g_other_bifs[] =
 
 #if TPL_FEATURE_TLS
 	{"crypto_data_hash", 3, bif_crypto_data_hash_3, "?string,?string,?list", false, false, BLAH},
+	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
+	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
+	{"$load_ec_key", 7, bif_sys_load_ec_key_7, "+string,+string,+atom,-atom,-atom,-string,-string", false, false, BLAH},
 #endif
 
 	{"$clone_term", 2, bif_sys_clone_term_2, "+term,?term", false, false, BLAH},

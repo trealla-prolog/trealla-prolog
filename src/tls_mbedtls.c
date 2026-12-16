@@ -16,6 +16,7 @@
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/platform_util.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
@@ -24,9 +25,7 @@
 #error "mbed TLS 3.6 or later is needed"
 #endif
 
-#if MBEDTLS_VERSION_MAJOR < 4
 #include <mbedtls/psa_util.h>
-#endif
 
 #if USE_THREADS && !defined(MBEDTLS_THREADING_C)
 #warning "mbed TLS was built without MBEDTLS_THREADING_C: TLS in two threads at once is unsafe"
@@ -577,4 +576,180 @@ size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *
 	psa_status_t st = psa_mac_compute(id, PSA_ALG_HMAC(alg), data, len, out, TLS_HASH_MAX, &n);
 	psa_destroy_key(id);
 	return st == PSA_SUCCESS ? n : 0;
+}
+
+// ECDSA, through PSA. A signature is DER outside, r and s inside.
+
+static const struct { const char *name; size_t bits; } g_curves[] = {
+	{"prime256v1", 256}, {"secp384r1", 384}, {"secp521r1", 521}, {NULL, 0}
+};
+
+static size_t curve_bits(const char *curve)
+{
+	for (int i = 0; g_curves[i].name; i++) {
+		if (!strcmp(g_curves[i].name, curve))
+			return g_curves[i].bits;
+	}
+
+	return 0;
+}
+
+static const char *bits_curve(size_t bits)
+{
+	for (int i = 0; g_curves[i].name; i++) {
+		if (g_curves[i].bits == bits)
+			return g_curves[i].name;
+	}
+
+	return NULL;
+}
+
+static bool ec_import(size_t bits, bool private, const unsigned char *k, size_t klen, psa_key_usage_t usage, mbedtls_svc_key_id_t *id)
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_set_key_type(&attr, private ? PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1) : PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+	psa_set_key_bits(&attr, bits);
+	psa_set_key_usage_flags(&attr, usage);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA_ANY);
+	return psa_import_key(&attr, k, klen, id) == PSA_SUCCESS;
+}
+
+size_t tls_ecdsa_sign(const char *curve, const unsigned char *priv, size_t privlen, const void *data, size_t len, unsigned char *sig)
+{
+	size_t bits = curve_bits(curve), rawlen = 0, n = 0;
+	unsigned char raw[2*TLS_EC_SCALAR_MAX];
+	mbedtls_svc_key_id_t id;
+
+	if (!bits || !tls_start() || !ec_import(bits, true, priv, privlen, PSA_KEY_USAGE_SIGN_HASH, &id))
+		return 0;
+
+	if (psa_sign_hash(id, PSA_ALG_ECDSA_ANY, data, len, raw, sizeof(raw), &rawlen) != PSA_SUCCESS
+		|| mbedtls_ecdsa_raw_to_der(bits, raw, rawlen, sig, TLS_ECDSA_SIG_MAX, &n))
+		n = 0;
+
+	psa_destroy_key(id);
+	return n;
+}
+
+int tls_ecdsa_verify(const char *curve, const unsigned char *pub, size_t publen, const void *data, size_t len, const unsigned char *sig, size_t siglen)
+{
+	size_t bits = curve_bits(curve), rawlen = 0;
+	unsigned char raw[2*TLS_EC_SCALAR_MAX];
+	mbedtls_svc_key_id_t id;
+
+	if (!bits || !tls_start() || !ec_import(bits, false, pub, publen, PSA_KEY_USAGE_VERIFY_HASH, &id))
+		return -1;
+
+	int ok = 0;
+	unsigned char der[TLS_ECDSA_SIG_MAX];
+	size_t derlen = 0;
+
+	// DER as OpenSSL takes it: one that mbed TLS reads but doesn't write back the same is refused
+	if (!mbedtls_ecdsa_der_to_raw(bits, sig, siglen, raw, sizeof(raw), &rawlen)
+		&& !mbedtls_ecdsa_raw_to_der(bits, raw, rawlen, der, sizeof(der), &derlen)
+		&& (derlen == siglen) && !memcmp(der, sig, siglen)) {
+		psa_status_t st = psa_verify_hash(id, PSA_ALG_ECDSA_ANY, data, len, raw, rawlen);
+		ok = st == PSA_SUCCESS ? 1 : st == PSA_ERROR_INVALID_SIGNATURE ? 0 : -1;
+	}
+
+	psa_destroy_key(id);
+	return ok;
+}
+
+bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len)
+{
+	(void)curve, (void)data, (void)len;
+	return true;
+}
+
+void tls_cleanse(void *p, size_t n)
+{
+	mbedtls_platform_zeroize(p, n);
+}
+
+// A PEM key is parsed with its terminating NUL counted, as mbed TLS asks.
+
+int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind)
+{
+	*curve = *kind = NULL;
+
+	if (!tls_start())
+		return -1;
+
+	unsigned char *buf = malloc(len + 1);
+
+	if (!buf)
+		return -1;
+
+	memcpy(buf, data, len);
+	buf[len] = '\0';
+	size_t n = strstr((char*)buf, "-----BEGIN ") ? len + 1 : len;
+	const unsigned char *pw = (const unsigned char*)(password ? password : "");
+	mbedtls_pk_context pk;
+	mbedtls_pk_init(&pk);
+	int r;
+
+	if (private)
+#if MBEDTLS_VERSION_MAJOR < 4
+		r = mbedtls_pk_parse_key(&pk, buf, n, pw, strlen((const char*)pw), mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE);
+#else
+		r = mbedtls_pk_parse_key(&pk, buf, n, pw, strlen((const char*)pw));
+#endif
+	else
+		r = mbedtls_pk_parse_public_key(&pk, buf, n);
+
+	mbedtls_platform_zeroize(buf, len);
+	free(buf);
+
+	if (r) {
+		mbedtls_pk_free(&pk);
+		return -1;
+	}
+
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	int ok = 0;
+
+	if (mbedtls_pk_get_psa_attributes(&pk, private ? PSA_KEY_USAGE_SIGN_HASH : PSA_KEY_USAGE_VERIFY_HASH, &attr)) {
+		*kind = "unknown";
+	} else {
+		psa_key_type_t t = psa_get_key_type(&attr);
+		size_t bits = psa_get_key_bits(&attr);
+
+		if (PSA_KEY_TYPE_IS_ECC(t) && (PSA_KEY_TYPE_ECC_GET_FAMILY(t) == PSA_ECC_FAMILY_SECP_R1) && bits_curve(bits)) {
+			mbedtls_svc_key_id_t id;
+			psa_set_key_usage_flags(&attr, psa_get_key_usage_flags(&attr) | PSA_KEY_USAGE_EXPORT);
+
+			if (!mbedtls_pk_import_into_psa(&pk, &attr, &id)) {
+				ok = psa_export_public_key(id, pub, TLS_EC_POINT_MAX, publen) == PSA_SUCCESS;
+
+				if (ok && private)
+					ok = psa_export_key(id, priv, TLS_EC_SCALAR_MAX, privlen) == PSA_SUCCESS;
+				else
+					*privlen = 0;
+
+				psa_destroy_key(id);
+			}
+
+			if (!ok) {
+				psa_reset_key_attributes(&attr);
+				mbedtls_pk_free(&pk);
+				return -1;
+			}
+
+			*curve = bits_curve(bits);
+		} else if (PSA_KEY_TYPE_IS_ECC(t)) {
+			*kind = (PSA_KEY_TYPE_ECC_GET_FAMILY(t) == PSA_ECC_FAMILY_MONTGOMERY) ? "x25519"
+				: (PSA_KEY_TYPE_ECC_GET_FAMILY(t) == PSA_ECC_FAMILY_TWISTED_EDWARDS) ? "ed25519" : "ec";
+		} else if (PSA_KEY_TYPE_IS_RSA(t)) {
+			*kind = "rsa";
+		} else if (PSA_KEY_TYPE_IS_DH(t)) {
+			*kind = "dh";
+		} else {
+			*kind = "unknown";
+		}
+	}
+
+	psa_reset_key_attributes(&attr);
+	mbedtls_pk_free(&pk);
+	return ok;
 }

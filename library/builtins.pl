@@ -1466,3 +1466,65 @@ thread_join(Tid, Status) :-
 sys_forall(Cond, Action) :-
 	\+ (Cond, \+ Action).
 
+
+% Keys for ecdsa_sign/4 and ecdsa_verify/4, as SWI-Prolog's library(ssl) loads them: an EC key on one of the three
+% curves in full, any other key as private_key(Kind) or public_key(Kind), Kind an atom such as rsa_key or ec_key.
+
+:- if(predicate_property('$load_ec_key'(_,_,_,_,_,_,_), built_in)).
+
+load_private_key(S, Password, Key) :-
+	'$key_stream'(S, load_private_key/3),
+	(	var(Password)
+	->	throw(error(instantiation_error, load_private_key/3))
+	;	atom(Password) -> true
+	;	is_list(Password), (maplist(integer, Password) ; maplist(atom, Password)) -> true
+	;	throw(error(type_error(string, Password), load_private_key/3))
+	),
+	'$key_bytes'(S, Bytes),
+	(	'$load_ec_key'(Bytes, Password, true, Kind, Curve, D, Q)
+	->	(	nonvar(Curve)
+		->	Key = private_key(ec(D, Q, Curve))
+		;	atom_concat(Kind, '_key', K),
+			Key = private_key(K)
+		)
+	;	throw(error(permission_error(read, key, S), load_private_key/3))
+	).
+
+:- help(load_private_key(+stream,+atom,-term), [iso(false)]).
+
+load_public_key(S, Key) :-
+	'$key_stream'(S, load_public_key/2),
+	'$key_bytes'(S, Bytes),
+	(	'$load_ec_key'(Bytes, '', false, Kind, Curve, _, Q)
+	->	(	nonvar(Curve)
+		->	Key = public_key(ec(-, Q, Curve))
+		;	atom_concat(Kind, '_key', K),
+			Key = public_key(K)
+		)
+	;	throw(error(permission_error(read, key, S), load_public_key/2))
+	).
+
+:- help(load_public_key(+stream,-term), [iso(false)]).
+
+'$key_stream'(S, PI) :-
+	(	var(S) -> throw(error(instantiation_error, PI))
+	;	is_stream(S) -> true
+	;	throw(error(existence_error(stream, S), PI))
+	).
+
+% The key's bytes, a text stream read as binary for the while, as PEM and DER are bytes.
+'$key_bytes'(S, Bytes) :-
+	(	stream_property(S, type(binary))
+	->	'$key_bytes_'(S, Bytes)
+	;	setup_call_cleanup(set_stream(S, type(binary)), '$key_bytes_'(S, Bytes), set_stream(S, type(text)))
+	).
+
+'$key_bytes_'(S, Bytes) :-
+	get_byte(S, B),
+	(	B =:= -1
+	->	Bytes = []
+	;	Bytes = [B|Bs],
+		'$key_bytes_'(S, Bs)
+	).
+
+:- endif.

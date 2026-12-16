@@ -37,11 +37,13 @@
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 :- module(json, [
-                 json_chars//1
+                 json_chars//1,
+                 json_canonical//1
                 ]).
 
 :- use_module(library(dcgs)).
 :- use_module(library(dif)).
+:- use_module(library(error)).
 :- use_module(library(lists)).
 
 /*  The DCGs are written to match the McKeeman form presented on the right side of https://www.json.org/json-en.html
@@ -331,19 +333,32 @@ json_number_bound_(S) :-
 
 json_number_in(Number) -->
         (   "-" -> { Sign = -1 } ; { Sign = 1 } ),
-        (   "0" -> { Integer = 0 }
-        ;   [D], { D @>= '1', D @=< '9' }, json_digit_chars(Ds), { number_chars(Integer, [D|Ds]) }
+        (   "0" -> { Is = ['0'] }
+        ;   [D], { D @>= '1', D @=< '9' }, json_digit_chars(Ds), { Is = [D|Ds] }
         ),
-        (   "." -> json_digit_chars([F|Fs]), { number_chars(Value, [F|Fs]), length([F|Fs], N), Fraction is Value / 10.0 ^ N }
-        ;   { Fraction = 0 }
+        (   "." -> json_digit_chars([F|Fs]), { Frac = [F|Fs] }
+        ;   { Frac = [] }
         ),
         (   ( "e" ; "E" ) ->
-            (   "-" -> { ESign = -1 } ; "+" -> { ESign = 1 } ; { ESign = 1 } ),
-            json_digit_chars([E|Es]),
-            { number_chars(EValue, [E|Es]), Exponent is ESign * EValue }
-        ;   { Exponent = 0 }
+            (   "-" -> { ES = [-] } ; "+" -> { ES = [] } ; { ES = [] } ),
+            json_digit_chars([E|Es]), { Exp = [E|Es] }
+        ;   { ES = [], Exp = ['0'] }
         ),
-        { json_number_value(Sign, Integer, Fraction, Exponent, Number) }.
+        { json_number_text(Sign, Is, Frac, ES, Exp, Number) }.
+
+% A float read from its text by number_chars/2, so it is the double nearest it; an integer scaled by an exponent up to
+% 308 stays an integer.
+json_number_text(Sign, Is, Frac, ES, Exp, Number) :-
+        number_chars(E, Exp),
+        (   Frac == [], ES == [], E =< 308 ->
+            number_chars(I, Is),
+            Number is Sign * I * 10 ^ E
+        ;   ( Frac == [] -> Fr = ['0'] ; Fr = Frac ),
+            append([Is, ['.'|Fr], [e|ES], Exp], Cs),
+            catch(number_chars(N, Cs), error(representation_error(max_float), _),
+                throw(error(evaluation_error(float_overflow), json_chars//1))),
+            Number is Sign * N
+        ).
 
 json_digit_chars(Ds) -->
         (   [D], { D @>= '0', D @=< '9' } -> { Ds = [D|Ds1] }, json_digit_chars(Ds1)
@@ -420,3 +435,165 @@ json_ws_in -->
         ;   parsing -> ""
         ;   json_ws_greedy
         ).
+
+/*  json_canonical(+Term)// writes Term, as json_chars//1 takes it, in the canonical form of RFC 8785 (JCS), as text to
+    sign is written: no whitespace, members sorted by the UTF-16 code units of their names, strings escaping only what
+    they must, and numbers as ECMAScript writes a double. It only generates. A name given twice is a domain error. */
+json_canonical(Term) --> jcs_value(Term).
+
+jcs_value(V) -->
+        (   { var(V) } -> { throw(error(instantiation_error, json_canonical//1)) }
+        ;   { V = pairs(Ps) } -> jcs_object(Ps)
+        ;   { V = list(Vs) } -> "[", jcs_elements(Vs), "]"
+        ;   { V = string(Cs) } -> jcs_string(Cs)
+        ;   { V = number(N) } -> jcs_number(N)
+        ;   { V == boolean(true) } -> "true"
+        ;   { V == boolean(false) } -> "false"
+        ;   { V == null } -> "null"
+        ;   { throw(error(domain_error(json_value, V), json_canonical//1)) }
+        ).
+
+jcs_elements(Vs) -->
+        (   { Vs == [] } -> []
+        ;   { nonvar(Vs), Vs = [V|Vs1] } -> jcs_value(V), jcs_more_elements(Vs1)
+        ;   jcs_not_list(Vs)
+        ).
+
+jcs_more_elements(Vs) -->
+        (   { Vs == [] } -> []
+        ;   { nonvar(Vs), Vs = [V|Vs1] } -> ",", jcs_value(V), jcs_more_elements(Vs1)
+        ;   jcs_not_list(Vs)
+        ).
+
+jcs_not_list(Vs) -->
+        (   { var(Vs) } -> { throw(error(instantiation_error, json_canonical//1)) }
+        ;   { throw(error(type_error(list, Vs), json_canonical//1)) }
+        ).
+
+jcs_object(Ps) -->
+        { must_be(list, Ps),
+          maplist(jcs_keyed, Ps, KPs),
+          keysort(KPs, Sorted),
+          jcs_unique(Sorted) },
+        "{", jcs_members(Sorted), "}".
+
+jcs_keyed(P, Us-(Cs-V)) :-
+        (   nonvar(P), P = (K-V), nonvar(K), K = string(Cs) -> jcs_units(Cs, Us)
+        ;   throw(error(domain_error(json_member, P), json_canonical//1))
+        ).
+
+% A name's UTF-16 code units, which RFC 8785 sorts by.
+jcs_units(Cs, Us) :-
+        must_be(list, Cs),
+        jcs_units_(Cs, Us).
+
+jcs_units_([], []).
+jcs_units_([C|Cs], Us) :-
+        char_code(C, X),
+        (   X > 0xffff ->
+            H is 0xd800 + ((X - 0x10000) >> 10),
+            L is 0xdc00 + ((X - 0x10000) /\ 0x3ff),
+            Us = [H, L|Us1]
+        ;   Us = [X|Us1]
+        ),
+        jcs_units_(Cs, Us1).
+
+jcs_unique([]).
+jcs_unique([U-_|Ps]) :- jcs_unique_(Ps, U).
+
+jcs_unique_([], _).
+jcs_unique_([U-(Cs-_)|Ps], U0) :-
+        (   U == U0 -> throw(error(domain_error(json_unique_names, string(Cs)), json_canonical//1))
+        ;   jcs_unique_(Ps, U)
+        ).
+
+jcs_members([]) --> [].
+jcs_members([_-(Cs-V)|Ps]) --> jcs_string(Cs), ":", jcs_value(V), jcs_more_members(Ps).
+
+jcs_more_members([]) --> [].
+jcs_more_members([_-(Cs-V)|Ps]) --> ",", jcs_string(Cs), ":", jcs_value(V), jcs_more_members(Ps).
+
+jcs_string(Cs) --> { must_be(list, Cs) }, "\"", jcs_chars(Cs), "\"".
+
+jcs_chars([]) --> [].
+jcs_chars([C|Cs]) --> jcs_char(C), jcs_chars(Cs).
+
+% A lone surrogate is an error, as RFC 8785 has it, where ECMAScript's JSON.stringify escapes it.
+jcs_char(C) -->
+        { char_code(C, X) },
+        (   { X == 0'" } -> "\\\""
+        ;   { X == 0'\\ } -> "\\\\"
+        ;   { X < 32 } -> jcs_control(X)
+        ;   { json_surrogate(X) } -> { throw(error(domain_error(json_char, C), json_canonical//1)) }
+        ;   [C]
+        ).
+
+jcs_control(X) -->
+        (   { X == 8 } -> "\\b"
+        ;   { X == 9 } -> "\\t"
+        ;   { X == 10 } -> "\\n"
+        ;   { X == 12 } -> "\\f"
+        ;   { X == 13 } -> "\\r"
+        ;   "\\u", jcs_hex4(X)
+        ).
+
+jcs_hex4(X) -->
+        { H1 is (X >> 12) /\ 15, H2 is (X >> 8) /\ 15, H3 is (X >> 4) /\ 15, H4 is X /\ 15 },
+        jcs_hex(H1), jcs_hex(H2), jcs_hex(H3), jcs_hex(H4).
+
+jcs_hex(D) --> { nth0(D, "0123456789abcdef", C) }, [C].
+
+% A number as ECMAScript's Number::toString writes the double it is: an integer past 2^53 is written as that double.
+jcs_number(N) -->
+        (   { integer(N), abs(N) < 9007199254740992 } -> { number_chars(N, Cs) }, jcs_list(Cs)
+        ;   { number(N) } ->
+            { catch(F is float(N), error(evaluation_error(float_overflow), _),
+                throw(error(domain_error(json_number, N), json_canonical//1))) },
+            jcs_float(F)
+        ;   { var(N) } -> { throw(error(instantiation_error, json_canonical//1)) }
+        ;   { throw(error(type_error(number, N), json_canonical//1)) }
+        ).
+
+jcs_float(F) -->
+        (   { F =\= F ; abs(F) > 1.7976931348623157e308 } -> { throw(error(domain_error(json_number, F), json_canonical//1)) }
+        ;   { F =:= 0 } -> "0"
+        ;   { F < 0 } -> "-", { G is -F }, jcs_float(G)
+        ;   { jcs_digits(F, Ds, N), length(Ds, K) }, jcs_layout(Ds, K, N)
+        ).
+
+% The shortest digits that read back as F, which write/1 gives, and N, where the point falls among them.
+jcs_digits(F, Ds, N) :-
+        number_chars(F, Cs),
+        (   append(Ms, [E0|Es0], Cs), ( E0 == e ; E0 == 'E' ) ->
+            (   Es0 = [+|Es] -> true ; Es = Es0 ),
+            number_chars(E, Es)
+        ;   Ms = Cs, E = 0
+        ),
+        (   append(Is, ['.'|Fs], Ms) -> true ; Is = Ms, Fs = [] ),
+        length(Is, P0),
+        append(Is, Fs, All),
+        jcs_strip_zeros(All, 0, Z, Ds0),
+        reverse(Ds0, Rs0),
+        jcs_strip_zeros(Rs0, 0, _, Rs),
+        reverse(Rs, Ds),
+        N is P0 - Z + E.
+
+jcs_strip_zeros(Cs0, Z0, Z, Cs) :-
+        (   Cs0 = ['0'|Cs1] -> Z1 is Z0 + 1, jcs_strip_zeros(Cs1, Z1, Z, Cs)
+        ;   Z = Z0, Cs = Cs0
+        ).
+
+jcs_layout(Ds, K, N) -->
+        (   { K =< N, N =< 21 } -> jcs_list(Ds), { Z is N - K }, jcs_zeros(Z)
+        ;   { 0 < N, N =< 21 } -> { length(Is, N), append(Is, Fs, Ds) }, jcs_list(Is), ".", jcs_list(Fs)
+        ;   { -6 < N, N =< 0 } -> "0.", { Z is -N }, jcs_zeros(Z), jcs_list(Ds)
+        ;   { Ds = [D|Fs], E is N - 1, ( E < 0 -> S = (-) ; S = (+) ), A is abs(E), number_chars(A, As) },
+            [D],
+            (   { Fs == [] } -> [] ; ".", jcs_list(Fs) ),
+            "e", [S], jcs_list(As)
+        ).
+
+jcs_zeros(Z) --> ( { Z > 0 } -> "0", { Z1 is Z - 1 }, jcs_zeros(Z1) ; [] ).
+
+jcs_list([]) --> [].
+jcs_list([C|Cs]) --> [C], jcs_list(Cs).
