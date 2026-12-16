@@ -1,0 +1,9 @@
+instantiated_out_0: ok
+instantiated_out_2: ok
+mixed_arity_sym: ok
+key_128: ok
+key_257: ok
+string_input: ok
+keysort_unary_minus: ok
+keysort_ternary_minus: ok
+keysort_out_unary_minus: ok
