@@ -2649,18 +2649,45 @@ static bool resume_any_choices(const query *q, const frame *f)
 	return ch->gen >= f->chgen;
 }
 
-// Free frames lo and up, finished with: only with their slots lying together on top, as a frame below made current
-// since may have put an overflow run among them.
+// How many slots lie from run up to sp, over the pages between less their skipped tails; false if run is on none.
+
+static bool slots_since(const query *q, const slot *run, pl_idx *n)
+{
+	const slot_page *a = q->st.sp_page;
+
+	if ((run >= a->slots) && (run <= q->st.sp)) {
+		*n = (pl_idx)(q->st.sp - run);
+		return true;
+	}
+
+	pl_idx total = (pl_idx)(q->st.sp - a->slots);
+
+	for (a = a->prev; a; a = a->prev) {
+		const slot *end = a->slots + a->used;
+
+		if ((run >= a->slots) && (run <= end)) {
+			*n = total + (pl_idx)(end - run);
+			return true;
+		}
+
+		total += a->used;
+	}
+
+	return false;
+}
+
+// Free frames lo and up, finished with: only with their slots lying together on top, maybe over pages (#1210), as a
+// frame below made current since may have put an overflow run among them.
 
 static bool free_frames_from(query *q, pl_ctx lo)
 {
 	const frame *base = GET_FRAME(lo);
-	pl_idx n = 0;
+	pl_idx n = 0, have;
 
 	for (pl_ctx i = lo; i < q->st.fp; i++)
 		n += GET_FRAME(i)->actual_slots;
 
-	if ((base->slots < q->st.sp_page->slots) || (base->slots > q->st.sp) || ((pl_idx)(q->st.sp - base->slots) != n))
+	if (!slots_since(q, base->slots, &have) || (have != n))
 		return false;
 
 	for (pl_ctx i = lo; i < q->st.fp; i++) {
@@ -2697,7 +2724,7 @@ static bool free_frames_from(query *q, pl_ctx lo)
 		pop_trail(q);
 
 	q->total_recovs += q->st.fp - lo;
-	q->st.sp = base->slots;
+	rewind_slots(q, base->slots);
 	q->st.fp = lo;
 	return true;
 }
