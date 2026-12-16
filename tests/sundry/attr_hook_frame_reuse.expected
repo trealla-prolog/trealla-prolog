@@ -1,0 +1,14 @@
+dif_loop: right
+when_loop: right
+freeze_loop: right
+hook_goal_loop: right
+refused_then_bound_loop: right
+escaped_bound: right
+kept_unbound: right
+nested_hooks: right
+refused_restores: right
+hook_choices: right
+when_choices: right
+after_refusal_choice: right
+same_variable: right
+var_var: right

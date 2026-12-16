@@ -120,8 +120,8 @@ such as `is_cyclic_term()` follow a variable in an argument, not an indirect ter
 
 **Still open:**
 
-- An attributed variable never moves, so a term holding one pins its frame, and a tail call over the current frame's
-  own attributed variable is not made (see "What stays pinned").
+- An unbound attributed variable never moves, so a term holding one pins its frame, and a tail call over the current
+  frame's own attributed variable is not made (see "What stays pinned"). One its hooks are running for does move.
 - A moved variable prints as `_G<n>`. The two tests whose output that renamed now name their variables.
 
 ## The problem
@@ -307,6 +307,16 @@ The heap is trimmed back to the restored `hp` as today.
   after one `dif/2`); an attributed variable's binding is now trailed by
   `set_var()` itself, the only thing the hooks read back, and frames are
   dropped except while a hook is open (`q->hook_tp`).
+  The variable a hook runs for does move: `'$undo_trail'/2` unbinds a
+  frame's one in a fresh global slot, binding its own slot to that, and
+  `'$redo_trail'/1` binds the global one. The goals the hooks return, copied
+  out holding it, then pin nothing: a `dif(X, a), X = b` loop kept a frame a
+  turn (1,000,018 at N=1,000,000, 1.9 GB), and now keeps 8 (430 MB). The
+  attribute itself still names the frame slot, so the global slot goes with
+  the goals. Moving every variable as it takes its first attribute instead
+  was tried: its own attribute then keeps the global slot as long as the
+  undo item holding that attribute, the query, and a `when/2` loop grew
+  from 473 MB to 720 MB.
 - **Residue scans.** `'$list_attributed'/2` reads trail entries by frame
   index, so `add_trail()` keeps pinning while `q->residue_used` is set.
 - **Tabling's own pin** in `src/bif_tabling.c`.

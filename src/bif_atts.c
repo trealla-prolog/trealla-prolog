@@ -389,6 +389,8 @@ static bool bif_sys_unattributed_var_1(query *q)
 	return !bif_sys_attributed_var_1(q);
 }
 
+// e[] holds each undone binding, then for each the global slot a frame variable moved to while its hooks run.
+
 typedef struct {
 	blob b;
 	pl_idx lo_tp, hi_tp, prev_hook_tp;
@@ -439,7 +441,7 @@ static bool bif_sys_undo_trail_2(query *q)
 
 	assert(q->undo_hi_tp > q->undo_lo_tp);
 	pl_idx slots = q->undo_hi_tp - q->undo_lo_tp;
-	bind_state *save = TPL_malloc(sizeof(bind_state)+(sizeof(slot)*slots));
+	bind_state *save = TPL_calloc(1, sizeof(bind_state)+(sizeof(slot)*slots*2));
 	CHECKED(save);
 	save->b.ptr = save->b.ptr2 = NULL;
 	save->lo_tp = q->undo_lo_tp;
@@ -467,14 +469,28 @@ static bool bif_sys_undo_trail_2(query *q)
 		else
 			rhs = *c;
 
+		memset(e, 0, sizeof(slot));
+		e->c.val_attrs = tr->attrs;
+
+		// A frame's variable is unbound in a global slot, its own slot bound to that: a term the hooks copy out
+		// holding it then names no frame, where an attributed one would pin it, and the clause's frame is reused.
+
+		if (!is_permanent_ctx(tr->val_ctx)) {
+			pl_ctx g_ctx;
+			unsigned g_num;
+			CHECKED(alloc_global(q, &g_ctx, &g_num), TPL_free(save));
+			get_slot(q, GET_FRAME(g_ctx), g_num)->c.val_attrs = tr->attrs;
+			make_ref(&e->c, g_num, g_ctx);
+			make_ref(&save->e[slots+j].c, g_num, g_ctx);
+			make_ref(&lhs, g_num, g_ctx);
+		}
+
 		cell tmp[3];
 		make_instr(tmp, g_minus_s, NULL, 2, 2);
 		SET_OP(tmp, OP_YFX);
 		tmp[1] = lhs;
 		tmp[2] = rhs;
 		append_list(q, tmp);
-		memset(e, 0, sizeof(slot));
-		e->c.val_attrs = tr->attrs;
 	}
 
 	cell *tmp = end_list(q);
@@ -491,16 +507,22 @@ static bool bif_sys_redo_trail_1(query * q)
 	GET_FIRST_ARG(p1,blob);
 	const bind_state *save = (bind_state*)p1->val_blob;
 
+	const pl_idx slots = save->hi_tp - save->lo_tp;
+
 	for (pl_idx i = save->lo_tp, j = 0; i < save->hi_tp; i++, j++) {
 		const trail *tr = get_trail(q, i);
 
 		if (!is_hooked_binding(tr))
 			continue;
 
-		frame *f = GET_FRAME(tr->val_ctx);
-		slot *e = get_slot(q, f, tr->var_num);
+		// A variable moved for the hooks is bound where it went: its frame's slot refers there.
+
+		const cell *moved = &save->e[slots+j].c;
+		pl_ctx e_ctx = is_ref(moved) ? moved->val_ctx : tr->val_ctx;
+		frame *f = GET_FRAME(e_ctx);
+		slot *e = get_slot(q, f, is_ref(moved) ? moved->var_num : tr->var_num);
 		e->c = save->e[j].c;
-		if (is_managed(&e->c)) note_managed_slot(q, f, tr->val_ctx);
+		if (is_managed(&e->c)) note_managed_slot(q, f, e_ctx);
 
 		// Close the bracket '$undo_trail'/2 opened: the binding is back,
 		// so the occurs marks it set have done their job (issue #1127).
