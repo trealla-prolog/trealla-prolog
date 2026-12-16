@@ -2125,6 +2125,18 @@ static bool read_term_interrupted(query *q, stream *str)
 	return throw_read_timeout(q, str);
 }
 
+// An output looked up before an earlier one was bound may be that one: read_term(S, T, [variable_names(T)])
+
+static cell *refresh_output(query *q, cell *c, pl_ctx *c_ctx)
+{
+	if (!is_var(c))
+		return c;
+
+	c = deref(q, c, *c_ctx);
+	*c_ctx = q->latest_ctx;
+	return c;
+}
+
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
 	if (!str->p) {
@@ -2254,17 +2266,26 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 				if (str->eof_action == eof_action_reset)
 					stream_clearerr(str);
 
-				if (vars)
+				if (vars) {
+					vars = refresh_output(q, vars, &vars_ctx);
+
 					if (!unify(q, vars, vars_ctx, make_nil(), q->st.cur_ctx))
 						return false;
+				}
 
-				if (varnames)
+				if (varnames) {
+					varnames = refresh_output(q, varnames, &varnames_ctx);
+
 					if (!unify(q, varnames, varnames_ctx, make_nil(), q->st.cur_ctx))
 						return false;
+				}
 
-				if (sings)
+				if (sings) {
+					sings = refresh_output(q, sings, &sings_ctx);
+
 					if (!unify(q, sings, sings_ctx, make_nil(), q->st.cur_ctx))
 						return false;
+				}
 
 				cell *p22 = p2;
 				pl_ctx p22_ctx = p2_ctx;
@@ -2311,6 +2332,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 
 				cell tmp;
 				make_atom(&tmp, g_eof_s);
+				p1 = refresh_output(q, p1, &p1_ctx);
 				return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 			}
 
@@ -2431,6 +2453,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	if (!str->p->cl->cidx) {
 		cell tmp;
 		make_atom(&tmp, g_eof_s);
+		p1 = refresh_output(q, p1, &p1_ctx);
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -2447,6 +2470,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 		collect_vars(q, str->p->cl->cells, q->st.cur_ctx);
 
 	if (vars) {
+		vars = refresh_output(q, vars, &vars_ctx);
 		unsigned cnt = q->tab_idx;
 		unsigned idx = 0;
 
@@ -2484,6 +2508,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	}
 
 	if (varnames) {
+		varnames = refresh_output(q, varnames, &varnames_ctx);
 		unsigned cnt = 0;
 		CHECKED(init_tmp_heap(q));
 		unsigned idx = 0;
@@ -2536,6 +2561,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	}
 
 	if (sings) {
+		sings = refresh_output(q, sings, &sings_ctx);
 		unsigned cnt = 0;
 		CHECKED(init_tmp_heap(q));
 		unsigned idx = 0;
@@ -2600,7 +2626,9 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	// A term that is only a variable may be bound by now, by the unifications above.
 
 	cell *t = deref(q, tmp, q->st.cur_ctx);
-	bool ok = unify(q, p1, p1_ctx, t, q->latest_ctx);
+	pl_ctx t_ctx = q->latest_ctx;
+	p1 = refresh_output(q, p1, &p1_ctx);
+	bool ok = unify(q, p1, p1_ctx, t, t_ctx);
 	clear_clause(str->p->cl);
 	return ok;
 }
