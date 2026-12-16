@@ -565,7 +565,7 @@ static void arm_post_unify_hook(query *q)
 	q->hook_tp = q->st.tp;
 }
 
-bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
+static bool post_unify_hook_then(query *q, bool is_builtin, pl_idx hook, const cell *after)
 {
 	arm_post_unify_hook(q);
 	//printf("*** post_unify_hook lo=%u, hi=%u\n", q->undo_lo_tp, q->undo_hi_tp);
@@ -573,11 +573,23 @@ bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
 	cell *tmp = alloc_heap(q, 3 + n);
 	CHECKED(tmp);
 	make_instr(tmp+0, g_true_s, bif_iso_true_0, 0, 0);
-	make_instr(tmp+1, g_post_unify_hook_s, NULL, 0, 0);
+	make_instr(tmp+1, hook, NULL, 0, 0);
 	if (n) dup_cells(tmp+2, after, n);
 	is_builtin ? make_call(q, tmp+2+n) : make_call_redo(q, tmp+2+n);
 	q->st.instr = tmp;
 	return true;
+}
+
+bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after)
+{
+	return post_unify_hook_then(q, is_builtin, g_post_unify_hook_s, after);
+}
+
+// As do_post_unify_hook_then(), but the hooks run as once/1, as SWI's thread_get_message/2 runs them.
+
+bool do_post_unify_hook_once_then(query *q, const cell *after)
+{
+	return post_unify_hook_then(q, true, new_atom(q->pl, "$post_unify_hook_once"), after);
 }
 
 bool do_post_unify_hook(query *q, bool is_builtin)

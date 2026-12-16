@@ -173,6 +173,7 @@ void make_call_redo(query *q, cell *tmp);
 void make_call_engine(query *q, cell *tmp, cell* c);
 bool do_post_unify_hook(query *q, bool is_builtin);
 bool do_post_unify_hook_then(query *q, bool is_builtin, const cell *after);
+bool do_post_unify_hook_once_then(query *q, const cell *after);
 bool do_catch_hook(query *q, cell *ball, pl_ctx ball_ctx);
 bool any_attributed(query *q);
 bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx);

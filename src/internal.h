@@ -1156,7 +1156,6 @@ struct query_ {
 	unsigned heap_idx;					// our slot in the timer heap
 	int wait_fd;						// descriptor we parked on, if waiting_io
 	ws_state *ws_parked;				// a WebSocket read or write we parked in, see bif_websocket.c
-	uint64_t msg_deadline;				// absolute ms for a receive we parked in
 	uint64_t io_deadline;				// ... and for a read on a stream with a timeout(_)
 	bool io_ready;						// woken from the io list by input, not by a deadline
 	query *wait_next;					// link in a queue's msg_waiters
@@ -1256,6 +1255,8 @@ struct query_ {
 
 	list mailbox;
 	uint64_t mailbox_seq;					// the last message posted's number, under its scheduler's lock
+	pl_int *call_refs;						// N of each '$ref'(Me, N) actor_call/4 awaits, under tasks_guard
+	unsigned call_refs_n, call_refs_cap;
 	uint64_t cur_task_qid;
 	pl_atomic bool cancel_requested;
 	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once

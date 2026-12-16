@@ -2007,6 +2007,10 @@ void drain_mailbox(query *q)
 
 	while ((m = list_pop_front(&q->mailbox)))
 		free_msg(m);
+
+	TPL_free(q->call_refs);
+	q->call_refs = NULL;
+	q->call_refs_n = q->call_refs_cap = 0;
 }
 
 static bool bif_task_self_1(query *q)
@@ -2068,6 +2072,91 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	return m;
 }
 
+// The N of a ref '$ref'(Me, N) the task q made, else -1.
+
+static pl_int own_ref_seq(const query *q, const cell *me, const cell *n)
+{
+	if (!is_smallint(me) || ((uint64_t)get_smallint(me) != q->task_id) || !is_smallint(n) || (get_smallint(n) < 0))
+		return -1;
+
+	return get_smallint(n);
+}
+
+static bool is_ref_term(const cell *c)
+{
+	return is_compound(c) && is_named(c, g_sys_ref_s) && (get_arity(c) == 2);
+}
+
+// A reply to a call of target's that is over, timed out or answered: dropped, as Erlang drops one sent to an alias
+// its call has deactivated. Under the owner's tasks_guard.
+
+static bool is_stale_reply(const query *target, const cell *c)
+{
+	if (!is_compound(c) || !is_named(c, g_sys_reply_s) || (get_arity(c) != 2) || !is_ref_term(c + 1))
+		return false;
+
+	const pl_int n = own_ref_seq(target, c + 2, c + 3);		// a message is flat, its ref's arguments in line
+
+	if (n < 0)
+		return false;
+
+	for (unsigned i = 0; i < target->call_refs_n; i++) {
+		if (target->call_refs[i] == n)
+			return false;
+	}
+
+	return true;
+}
+
+// '$task_call_ref'(Ref, Open): actor_call/4 awaits a reply to Ref while open, so post_msg() lets it in.
+
+static bool bif_sys_task_call_ref_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,atom);
+	thread *t = q->task_owner;				// the registry post_msg() finds q in, as unregister_task()'s
+
+	if (!is_ref_term(p1) || !t)
+		return true;
+
+	cell *a1 = p1 + 1, *a2 = a1 + a1->num_cells;
+	const cell *me = deref(q, a1, p1_ctx);
+	const cell *seq = deref(q, a2, p1_ctx);
+	const pl_int n = own_ref_seq(q, me, seq);
+
+	if (n < 0)
+		return true;
+
+	bool ok = true;
+	acquire_lock(&t->tasks_guard);
+
+	if (is_named(p2, g_true_s)) {
+		if (q->call_refs_n == q->call_refs_cap) {
+			unsigned cap = q->call_refs_cap ? q->call_refs_cap * 2 : 4;
+			pl_int *refs = TPL_realloc(q->call_refs, sizeof(pl_int) * cap);
+
+			if (refs) {
+				q->call_refs = refs;
+				q->call_refs_cap = cap;
+			} else
+				ok = false;
+		}
+
+		if (ok)
+			q->call_refs[q->call_refs_n++] = n;
+	} else {
+		for (unsigned i = 0; i < q->call_refs_n; i++) {
+			if (q->call_refs[i] == n) {
+				q->call_refs[i] = q->call_refs[--q->call_refs_n];
+				break;
+			}
+		}
+	}
+
+	release_lock(&t->tasks_guard);
+	return ok ? true : throw_error(q, p1, p1_ctx, "resource_error", "memory");
+}
+
 // Put m in the mailbox of owner's task task_id, resolved and delivered
 // under one hold of the owner's lock: dropping it in between is what let a
 // target be destroyed by its own thread between being found and being
@@ -2084,6 +2173,12 @@ static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
 	if (!target) {
 		release_lock(&owner->tasks_guard);
 		return false;
+	}
+
+	if (is_stale_reply(target, m->c)) {
+		release_lock(&owner->tasks_guard);
+		free_msg(m);
+		return true;
 	}
 
 	scheduler *s = sched_get(target);
@@ -2240,8 +2335,8 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 	return true;
 }
 
-// The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and leave the
-// receive's choice to fail, dropping it if the hooks left none. Only this task takes from its mailbox.
+// The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and drop the
+// receive's choice, which their once/1 left on top, else leave it to fail. Only this task takes from its mailbox.
 
 static bool bif_sys_task_take_message_2(query *q)
 {
@@ -2284,7 +2379,7 @@ static bool defer_task_take(query *q, const task_msg *m)
 	make_instr(goal, new_atom(q->pl, "$task_take_message"), bif_sys_task_take_message_2, 2, 2);
 	make_uint(goal+1, m->seq);
 	make_uint(goal+2, q->st.cp - 1);
-	return do_post_unify_hook_then(q, true, goal);
+	return do_post_unify_hook_once_then(q, goal);
 }
 
 static bool bif_task_recv_1(query *q)
@@ -2363,11 +2458,10 @@ static bool bif_task_recv_1(query *q)
 // does, since one of them may be what answers; with none ready it sleeps
 // on the wake pipe that task_send/2's sched_promote() writes to. It used
 // to nap 5 ms at a time, so its own tasks never ran and a reply from
-// another thread took up to a nap to be seen. The deadline still has to live
-// on the query (q->msg_deadline), not a local, because a parked task
-// is retried from the top of this function on its next entry, and a
-// deadline recomputed there would reset the clock every time; q->retry
-// - already true on that re-entry - is what stops that.
+// another thread took up to a nap to be seen. The deadline lives in
+// q->st.uv2, not a local, as for do_match_message_(): a parked task and a
+// match a hook refused retry from the top, and q->retry - true on that
+// re-entry - stops it being recomputed there.
 
 // Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
 // and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
@@ -2506,10 +2600,10 @@ static bool do_task_recv(query *q, bool actor)
 
 	if (!q->retry) {
 		pl_int tmo_ms = timeout >= 0 ? (pl_int)(timeout * 1000) : -1;
-		q->msg_deadline = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
+		q->st.uv2 = (tmo_ms >= 0) ? (monotonic_time_in_usec() / 1000) + tmo_ms : 0;
 	}
 
-	const uint64_t deadline = q->msg_deadline;
+	const uint64_t deadline = q->st.uv2;
 
 	// The messages tried are passed over after a wait, or a match a hook refused: a parked task and that refusal
 	// retry this, with q->st.cnt as its choice kept it.
@@ -2618,6 +2712,7 @@ builtins g_tasks_bifs[] =
 	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
 	{"$task_take_message", 2, bif_sys_task_take_message_2, "+integer,+integer", false, false, BLAH},
+	{"$task_call_ref", 2, bif_sys_task_call_ref_2, "+term,+atom", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
