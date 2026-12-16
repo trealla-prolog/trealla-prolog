@@ -1204,6 +1204,13 @@ bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l)
 			make_indirect(&e->c, h + cycles[i].def, q->st.cur_ctx);
 			make_ref(h + cycles[i].at, var_num, q->st.cur_ctx);
 
+			// Copied holding an atom, the compounds around it were marked ground: is_cyclic_term() would stop at them.
+
+			for (pl_idx j = 0; j < cycles[i].at; j++) {
+				if (is_compound(h + j) && (j + h[j].num_cells > cycles[i].at))
+					h[j].flags &= ~FLAG_INTERNED_GROUND;
+			}
+
 			if (!add_trail(q, q->st.cur_ctx, var_num, NULL))
 				return false;
 		}
