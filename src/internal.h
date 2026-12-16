@@ -968,6 +968,7 @@ struct thread_ {
 	query *q;
 	cell *goal, *exit_code, *at_exit_goal, *ball;
 	list signals, queue;
+	uint64_t msg_seq;					// the last message queued's number, under guard
 #if USE_THREADS
     pthread_t id;
     pthread_cond_t cond;
@@ -1254,6 +1255,7 @@ struct query_ {
 	// qid is process-wide and uint64_t, would truncate if shared.
 
 	list mailbox;
+	uint64_t mailbox_seq;					// the last message posted's number, under its scheduler's lock
 	uint64_t cur_task_qid;
 	pl_atomic bool cancel_requested;
 	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once
