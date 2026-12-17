@@ -38,10 +38,6 @@
 % with the same reason. Only a goal that succeeded is a normal end. A query
 % this library did not spawn, such as a directive or a thread's own goal,
 % cannot be made to die, so it always hears of a linked death as a message.
-%
-% library(actors/tasks) and library(actors/threads), deprecated for this one,
-% are separate and keep their own links, with every actor trapping exits; see
-% docs/DESIGN-GUSTTO-missing.md, items 1, 2, 4 and 6.
 
 :- use_module(library(lists)).
 

@@ -1,5 +1,12 @@
 # The GUSTTO missing list: a design
 
+**Update (2026-12-17).** `library(actors/tasks)` and
+`library(actors/threads)` are removed, with their tests
+(`tests/sundry/task_actors.pl`, `tests/misc/thread_actors.pl`), so paths
+to them below are as they were. Their cases that still apply to
+`library(actors)` are in `tests/sundry/actors.pl`, `tests/misc/actors_threads.pl`
+(`link_and_monitor_race` for the link race) and `tests/sundry/actors_timers.pl`.
+
 The Erlang comparison in `docs/DESIGN-GUSTTO.md` (2026-12-08) listed ten
 things Erlang processes have that `library(actors/threads)` and
 `library(actors/tasks)` lack, "roughly by value". The list now lives here,
@@ -870,7 +877,7 @@ the `threads` flag.
 
 - Shim or freeze for `library(actors/threads)` (item 6). Decided
   2026-12-09: freeze, and the docs mark it and `library(actors/tasks)`
-  deprecated for `library(actors)`.
+  deprecated for `library(actors)`. Both removed 2026-12-17.
 - Whether a kept task should give back most of its memory while it waits
   (item 6). It needs only its place in the tree; the fix keeps all of
   it, about 21 KB.

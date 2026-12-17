@@ -1491,11 +1491,6 @@ static bool bif_task_create_2(query *q)
 	return do_task_create(q, false, false);
 }
 
-static bool bif_sys_task_create_held_2(query *q)
-{
-	return do_task_create(q, true, false);
-}
-
 // Held, and marked as a library(actors) task actor for '$task_actor'/1, which spares the library a fact per actor.
 
 static bool bif_sys_task_create_actor_2(query *q)
@@ -2591,7 +2586,6 @@ builtins g_tasks_bifs[] =
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
-	{"$task_create_held", 2, bif_sys_task_create_held_2, ":callable,-integer", false, false, BLAH},
 	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},

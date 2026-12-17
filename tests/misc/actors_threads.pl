@@ -222,6 +222,29 @@ gen_statems :-
 	supervisor_stop(Sup), recv(down(Ref, Sup, _), _), recv(terminate(T2, _), _),
 	report(supervised_thread_machine_shutdown, T2, shutdown).
 
+% A thread_cancel/1 of a thread actor's thread gives cancelled, at once or
+% once it waits in actor_recv/1; its own thread_exit/1 gives exited(T).
+
+waiter(Me) :- thread_self(T), actor_send(Me, thread(T)), actor_recv(never).
+
+thread_cancelled(Pause, R) :-
+	actor_self(Me),
+	actor_spawn(waiter(Me), P, [link(true), thread(true)]),
+	recv(thread(T), _),
+	sleep(Pause),
+	thread_cancel(T),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+thread_exited(G, R) :-
+	actor_spawn(G, P, [link(true), thread(true)]),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+thread_ends :-
+	thread_cancelled(0, R1), report(cancel_reports_cancelled, R1, cancelled),
+	thread_cancelled(0.1, R2), report(cancel_while_waiting, R2, cancelled),
+	thread_exited(thread_exit(bye), R3), report(exit_reports_exited, R3, exited(bye)),
+	thread_exited(thread_exit(cancelled), R4), report(own_exit_is_not_a_cancel, R4, exited(cancelled)).
+
 main :-
 	thread_actors,
 	names,
@@ -230,6 +253,7 @@ main :-
 	supervisor_of_both,
 	one_for_all_of_both,
 	link_and_monitor_race,
+	thread_ends,
 	gen_servers,
 	gen_statems,
 	sleep(0.2),

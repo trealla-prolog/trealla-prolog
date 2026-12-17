@@ -20,6 +20,10 @@ supervisor_of_both_stops: ok
 one_for_all_of_both: ok
 one_for_all_of_both_stops: ok
 link_and_monitor_race: ok
+cancel_reports_cancelled: ok
+cancel_while_waiting: ok
+exit_reports_exited: ok
+own_exit_is_not_a_cancel: ok
 thread_server_backend: ok
 thread_server_calls: ok
 thread_server_stops: ok

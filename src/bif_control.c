@@ -53,7 +53,7 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 
 	drop_choice(q);
 
-	// Nothing below it, as for library(actors/tasks)' '$call_cleanup'/3 catcher at the bottom of a task.
+	// Nothing below it, as for library(actors)' '$call_cleanup'/3 catcher at the bottom of a task.
 
 	if (!q->st.cp)
 		return true;

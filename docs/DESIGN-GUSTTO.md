@@ -27,6 +27,13 @@ phase 5 finishing itself - `task_create/2`, `recv/2`, `task_cancel/1`,
 and the `library(actors)` -> `library(actors/{threads,tasks})` rename -
 and they are written up in the phase 5 section, where the work belongs.
 
+**Update (2026-12-17).** `library(actors/tasks)` and
+`library(actors/threads)` are removed, with their tests
+(`tests/sundry/task_actors.pl`, `tests/misc/thread_actors.pl`), so paths
+to them below are as they were. Their cases that still apply to
+`library(actors)` are in `tests/sundry/actors.pl`, `tests/misc/actors_threads.pl`
+(`link_and_monitor_race` for the link race) and `tests/sundry/actors_timers.pl`.
+
 **Update (2026-12-08).** Removed with other old docs on 2026-11-14
 (`1146d399`) and restored, since the README, the site and
 `library/actors/tasks.pl` still point here. Names below are the ones in
@@ -847,6 +854,10 @@ which puts task and thread actors under one Pid space, so one program
 gets both without choosing (`docs/DESIGN-GUSTTO-missing.md`, item 6).
 They are kept, frozen, for code that uses them.
 
+**Update (2026-12-17).** Both are removed, with their tests and
+`'$task_create_held'/2`, which only `library(actors/tasks)` used (see the
+note at the top).
+
 **`task_create/2`** closes the one gap that stopped `library(actors/tasks)`
 being a near-verbatim port: `call_task/N` never told the spawner the new
 task's qid, only the task itself could learn it (by calling
@@ -1149,8 +1160,8 @@ That happened, and the list is now:
 
 | Where | Files |
 |---|---|
-| `tests/sundry/` | `tasks_scheduler`, `task_args`, `task_ownership`, `task_messaging`, `task_recv_blocking`, `task_timers`, `task_cancel`, `task_actors` |
-| `tests/misc/` | `thread_mailbox`, `thread_actors`, `task_cancel`, `task_write_yield`, `db_concurrency`, `timeout`, `stream_timeout`, `put_chars_backpressure`, `stream_write_backpressure` |
+| `tests/sundry/` | `tasks_scheduler`, `task_args`, `task_ownership`, `task_messaging`, `task_recv_blocking`, `task_timers`, `task_cancel` |
+| `tests/misc/` | `thread_mailbox`, `task_cancel`, `task_write_yield`, `db_concurrency`, `timeout`, `stream_timeout`, `put_chars_backpressure`, `stream_write_backpressure` |
 | `tests/slow/` | `index-race` |
 | `tests/tests/` | `test0115` (the if-then-else UAF regression) |
 
