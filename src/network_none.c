@@ -200,6 +200,11 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 	return tpl_getline_fp(lineptr, n, str->fp_in);
 }
 
+void tpl_shutdown_read(stream *str)
+{
+	(void)str;
+}
+
 int tpl_close(stream *str)
 {
 	int ok = 1;

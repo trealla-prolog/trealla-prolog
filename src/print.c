@@ -2918,6 +2918,11 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 
 			if (tpl_wait_fd_writable(q, fileno(str->fp_out)))
 				continue;
+
+			if (str->close_pending) {
+				SB_free(q->sb);
+				return throw_stream_gone(q, str);
+			}
 		}
 
 		if (ferror(fp)) {
