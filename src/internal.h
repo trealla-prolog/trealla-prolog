@@ -861,6 +861,9 @@ struct stream_ {
 	unsigned rows, cols;
 	uint8_t level, eof_action;
 	pl_atomic bool is_closing;			// set before a socket's shutdown, for an accept it wakes
+	int busy;							// builtins holding it, see stream_hold(): changed by __atomic builtins alone
+	pl_atomic bool close_pending;		// closed, perhaps while another thread's builtin held it, see stream_close()
+	bool torn;							// ... and freed now, or claimed for that by the last to let go
 	bool is_active:1;
 	bool at_end_of_file:1;
 	bool bom:1;
@@ -910,6 +913,13 @@ static inline void stream_clearerr(stream *str)
 		clearerr(str->fp_in);
 		str->sock_eof = str->sock_error = false;
 	}
+}
+
+// What a builtin holds while it uses it, as it may wait on it: a socket but a UDP one, which a close wakes, or a pipe.
+
+static inline bool stream_holdable(const stream *str)
+{
+	return (str->is_socket && !str->udp) || str->is_pipe;
 }
 
 // One character read ahead and held back, a byte on a binary stream. Whether there is one is kept apart from
@@ -1301,7 +1311,9 @@ struct query_ {
 	unsigned unify_seen_size, unify_seen_used, unify_seen_pairs;
 	int8_t halt_code;
 	int8_t quoted;
-	bool deferred_frees;					// an unwind kept bigints back for the run loop to release, not a bitfield
+	bool deferred_frees;					// an unwind kept bigints back, or a builtin holds streams, for the run loop to release
+	int held_streams[4];					// the streams the builtin running holds, see stream_hold()
+	unsigned held_cnt;
 	enum { WAS_OTHER, WAS_SPACE, WAS_COMMA, WAS_SYMBOL } last_thing;
 	bool oom:1;
 	bool in_throw:1;

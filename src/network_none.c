@@ -200,6 +200,11 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 	return tpl_getline_fp(lineptr, n, str->fp_in);
 }
 
+void tpl_shutdown_read(stream *str)
+{
+	(void)str;
+}
+
 int tpl_close(stream *str)
 {
 	int ok = 1;
@@ -212,6 +217,13 @@ int tpl_close(stream *str)
 
 		if (str->fp_out != str->fp_in)
 			fclose(str->fp_out);
+	}
+
+	if (str->is_popen) {
+#if TPL_FEATURE_PROCESS && !defined(_WIN32) && !defined(__wasi__)
+		tpl_pclose(str->fp);
+#endif
+		ok = 0;
 	}
 
 	if (str->is_string) {

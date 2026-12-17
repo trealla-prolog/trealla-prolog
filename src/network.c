@@ -574,6 +574,13 @@ static int sock_read(stream *str, char *dst, size_t len)
 {
 	int max = len > INT_MAX ? INT_MAX : (int)len;
 
+	// Closed by another thread while this one waited: end of file, wherever a recv() past a shutdown fails instead.
+
+	if (str->close_pending) {
+		str->sock_eof = true;
+		return 0;
+	}
+
 #if TPL_FEATURE_TLS
 	if (str->ssl) {
 		for (;;) {
@@ -1036,9 +1043,25 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 	SOCKET sock = SOCK_OF(fd);
 	uint64_t deadline = read_deadline(str);
 
+	// Held while it waits, so another thread's close leaves the stream be (stream_hold()).
+
+	if (str)
+		stream_hold_str(q, str);
+
 	for (;;) {
 		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
 			errno = EINTR;
+			return false;
+		}
+
+		// A stream this builtin holds closed by another thread: a read of that socket finds end of file, its reading
+		// side shut; any other wait fails, so as not to wait on or spin at it.
+
+		if (stream_held_closing(q)) {
+			if (str && !for_write && str->close_pending)
+				return true;
+
+			errno = EPIPE;
 			return false;
 		}
 
@@ -1079,9 +1102,25 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 
 	uint64_t deadline = read_deadline(str);
 
+	// Held while it waits, so another thread's close leaves the stream be (stream_hold()).
+
+	if (str)
+		stream_hold_str(q, str);
+
 	for (;;) {
 		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
 			errno = EINTR;
+			return false;
+		}
+
+		// A stream this builtin holds closed by another thread: a read of that socket finds end of file, its reading
+		// side shut; any other wait fails, so as not to wait on or spin at it.
+
+		if (stream_held_closing(q)) {
+			if (str && !for_write && str->close_pending)
+				return true;
+
+			errno = EPIPE;
 			return false;
 		}
 
@@ -1253,6 +1292,8 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 	if (str->is_string)
 		return string_getline(lineptr, n, str);
 
+	stream_hold_str(q, str);
+
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
 
@@ -1339,6 +1380,20 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 	return (int)pos;
 }
 
+// Ends a wait on the socket from another thread: reads find end of file. The descriptor stays open, so its number
+// isn't reused under the waiter.
+
+void tpl_shutdown_read(stream *str)
+{
+#if defined(_WIN32)
+	shutdown(SOCK_OF(fileno(str->fp_in)), SD_RECEIVE);
+#elif !defined(__wasi__)
+	shutdown(fileno(str->fp_in), SHUT_RD);
+#else
+	(void)str;
+#endif
+}
+
 int tpl_close(stream *str)
 {
 #if TPL_FEATURE_TLS
@@ -1383,6 +1438,13 @@ int tpl_close(stream *str)
 
 		if (str->fp_out != str->fp_in)
 			fclose(str->fp_out);
+	}
+
+	if (str->is_popen) {
+#if TPL_FEATURE_PROCESS && !defined(_WIN32) && !defined(__wasi__)
+		tpl_pclose(str->fp);
+#endif
+		ok = 0;
 	}
 
 	if (str->is_string) {

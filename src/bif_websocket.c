@@ -826,7 +826,11 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 		}
 
 		if (!(wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd))) {
-			throw_timeout(q);
+			if (str->close_pending)
+				throw_stream_gone(q, str);
+			else
+				throw_timeout(q);
+
 			return WS_STOP;
 		}
 	}

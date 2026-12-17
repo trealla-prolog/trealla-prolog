@@ -1,0 +1,14 @@
+get_byte: close at once yes, reader true -1, stream gone yes, far end saw end of file yes
+peek_char: close at once yes, reader true end_of_file, stream gone yes, far end saw end of file yes
+read: close at once yes, reader true end_of_file, stream gone yes, far end saw end of file yes
+read_line_to_string: close at once yes, reader true end_of_file, stream gone yes, far end saw end of file yes
+current_input: close at once yes, reader true end_of_file, stream gone yes, far end saw end of file yes
+writer: close at once yes, writer true existence_error(stream)
+pipe get_char: close at once yes, reader true x, stream gone yes
+pipe current_input: close at once yes, reader true x, stream gone yes
+flush_output racing close: [existence_error]
+write racing close: [existence_error]
+get_char racing close: [existence_error]
+peek_char racing close: [existence_error]
+close racing close: [existence_error]
+stream_property racing close: [existence_error]

@@ -4323,6 +4323,7 @@ static void release_deferred(query *q)
 		return;
 
 	q->deferred_frees = false;
+	stream_release(q);
 
 	for (size_t i = 0; i < g_deferred_cnt; i++) {
 		bigint *b = g_deferred[i].b;

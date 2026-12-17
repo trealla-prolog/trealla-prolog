@@ -375,15 +375,20 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	// after the wait said ready) is waited past.
 
 	for (;;) {
-		if (str->is_closing || !str->is_active || !str->fp_in) {
+		if (str->is_closing || str->close_pending || !str->is_active || !str->fp_in) {
 			fd = -1;
 			break;
 		}
 
-		if (!q->is_task && !tpl_wait_fd_readable(q, fileno(str->fp_in), NULL))
-			return throw_timeout(q);
+		if (!q->is_task && !tpl_wait_fd_readable(q, fileno(str->fp_in), NULL)) {
+			if (!str->close_pending)
+				return throw_timeout(q);
 
-		if (str->is_closing || !str->is_active || !str->fp_in) {
+			fd = -1;
+			break;
+		}
+
+		if (str->is_closing || str->close_pending || !str->is_active || !str->fp_in) {
 			fd = -1;
 			break;
 		}
@@ -403,7 +408,7 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	}
 
 	if (fd == -1) {
-		if (str->is_closing || !str->is_active)
+		if (str->is_closing || str->close_pending || !str->is_active)
 			return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");
 
 		if (q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))

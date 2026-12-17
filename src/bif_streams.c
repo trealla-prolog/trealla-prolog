@@ -370,7 +370,7 @@ int get_named_stream(prolog *pl, const char *name, size_t len)
 	for (int i = 0; i < MAX_STREAMS; i++) {
 		stream *str = &pl->streams[i];
 
-		if (!str->fp || !str->alias)
+		if (!str->fp || !str->alias || str->close_pending)
 			continue;
 
 		if (sl_get(str->alias, name, NULL)) {
@@ -389,6 +389,31 @@ int get_named_stream(prolog *pl, const char *name, size_t len)
 	return -1;
 }
 
+// Whether this builtin holds stream n already.
+
+static bool stream_held(const query *q, int n)
+{
+	for (unsigned i = 0; i < q->held_cnt; i++) {
+		if (q->held_streams[i] == n)
+			return true;
+	}
+
+	return false;
+}
+
+// A socket or a pipe, which a builtin may wait on, is held till the builtin returns; held first and then looked at,
+// so a close by another thread either sees the hold or is seen here. One this builtin held already stays its own,
+// though closed since, as its type check looked it up first.
+
+static int held_stream(query *q, int n)
+{
+	if (stream_held(q, n))
+		return n;
+
+	stream_hold(q, n);
+	return q->pl->streams[n].close_pending ? -1 : n;
+}
+
 int get_stream(query *q, cell *p1)
 {
 	if (is_atom(p1)) {
@@ -397,7 +422,7 @@ int get_stream(query *q, cell *p1)
 		if (n < 0)
 			return -1;
 
-		return n;
+		return held_stream(q, n);
 	}
 
 	if (p1->tag != TAG_INT)
@@ -411,7 +436,76 @@ int get_stream(query *q, cell *p1)
 	if (!q->pl->streams[n].fp)
 		return -1;
 
-	return n;
+	return held_stream(q, n);
+}
+
+// A thread's builtin using a socket or pipe stream holds it till it returns (release_deferred()), as it may wait on
+// it. A close by another thread meanwhile takes the stream off its names at once and shuts its socket's reading side,
+// so a wait ends at end of file, and leaves the rest to the last hold let go: freed under a waiter, a crash.
+
+void stream_hold(query *q, int n)
+{
+#if USE_THREADS
+	if (!stream_holdable(&q->pl->streams[n]) || stream_held(q, n))
+		return;
+
+	if (q->held_cnt == sizeof(q->held_streams) / sizeof(q->held_streams[0]))
+		return;
+
+	__atomic_add_fetch(&q->pl->streams[n].busy, 1, __ATOMIC_SEQ_CST);
+	q->held_streams[q->held_cnt++] = n;
+	q->deferred_frees = true;
+#else
+	(void)q; (void)n;
+#endif
+}
+
+// As stream_hold(), for a stream given by its address; one outside the table, as a read from text has, isn't held.
+
+void stream_hold_str(query *q, stream *str)
+{
+	if (stream_holdable(str) && (str >= q->pl->streams) && (str < (q->pl->streams + MAX_STREAMS)))
+		stream_hold(q, (int)(str - q->pl->streams));
+}
+
+static void stream_free(query *q, int n);
+
+void stream_release(query *q)
+{
+#if USE_THREADS
+	while (q->held_cnt) {
+		int n = q->held_streams[--q->held_cnt];
+		stream *str = &q->pl->streams[n];
+
+		if (__atomic_sub_fetch(&str->busy, 1, __ATOMIC_SEQ_CST) || !str->close_pending)
+			continue;
+
+		prolog_lock(q->pl);
+		bool mine = str->close_pending && !__atomic_load_n(&str->busy, __ATOMIC_SEQ_CST) && !str->torn;
+
+		if (mine)
+			str->torn = true;
+
+		prolog_unlock(q->pl);
+
+		if (mine)
+			stream_free(q, n);
+	}
+#else
+	(void)q;
+#endif
+}
+
+// For a wait: whether a stream this builtin holds was closed by another thread.
+
+bool stream_held_closing(const query *q)
+{
+	for (unsigned i = 0; i < q->held_cnt; i++) {
+		if (q->pl->streams[q->held_streams[i]].close_pending)
+			return true;
+	}
+
+	return false;
 }
 
 // SWI's user is user_input to read from and user_output to write to, unless a stream has that alias itself.
@@ -444,12 +538,14 @@ int new_stream(prolog *pl)
 	for (int i = 3; i < MAX_STREAMS; i++) {
 		stream *str = &pl->streams[i];
 
-		if (str->is_active)
+		if (str->is_active || __atomic_load_n(&str->busy, __ATOMIC_SEQ_CST))
 			continue;
 
 		str->timeout_ms = -1;
 		str->timed_out = false;
 		str->is_closing = false;
+		str->close_pending = false;
+		str->torn = false;
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
@@ -635,7 +731,9 @@ bool is_closed_stream(prolog *pl, cell *p1)
 	if (!(p1->flags & FLAG_INT_STREAM))
 		return false;
 
-	if (pl->streams[get_smallint(p1)].fp)
+	stream *str = &pl->streams[get_smallint(p1)];
+
+	if (str->fp && !str->close_pending)
 		return false;
 
 	return true;
@@ -1005,7 +1103,7 @@ static bool bif_iso_stream_property_2(query *q)
 		clear_streams_properties(q);
 
 		for (int i = 0; i < MAX_STREAMS; i++) {
-			if (!q->pl->streams[i].fp)
+			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending)
 				continue;
 
 			add_stream_properties(q, i);
@@ -1648,29 +1746,11 @@ void stream_unmap(void *addr, size_t len)
 #endif
 }
 
-bool stream_close(query *q, int n)
+// Takes the stream off what names it: the current streams, the user aliases it held and its properties.
+
+static void stream_unname(query *q, int n)
 {
 	stream *str = &q->pl->streams[n];
-
-	// One still running, perhaps the caller itself, stays.
-
-	if (str->is_engine && str->engine->engine_busy) {
-		cell tmp;
-		make_int(&tmp, n);
-		tmp.flags |= FLAG_INT_STREAM | FLAG_INT_ENGINE;
-		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "destroy,engine");
-	}
-
-	if (str->is_engine)
-		engine_discard(q, n);
-
-	parser_destroy(str->p);
-	str->p = NULL;
-
-	if ((str->fp == stdin)
-		|| (str->fp == stdout)
-		|| (str->fp == stderr))
-		return true;
 
 	if ((int)q->pl->current_input == n)
 		q->pl->current_input = 0;
@@ -1697,7 +1777,12 @@ bool stream_close(query *q, int n)
 	}
 
 	del_stream_properties(q, n);
-	ws_detach(q->pl, str);
+}
+
+// Closes the stream itself and frees what it holds, leaving the slot free: false if the close failed.
+
+static bool stream_shut(stream *str)
+{
 	bool ok = true;
 
 	if (str->is_alias) {
@@ -1732,8 +1817,115 @@ bool stream_close(query *q, int n)
 	str->wbuf_len = str->wbuf_pos = 0;
 	str->at_end_of_file = true;
 	str->is_active = false;
+	return ok;
+}
 
-	if (!ok)
+// A close another thread's hold put off, done by the last to let go.
+
+static void stream_free(query *q, int n)
+{
+	stream *str = &q->pl->streams[n];
+	parser_destroy(str->p);
+	str->p = NULL;
+	stream_shut(str);
+}
+
+#if USE_THREADS
+enum { CLOSE_NOW, CLOSE_LATER, CLOSE_DONE };
+
+// Whether a close goes ahead now, with no other builtin holding the stream, and this one's own hold let go here;
+// is left to the last to let go; or was done by another close.
+
+static int stream_close_now(query *q, int n)
+{
+	stream *str = &q->pl->streams[n];
+	int own = 0;
+
+	for (unsigned i = 0; i < q->held_cnt; i++)
+		own += q->held_streams[i] == n;
+
+	prolog_lock(q->pl);
+	bool done = str->close_pending;
+	str->close_pending = true;
+	bool now = !done && (__atomic_load_n(&str->busy, __ATOMIC_SEQ_CST) == own);
+
+	if (now)
+		str->torn = true;
+
+	prolog_unlock(q->pl);
+
+	if (done)
+		return CLOSE_DONE;
+
+	if (!now)
+		return CLOSE_LATER;
+
+	unsigned j = 0;
+
+	for (unsigned i = 0; i < q->held_cnt; i++) {
+		if (q->held_streams[i] == n)
+			__atomic_sub_fetch(&str->busy, 1, __ATOMIC_SEQ_CST);
+		else
+			q->held_streams[j++] = q->held_streams[i];
+	}
+
+	q->held_cnt = j;
+	return CLOSE_NOW;
+}
+#endif
+
+bool stream_close(query *q, int n)
+{
+	stream *str = &q->pl->streams[n];
+
+	// One still running, perhaps the caller itself, stays.
+
+	if (str->is_engine && str->engine->engine_busy) {
+		cell tmp;
+		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM | FLAG_INT_ENGINE;
+		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "destroy,engine");
+	}
+
+	if (str->is_engine)
+		engine_discard(q, n);
+
+#if USE_THREADS
+	// Held by another thread's builtin, perhaps waiting on it: off its names now, and a wait on its socket ends. The
+	// close holds it too meanwhile, so it isn't freed under the close.
+
+	if (stream_holdable(str)) {
+		stream_hold(q, n);
+		int how = stream_close_now(q, n);
+
+		if (how == CLOSE_DONE)
+			return true;
+
+		if (how == CLOSE_LATER) {
+			str->is_closing = true;
+			stream_unname(q, n);
+			ws_detach(q->pl, str);
+
+			if (str->is_socket)
+				tpl_shutdown_read(str);
+
+			return true;
+		}
+	}
+#endif
+
+	parser_destroy(str->p);
+	str->p = NULL;
+
+	if ((str->fp == stdin)
+		|| (str->fp == stdout)
+		|| (str->fp == stderr))
+		return true;
+
+	stream_unname(q, n);
+	ws_detach(q->pl, str);
+
+	if (!stream_shut(str))
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "system_error", strerror(errno));
 
 	return true;
@@ -1848,6 +2040,7 @@ static bool bif_iso_at_end_of_stream_0(query *q)
 {
 	int n = q->pl->current_input;
 	stream *str = &q->pl->streams[n];
+	stream_hold(q, n);
 
 	if (!stream_has_unget(str) && str->p) {
 		if (buffered_left(str)) {
@@ -1921,6 +2114,11 @@ static bool bif_iso_at_end_of_stream_1(query *q)
 // apart from the stream having actually gone away.
 bool flush_or_throw(query *q, stream *str)
 {
+	stream_hold_str(q, str);
+
+	if (str->close_pending)
+		return throw_stream_gone(q, str);
+
 	for (;;) {
 		int err = fflush(str->fp_out);
 
@@ -1932,7 +2130,7 @@ bool flush_or_throw(query *q, stream *str)
 				clearerr(str->fp_out);
 
 				if (!tpl_wait_fd_writable(q, fileno(str->fp_out)))
-					return throw_timeout(q);
+					return str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
 
 				continue;
 			}
@@ -2199,6 +2397,8 @@ static bool unify_read_positions(query *q, stream *str, cell *p2, pl_ctx p2_ctx)
 
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
+	stream_hold_str(q, str);
+
 	if (!str->p) {
 		str->p = parser_create(q->st.m);
 		CHECKED(str->p);
@@ -2625,6 +2825,8 @@ static int retry_getc(void *ctx0)
 	struct retry_ctx_ *ctx = ctx0;
 	stream *str = ctx->str;
 	query *q = ctx->q;
+
+	stream_hold_str(q, str);
 
 	for (;;) {
 		int ch = tpl_getc(str);
@@ -7783,6 +7985,7 @@ static void unref_capture(capture *c)
 
 size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str)
 {
+	stream_hold_str(q, str);
 	capture *c = find_capture(q, str);
 
 	if (c) {
