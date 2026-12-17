@@ -656,21 +656,24 @@ actor_exit(P, Reason) :-
 % seconds, or infinite. The ref is open only while the call waits, as an
 % Erlang alias is: a reply that comes after, such as one past the timeout,
 % is dropped on sending. A send that raises leaves no monitor or open ref.
+% Another node is dialled first, within the timeout, if not connected.
 
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
 	'$actor_target'(P, Id, actor_call/4),
 	'$actor_pid'(Id, Pid),
-	(	Timeout == infinite -> Opts = []
-	;	number(Timeout) -> Opts = [timeout(Timeout)]
+	(	Timeout == infinite -> true
+	;	number(Timeout) -> true
 	;	var(Timeout) -> throw(error(instantiation_error, actor_call/4))
 	;	throw(error(type_error(number, Timeout), actor_call/4))
 	),
-	actor_monitor(Id, Ref),
+	(	Id = _@Node -> '$actor_reach'(Id, Node, Pid, Timeout, Left) ; Left = Timeout ),
+	(	Left == infinite -> Opts = [] ; Opts = [timeout(Left)] ),
+	'$actor_call_monitor'(Id, Ref),
 	actor_self(Me),
 	'$task_call_ref'(Ref, true),
-	catch(actor_send(Id, '$call'('$from'(Me, Ref), Request)), E0,
+	catch('$actor_call_send'(Id, '$call'('$from'(Me, Ref), Request)), E0,
 		('$task_call_ref'(Ref, false), actor_demonitor(Ref, [flush]), throw(E0))),
 	(	catch(task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts]), E,
 			('$task_call_ref'(Ref, false), throw(E)))
@@ -687,6 +690,37 @@ actor_call(P, Request, Reply, Timeout) :-
 		actor_demonitor(Ref, [flush]),
 		ignore(task_recv('$reply'(Ref, _), [timeout(0)])),
 		throw(error(timeout_error(actor_call, Pid), actor_call/4))
+	).
+
+% A dial that outlasts the timeout raises timeout_error, one refused noconnection; its time comes off the timeout.
+% A negative timeout is none, as task_recv/2 takes it.
+
+'$actor_reach'(Id, Node, Pid, Timeout, Left) :-
+	( number(Timeout), Timeout >= 0 -> Within = Timeout ; Within = infinite ),
+	'$monotonic_time'(T0),
+	'$actor_remote'(reach(Id, Within, R), Node, actor_call/4),
+	(	R == ok
+	->	(	Within == infinite -> Left = Timeout
+		;	'$monotonic_time'(T1), Left is max(0, Timeout - (T1 - T0))
+		)
+	;	R == timeout -> throw(error(timeout_error(actor_call, Pid), actor_call/4))
+	;	throw(error(actor_error(Pid, noconnection), actor_call/4))
+	).
+
+% After the reach, the monitor and the send use its connection: one gone since gives noconnection, with no dial.
+
+'$actor_call_monitor'(Id, Ref) :-
+	(	Id = _@Node
+	->	task_self(Me),
+		'$actor_ref'(Ref),
+		'$task_actor_facts'(Me),
+		'$actor_remote'(monitor(Me, Id, Ref, none), Node, actor_monitor/2)
+	;	actor_monitor(Id, Ref)
+	).
+
+'$actor_call_send'(Id, Msg) :-
+	(	Id = _@Node -> '$actor_remote'(send(Id, Msg, none), Node, actor_send/2)
+	;	actor_send(Id, Msg)
 	).
 
 actor_reply('$from'(Pid, Ref), Reply) :- actor_send(Pid, '$reply'(Ref, Reply)).

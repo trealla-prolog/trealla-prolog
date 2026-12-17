@@ -3812,8 +3812,8 @@ signal, a monitor `down(Ref, Pid, noconnection)`, and a call raises
 one to an actor that has ended is. Each of these dials a node not yet
 connected and waits for the handshake: a refused connection fails at
 once, but a node that takes the connection and doesn't answer holds the
-caller up to 10 s a dial, and `actor_call/3,4` makes two before its
-timeout starts.
+caller up to 10 s, or an `actor_call/3,4` up to its timeout if that is
+shorter, which then raises `timeout_error(actor_call, Pid)`.
 
 	node_start/1			# node_start(+opts)
 	node_stop/0				# node_stop

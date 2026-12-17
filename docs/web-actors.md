@@ -550,7 +550,7 @@ Dropping a `link_exit` once the link is gone makes `actor_unlink/1` take effect 
 
 ### Liveness
 
-- The writer task sends `tick(Ms)`, its node's tick in milliseconds, at once and then every `Tick/4`, whatever else goes out. The reader's stream has `timeout(Tick)` till the peer's first `tick(Ms)`, and then the longer of the two ticks, so a silent peer is down after about the longer tick, and nodes with different ticks don't take each other as down. As first built, ticks carried no value and a cluster had to give the same `tick(Secs)`, as Erlang's give the same `net_ticktime`; step 3's review changed that, since a node with `tick(2)` took a peer with the default 60 as down every 2 s.
+- The writer task sends `tick(Ms)`, its node's tick in milliseconds, at once and then whenever `Tick/4` passes with nothing else to send, so its peer hears from it at least that often. The reader's stream has `timeout(Tick)` till the peer's first `tick(Ms)`, and then the longer of the two ticks, so a silent peer is down after about the longer tick, and nodes with different ticks don't take each other as down. As first built, ticks carried no value and a cluster had to give the same `tick(Secs)`, as Erlang's give the same `net_ticktime`; step 3's review changed that, since a node with `tick(2)` took a peer with the default 60 as down every 2 s.
 - Probed: with `timeout(1)`, `ws_receive/3` raised `error(timeout_error(read, S), ws_receive/3)` after 1.0 s, and the WebSocket still read and wrote after that.
 - Ticks aren't WebSocket pings, as a ping must be answered, which would make the reader write. The reader reads with `'$ws_read'/4`, as step 2's `read_frame/2` does, and answers neither a ping nor a close, where `ws_receive/3` answers both.
 
@@ -590,7 +590,7 @@ A send, link, monitor, spawn or `whereis` to a node with no connection does this
 
 1. Under the mutex, it joins the dial in progress, or starts a dial thread.
 2. It waits with `task_recv/2` for `'$node_dialed'(URL, R)`. A task parks while it waits, so the other tasks on its thread run. An inline `http_open_websocket/3` would block the thread through the connect and the handshake.
-3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held.
+3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held. `actor_call/4` dials first with its own timeout, if that is less, so a node that takes the connection and never answers gives `timeout_error` at the call's timeout, not `noconnection` after two dials of 10 s each (one for the monitor, one for the send). Found by the README's review, 2026-12-17; tested by `tests/misc/nodes_dial_timeout.pl`.
 
 If the dial fails:
 
@@ -729,6 +729,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - README: the Nodes section under Actors, its library-list entry and a features line. No `help/1` entries, so no reference-table rows. `site/src/remark-try-it.mjs` keeps `node_*` goals out of the playground, as tpl.wasm has no threads.
 - `tests/misc/nodes.sh` and its `.expected`, on ports 3461-3464, with each node's program in `tests/misc/nodes/` (`main.pl`, `peer.pl`, `lifecycle.pl`), a folder `make misc` passes over.
 - `tests/misc/nodes_handshake.pl` and its `.expected`, step 2's test, on port 3461.
+- `tests/misc/nodes_dial_timeout.pl` and its `.expected`, on ports 3730-3732: `actor_call/4`'s timeout covers its dial.
 - Closing the gaps: `library/llm.pl` for the tool loop; `library/mcp.pl`, new, embedded as `mcp`; `src/compile.c` and `src/bif_control.c`, so `call(M:G, A...)` keeps its extra arguments when G is unbound at compile time or `M:G` is nested, as a tool's goal is called; and the tests each item names, run by name in CI.
 
 ## Testing

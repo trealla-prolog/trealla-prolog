@@ -929,14 +929,19 @@ node_arg(Node, Ctx) :-
 
 % Connections...
 
-% connect(+Node, -Result): ok(Conn) with a connection to Node, dialling it first if there is none, or refused(Why).
+% connect(+Node, +Within, -Result): ok(Conn) with a connection to Node, dialling it first if there is none, or
+% refused(Why), or timeout if Within seconds, less than the handshake's, ran out first (actor_call/4). With Within none
+% there is no dial.
 
-connect(Node, R) :-
+connect(Node, R) :- connect(Node, infinite, R).
+
+connect(Node, Within, R) :-
 	(	conn_of(Node, C) -> R = ok(C)
 	;	\+ node(_, _) -> R = refused(not_started)
 	;	normalise_url(Node, N) ->
 		(	conn_of(N, C) -> R = ok(C)
-		;	dial_wait(N, D),
+		;	Within == none -> R = refused(closed)
+		;	dial_wait(N, Within, D),
 			(	D \== ok -> R = D
 			;	conn_of(N, C) -> R = ok(C)
 			;	R = refused(closed)
@@ -961,10 +966,10 @@ conn_of(U, C) :-
 	!.
 
 % The first to need a node with no connection starts a dial thread; others join it. Each waits for its own
-% '$node_dialed'(Ref, R), parked if it is a task. One that gives up takes itself off the list, or if the dial has
-% taken the list already, its answer is on the way.
+% '$node_dialed'(Ref, R), parked if it is a task, for the handshake's time or Within if less. One that gives up takes
+% itself off the list, or if the dial has taken the list already, its answer is on the way.
 
-dial_wait(N, R) :-
+dial_wait(N, Within, R) :-
 	next_ref(Ref),
 	task_self(Me),
 	locked(join_dial(N, Me-Ref, Start)),
@@ -973,10 +978,13 @@ dial_wait(N, R) :-
 			catch(thread_create(webnodes:dialler(N), _, [detached(true)]), E, (locked(take_dial(N, Ws)), wake(Ws, refused(error(E)))))
 		;	true
 		),
-		handshake_seconds(Secs),
+		handshake_seconds(H),
+		(	number(Within), Within < H -> Secs is max(0, Within), Out = timeout
+		;	Secs = H, Out = refused(timeout)
+		),
 		(	task_recv('$node_dialed'(Ref, R0), [timeout(Secs)]) -> R = R0
 		;	locked(leave_dial(N, Me-Ref, Left)),
-			(Left == true -> R = refused(timeout) ; task_recv('$node_dialed'(Ref, R), []))
+			(Left == true -> R = Out ; task_recv('$node_dialed'(Ref, R), []))
 		)
 	).
 
@@ -1644,8 +1652,8 @@ new_writer(WS, Tick, W) :-
 	task_recv('$node_writer'(Ref, W), [timeout(5)]),
 	W \== none.
 
-% A writer sends tick(Ms), its node's tick in milliseconds, at once and then every Tick/4 seconds whatever else goes
-% out, the frames it is given (give/4), and a close when told. It ends at that, or at a write error, which the reader
+% A writer sends tick(Ms), its node's tick in milliseconds, at once and then whenever Tick/4 seconds pass with nothing
+% else to send, the frames it is given (give/4), and a close when told. It ends at that, or at a write error, which the reader
 % sees as the connection going.
 
 writer(WS, Tick) :-
@@ -1740,10 +1748,13 @@ accepted_conn(Tick, Ref, WS, Since, R) :-
 :- multifile(actors:'$actor_remote'/1).
 
 actors:'$actor_remote'(own(Node)) :- webnodes:this_node(Node).
-actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg).
+actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg, infinite).
+actors:'$actor_remote'(send(P, Msg, Within)) :- webnodes:remote_send(P, Msg, Within).
+actors:'$actor_remote'(reach(_@Node, Within, R)) :- webnodes:connect(Node, Within, R0), (R0 = ok(_) -> R = ok ; R = R0).
 actors:'$actor_remote'(link(Me, P)) :- webnodes:remote_link(Me, P).
 actors:'$actor_remote'(unlink(Me, P)) :- webnodes:remote_unlink(Me, P).
-actors:'$actor_remote'(monitor(Me, P, Ref)) :- webnodes:remote_monitor(Me, P, Ref).
+actors:'$actor_remote'(monitor(Me, P, Ref)) :- webnodes:remote_monitor(Me, P, Ref, infinite).
+actors:'$actor_remote'(monitor(Me, P, Ref, Within)) :- webnodes:remote_monitor(Me, P, Ref, Within).
 actors:'$actor_remote'(exit(From, P, R)) :- webnodes:remote_exit(exit, From, P, R).
 actors:'$actor_remote'(kill(From, P, R)) :- webnodes:remote_exit(kill, From, P, R).
 actors:'$actor_remote'(demonitor(Ref, T)) :- webnodes:owed(T, demonitor(Ref, T)).
@@ -1755,9 +1766,9 @@ actors:'$actor_remote'(whereis(X@Node, R)) :- webnodes:remote_whereis(X, Node, R
 
 % A send: refused if cyclic or too big for the peer, and dropped if the node can't be reached or the write fails.
 
-remote_send(X@Node, Msg) :-
+remote_send(X@Node, Msg, Within) :-
 	(	acyclic_term(Msg) ->
-		connect(Node, R),
+		connect(Node, Within, R),
 		(	R = ok(conn(Name, _, Max, WS, _, _)) ->
 			catch(send_frame(WS, Max, send(X@Name, Msg), actor_send/2), E, send_failed(E))
 		;	true
@@ -1823,9 +1834,9 @@ unlink_pid(Me, P) :-
 
 % A monitor: the watch is recorded, then sent as for a link. One that can't be made answers noconnection at once.
 
-remote_monitor(Me, P, Ref) :-
+remote_monitor(Me, P, Ref, Within) :-
 	P = X@Node,
-	connect(Node, R),
+	connect(Node, Within, R),
 	(	R = ok(conn(Name, _, _, _, _, _)) ->
 		downs_of(Name, D),
 		T = X@Name,
