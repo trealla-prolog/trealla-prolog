@@ -4082,7 +4082,8 @@ when it is bound into an older variable. Without it, a deterministic loop that
 never backtracks, such as a branch-and-bound search threading its best answer
 through, keeps every term it ever built. A collection runs at a goal, once the
 global heap has grown by a million cells or twice what survived the last one,
-and reaches what was built since the newest choicepoint. `garbage_collect/0`
+and reaches what was built since the newest choicepoint, attribute values
+included. `garbage_collect/0`
 asks for one at the next goal. `set_prolog_flag(gc, false)` or `tpl --nogc`
 turns it off. `statistics/0` reports the query's collections, as
 `statistics(garbage_collection, L)` and `statistics(gctime, T)` do. How it works

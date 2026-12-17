@@ -66,6 +66,8 @@ extern unsigned g_gc_every;
 void gc_config(void);
 void gc_at_goal(query *q);
 uint64_t gc_least_trigger(const query *q);
+
+#define GC_UNDO_CELLS 4		// what an undo item and its allocation cost, in cells, for the collector's counts
 void gc_poisoned(query *q, const cell *c);
 
 // What start_() checks before a goal: a stack or inference limit, a cancel, or a collection. Whatever sets q->goal_trap
