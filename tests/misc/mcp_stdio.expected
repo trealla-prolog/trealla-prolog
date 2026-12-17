@@ -13,6 +13,18 @@
 {"jsonrpc":"2.0","id":19,"result":{"content":[{"type":"text","text":"Error: type_error(tool_result,foo(1))"}],"isError":true}}
 {"jsonrpc":"2.0","id":13,"result":{}}
 {"jsonrpc":"2.0","id":14,"error":{"code":-32601,"message":"Method not found"}}
+{"jsonrpc":"2.0","id":20,"result":{"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"capabilities":{"tools":{"listChanged":false}},"instructions":"Ask about weather.","ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"test_server","version":"1.0"}}}}
+{"jsonrpc":"2.0","id":21,"result":{"resultType":"complete","tools":[{"name":"weather","description":"Weather in a city","inputSchema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}},{"name":"temp","description":"A JSON result","inputSchema":{"type":"object"}},{"name":"noisy","description":"Writes to user_output, then answers","inputSchema":{"type":"object"}},{"name":"boom","description":"Raises an error","inputSchema":{"type":"object"}},{"name":"nope","description":"Fails","inputSchema":{"type":"object"}},{"name":"echo","description":"Calls the actor echo","inputSchema":{"type":"object"}},{"name":"odd","description":"Gives a term that is neither text nor JSON","inputSchema":{"type":"object"}}],"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"test_server","version":"1.0"}}}}
+{"jsonrpc":"2.0","id":22,"result":{"resultType":"complete","content":[{"type":"text","text":"Sunny in Zürich"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"test_server","version":"1.0"}}}}
+{"jsonrpc":"2.0","id":23,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"celsius\":21}"}],"structuredContent":{"celsius":21},"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"test_server","version":"1.0"}}}}
+{"jsonrpc":"2.0","id":24,"error":{"code":-32602,"message":"Unknown tool: rain"}}
+{"jsonrpc":"2.0","id":25,"error":{"code":-32601,"message":"Method not found"}}
+{"jsonrpc":"2.0","id":26,"error":{"code":-32601,"message":"Method not found"}}
+{"jsonrpc":"2.0","id":27,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"2099-01-01"}}}
+{"jsonrpc":"2.0","id":28,"error":{"code":-32602,"message":"Missing io.modelcontextprotocol\/clientCapabilities in _meta"}}
+{"jsonrpc":"2.0","id":29,"error":{"code":-32602,"message":"io.modelcontextprotocol\/protocolVersion is not a string"}}
+{"jsonrpc":"2.0","id":30,"result":{"content":[{"type":"text","text":"Sunny in Bonn"}],"isError":false}}
+{"jsonrpc":"2.0","id":31,"error":{"code":-32601,"message":"Method not found"}}
 {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
 [{"jsonrpc":"2.0","id":17,"result":{}},{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}]
 {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}

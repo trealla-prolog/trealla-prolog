@@ -40,6 +40,22 @@ held_call(Port, Label, Key, T) :-
 	thread_create(json(Port, Label, B, []), T, []),
 	until(held(Key), 200).
 
+% A tool whose region, and opts.dry, are mirrored in Mcp-Param- headers on modern requests.
+
+region(pairs(Ps), Result) :-
+	memberchk(string("region")-string(R), Ps),
+	format(string(Result), "in ~s", [R]).
+
+region_schema('{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"opts":{"type":"object","properties":{"dry":{"type":"boolean","x-mcp-header":"Dry-Run"}}}},"required":["region"]}').
+
+% A 2026-07-28 request to port 3447: Method, Params (JSON text after its _meta) and the headers given besides.
+
+modern(Label, Method, Params, Headers) :-
+	format(chars(B), "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"~s\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}~s}}", [Method, Params]),
+	json(3447, Label, B, Headers).
+
+modern_headers(Method, ['MCP-Protocol-Version'='2026-07-28', 'Mcp-Method'=Method]).
+
 json(Port, Label, Body, Headers) :-
 	url(Port, U),
 	findall(request_header(N=V), member(N=V, Headers), Hs),
@@ -61,10 +77,11 @@ main :-
 	mcp_serve(stdio, [], []),
 	format("after stdio: ok~n"),
 	tools(Ts0),
-	append(Ts0, [tool(hold, "Waits till released", '{"type":"object"}', hold)], Ts),
+	region_schema(RS),
+	append(Ts0, [tool(hold, "Waits till released", '{"type":"object"}', hold), tool(region, "Names a region", RS, region)], Ts),
 	actor_spawn(echo, _, [name(echo), thread(true)]),
 	thread_create(mcp_serve(http(3447), Ts, [origins(['https://App.Example']), version('2.0'), started(user:ready)]), T1, []),
-	thread_create(mcp_serve(http(3448), Ts, [token("s3cret"), path('/rpc'), started(ready)]), T2, []),
+	thread_create(mcp_serve(http(3448), Ts, [token("s3cret"), path('/rpc'), version('3.0'), started(ready)]), T2, []),
 	thread_create(mcp_serve(http(3459), Ts, [max_spawned(1), started(ready)]), T3, []),
 	wait_up(3447, 100),
 	wait_up(3448, 100),
@@ -95,6 +112,35 @@ main :-
 	json(3459, over_max_spawned, Ping, []),
 	assertz(released("k2")),
 	thread_join(TH2, _),
+
+	modern_headers('server/discover', HD),
+	modern(m_discover, "server/discover", "", HD),
+	modern_headers('tools/call', HC),
+	Weather = ",\"name\":\"weather\",\"arguments\":{\"city\":\"Zürich\"}",
+	modern(m_call, "tools/call", Weather, ['Mcp-Name'=weather|HC]),
+	modern(m_name_base64, "tools/call", Weather, ['Mcp-Name'='=?base64?d2VhdGhlcg==?='|HC]),
+	modern(m_name_bad_base64, "tools/call", Weather, ['Mcp-Name'='=?base64?d2VhdGhlcg!?='|HC]),
+	modern(m_name_mismatch, "tools/call", Weather, ['Mcp-Name'=rain|HC]),
+	modern(m_no_name, "tools/call", Weather, HC),
+	modern(m_no_method, "tools/call", Weather, ['MCP-Protocol-Version'='2026-07-28', 'Mcp-Name'=weather]),
+	modern(m_method_mismatch, "tools/call", Weather, ['MCP-Protocol-Version'='2026-07-28', 'Mcp-Method'='tools/list', 'Mcp-Name'=weather]),
+	modern(m_no_version, "server/discover", "", ['Mcp-Method'='server/discover']),
+	modern(m_old_version, "server/discover", "", ['MCP-Protocol-Version'='2025-06-18', 'Mcp-Method'='server/discover']),
+	modern(m_new_version, "server/discover", "", ['MCP-Protocol-Version'='2099-01-01', 'Mcp-Method'='server/discover']),
+	json(3447, m_no_meta, Ping, ['MCP-Protocol-Version'='2026-07-28', 'Mcp-Method'=ping]),
+	modern_headers(ping, HP),
+	modern(m_unknown_method, "ping", "", HP),
+	modern(m_param, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"us-west1\"}", ['Mcp-Name'=region, 'Mcp-Param-Region'='us-west1'|HC]),
+	modern(m_param_missing, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"us-west1\"}", ['Mcp-Name'=region|HC]),
+	modern(m_param_mismatch, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"us-west1\"}", ['Mcp-Name'=region, 'Mcp-Param-Region'=eu|HC]),
+	modern(m_param_base64, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"Zürich\"}", ['Mcp-Name'=region, 'Mcp-Param-Region'='=?base64?WsO8cmljaA==?='|HC]),
+	modern(m_param_raw_utf8, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"Zürich\"}", ['Mcp-Name'=region, 'Mcp-Param-Region'='Zürich'|HC]),
+	modern(m_param_nested, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"eu\",\"opts\":{\"dry\":true}}", ['Mcp-Name'=region, 'mcp-param-region'=eu, 'Mcp-Param-Dry-Run'=true|HC]),
+	modern(m_param_nested_missing, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"eu\",\"opts\":{\"dry\":true}}", ['Mcp-Name'=region, 'Mcp-Param-Region'=eu|HC]),
+	modern(m_param_null, "tools/call", ",\"name\":\"region\",\"arguments\":{\"region\":\"eu\",\"opts\":{\"dry\":null}}", ['Mcp-Name'=region, 'Mcp-Param-Region'=eu|HC]),
+	json(3447, m_batch, "[{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}]", ['MCP-Protocol-Version'='2026-07-28', 'Mcp-Method'=ping]),
+	json(3447, m_notification, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", ['MCP-Protocol-Version'='2026-07-28']),
+	json(3448, m_token, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", ['Authorization'='Bearer s3cret', 'MCP-Protocol-Version'='2026-07-28', 'Mcp-Method'='tools/list']),
 
 	json(3448, no_token, Ping, []),
 	json(3448, wrong_token, Ping, ['Authorization'='Bearer nope']),
