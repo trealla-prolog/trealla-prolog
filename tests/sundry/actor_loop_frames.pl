@@ -6,7 +6,6 @@
 :- use_module(library(gen_server)).
 :- use_module(library(gen_statem)).
 :- use_module(library(actors)).
-:- use_module(library(actors/tasks)).
 
 flat(Name, F) :-
 	(	F < 200
@@ -74,23 +73,6 @@ restarted(Sup, P) :-
 	supervisor_children(Sup, [Q-_|_]),
 	( Q == P -> restarted(Sup, P) ; true ).
 
-% library(actors/tasks)' supervisor loop runs here; each child tells a driver
-% it is up, and the driver ends it 300 times.
-
-task_supervisor :-
-	task_actor_self(Me),
-	task_actor_spawn(task_drive(Me, 300), D),
-	tasks:'$task_sup_init'([task_kid(D)], 1000000, 1),
-	statistics(max_frames, F),
-	flat(task_supervisor, F).
-
-task_kid(D) :- task_actor_self(P), task_actor_send(D, up(P)), task_actor_recv(_).
-
-task_drive(Sup, N) :-
-	forall(between(1, N, _), (task_actor_recv(up(P)), task_actor_send(P, quit))),
-	task_actor_recv(up(_)),
-	task_supervisor_stop(Sup).
-
 main :-
 	server(info),
 	server(cast),
@@ -98,5 +80,4 @@ main :-
 	statem,
 	supervisor(one_for_one),
 	supervisor(rest_for_one),
-	supervisor(one_for_all),
-	task_supervisor.
+	supervisor(one_for_all).

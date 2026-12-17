@@ -2116,7 +2116,7 @@ static bool bif_thread_cancel_1(query *q)
 	return true;
 }
 
-// For library(actors/threads): whether thread_cancel/1 asked this thread to end, so its own thread_exit(cancelled) is told apart.
+// For library(actors): whether thread_cancel/1 asked this thread to end, so its own thread_exit(cancelled) is told apart.
 
 static bool bif_sys_thread_cancelled_0(query *q)
 {

@@ -30,4 +30,10 @@ reply_not_unifying_fails: ok
 supervisor_gives_up: ok
 supervisor_stops: ok
 children_die_with_supervisor: ok
+cancel_started: ok
+cancel_unstarted: ok
+cancel_through_goal_catch: ok
+open_ball: ok
+links_are_a_set: ok
+mutual_link_is_one: ok
 no_facts_left: ok

@@ -160,12 +160,86 @@ supervisors :-
 	recv(down(Ref3, Child, R3), _),
 	report(children_die_with_supervisor, R3, killed).
 
+% A cancel gives cancelled to the links, even before the actor has run a
+% goal, and through a catch/3 of the goal's own, after which nothing runs.
+% A ball of the goal's own with variables in it is an exception, not a cancel.
+
+spinner :- bb_put(in, true), spinning.
+spinning :- task_yield, spinning.
+catches :- catch(spinner, _, true), bb_put(after, ran).
+
+wait_in(0) :- !.
+wait_in(N) :- ( bb_get(in, true) -> true ; task_yield, N1 is N - 1, wait_in(N1) ).
+
+cancelled_exit(G, Started, R) :-
+	bb_put(in, false),
+	actor_spawn(G, P, [link(true)]),
+	( Started == true -> wait_in(1000) ; true ),
+	task_cancel(P),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ).
+
+open_ball(G) :-
+	actor_spawn(throw(error(_, _)), P, [link(true)]),
+	( actor_recv(exit(P, R), [timeout(2)]) -> true ; R = timeout ),
+	( R = exception(error(F, C)), var(F), var(C) -> G = exception ; G = R ).
+
+% Links are a set: linking again, or from both ends, still gives one notice.
+
+notices(P, N) :-
+	findall(R, actor_recv(exit(P, R), [timeout(0.05)]), Rs),
+	length(Rs, N).
+
+link_twice(N) :-
+	actor_spawn(actor_recv(go), P, [link(true)]),
+	actor_link(P),
+	actor_send(P, go),
+	task_wait,
+	notices(P, N).
+
+link_back(Main) :-
+	actor_recv(link(O)),
+	actor_link(O),
+	actor_send(Main, linked),
+	actor_recv(exit(O, _)),
+	notices(O, N0),
+	N is N0 + 1,
+	actor_send(Main, got(N)).
+
+mutual_link(N) :-
+	actor_self(Me),
+	actor_spawn(link_back(Me), A, [trap_exit(true)]),
+	actor_spawn(link_back(Me), B, [trap_exit(true)]),
+	actor_send(A, link(B)),
+	actor_send(B, link(A)),
+	actor_recv(linked),
+	actor_recv(linked),
+	task_cancel(B),
+	( actor_recv(got(N), [timeout(2)]) -> true ; N = timeout ).
+
+% Each runs as a task of its own, as a task actor runs only when its spawner yields.
+
+as_task(G, R) :-
+	task_create((G, bb_put(as_task, R)), _),
+	task_wait,
+	bb_get(as_task, R).
+
+cancels_and_links :-
+	as_task(cancelled_exit(spinner, true, R1), R1), report(cancel_started, R1, cancelled),
+	as_task(cancelled_exit(spinner, false, R2), R2), report(cancel_unstarted, R2, cancelled),
+	bb_put(after, no),
+	as_task(cancelled_exit(catches, true, R3), R3), bb_get(after, A),
+	report(cancel_through_goal_catch, R3/A, cancelled/no),
+	as_task(open_ball(G), G), report(open_ball, G, exception),
+	as_task(link_twice(N1), N1), report(links_are_a_set, N1, 1),
+	as_task(mutual_link(N2), N2), report(mutual_link_is_one, N2, 1).
+
 main :-
 	spawn_and_recv,
 	monitors,
 	propagation,
 	calls,
 	supervisors,
+	cancels_and_links,
 	task_wait,
 	findall(F, (member(F, ['$actor_thread'/2, '$actor_trap'/1, '$actor_link'/2, '$actor_monitor'/3, '$actor_watch'/3, '$actor_exit_reason'/2, '$actor_name'/2, '$actor_named'/2]), F = N/A, functor(H, N, A), actors:H), Left),
 	report(no_facts_left, Left, []).

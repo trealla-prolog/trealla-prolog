@@ -452,8 +452,6 @@ LIBOBJECTS +=  \
 	library/tmp/cairo.o \
 	library/tmp/charsio.o \
 	library/tmp/actors.o \
-	library/tmp/actors/threads.o \
-	library/tmp/actors/tasks.o \
 	library/tmp/actors/webnodes.o \
 	library/tmp/concurrent.o \
 	library/tmp/clpb.o \

@@ -5,4 +5,3 @@ gen_statem: ok
 supervisor(one_for_one): ok
 supervisor(rest_for_one): ok
 supervisor(one_for_all): ok
-task_supervisor: ok

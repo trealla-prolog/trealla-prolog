@@ -41,10 +41,6 @@
 %
 % Once library(actors/webnodes) has given the process a node name, every Pid
 % handed out is Id@Node, and an integer is still taken. Facts keep task ids.
-%
-% library(actors/tasks) and library(actors/threads), deprecated for this one,
-% are separate and keep their own links, with every actor trapping exits; see
-% docs/DESIGN-GUSTTO-missing.md, items 1, 2, 4 and 6.
 
 :- use_module(library(lists)).
 
