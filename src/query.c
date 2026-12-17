@@ -813,26 +813,27 @@ static undo_item *push_undo_item(query *q)
 	return u;
 }
 
+// UNDO_CELLS: a malloc'd term only what the collector scans may refer to, as an attribute list or an imported copy
+// unified into a variable. A collection frees one nothing refers to; otherwise backtracking past it does.
+
 bool undo_on_backtrack(query *q, void *v, enum undo_item type)
 {
 	undo_item *u = push_undo_item(q);
 	if (!u) return false;
 	u->c = v;
 
-	if (type == UNDO_RULE)
-		u ->is_rule = true;
-	else
-		u->is_cells = true;
-
-	// The collector frees an attribute list nothing holds, so the lists count towards its trigger as heap cells do
-
-	if (type == UNDO_ATTRS) {
-		u->is_attrs = true;
-
-		if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED)
-			&& ((q->gc_alloc += u->c->num_cells + GC_UNDO_CELLS) >= q->gc_trigger))
-			q->gc_due = q->goal_trap = true;
+	if (type == UNDO_RULE) {
+		u->is_rule = true;
+		return true;
 	}
+
+	// Counted towards the collector's trigger as heap cells are, since a collection can free it
+
+	u->is_cells = true;
+
+	if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED)
+		&& ((q->gc_alloc += u->c->num_cells + GC_UNDO_CELLS) >= q->gc_trigger))
+		q->gc_due = q->goal_trap = true;
 
 	return true;
 }

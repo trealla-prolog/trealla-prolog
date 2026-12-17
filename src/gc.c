@@ -225,7 +225,8 @@ typedef struct {
 
 typedef struct { cell *src, *dst; pl_idx n; } gc_run;
 
-// An attribute list the newest undo list holds, which nothing older can refer to: freed unless marking reaches it.
+// Cells the newest undo list holds, an attribute list or an imported copy, which nothing older can refer to: freed
+// unless marking reaches them.
 
 typedef struct { cell *lo, *hi; undo_item *u; bool qmark, qfix; } gc_cand;
 
@@ -293,7 +294,7 @@ static void gc_reach(gc_state *m, gc_cand *k)
 		return;
 
 	if (m->fix && !k->qmark)
-		gc_fatal(m->q, "an attribute list not met while marking", k->lo);
+		gc_fatal(m->q, "undo cells not met while marking", k->lo);
 
 	*done = true;
 	m->pend[m->npend++] = k;
@@ -510,7 +511,7 @@ static void gc_held(void *arg, cell *c)
 	gc_array(m, c);
 }
 
-// Code running from an attribute list, as a goal a hook took from one, keeps it.
+// Code running from undo cells, as a goal a hook took from an attribute list, keeps them.
 
 static void gc_code(gc_state *m, const cell *instr)
 {
@@ -671,7 +672,7 @@ static void gc_roots(gc_state *m)
 			continue;
 
 		for (const undo_item *u = list_front(undo); u; u = list_next((void*)u)) {
-			if (u->is_cells && !(u->is_attrs && (undo == m->cand_list)))
+			if (u->is_cells && (undo != m->cand_list))
 				gc_array(m, u->c);
 			else if (u->is_gvar || u->is_bboard)
 				undo_item_value(q, u, gc_held, m);
@@ -970,7 +971,7 @@ static int gc_cand_cmp(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-// The attribute lists made since the newest choicepoint: what refers to them is all in what a collection scans, as
+// The undo cells made since the newest choicepoint: what refers to them is all in what a collection scans, as
 // what is older than the choicepoint cannot.
 
 static void gc_cands(gc_state *m)
@@ -979,7 +980,7 @@ static void gc_cands(gc_state *m)
 	size_t n = 0;
 
 	for (const undo_item *u = l ? list_front(l) : NULL; u; u = list_next((void*)u))
-		n += u->is_attrs;
+		n += u->is_cells;
 
 	if (!n)
 		return;
@@ -993,7 +994,7 @@ static void gc_cands(gc_state *m)
 	}
 
 	for (undo_item *u = list_front(l); u; u = list_next(u)) {
-		if (u->is_attrs)
+		if (u->is_cells)
 			m->cands[m->ncands++] = (gc_cand){.lo = u->c, .hi = u->c + u->c->num_cells, .u = u};
 	}
 
@@ -1192,7 +1193,7 @@ static void gc_collect(query *q)
 
 	if (g_gc_trace)
 		fprintf(stderr, "%% gc %llu: %llu choices; region %llu cells in %u pages, %llu live; slots %llu, %llu live; "
-			"trail %llu, %llu kept; attribute lists %llu, %llu freed; heap now %llu, store %llu;%s "
+			"trail %llu, %llu kept; undo cells %llu, %llu freed; heap now %llu, store %llu;%s "
 			"%.2f ms (roots %.2f, mark %.2f, fix %.2f, trail %.2f, move %.2f)\n",
 			(unsigned long long)g_gc.runs, (unsigned long long)q->st.cp, (unsigned long long)m.region, m.npages,
 			(unsigned long long)m.live, (unsigned long long)slots, (unsigned long long)m.live_slots,
@@ -1220,7 +1221,7 @@ static uint64_t gc_region_cells(const query *q)
 	for (const page *a = q->gheap_pages; a && ((a->num + 1) >= floor_num); a = a->next)
 		n += a->idx - ((((a->num + 1) == floor_num) && (floor_hp <= a->idx)) ? floor_hp : 0);
 
-	// And the newest undo list, whose attribute lists a collection there can free.
+	// And the newest undo list, whose cells a collection there can free.
 
 	list *undo = q->st.cp ? GET_CURR_CHOICE()->undo : (list*)&q->undo;
 

@@ -80,7 +80,7 @@ can't drift apart.
   remembered set);
 - global variable values (as built, only those the query's own `b_setval/2` and
   `bb_b_put/2` calls stored: see "Where it differs");
-- choicepoint undo cells, but for the attribute lists on the newest undo list (see "Attribute lists");
+- choicepoint undo cells, but for those on the newest undo list (see "Undo cells");
 - `q->ball`, `cont`, `variable_names`, `suspect` and `st.key`.
 
 **The trail rule depends on whether the trail will be tidied:**
@@ -190,11 +190,13 @@ new index lies inside the old range.
   again at every collection costs more than it saves. The cost is that chunks
   stay at their high-water size (question 4).
 
-## Attribute lists
+## Undo cells
 
 Each `put_atts/2` mallocs a new attribute list and hands it to an undo item, which
-frees it on backtracking. A deterministic attribute loop never backtracks, so
-those piled up: a 1M `dif(X, a), X = b` loop took 410 MB.
+frees it on backtracking. So does `import_term()`, for a tabled answer or a
+blackboard value with attributes, unified into a variable. A deterministic loop
+never backtracks, so those piled up: a 1M `dif(X, a), X = b` loop took 410 MB, and
+1M calls of a completed tabled predicate 581 MB.
 
 - **Candidates.** The lists on the newest undo list (the newest choicepoint's, or
   the query's when there is none) were made since that choicepoint, so only what
@@ -212,15 +214,19 @@ those piled up: a 1M `dif(X, a), X = b` loop took 410 MB.
 - **Trigger.** A list counts towards `gc_alloc` as heap cells do, with a few more
   for its undo item, and the newest undo list counts in the region size the
   deferral rule checks. Otherwise a loop doing only `put_atts/2` never collects.
-- Lists from `import_term()` (tabling answers, blackboard values with
-  attributes) are not candidates: some are held where the collector doesn't look.
+- **The contract.** `undo_on_backtrack(q, c, UNDO_CELLS)` is only for cells that
+  nothing but what a collection scans refers to. Every caller was checked: an
+  imported copy is unified into a variable, or its cells copied out (a moded
+  join's goal, an exception's ball image, a trie's keys, which are cells by
+  value), and a blackboard value's attributes hang off its variables'
+  `val_attrs`.
 
 ## Order of one collection
 
 1. Mark, classing each trail entry keep or drop.
 2. Give up if anything odd turned up or memory ran out.
-3. Plan the heap runs and the slot prefix counts, and free the attribute lists
-   marking did not reach.
+3. Plan the heap runs and the slot prefix counts, and free the undo cells marking
+   did not reach.
 4. Rewrite every holder. Region cells and slots are fixed in place.
 5. Close up the trail, and remap `f->tp` and `q->st.tp`.
 6. Unshare dead cells and slots.
