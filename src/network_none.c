@@ -219,6 +219,13 @@ int tpl_close(stream *str)
 			fclose(str->fp_out);
 	}
 
+	if (str->is_popen) {
+#if TPL_FEATURE_PROCESS && !defined(_WIN32) && !defined(__wasi__)
+		tpl_pclose(str->fp);
+#endif
+		ok = 0;
+	}
+
 	if (str->is_string) {
 		SB_free(str->sb);
 		ok = 0;

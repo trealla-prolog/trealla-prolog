@@ -794,6 +794,19 @@ static bool bif_get_unbuffered_char_1(query *q)
 }
 
 #if !defined(_WIN32) && !defined(__wasi__)
+// Closes a popen() FILE by pclose(), so the command sees the end of its input and is waited for; its status isn't ours.
+// With SIGCHLD ignored, as fork/1 leaves it, children reap themselves and macOS's pclose() waits for all of them.
+
+void tpl_pclose(FILE *fp)
+{
+	struct sigaction sa;
+
+	if (!sigaction(SIGCHLD, NULL, &sa) && (sa.sa_handler == SIG_IGN))
+		fclose(fp);
+	else
+		pclose(fp);
+}
+
 static bool bif_popen_4(query *q)
 {
 	GET_FIRST_ARG(p1,source_sink);
@@ -898,15 +911,6 @@ static bool bif_popen_4(query *q)
 	str->binary = binary;
 	str->eof_action = eof_action;
 
-	if (std_alias == 1)
-		q->pl->current_input = n;
-	else if (std_alias == 2)
-		q->pl->current_output = n;
-	else if (std_alias == 3)
-		q->pl->current_error = n;
-	else if (alias)
-		sl_app(str->alias, DUP_STRING(q, alias), NULL);
-
 	if (!strcmp(str->mode, "read"))
 		str->fp = popen(filename, binary?"rb":"r");
 	else if (!strcmp(str->mode, "write"))
@@ -929,6 +933,17 @@ static bool bif_popen_4(query *q)
 			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 	}
 
+	// Named only once it is there, as a failed popen() frees the slot.
+
+	if (std_alias == 1)
+		q->pl->current_input = n;
+	else if (std_alias == 2)
+		q->pl->current_output = n;
+	else if (std_alias == 3)
+		q->pl->current_error = n;
+	else if (alias)
+		sl_app(str->alias, DUP_STRING(q, alias), NULL);
+
 	str->fp_out = str->fp;
 	cell tmp;
 	make_int(&tmp, n);
@@ -946,9 +961,8 @@ static bool bif_pclose_1(query *q)
 	if (!str->is_pipe || !str->is_popen)
 		return throw_error(q, pstr, pstr_ctx, "domain_error", "popen");
 
-	pclose(str->fp);
-	stream_close(q, n);
-	return true;
+	// As close/1: the pclose() comes as the stream is freed, by the last thread using it (tpl_close()).
+	return stream_close(q, n);
 }
 #endif
 

@@ -1,0 +1,3 @@
+close of a write pipe: closed, the command wrote hello
+close of a read pipe: closed, read hi
+pclose under a reader: at once yes, the read in flight x, the next existence_error(stream)
