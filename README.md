@@ -39,7 +39,7 @@ Website, with the docs and a playground that runs Trealla in the browser:
 
 Runs with [Jupyter Notebooks](https://github.com/LogtalkDotOrg/logtalk-jupyter-kernel#readme).
 
-Development now is driven largely by supervised Clause Code sessions.
+Development now is driven largely by supervised Claude Code sessions.
 
 
 Logo
