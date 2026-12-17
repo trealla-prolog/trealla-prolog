@@ -485,6 +485,82 @@ static bool escape_value(escape *x, cell *dst, cell *t, pl_ctx t_ctx, pl_idx *gi
 	return true;
 }
 
+// An attributed variable moves too when its attributes name nothing of its frame or younger ones but itself. Not
+// while a residue scan reads its frame's entries.
+
+static bool attrs_can_move(query *q, const cell *attrs, pl_ctx ctx, unsigned n)
+{
+	if (q->residue_depth || q->residue_sticky)
+		return false;
+
+	const cell *c = attrs;
+
+	for (pl_idx i = 0; i < attrs->num_cells; i++, c++) {
+		if (is_indirect(c))
+			return false;
+
+		if (!is_var(c))
+			continue;
+
+		if (!is_ref(c))
+			return false;
+
+		if ((c->val_ctx == ctx) && (c->var_num == n))
+			continue;
+
+		if ((c->val_ctx >= ctx) && !is_permanent_ctx(c->val_ctx))
+			return false;
+	}
+
+	return true;
+}
+
+// Attributed variable n of frame ctx, slot cell c, to a global slot, c left referring there. Its attributes go in a
+// copy of their own, as put_atts/2 keeps them: they may be on the frame's heap, which goes with it. The copy names
+// the variable where it went, and the slot is trailed as put_atts/2 trails one, for the toplevel's residue scan.
+// Under a choicepoint, as a clause's while its head is matched, the move is trailed too, marked so no hook takes it
+// for a binding.
+
+static bool move_attributed(query *q, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g_ctx, unsigned *g_num)
+{
+	const cell *attrs = c->val_attrs;
+	cell *l = TPL_malloc(sizeof(cell)*attrs->num_cells);
+
+	if (!l)
+		return false;
+
+	dup_cells(l, attrs, attrs->num_cells);
+
+	if (!undo_on_backtrack(q, l, UNDO_CELLS)) {
+		unshare_cells(l, l->num_cells);
+		TPL_free(l);
+		return false;
+	}
+
+	if (!alloc_global(q, g_ctx, g_num))
+		return false;
+
+	cell *a = l;
+
+	for (pl_idx i = 0; i < l->num_cells; i++, a++) {
+		if (is_var(a) && (a->val_ctx == ctx) && (a->var_num == n)) {
+			a->val_ctx = *g_ctx;
+			a->var_num = *g_num;
+		}
+	}
+
+	get_slot(q, GET_FRAME(*g_ctx), *g_num)->c.val_attrs = l;
+
+	if (!add_trail(q, *g_ctx, *g_num, NULL))
+		return false;
+
+	if (needs_trail(q, ctx, n) && !add_trail(q, ctx, n, (cell*)((uintptr_t)c->val_attrs | TRAIL_MOVE_BIT)))
+		return false;
+
+	make_ref(c, *g_num, *g_ctx);
+	return true;
+}
+
 // What stands in a copy for variable n of frame ctx: a ref to where it lives for good.
 
 static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
@@ -500,15 +576,25 @@ static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
 			continue;
 		}
 
-		// A move is a binding, which a hook would undo while it runs and so split the variable in two: an attributed
-		// one stays where it is, its frame pinned as before escapes.
+		// Otherwise an attributed one stays where it is, its frame pinned as before escapes.
 
-		if (is_empty(c) && c->val_attrs) {
+		if (is_empty(c) && c->val_attrs && !attrs_can_move(q, c->val_attrs, ctx, n)) {
 			if (x->tail && (ctx == q->st.cur_ctx))
 				x->refused = true;
 
 			pin_frame(q, ctx);
 			break;
+		}
+
+		if (is_empty(c) && c->val_attrs) {
+			pl_ctx g_ctx;
+			unsigned g_num;
+
+			if (!move_attributed(q, c, ctx, n, &g_ctx, &g_num))
+				return false;
+
+			make_ref(dst, g_num, g_ctx);
+			return true;
 		}
 
 		if (is_empty(c)) {
@@ -805,6 +891,26 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 
 	if (c_attrs)
 		q->run_hook = true;
+
+	// An attributed variable of a younger frame moves out where it can, as an escaping one does, not pinning it.
+
+	cell moved;
+
+	if (is_var(v) && (v_ctx > c_ctx) && !is_permanent_ctx(v_ctx)) {
+		cell *vc = &get_slot(q, GET_FRAME(v_ctx), v->var_num)->c;
+
+		if (is_empty(vc) && vc->val_attrs && attrs_can_move(q, vc->val_attrs, v_ctx, v->var_num)) {
+			pl_ctx g_ctx;
+			unsigned g_num;
+
+			if (!move_attributed(q, vc, v_ctx, v->var_num, &g_ctx, &g_num))
+				return false;
+
+			make_ref(&moved, g_num, g_ctx);
+			v = &moved;
+			v_ctx = g_ctx;
+		}
+	}
 
 	if (is_var(v)) {
 		make_ref(&e->c, v->var_num, v_ctx);

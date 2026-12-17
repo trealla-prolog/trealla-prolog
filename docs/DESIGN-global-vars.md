@@ -120,8 +120,9 @@ such as `is_cyclic_term()` follow a variable in an argument, not an indirect ter
 
 **Still open:**
 
-- An unbound attributed variable never moves, so a term holding one pins its frame, and a tail call over the current
-  frame's own attributed variable is not made (see "What stays pinned"). One its hooks are running for does move.
+- An unbound attributed variable moves only when its attributes name nothing of its frame but itself; otherwise a
+  term holding one pins its frame, and a tail call over the current frame's own is not made (see "What stays
+  pinned"). One its hooks are running for does move.
 - A moved variable prints as `_G<n>`. The two tests whose output that renamed now name their variables.
 
 ## The problem
@@ -298,9 +299,24 @@ The heap is trimmed back to the restored `hp` as today.
   back an attributed variable's bindings while its hooks run: it would leave
   the frame's variable and the global one as two unbound variables where
   there is one. So an escape that meets an unbound attributed variable leaves
-  it in its frame and pins that frame, copying the rest of the term as usual.
-  A tail-call copy that meets one of the current frame's gives up the tail
-  call. The var-var case still pins the younger attributed variable's frame.
+  it in its frame and pins that frame, copying the rest of the term as usual,
+  unless no residue mark is open and its attributes refer to nothing of its
+  frame or younger ones but itself. Then it moves (`move_attributed()`): its
+  attributes go in a malloc'd copy, since `copy_term` can leave them on the
+  frame's heap, the copy's references to the variable name the global slot,
+  and the global slot is trailed with no attributes, as `put_atts/2` trails
+  one, so the toplevel's residue scan still finds it and no hook takes it for
+  a binding. Under a choicepoint, which a clause's is while its head is
+  matched, the frame's slot is trailed too, with its attributes and
+  `TRAIL_MOVE_BIT` set in the entry's `attrs`: backtracking puts the variable
+  back as it was, and `'$undo_trail'/2` passes the entry over. A
+  `p(X) :- freeze(Y, true), X = f(Y)` loop, or `bb_get/2` of a value with
+  attributes through its wrapper, kept two frames a call (2.5 GB at 1M) and
+  now keeps none; `frozen/2` and `copy_term/3`, through `term_attvars_/3`'s
+  head, kept three or four (4 GB at 1M) and now keep none. A tail-call copy that meets one
+  of the current frame's that cannot move gives up the tail call. The var-var
+  case moves the younger attributed variable by the same rule, else pins its
+  frame.
   Plain variables move whatever else is attributed: since #1189 the hooks
   undo no other binding. Until 2026-12-02 any attribute set `q->attrs_used`
   and pinned everything for the rest of the query (7 frames became 100,015

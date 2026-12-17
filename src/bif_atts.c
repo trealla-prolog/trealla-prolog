@@ -431,7 +431,7 @@ static void mark_occurs(unsigned var_num, pl_ctx val_ctx, cell *c, pl_ctx c_ctx,
 
 static bool is_hooked_binding(const trail *tr)
 {
-	return !is_frame_layout(tr) && tr->attrs;
+	return !is_frame_layout(tr) && tr->attrs && !is_move_trail(tr);
 }
 
 static bool bif_sys_undo_trail_2(query *q)

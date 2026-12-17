@@ -2035,7 +2035,7 @@ void undo_me(query *q)
 		cell *c = &e->c;
 		unshare_cell(c);
 		memset(e, 0, sizeof(slot));
-		c->val_attrs = tr->attrs;
+		c->val_attrs = trail_attrs(tr);
 	}
 
 	if (q->st.tp <= q->before_hook_tp)

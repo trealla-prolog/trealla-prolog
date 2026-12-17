@@ -644,6 +644,12 @@ struct trail_ {
 #define is_frame_layout(tr) ((tr)->var_num & TRAIL_FRAME_LAYOUT)
 
 // A dead entry, blanked in place as removing it moves the rest: a layout naming no frame, which walkers pass over.
+// An entry whose attrs carry this bit records an attributed variable moving to a global slot, not a binding:
+// backtracking restores the variable and its attributes, but hooks pass it over.
+#define TRAIL_MOVE_BIT ((uintptr_t)1)
+#define is_move_trail(tr) ((uintptr_t)(tr)->attrs & TRAIL_MOVE_BIT)
+#define trail_attrs(tr) ((cell*)((uintptr_t)(tr)->attrs & ~TRAIL_MOVE_BIT))
+
 #define kill_trail(tr) ((tr)->val_ctx = CTX_NUL, (tr)->var_num = TRAIL_FRAME_LAYOUT, (tr)->attrs = NULL)
 #define is_dead_trail(tr) (((tr)->val_ctx == CTX_NUL) && is_frame_layout(tr))
 
