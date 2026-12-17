@@ -457,31 +457,55 @@ struct alarm_entry_ {
 // scheduler can sleep exactly that long instead of waking on a timer of
 // its own to go and look. False when nothing is pending.
 
-bool next_alarm_delay(query *q, unsigned *ms)
+static bool earliest_alarm(const alarm_entry *e, uint64_t *deadline)
 {
-	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
-
-	if (!self->alarms)
-		return false;
-
-	uint64_t now = monotonic_time_in_usec(), best = 0;
 	bool found = false;
 
-	for (alarm_entry *e = self->alarms; e; e = e->next) {
-		if (e->fired)
-			continue;
-
-		if (!found || (e->deadline < best)) {
-			best = e->deadline;
+	for (; e; e = e->next) {
+		if (!e->fired && (!found || (e->deadline < *deadline))) {
+			*deadline = e->deadline;
 			found = true;
 		}
 	}
 
-	if (!found)
+	return found;
+}
+
+bool next_alarm_delay(query *q, unsigned *ms)
+{
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	uint64_t best;
+
+	if (!self->alarms || !earliest_alarm(self->alarms, &best))
 		return false;
 
+	uint64_t now = monotonic_time_in_usec();
 	*ms = best <= now ? 0 : (unsigned)((best - now + 999) / 1000);
 	return true;
+}
+
+// The ms on the monotonic clock a parked task's earliest timer is due, so it is woken to take it.
+
+bool task_alarm_due(const query *task, uint64_t *ms)
+{
+	uint64_t best;
+
+	if (!task->alarms || !earliest_alarm(task->alarms, &best))
+		return false;
+
+	*ms = (best + 999) / 1000;
+	return true;
+}
+
+// A task's timers it never cancelled, as it ends.
+
+void free_alarms(alarm_entry *e)
+{
+	while (e) {
+		alarm_entry *next = e->next;
+		TPL_free(e);
+		e = next;
+	}
 }
 
 bool has_expired_alarm(query *q)

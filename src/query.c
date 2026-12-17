@@ -4773,6 +4773,7 @@ void query_destroy(query *q)
 
 	unregister_task(q);
 	drain_mailbox(q);
+	free_alarms(q->alarms);
 	ws_query_end(q);
 	free_captures(q);
 	tabling_forget_query(q);

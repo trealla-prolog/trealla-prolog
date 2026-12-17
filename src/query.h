@@ -89,6 +89,8 @@ void dump_vars(query *q, bool partial);
 int check_interrupt(query *q);
 bool has_expired_alarm(query *q);
 bool next_alarm_delay(query *q, unsigned *ms);
+bool task_alarm_due(const query *task, uint64_t *ms);
+void free_alarms(alarm_entry *e);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);

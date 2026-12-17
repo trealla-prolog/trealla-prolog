@@ -23,6 +23,17 @@ bool has_expired_alarm(query *q)
 	return false;
 }
 
+bool task_alarm_due(const query *task, uint64_t *ms)
+{
+	(void)task; (void)ms;
+	return false;
+}
+
+void free_alarms(alarm_entry *e)
+{
+	(void)e;
+}
+
 // The default for the optional platform service declared in platform.h. A
 // port that cannot idle has nothing to do but spin, and spinning is what the
 // caller's loop already does, so the default is empty rather than clever.
