@@ -1,0 +1,10 @@
+frozen-ok
+copy_term-ok
+woke(1)
+g(1)
+dif_ok
+woke(2)
+woke(2)
+[f(2),g(2)]
+still_frozen
+acc_ok

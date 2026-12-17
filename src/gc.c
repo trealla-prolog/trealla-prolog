@@ -643,7 +643,7 @@ static void gc_roots(gc_state *m)
 		if (!bit_get(m->tkeep, j) || is_frame_layout(tr))
 			continue;
 
-		gc_array(m, tr->attrs);
+		gc_array(m, trail_attrs(tr));
 
 		if (!is_global_ctx(tr->val_ctx))
 			continue;

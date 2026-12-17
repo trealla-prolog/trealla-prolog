@@ -485,13 +485,12 @@ static bool escape_value(escape *x, cell *dst, cell *t, pl_ctx t_ctx, pl_idx *gi
 	return true;
 }
 
-// An attributed variable moves too when nothing undoes the move, which a hook would take for a binding, and its
-// attributes name nothing of its frame or younger ones but itself. Not while a residue scan reads its frame's
-// entries.
+// An attributed variable moves too when its attributes name nothing of its frame or younger ones but itself. Not
+// while a residue scan reads its frame's entries.
 
 static bool attrs_can_move(query *q, const cell *attrs, pl_ctx ctx, unsigned n)
 {
-	if (needs_trail(q, ctx, n) || q->residue_depth || q->residue_sticky)
+	if (q->residue_depth || q->residue_sticky)
 		return false;
 
 	const cell *c = attrs;
@@ -519,6 +518,8 @@ static bool attrs_can_move(query *q, const cell *attrs, pl_ctx ctx, unsigned n)
 // Attributed variable n of frame ctx, slot cell c, to a global slot, c left referring there. Its attributes go in a
 // copy of their own, as put_atts/2 keeps them: they may be on the frame's heap, which goes with it. The copy names
 // the variable where it went, and the slot is trailed as put_atts/2 trails one, for the toplevel's residue scan.
+// Under a choicepoint, as a clause's while its head is matched, the move is trailed too, marked so no hook takes it
+// for a binding.
 
 static bool move_attributed(query *q, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g_ctx, unsigned *g_num)
 {
@@ -551,6 +552,9 @@ static bool move_attributed(query *q, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g
 	get_slot(q, GET_FRAME(*g_ctx), *g_num)->c.val_attrs = l;
 
 	if (!add_trail(q, *g_ctx, *g_num, NULL))
+		return false;
+
+	if (needs_trail(q, ctx, n) && !add_trail(q, ctx, n, (cell*)((uintptr_t)c->val_attrs | TRAIL_MOVE_BIT)))
 		return false;
 
 	make_ref(c, *g_num, *g_ctx);
