@@ -14,14 +14,15 @@ static void copy_term(cell **dst, cell **src)
 	*src += n;
 }
 
-// call(M:G, A...) is compiled only if G, inside any M1:M2:..., is callable: an unbound G's cell can't take the arguments
+// call(M:G, A...) is compiled only if G, inside any M1:M2:..., is a cell to take the arguments: not a variable, nor
+// an atom held as text, as one asserted from data built at run time may be.
 
 static bool qualified_goal_callable(cell *c)
 {
 	while (is_interned(c) && (c->val_off == g_colon_s) && (get_arity(c) == 2))
 		c = c + 1 + (c+1)->num_cells;
 
-	return is_callable(c);
+	return is_callable(c) && is_interned(c);
 }
 
 static void calln_check(module *m, cell *p1)
@@ -91,6 +92,13 @@ static bool body_needs_call_check(const cell *c)
 	return is_var(c) || !is_interned(c);
 }
 
+// A builtin, or a control construct by its functor: one asserted from data built by functor/3, say, has no flag.
+
+static bool is_builtin_goal(const cell *c)
+{
+	return is_builtin(c) || is_control_pair(c);
+}
+
 // A var, call(Var) or non-callable: a goal only known at run time.
 
 static bool is_runtime_goal(const cell *c)
@@ -115,7 +123,7 @@ static void compile_catch_goal(predicate *pr, clause *cl, cell **dst, cell **src
 		return;
 	}
 
-	if (is_builtin(c)) {
+	if (is_builtin_goal(c)) {
 		make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, c->num_cells);
 		*dst += copy_cells(*dst, c, c->num_cells);
 	}
@@ -175,8 +183,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 		// T1 -> T2 ; T3
 
 		if (is_named(*src, g_disjunction_s) && (get_arity((*src)) == 2)
-			&& c->bif_ptr && (get_arity(c) == 2)
-			&& (c->bif_ptr->fn == bif_iso_if_then_2)) {
+			&& is_interned(c) && (c->val_off == g_if_then_s) && (get_arity(c) == 2)) {
 			cell *src0 = *src;
 			*src += 2;
 			unsigned var_num = cl->num_vars++;
@@ -205,8 +212,7 @@ static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src)
 		// T1 *-> T2 ; T3
 
 		if (is_named(*src, g_disjunction_s) && (get_arity((*src)) == 2)
-			&& c->bif_ptr && (get_arity(c) == 2)
-			&& (c->bif_ptr->fn == bif_soft_if_then_2)) {
+			&& is_interned(c) && (c->val_off == g_soft_cut_s) && (get_arity(c) == 2)) {
 			cell *src0 = *src;
 			*src += 2;
 			unsigned var_num = cl->num_vars++;
@@ -397,7 +403,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_var((*dst)++, g_anon_s, var_num);
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin(*src) && body_needs_call_check(*src))) {
+		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}
@@ -418,7 +424,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_var((*dst)++, g_anon_s, var_num);
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin(*src) && body_needs_call_check(*src))) {
+		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}
@@ -473,7 +479,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin(*src) && body_needs_call_check(*src))) {
+		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}
@@ -525,7 +531,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin(*src) && body_needs_call_check(*src))) {
+		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}
@@ -538,7 +544,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin(*src) && body_needs_call_check(*src))) {
+		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}
@@ -599,7 +605,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_instr((*dst)++, g_sys_module_s, bif_sys_module_1, 1, (*src)->num_cells);
 		copy_term(dst, src);										// Arg1
 
-		if (is_builtin(*src) && is_op(*src)) {
+		if ((is_builtin(*src) && is_op(*src)) || is_control_pair(*src)) {
 			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
 			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
 		}

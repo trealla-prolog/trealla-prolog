@@ -2788,14 +2788,16 @@ static void process_predicate(predicate *pr)
 	}
 
 	// A deferred index counts as indexed: check_unique() below is quadratic, and the
-	// predicates that want an index are exactly the ones big enough for that to hurt.
+	// predicates that want an index are exactly the ones big enough for that to hurt. Bodies compile all the same.
 
-	if (pr->idx1 || pr->needs_index)
-		return;
+	const bool indexed = pr->idx1 || pr->needs_index;
 
 	for (rule *r = pr->head; r; r = r->next) {
-		check_unique(pr->m, r);
-		pr->has_unique |= r->cl.is_unique;
+		if (!indexed) {
+			check_unique(pr->m, r);
+			pr->has_unique |= r->cl.is_unique;
+		}
+
 		cell *body = get_body(r->cl.cells);
 
 		if (body)
@@ -3128,6 +3130,13 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 
 	if (reprocess)
 		process_clause(m, &r->cl);
+
+	// Compiled now, as consult compiles later: run off the heap, a then-branch loop past a cut kept a frame a turn.
+
+	cell *body_cells = get_body(r->cl.cells);
+
+	if (!consulting && body_cells)
+		compile_clause(pr, &r->cl, body_cells);
 
 	return r;
 }
