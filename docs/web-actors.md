@@ -43,12 +43,12 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 | Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)`, its code sent by hash with `code(Modules)`; process groups with `pg_join/3` and `pg_members/2`, and `monitor_nodes/1` |
 | Connections | a handshake with MACs over the URL dialled, keyed per peer, which guards only the handshake, so frames after it need `wss://`; trusted and restricted peers; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
 | Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings, and tool calls run by `llm_agent/4` |
-| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP, and `library(a2a)`, which serves a goal or a model with tools to A2A clients over JSON-RPC and HTTP+JSON |
+| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP; `library(a2a)`, for A2A clients, is on branch `a2a` (4) |
 | Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
 | Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
 | Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |
 
-The location and connection rows, `node_monitor/1`, tool calls, `library(mcp)` and `library(a2a)` are on branch `nodes`, not merged.
+The location and connection rows, `node_monitor/1`, tool calls and `library(mcp)` are on branch `nodes`, not merged.
 
 A node that dies or is cut off gives `noconnection` to every link and monitor across it, and `nodedown` to `node_monitor/1` holders, as in Erlang.
 
@@ -56,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A's streams and calling side. The options stay below as they were weighed.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -199,7 +199,7 @@ The proposal:
 - Without that, two nodes that dial only the seed never learn of each other's members, since a node tells others only of its own.
 - Sends already dial on demand (`remote_send/2` calls `connect/2`), so the mesh costs connections, not code. It suits tens of nodes, not thousands.
 
-**The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4) publishes the same Card as an Agent Card.
+**The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4), on branch `a2a`, publishes the same Card as an Agent Card.
 
 ### 3. Code on other nodes: sent once, by hash
 
@@ -240,7 +240,14 @@ The proposal:
 
 ### 4. Bridges: gateways at the edge, MCP first
 
-**Built** 2026-12-14 for MCP, tested by `tests/misc/mcp_stdio.sh` and `tests/misc/mcp_http.sh`. A2A's serving side followed on 2026-12-15 as `library(a2a)`, step 1 of `docs/a2a-bridge.md`, tested by `tests/misc/a2a_http.sh`. What the build settled:
+**Built** 2026-12-14 for MCP, tested by `tests/misc/mcp_stdio.sh` and `tests/misc/mcp_http.sh`. A2A followed from 2026-12-15 as `library(a2a)`, designed in `docs/a2a-bridge.md`: both sides, both bindings, streams, push notifications, signed and extended cards, and gateways from groups, passing the A2A TCK.
+
+**Moved to branch `a2a`** on 2026-12-18, with its tests and `docs/a2a-bridge.md`, so `nodes` merges without it. At 4,100 lines it was larger than the nodes layer, its push notifications make requests to URLs clients give, and A2A changed three times in a year (0.2, 0.3, 1.0), against little sign that anyone wants Prolog agents behind it; MCP, where hosts are, covers a model using Prolog, and `library(llm)` Prolog using a model. Nothing else needed it. Options weighed:
+- Option, taken: keep it whole on a branch of its own, to merge if A2A is asked for.
+- Option: cut it to a core, the card and JSON-RPC `SendMessage`, `GetTask` and `CancelTask`, under 1,000 lines; still upkeep while no one uses it.
+- Option: keep it on `nodes` as built.
+
+What the MCP build settled:
 
 - It is `library(mcp)`, with one predicate, `mcp_serve(Transport, Tools, Options)`. Tools is the list `llm_agent/4` takes, each `tool(Name, Description, Schema, Goal)`, so one list serves both, instead of the proposed `mcp_tool/4` declarations. A gateway serves only the tools it is given.
 - A call runs as it does in `llm_agent/4`, by the same code in library(llm): arguments checked against the schema, `call(Goal, Args, Result)` in user unless qualified. A Result that is a JSON object also goes back as `structuredContent`.
@@ -262,10 +269,10 @@ The proposal:
 - Over stdio, stdout carries the protocol, so `user_output` goes to stderr: an actor writing to it would otherwise corrupt the stream.
 - A tool whose Goal is `actor_call/3` to `Name@Node` lets one MCP endpoint front the whole cluster.
 
-**A2A, after MCP.**
+**A2A, after MCP** (built, then moved to branch `a2a`, as above).
 - A task's id names the actor running it. `message/send` starts or continues it, `tasks/get` reads its state, and cancelling it is `actor_exit/2`.
 - One `actor_call/3` per task would block for as long as the task runs.
-- The group Cards (2) are published as Agent Cards. Built: a gateway that sends each task to one member of a group, `group(Group)` and `a2a_forward/2,4`, with a fixed card; and `group(Group)` among a model's tools, each distinct member card a tool and a skill of a live card. See *Gateways from groups* in `docs/a2a-bridge.md`.
+- The group Cards (2) are published as Agent Cards. Built: a gateway that sends each task to one member of a group, `group(Group)` and `a2a_forward/2,4`, with a fixed card; and `group(Group)` among a model's tools, each distinct member card a tool and a skill of a live card. See *Gateways from groups* in `docs/a2a-bridge.md` on branch `a2a`.
 
 **Outside the node wire.**
 - Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.

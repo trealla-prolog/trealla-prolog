@@ -442,7 +442,6 @@ ifdef FREESTANDING
 LIBOBJECTS += $(addprefix library/tmp/,$(addsuffix .o,$(EMBED_LIBS)))
 else
 LIBOBJECTS +=  \
-	library/tmp/a2a.o \
 	library/tmp/abnf.o \
 	library/tmp/aggregate.o \
 	library/tmp/arithmetic.o \
