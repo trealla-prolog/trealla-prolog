@@ -325,12 +325,18 @@ byte_length :-
 	catch('$byte_length'(_, _), error(E, _), true),
 	format("byte length of a variable ~q~n", [E]).
 
+% A dial here is never registered, so the mark a dial past its challenge leaves till then is taken at once.
+
+dial(U, Self, R) :-
+	webnodes:dial(U, Self, R),
+	(R = ok(WS, _) -> webnodes:unacked(WS, test) ; true).
+
 % The handshake both ways, then terms through /node's echo...
 
 connect :-
 	gamma(secret, Self),
 	url(node, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	R = ok(WS, peer(AName, _, AMax)),
 	format("connect peer ~w ~w~n", [AName, AMax]),
 	from_a(a(node, ok(peer(CName, _, CMax)))),
@@ -355,7 +361,7 @@ echoed(WS, Max, T, T2) :-
 too_big :-
 	gamma(secret, Self),
 	url(small, U),
-	webnodes:dial(U, Self, ok(WS, peer(_, _, Max))),
+	dial(U, Self, ok(WS, peer(_, _, Max))),
 	from_a(a(small, ok(_))),
 	length(Es, 499), maplist(=('é'), Es),
 	atom_chars(A1000, Es),
@@ -382,7 +388,7 @@ utf8_bytes(C, N0, N) :-
 infinite :-
 	gamma(secret, Self),
 	url(inf, U),
-	webnodes:dial(U, Self, ok(WS, peer(_, _, Max))),
+	dial(U, Self, ok(WS, peer(_, _, Max))),
 	from_a(a(inf, ok(_))),
 	format("infinite peer ~w~n", [Max]),
 	length(L, 300000), maplist(=(x), L),
@@ -402,14 +408,14 @@ keys :-
 	keyed('wrong key', U, 'ws://gamma:3462/node', 3462, k9),
 	gamma(keys([], none, []), Self),
 	url(node, U2),
-	webnodes:dial(U2, Self, R),
+	dial(U2, Self, R),
 	say('no key here connect', R),
 	from_a(a(node, RA)),
 	(RA = refused(closed(C, T)) -> say('no key here peer', closed(C, T)) ; say('no key here peer', RA)).
 
 keyed(Label, U, Name, Port, Key) :-
 	named(Name, Port, Key, Self),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	from_a(a(keyed, RA)),
 	(	R = ok(WS, peer(AName, _, _)) ->
 		format("~w connect ~w~n", [Label, AName]),
@@ -461,7 +467,7 @@ plain :-
 			format("peer host ~q ~w~n", [P, A])
 		)),
 	gamma(Keys, Self),
-	webnodes:dial('ws://10.0.0.1:3461/node', Self, R),
+	dial('ws://10.0.0.1:3461/node', Self, R),
 	say('dial plain to another host', R).
 
 trust_options :-
@@ -482,7 +488,7 @@ trust_options :-
 wrong_cookie :-
 	gamma(guess, Self),
 	url(node, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	say('wrong cookie connect', R),
 	from_a(a(node, RA)),
 	say('wrong cookie accept', RA).
@@ -493,7 +499,7 @@ wrong_cookie :-
 relay :-
 	gamma(secret, Self),
 	url(relay, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	say('relay connect', R),
 	from_a(a(node, RA)),
 	say('relay accept', RA).
@@ -503,7 +509,7 @@ relay :-
 reflected :-
 	self_of(node, Self),
 	url(relay, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	say('reflected connect', R),
 	from_a(a(node, RA)),
 	say('reflected accept', RA).
@@ -511,7 +517,7 @@ reflected :-
 bad_ack :-
 	gamma(secret, Self),
 	url(badack, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	say('bad ack connect', R),
 	from_a(badack(M)),
 	say('bad ack peer', M).
@@ -563,7 +569,7 @@ upgrade_status(Headers, Status, Agreed) :-
 no_subprotocol :-
 	gamma(secret, Self),
 	url(plain, U),
-	webnodes:dial(U, Self, R),
+	dial(U, Self, R),
 	say('no subprotocol connect', R),
 	from_a(plain(M)),
 	say('no subprotocol peer', M).
@@ -572,11 +578,11 @@ no_subprotocol :-
 
 dials :-
 	gamma(secret, Self),
-	webnodes:dial('http://127.0.0.1:3461/node', Self, R1),
+	dial('http://127.0.0.1:3461/node', Self, R1),
 	say('dial http', R1),
-	webnodes:dial(42, Self, R2),
+	dial(42, Self, R2),
 	say('dial 42', R2),
-	webnodes:dial('ws://127.0.0.1:1/node', Self, R3),
+	dial('ws://127.0.0.1:1/node', Self, R3),
 	(R3 = refused(connect(_)) -> format("dial nothing listening refused(connect(_))~n") ; say('dial nothing listening', R3)).
 
 % What /node makes of each message a bare WebSocket sends in place of a reply: none is answered, a ping or a close

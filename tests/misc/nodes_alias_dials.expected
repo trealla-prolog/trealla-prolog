@@ -1,0 +1,12 @@
+listed dials: [ok,ok]
+listed events_on_a: [nodeup('ws://127.0.0.1:3734/node')]
+listed nodes_on_a: ['ws://127.0.0.1:3734/node']
+listed downs_on_a: 0
+listed nodes_on_b: ['ws://127.0.0.1:3733/node']
+listed downs_on_b: 0
+unlisted dials: [ok,existence_error(node,'ws://127.0.0.1:3736/node')]
+unlisted events_on_a: [nodeup('ws://127.0.0.1:3734/node')]
+unlisted nodes_on_a: ['ws://127.0.0.1:3734/node']
+unlisted downs_on_a: 1
+unlisted nodes_on_b: ['ws://127.0.0.1:3733/node']
+unlisted downs_on_b: 1

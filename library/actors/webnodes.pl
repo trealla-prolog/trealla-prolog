@@ -69,7 +69,10 @@ unless the peer closed it first.
 :- dynamic(registered/1).	% N: how many connections have been registered, counting on
 :- dynamic(conn_seq/2).		% Name, N: the count at which the connection to Name was registered, kept after it goes
 :- dynamic(acked/3).		% Name, Inc, WS: an accepted handshake from Name's incarnation Inc, ack sent, not registered yet
-:- dynamic(joined/2).		% WS, Waiters: the waiters of dials that stopped at the challenge on the acked handshake WS
+:- dynamic(dial_past/3).	% Name, Inc, WS: this node's dial to Name's incarnation Inc past the challenge, not
+				% registered yet
+:- dynamic(joined/2).		% WS, Waiters: the waiters of dials that stopped at the challenge on the acked handshake WS,
+				% or that wait for this node's dial WS to end
 :- dynamic(pending/4).		% Ref, Name, Caller, Kind: spawn(Link, MRef), whereis or url by Caller, awaiting Name's answer
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
 :- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
@@ -286,15 +289,20 @@ offered(Request, D) :-
 accepted(Self, Goal, WS) :-
 	locked(registered_now(Since)),
 	catch(accept_handshake(WS, Self, R), E, (unacked(WS, closed), throw(E))),
-	(R = ok(_) -> true ; unacked(WS, closed)),
 	call(Goal, WS, Since, R).
 
 % dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no dialect offered, and runs the
 % connecting side of the handshake: ok(WS, Peer) or refused(Why). The upgrade and the handshake have ten seconds
 % together; the TCP connect and a TLS handshake block in C, where no time limit reaches, and one that ends past them
-% is refused(timeout), its socket closed by http_open/3.
+% is refused(timeout), its socket closed by http_open/3. One that stopped at its challenge for another of this node's
+% dials to the same incarnation (dial_check/3) waits for that one to end, by twice the handshake's time, then uses
+% its connection if it's in and otherwise dials again, three dials in all at most, so the peer takes its count of
+% registrations afresh (register/10); it doesn't dial again if the node has stopped or restarted since.
 
 dial(URL, Self, Result) :-
+	dial(URL, Self, 3, Result).
+
+dial(URL, Self, Tries, Result) :-
 	handshake_seconds(Secs),
 	get_time(T0),
 	Deadline is T0 + Secs,
@@ -307,11 +315,24 @@ dial(URL, Self, Result) :-
 		catch(call_with_time_limit(Secs, http_open_websocket(U, WS, Opts)), E, true),
 		(	nonvar(E) -> open_refused(E, Result)
 		;	conn_dialect(WS, D), memberchk(D, Ds) ->
-			connect_handshake(WS, Self, U, Deadline, R),
-			(R = ok(Peer) -> Result = ok(WS, Peer) ; Result = R)
+			catch(connect_handshake(WS, Self, U, Deadline, R), E1, (unacked(WS, closed), throw(E1))),
+			(	R = ok(Peer) -> Result = ok(WS, Peer)
+			;	R = refused(wait_dial(Name, Inc, Ref)) -> dial_again(URL, Self, Tries, Name, Inc, Ref, Result)
+			;	Result = R
+			)
 		;	end(WS, subprotocol),
 			Result = refused(subprotocol)
 		)
+	).
+
+dial_again(URL, Self, Tries, Name, Inc, Ref, Result) :-
+	handshake_seconds(Secs),
+	Wait is 2 * Secs,
+	(	\+ task_recv('$node_dialed'(Ref, _), [timeout(Wait)]) -> Result = refused(timeout)
+	;	\+ node(Self, _) -> Result = refused(not_started)
+	;	locked(held(Name, Inc)) -> Result = refused(known(Name, Inc))
+	;	Tries > 1 -> T1 is Tries - 1, dial(URL, Self, T1, Result)
+	;	Result = refused(timeout)
 	).
 
 open_refused(error(time_limit_exceeded(_, _), _), refused(timeout)) :- !.
@@ -327,8 +348,10 @@ open_refused(E, _) :- throw(E).
 % names only after MacC, so a peer without the cookie can't learn them. C, already connected to the incarnation the
 % challenge names, or with a handshake from it acked, as when it dialled an alias it didn't know or both dialled at
 % once, closes with 1000 duplicate and gives refused(known(AName, AInc)). A marks its handshake acked before the ack,
-% so C sees it before A's peer can register the other side. Each side takes the key for the other's name (peer_key/4):
-% A refuses a name it has no key for as it refuses a bad MAC, so a prober learns nothing of its peers.
+% so C sees it before A's peer can register the other side. Of two dials at once from C by two URLs of one peer, the
+% second stops at its challenge too, waits for the first to end and dials again unless the first's connection is in
+% (dial/3). Each side takes the key for the other's name (peer_key/4): A refuses a name it has no key for as it
+% refuses a bad MAC, so a prober learns nothing of its peers.
 
 accept_handshake(WS, Self, Result) :-
 	handshake_seconds(Secs),
@@ -366,7 +389,7 @@ connect_steps(WS, self(CName, CInc, CMax, Keys, Own), U, Deadline, peer(AName, A
 	;	unexpected(T)
 	),
 	(memberchk(AName, Own) -> refuse(self) ; true),
-	((acked(AName, AInc, _) ; conn(AName, AInc, _, _, _, _)) -> refuse(known(AName, AInc)) ; true),	% mark first: see register/10
+	dial_check(AName, AInc, WS),
 	(peer_key(Keys, AName, Cookie, _) -> true ; refuse(no_key)),
 	random_hex(16, Nc),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
@@ -377,14 +400,40 @@ connect_steps(WS, self(CName, CInc, CMax, Keys, Own), U, Deadline, peer(AName, A
 	mac(Cookie, accept, Data, Want),
 	(same_mac(MacA, Want) -> true ; refuse(bad_mac)).
 
-% Runs the steps by the deadline, leaving WS with no timeout on success; on a refusal or an error, closes WS and
-% gives refused(Why). A time limit bounds them as a whole, where the stream's timeout bounds only each wait for bytes,
-% which a peer sending a byte at a time would renew.
+% A dial stops at the challenge as known if this node holds a connection to that incarnation or an accepted handshake
+% from it acked. If another of this node's dials is past the challenge to it, as by another URL, this one stops there
+% too and is woken when that one ends (dial/3). Otherwise it marks itself past the challenge till it is registered or
+% fails. The check and the mark are made together under the lock.
+
+dial_check(Name, Inc, WS) :-
+	next_ref(Ref),
+	task_self(Me),
+	locked(dial_mark(Name, Inc, WS, Me-Ref, M)),
+	(	M == marked -> true
+	;	M == known -> refuse(known(Name, Inc))
+	;	refuse(wait_dial(Name, Inc, Ref))
+	).
+
+dial_mark(Name, Inc, WS, W, M) :-
+	(	held(Name, Inc) -> M = known
+	;	dial_past(Name, Inc, Other) -> assertz(joined(Other, [W])), M = wait
+	;	assertz(dial_past(Name, Inc, WS)), M = marked
+	).
+
+held(Name, Inc) :-
+	(conn(Name, Inc, _, _, _, _) ; acked(Name, Inc, _)),
+	!.
+
+% Runs the steps by the deadline, leaving WS with no timeout on success; on a refusal or an error, takes its marks,
+% waking those waiting on it before the wait for the close, closes WS and gives refused(Why). A time limit bounds
+% them as a whole, where the stream's timeout bounds only each wait for bytes, which a peer sending a byte at a time
+% would renew.
 
 handshake(WS, Deadline, Steps, Result) :-
 	get_time(Now),
 	Left is max(Deadline - Now, 0.001),
-	catch((call_with_time_limit(Left, call(Steps, Peer)), Result = ok(Peer)), E, refused(E, WS, Result)),
+	catch((call_with_time_limit(Left, call(Steps, Peer)), Result = ok(Peer)), E,
+		(unacked(WS, closed), refused(E, WS, Result))),
 	(Result = ok(_) -> set_stream(WS, timeout(infinite)) ; true).
 
 refused('$node_refuse'(Why), WS, refused(Why)) :- !, end(WS, Why).
@@ -426,6 +475,7 @@ close_frame(subprotocol, 1002, "tpl-node not agreed").
 close_frame(error(_), 1011, "handshake error").
 close_frame(stopped, 1001, "node stopped").
 close_frame(known(_, _), 1000, "duplicate").
+close_frame(wait_dial(_, _, _), 1000, "duplicate").
 
 put(WS, T) :-
 	write_frame(WS, infinite, T, handshake).
@@ -1081,7 +1131,7 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 			level_of(Name, Level),
 			reader(Name, Inc, D0, WS, W, Tick, Level)
 		)
-	;	(nonvar(U) -> locked(take_dial(U, Ws)) ; locked(take_acked(WS, Ws))),
+	;	locked(take_waiters(U, WS, Ws)),
 		wake(Ws, refused(no_writer)),
 		end(WS, error(no_writer))
 	).
@@ -1093,13 +1143,14 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 % node down, so it is dropped here (duplicate(W)) or replaces the other (duplicate(Old)). Otherwise the peer
 % restarted, or gave the other up as after node_disconnect/1 with its close not yet read here, and the other goes
 % down with node down's rules (replaced). A dialler holding a connection to the incarnation it reaches, or a
-% handshake from it acked, stops at the challenge (confirm/4), so one that dialled has given the other up: if this
-% node dialled the other, and registered it before its challenge to this one (Since), the other is given up too, as
-% in both dialling at once it was registered after. A URL dialled is recorded as reaching the peer, in place of any
-% it reached before; an accepted one's waiters are the dials that joined it. Readers without the lock take no
-% connection as node down: in a duplicate swap the new one goes in before the old comes out, and an acked mark comes
-% out only after, so a reader that looks for the mark first always finds one or the other; one that goes down comes
-% out before its count is raised, as before.
+% handshake from it acked, stops at the challenge (confirm/4), as does one with another of its dials past the
+% challenge, to dial again for a fresh one once that one ends, unless that one's connection is in (dial/3); so one
+% that dialled has given the other up: if this node dialled the other, and registered it before its challenge to
+% this one (Since), the other is given up too, as in both dialling at once it was registered after. A URL dialled is
+% recorded as reaching the peer, in place of any it reached before; the waiters are a dial's own and the dials that
+% joined the handshake. Readers without the lock take no connection as node down: in a duplicate swap the new one
+% goes in before the old comes out, so there is always one; one that goes down comes out before its count is raised,
+% as before.
 
 register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 	(	\+ node(_, _) -> Reg = stopped
@@ -1125,7 +1176,7 @@ register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 		retractall(conn_seq(Name, _)),
 		assertz(conn_seq(Name, N))
 	),
-	(nonvar(U) -> take_dial(U, Ws) ; take_acked(WS, Ws)),
+	take_waiters(U, WS, Ws),
 	(	nonvar(U), U \== Name, Reg \== stopped, \+ dialled_as(U, Name) ->
 		retractall(dialled_as(U, _)),
 		assertz(dialled_as(U, Name))
@@ -1142,7 +1193,12 @@ registered_now(N) :-
 
 take_acked(WS, Ws) :-
 	retractall(acked(_, _, WS)),
+	retractall(dial_past(_, _, WS)),
 	findall(W, (retract(joined(WS, Ws0)), member(W, Ws0)), Ws).
+
+take_waiters(U, WS, Ws) :-
+	take_acked(WS, Wa),
+	(nonvar(U) -> take_dial(U, Wd), append(Wd, Wa, Ws) ; Ws = Wa).
 
 unacked(WS, Why) :-
 	locked(take_acked(WS, Ws)),
