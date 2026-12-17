@@ -63,13 +63,20 @@ static void msleep(int ms)
 
 #define SCHED_IO_BACKSTOP_MS 1000
 
-bool do_yield(query *q, int msecs)
+// Only tasks, and WASI top-level queries, can yield; anything else carries on.
+
+static bool can_yield(const query *q)
 {
 #ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
+	return q->is_task || q->pl->is_query;
 #else
-	if (!q->is_task)
+	return q->is_task;
 #endif
+}
+
+bool do_yield(query *q, int msecs)
+{
+	if (!can_yield(q))
 		return true;
 
 	CHECKED(push_choice(q));
@@ -82,11 +89,7 @@ bool do_yield(query *q, int msecs)
 
 bool do_yield_then(query *q, bool status)
 {
-#ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
-#else
-	if (!q->is_task)
-#endif
+	if (!can_yield(q))
 		return true;
 
 	// Push a choice point with the same result as the goal we hijacked
@@ -119,11 +122,7 @@ bool do_yield_then(query *q, bool status)
 
 bool do_yield_now(query *q)
 {
-#ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
-#else
-	if (!q->is_task)
-#endif
+	if (!can_yield(q))
 		return true;
 
 	CHECKED(push_choice(q));
@@ -133,10 +132,33 @@ bool do_yield_now(query *q)
 	return false;
 }
 
+// A slice up before the goal at q->st.instr, as in a loop that calls no builtin: the goal runs afresh on resuming.
+
+bool do_yield_before(query *q)
+{
+	if (!can_yield(q))
+		return true;
+
+	CHECKED(push_choice(q));
+	GET_CURR_CHOICE()->rerun_on_retry = true;
+	q->total_goals--;									// counted again when it runs
+	q->yield_at = 0;
+	q->yielded = true;
+	q->tmo_msecs = q->is_task ? 0 : monotonic_time_in_usec() / 1000 + 1;
+	q->retry = QUERY_RETRY;
+	return false;
+}
+
+// The goal trap carries the check, so a slice is up at any goal and not only after a builtin.
+
 void do_yield_at(query *q, unsigned int time_in_ms)
 {
+	if (!can_yield(q))
+		return;
+
 	q->yield_at = monotonic_time_in_usec() / 1000;		// a clock change must not stretch or cut a slice
 	q->yield_at += time_in_ms > 0 ? time_in_ms : 1;
+	q->goal_trap |= TRAP_SLICE;
 }
 
 // Yield knowing what we are actually waiting for, so the scheduler can
@@ -738,6 +760,14 @@ void sched_promote(query *task)
 static void sched_park(scheduler *s, query *task, uint64_t now)
 {
 	if (!task->error) {
+		uint64_t due;
+
+		// A task that waits with a time limit of its own set wakes when it is due, to take the timeout.
+
+		if ((task->waiting_io || task->tmo_msecs) && task_alarm_due(task, &due)
+			&& (!task->tmo_msecs || (due < task->tmo_msecs)))
+			task->tmo_msecs = due;
+
 		if (task->waiting_io) {
 			task->sched_where = SCHED_IO;
 			task->sched_next = s->io_head;
@@ -946,6 +976,21 @@ static void reap_task(query *task)
 	}
 }
 
+// A task's call_with_time_limit/2 timers are on its thread for its turn and kept with it between turns, so a
+// limit is raised in the task that set it. Engines and subqueries it runs see them, as they share its thread.
+
+static void swap_alarms(thread *t, query *task)
+{
+	alarm_entry *alarms = t->alarms, *by = t->timedout_by;
+	int timedout = t->timedout;
+	t->alarms = task->alarms;
+	t->timedout_by = task->timedout_by;
+	t->timedout = task->timedout;
+	task->alarms = alarms;
+	task->timedout_by = by;
+	task->timedout = timedout;
+}
+
 // One turn of the scheduler: run a ready task, or with none sleep until
 // one may be, by `until` at the latest if nonzero. sched_run() and a
 // root's task_recv/2 share it. False when nothing is left to wake us.
@@ -1030,7 +1075,10 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 	// Deliberately outside the lock: this runs arbitrary Prolog and
 	// can re-enter the scheduler.
 
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	swap_alarms(self, task);
 	start(task);
+	swap_alarms(self, task);
 
 	sched_lock(s);
 	sched_park(s, task, now);

@@ -1,5 +1,6 @@
-% The task_time_slice flag: a task is preempted once its slice is up,
-% resumes past the goal it stopped at, and is left alone in sig_atomic/1
+% The task_time_slice flag: a task is preempted once its slice is up, at a
+% builtin or a user goal, resumes past the goal it stopped at or runs the one
+% it stopped before, and is left alone in sig_atomic/1
 % and while its thread's tables are being completed. Tasks share values on
 % the blackboard, as their global variables are their own.
 
@@ -150,6 +151,44 @@ gensym_unique :-
 	length(U, C),
 	report(gensym_unique, C, 10000).
 
+% A loop that calls no builtin gives way too, at a user goal, so the other
+% task runs and its cancel ends the loop.
+
+spin_user :- spin_user.
+
+stopper(T) :- bb_put(stopper, ran), task_cancel(T).
+
+no_builtin :-
+	bb_put(stopper, unset),
+	task_create(catch(spin_user, _, true), T),
+	task_create(stopper(T), _),
+	task_wait,
+	bb_get(stopper, S),
+	report(no_builtin, S, ran).
+
+% A goal it gave way at runs once when it resumes, and not as a redo: the
+% backtracking below calls no builtin, and every answer comes once.
+
+below(s(N), N).
+below(s(N), X) :- below(N, X).
+
+peano(0, z) :- !.
+peano(N, s(P)) :- M is N - 1, peano(M, P).
+
+pairs(Key) :-
+	peano(600, N),
+	findall(x, (below(N, _), below(N, _)), L),
+	length(L, C),
+	bb_put(Key, C).
+
+no_builtin_redo :-
+	task_create(pairs(p1), _),
+	task_create(pairs(p2), _),
+	task_wait,
+	bb_get(p1, A),
+	bb_get(p2, B),
+	report(no_builtin_redo, A-B, 360000-360000).
+
 main :-
 	current_prolog_flag(task_time_slice, D),
 	report(default_off, D, 0),
@@ -160,4 +199,6 @@ main :-
 	no_rerun,
 	atomic_bump,
 	tabled,
-	gensym_unique.
+	gensym_unique,
+	no_builtin,
+	no_builtin_redo.

@@ -414,6 +414,12 @@ static void retire_thread(prolog *pl, thread *t)
 	tasks_destroy(t);
 	sched_drop_timers(t);
 
+	// A time limit it ended inside, as by thread_exit/1, must not fire in the next thread given this struct.
+
+	free_alarms(t->alarms);
+	t->alarms = t->timedout_by = NULL;
+	t->timedout = 0;
+
 	// Appended, not pushed: taking the oldest retired struct first means
 	// a stale handle stays readable for as long as possible, which is
 	// what the fixed table gave for free by cycling round its slots.

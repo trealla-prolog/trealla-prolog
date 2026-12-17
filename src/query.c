@@ -2538,6 +2538,9 @@ int retry_choice(query *q)
 		trim_heap(q);
 		trim_gheap(q);
 
+		if (ch->rerun_on_retry)
+			return -2;
+
 		if (ch->succeed_on_retry) {
 			q->st.instr += ch->skip;
 			return ch->skip ? -2 : -1;
@@ -2603,7 +2606,7 @@ bool push_choice(query *q)
 	ch->catchme_retry =
 		ch->catchme_exception = ch->barrier = ch->register_cleanup =
 		ch->block_catcher = ch->fail_on_retry =
-		ch->succeed_on_retry = ch->reset = ch->owns_pr = false;
+		ch->succeed_on_retry = ch->reset = ch->owns_pr = ch->rerun_on_retry = false;
 
 	return true;
 }
@@ -4365,6 +4368,17 @@ query *query_running(void)
 
 static bool start_(query *q);
 
+// A task's slice, or a WASI top-level query's, is up. A task is not preempted inside sig_atomic/1, a
+// setup_call_cleanup/3 Setup or a tabled evaluation.
+
+static bool slice_up(query *q)
+{
+	if (!q->yield_at || q->run_hook || (q->is_task && (q->sig_block || tbl_busy(q))))
+		return false;
+
+	return (monotonic_time_in_usec() / 1000) > q->yield_at;
+}
+
 bool start(query *q)
 {
 	query *save = g_running;
@@ -4440,21 +4454,24 @@ static bool start_(query *q)
 		if (q->goal_trap) {
 			const char *ball = NULL;
 
-			if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
-				gc_at_goal(q);
+			if (q->goal_trap != TRAP_SLICE) {
+				if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
+					gc_at_goal(q);
 
-			if (q->stack_over) {
-				q->stack_over = false;
-				ball = "error(resource_error(stack),stack_limit)";
-			} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
-				q->inference_limit = 0;
-				ball = "'$inference_limit_exceeded'";
-			} else if (q->cancel_due && !q->sig_block) {
-				q->cancel_due = false;
-				ball = "error(unwind(abort),task_cancel/1)";
-			}
+				if (q->stack_over) {
+					q->stack_over = false;
+					ball = "error(resource_error(stack),stack_limit)";
+				} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
+					q->inference_limit = 0;
+					ball = "'$inference_limit_exceeded'";
+				} else if (q->cancel_due && !q->sig_block) {
+					q->cancel_due = false;
+					ball = "error(unwind(abort),task_cancel/1)";
+				}
 
-			q->goal_trap = goal_trap_armed(q);
+				q->goal_trap = goal_trap_armed(q);
+			} else if (!q->yield_at)
+				q->goal_trap = 0;
 
 			if (ball) {
 				q->did_throw = true;
@@ -4467,6 +4484,18 @@ static bool start_(query *q)
 					proceed(q);
 
 				goto MORE;
+			}
+
+			// A slice is up at a user goal too, so a loop that calls no builtin gives way. Not on a redo, which
+			// the goal run afresh would lose.
+
+			if (q->yield_at && !q->retry && ((q->total_goals - q->last_check) >= YIELD_INTERVAL)) {
+				q->last_check = q->total_goals;
+				check_pressure(q);
+				check_stack_limit(q);
+
+				if (slice_up(q) && !do_yield_before(q))
+					break;
 			}
 		}
 
@@ -4517,16 +4546,8 @@ static bool start_(query *q)
 				check_pressure(q);
 				check_stack_limit(q);
 
-				// A task is not preempted inside sig_atomic/1, a setup_call_cleanup/3 Setup or a tabled evaluation.
-
-				if (q->yield_at && !q->run_hook && !(q->is_task && (q->sig_block || tbl_busy(q)))) {
-					uint64_t now = monotonic_time_in_usec() / 1000;
-
-					// Only tasks, and WASI top-level queries, can yield; anything else carries on.
-
-					if ((now > q->yield_at) && !do_yield_then(q, status))
-						break;
-				}
+				if (slice_up(q) && !do_yield_then(q, status))
+					break;
 			}
 
 			if (!status || q->abort) {
@@ -4773,6 +4794,7 @@ void query_destroy(query *q)
 
 	unregister_task(q);
 	drain_mailbox(q);
+	free_alarms(q->alarms);
 	ws_query_end(q);
 	free_captures(q);
 	tabling_forget_query(q);
