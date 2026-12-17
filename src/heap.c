@@ -848,7 +848,7 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 				if (!l) return NULL;
 				dup_cells(l, attrs, attrs->num_cells);
 
-				if (!undo_on_backtrack(q, l, UNDO_ATTRS)) {
+				if (!undo_on_backtrack(q, l, UNDO_CELLS)) {
 					unshare_cells(l, l->num_cells);
 					TPL_free(l);
 					return NULL;

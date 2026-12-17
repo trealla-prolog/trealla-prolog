@@ -467,8 +467,8 @@ static cell *bb_import_term_to_heap(query *q, cell *c, pl_ctx c_ctx)
 	return tmp;
 }
 
-// A stored value onto the heap, unless bb_reattach_attv() will point attributes into the copy, which must then last
-// until backtracking, as import_term()'s does.
+// A stored value onto the heap, unless bb_reattach_attv() will point attributes into the copy, which must then be
+// import_term()'s: the collector finds an attribute list inside one, but heap cells move.
 
 static cell *bb_import(query *q, cell *val)
 {

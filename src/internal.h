@@ -756,7 +756,6 @@ typedef struct {
 	bool is_bboard:1;						// key in m, with tptr the value it stored
 	bool is_gvar:1;							// key, with tptr and gvar_id below
 	bool is_cells:1;
-	bool is_attrs:1;						// cells that are an attribute list, held only where the collector looks
 	bool is_rule:1;
 	bool is_mmap:1;
 } undo_item;
