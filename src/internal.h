@@ -783,6 +783,7 @@ struct choice_ {
 	bool succeed_on_retry:1;
 	bool reset:1;
 	bool owns_pr:1;						// pushed by a clause matcher, so it holds st.pr's reference
+	bool rerun_on_retry:1;				// a task preempted at this goal: run it afresh, see do_yield_before()
 	uint8_t residue_depth;				// q->residue_depth here, restored on retry
 	uint8_t capture_depth;				// q's open captures at a reset/3, see bif_shift_1()
 	pl_idx hook_tp;						// q->hook_tp here, restored on retry
@@ -971,7 +972,9 @@ static inline off_t stream_tell(stream *str)
 // It is also the only design that survives a thread becoming a task: a
 // SIGALRM handler can only ask which *pthread* it is on, which under a
 // worker pool is the worker rather than the thread object that armed
-// the timer. The deadline is keyed to the object throughout.
+// the timer. The deadline is keyed to the object throughout. A task's
+// own timers are swapped onto its thread for its turn, so a limit set
+// in one task is raised in that task and not in whichever runs then.
 
 typedef struct alarm_entry_ alarm_entry;
 // b_setval/nb_setval's variables: a thread's, or an engine's or task's own (see gvar_home()).
@@ -1235,7 +1238,7 @@ struct query_ {
 	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
-	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
+	uint8_t goal_trap;						// inference_limit, stack_over, cancel_due or a slice armed: one test per goal while none is
 	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
 	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
 	uint64_t gc_alloc;						// global heap cells taken since the last collection
@@ -1283,6 +1286,8 @@ struct query_ {
 	unsigned call_refs_n, call_refs_cap;
 	uint64_t cur_task_qid;
 	pl_atomic bool cancel_requested;
+	alarm_entry *alarms, *timedout_by;		// a task's own timers, and the one that fired: on its thread for its turn only
+	int timedout;
 	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once
 	bool actor_down;					// '$task_actor_down': an actor sending its death notices, no longer '$task_alive'
 	bool actor_task;					// '$task_create_actor': a library(actors) task actor, so '$task_actor' while alive

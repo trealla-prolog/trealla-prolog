@@ -102,6 +102,7 @@ bool do_yield_on_stream(query *q, stream *str, bool is_write);
 bool do_yield_on_read(query *q, stream *str);
 bool do_yield_now(query *q);
 bool do_yield_then(query *q, bool status);
+bool do_yield_before(query *q);
 void do_yield_at(query *q, unsigned int time_in_ms);
 
 // Makes sure a queue depth exists, growing the array if it does not.
