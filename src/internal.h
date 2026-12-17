@@ -700,6 +700,7 @@ struct frame_ {
 #define MAX_GLOBAL_CHUNKS 20
 #define GLOBAL_CHUNK_SLOTS 1024
 #define FIRST_STACK_FRAME (MAX_GLOBAL_CHUNKS + 1)
+#define NO_NAME_CTX ((pl_ctx)~0U)					// a name table entry with no slot to follow
 #define GLOBAL_NAME_BASE (1U << 30)				// where a global variable's number starts when printed, as _G<n>
 #define KEPT_CTX 1							// what a copied block is paired with: permanent, and not frame 0, whose query variables it would pass for
 
@@ -1252,6 +1253,8 @@ struct query_ {
 	unsigned depth_limit;	// g_max_depth for the stack it runs on, copied as reading a thread local costs a call on macOS
 	uintptr_t eval_floor;	// how far down the stack the current is/2 or comparison may go (DEBUG builds)
 	pl_idx *tab1, *tab2;
+	pl_ctx *tab_ctx;		// where each named variable was when named, NO_NAME_CTX if not a running one
+	unsigned *tab_var;
 	unsigned tabs_alloc;
 	unsigned varno, tab0_varno, cur_engine, cur_chan, my_chan;
 
