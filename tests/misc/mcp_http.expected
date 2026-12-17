@@ -1,0 +1,38 @@
+error: instantiation_error
+error: domain_error(mcp_transport,tcp)
+error: type_error(tool,bad)
+error: type_error(list,nope)
+error: type_error(integer,x)
+after stdio: ok
+init: 200 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"tpl","version":"2.0"}}}
+notification: 202 
+utf8: 200 {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Sunny in Zürich"}],"isError":false}}
+actor: 200 {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"n\":7}"}],"structuredContent":{"n":7},"isError":false}}
+batch: 200 [{"jsonrpc":"2.0","id":5,"result":{}}]
+parse_error: 200 {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
+get: 405 POST only
+
+wrong_path: 404 Not Found: /other
+
+evil_origin: 403 Forbidden: /mcp
+
+local_origin: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+listed_origin: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+origin_port: 403 Forbidden: /mcp
+
+bad_version: 400 unsupported MCP-Protocol-Version
+
+good_version: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+while_held: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+held: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
+over_max_spawned: 503 Service Unavailable: busy
+
+held_alone: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
+no_token: 401 unauthorized
+
+wrong_token: 401 unauthorized
+
+token: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+token_bad_version: 400 unsupported MCP-Protocol-Version
+
+stopped: true true true

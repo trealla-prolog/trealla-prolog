@@ -7,7 +7,7 @@
 const UNRUNNABLE = new RegExp(
 	[
 		String.raw`\$dlopen|\$register_|use_foreign_module|foreign_callback|janus`,
-		String.raw`\b(py|pg|llm|igraph|re|sqlite3?|http|thread|process|task)_\w+\(`,
+		String.raw`\b(py|pg|llm|mcp|igraph|re|sqlite3?|http|thread|process|task)_\w+\(`,
 		String.raw`\b(lp_solve|geturl|popen|shell|system|future|tasklist|gpio_\w+|delay_ms)\(`,
 		String.raw`_in_file\(|parse_csv_file\(|samples/|\bhalt\b`,
 	].join('|'),

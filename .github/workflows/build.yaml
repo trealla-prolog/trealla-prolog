@@ -135,6 +135,14 @@
           run: make release
         - name: Test
           run: make test
+        - name: Tool loop and MCP
+          run: |
+            ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out
+            diff tests/misc/llm_tools.expected llm_tools.out
+            bash tests/misc/mcp_stdio.sh > mcp_stdio.out
+            diff tests/misc/mcp_stdio.expected mcp_stdio.out
+            bash tests/misc/mcp_http.sh > mcp_http.out
+            diff tests/misc/mcp_http.expected mcp_http.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

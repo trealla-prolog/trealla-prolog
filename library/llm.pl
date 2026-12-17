@@ -2,6 +2,7 @@
 	llm_ask/2,
 	llm_ask/3,
 	llm_chat/3,
+	llm_agent/4,
 	llm_complete/3,
 	llm_json/4,
 	llm_embedding/3,
@@ -31,8 +32,25 @@
 %	grammar(GBNF)		the reply must match a GBNF grammar (llama-server only)
 %	timeout(Seconds)	on reads, 300 by default
 %	response(-JSON)		the whole reply, as a json_chars//1 term
+%	tools(Tools)		tools the model may call, each tool(Name, Description, Schema, Goal), Schema
+%						the JSON schema of its arguments as for json_schema/1
 %
 % A reply that isn't 2xx raises llm_error(Status, Message).
+%
+% With tools(Tools), llm_chat/3's reply is text or tool_calls(Calls), each call(Id, Name, Args), Args a
+% json_chars//1 term; assistant-tool_calls(Calls) and tool(Id)-Result are messages too. llm_agent/4 runs the
+% calls and asks again until the reply is text:
+%
+%	?- llm_agent([user-"Weather in Paris?"], [tool(weather, "Weather in a city",
+%		'{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}', weather)], Reply, []).
+%
+% It calls call(Goal, Args, Result) for each, in order, Result being text or a json_chars//1 term for the
+% model. Args not fitting the schema's types, required properties, enums and items, an unknown tool, and a
+% tool that fails, raises an error or gives any other Result go back to the model as errors. Its options are
+% llm_chat/3's and max_steps(N), the most requests, 10 by default, after which it raises llm_error(max_steps, N),
+% and messages(-All), the whole conversation ending in assistant-Reply. Goal runs in user unless qualified, or
+% Tools given as Module:Tools. The server must take tool calls: llama-server does by default (--jinja),
+% as do Ollama, LM Studio and hosted services, and vLLM needs --enable-auto-tool-choice and a --tool-call-parser.
 
 :- use_module(library(lists)).
 :- use_module(library(json)).
@@ -83,21 +101,237 @@ llm_chat_(Messages, Reply, Options, Ctx) :-
 	maplist(message_(Ctx), Messages, Ms),
 	sampling_(Options, Ctx, Fields),
 	request_('/chat/completions', [string("messages")-list(Ms)|Fields], Options, Ctx, R),
-	(	path_(R, [choices, 0, message, content], string(Cs)) -> true
+	(	path_(R, [choices, 0, message], M), reply_(M, Reply0) -> Reply = Reply0
 	;	throw(error(llm_error(reply, R), Ctx))
-	),
+	).
+
+reply_(M, tool_calls(Calls)) :-
+	path_(M, [tool_calls], list([C|Cs])), !,
+	numlist_(0, [C|Cs], Is),
+	maplist(tool_call_, Is, [C|Cs], Calls).
+reply_(M, Reply) :-
+	path_(M, [content], string(Cs)),
 	chars_string_(Cs, Reply).
 
-message_(Ctx, M, pairs([string("role")-string(Rs), string("content")-string(Cs)])) :-
+% A call's arguments come as JSON text, or as an object from some servers, and text that isn't JSON is kept
+% as string(Text); a call without an id is given its place
+
+tool_call_(I, C, call(Id, Name, Args)) :-
+	path_(C, [function, name], string(Ns)),
+	atom_chars(Name, Ns),
+	(	path_(C, [id], string(Is)) -> true
+	;	number_chars(I, Ds), append("call_", Ds, Is)
+	),
+	chars_string_(Is, Id),
+	(	path_(C, [function, arguments], A) -> true ; A = string([]) ),
+	(	A = string(As) -> arguments_(As, Args)
+	;	Args = A
+	).
+
+arguments_(As, Args) :-
+	(	blank_(As) -> Args = pairs([])
+	;	catch(phrase(json_chars(J), As), _, fail) -> Args = J
+	;	Args = string(As)
+	).
+
+blank_(Cs) :- \+ (member(C, Cs), \+ memberchk(C, [' ', '\t', '\n', '\r'])).
+
+numlist_(_, [], []).
+numlist_(I, [_|Xs], [I|Is]) :- I1 is I + 1, numlist_(I1, Xs, Is).
+
+message_(Ctx, M, pairs(Fs)) :-
 	(	nonvar(M), M = Role-Content -> true
 	;	throw(error(type_error(role_content, M), Ctx))
 	),
-	must_be_(atom, Role, Ctx),
-	(	memberchk(Role, [system, user, assistant, developer, tool]) -> true
-	;	throw(error(domain_error(role, Role), Ctx))
+	(	nonvar(Role), Role = tool(Id)
+	->	text_(Id, Is, Ctx),
+		text_(Content, Cs, Ctx),
+		Fs = [string("role")-string("tool"), string("tool_call_id")-string(Is), string("content")-string(Cs)]
+	;	must_be_(atom, Role, Ctx),
+		(	memberchk(Role, [system, user, assistant, developer, tool]) -> true
+		;	throw(error(domain_error(role, Role), Ctx))
+		),
+		atom_chars(Role, Rs),
+		(	Role == assistant, nonvar(Content), Content = tool_calls(Calls)
+		->	must_be_(list, Calls, Ctx),
+			maplist(call_out_(Ctx), Calls, Js),
+			Fs = [string("role")-string(Rs), string("content")-null, string("tool_calls")-list(Js)]
+		;	text_(Content, Cs, Ctx),
+			Fs = [string("role")-string(Rs), string("content")-string(Cs)]
+		)
+	).
+
+call_out_(Ctx, C, pairs([string("id")-string(Is), string("type")-string("function"),
+		string("function")-pairs([string("name")-string(Ns), string("arguments")-string(As)])])) :-
+	(	nonvar(C), C = call(Id, Name, Args) -> true
+	;	throw(error(type_error(tool_call, C), Ctx))
 	),
-	atom_chars(Role, Rs),
-	text_(Content, Cs, Ctx).
+	text_(Id, Is, Ctx),
+	text_(Name, Ns, Ctx),
+	(	nonvar(Args), Args = string(As0) -> As = As0
+	;	json_text_(Args, As, Ctx)
+	).
+
+json_text_(J, Cs, Ctx) :-
+	(	nonvar(J), json_value_(J), catch(phrase(json_chars(J), Cs0), _, fail) -> Cs = Cs0
+	;	throw(error(type_error(json, J), Ctx))
+	).
+
+json_value_(pairs(_)).
+json_value_(list(_)).
+json_value_(string(_)).
+json_value_(number(_)).
+json_value_(boolean(_)).
+json_value_(null).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Tools
+
+% Ask, run the tools the model calls and ask again, until the reply is text
+
+llm_agent(Messages, MTools, Reply, Options) :-
+	Ctx = llm_agent/4,
+	strip_module(MTools, M0, Tools),
+	(	atom(M0) -> M = M0 ; M = user ),
+	must_be_(list, Messages, Ctx),
+	must_be_(list, Options, Ctx),
+	tools_(Tools, Ctx, _),
+	(	memberchk(max_steps(N), Options) -> must_be_(integer, N, Ctx) ; N = 10 ),
+	findall(O, (member(O, Options), \+ agent_option_(O)), Os),
+	agent_(Messages, M, Tools, 1, N, Os, Ctx, Reply, All, R),
+	(	memberchk(messages(All0), Options) -> All0 = All ; true ),
+	(	memberchk(response(R0), Options) -> R0 = R ; true ).
+
+agent_option_(max_steps(_)).
+agent_option_(messages(_)).
+agent_option_(response(_)).
+agent_option_(tools(_)).
+
+agent_(Ms, M, Tools, Step, N, Os, Ctx, Reply, All, R) :-
+	(	Step > N -> throw(error(llm_error(max_steps, N), Ctx)) ; true ),
+	llm_chat_(Ms, Reply0, [tools(Tools), response(R0)|Os], Ctx),
+	(	Reply0 = tool_calls(Calls)
+	->	maplist(run_call_(M, Tools, Ctx), Calls, Results),
+		append(Ms, [assistant-Reply0|Results], Ms1),
+		Step1 is Step + 1,
+		agent_(Ms1, M, Tools, Step1, N, Os, Ctx, Reply, All, R)
+	;	Reply = Reply0,
+		R = R0,
+		append(Ms, [assistant-Reply], All)
+	).
+
+% The model never writes a goal: it names a tool, and only that tool's Goal runs
+
+run_call_(M, Tools, Ctx, call(Id, Name, Args), tool(Id)-Content) :-
+	tool_run_(M, Tools, Ctx, Name, Args, _, Content).
+
+% tool_run_(+M, +Tools, +Ctx, +Name, +Args, -Status, -Content), shared with library(mcp): Status is ok(Result), or
+% no_tool, bad_args, failed, no_result or error(E), and Content the text for the model, an error's beginning Error:.
+
+tool_run_(M, Tools, Ctx, Name, Args, Status, Content) :-
+	(	atom_chars(Name, Ns), member(tool(T, _, Schema, Goal), Tools), atom_chars(T, Ns)
+	->	schema_(Schema, S, Ctx),
+		findall(E, schema_error_(S, Args, [], E), Es),
+		(	Es \== []
+		->	Status = bad_args,
+			errors_text_(Es, Content)
+		;	strip_module(Goal, GM0, G),
+			(	atom(GM0) -> GM = GM0 ; GM = M ),
+			catch(call(GM:G, Args, Result), error(Err, _), true)
+		->	(	nonvar(Err) -> Status = error(Err), format(string(Content), "Error: ~q", [Err])
+			;	var(Result) -> Status = no_result, Content = "Error: the tool gave no result"
+			;	catch(result_text_(Result, Cs, Ctx), error(RErr, _), true),
+				(	var(RErr) -> Status = ok(Result), chars_string_(Cs, Content)
+				;	Status = error(RErr), format(string(Content), "Error: ~q", [RErr])
+				)
+			)
+		;	Status = failed,
+			Content = "Error: the tool failed"
+		)
+	;	Status = no_tool,
+		format(string(Content), "Error: there is no tool named ~q", [Name])
+	).
+
+result_text_(R, Cs, Ctx) :-
+	(	json_value_(R) -> json_text_(R, Cs, Ctx)
+	;	number(R) -> number_chars(R, Cs)
+	;	text_chars_(R, Cs) -> true
+	;	throw(error(type_error(tool_result, R), Ctx))
+	).
+
+% Each tool checked, and the request's tools field
+
+tools_(Tools, Ctx, list(Js)) :-
+	must_be_(list, Tools, Ctx),
+	maplist(tool_(Ctx), Tools, Js).
+
+tool_(Ctx, T, pairs([string("type")-string("function"), string("function")-pairs([string("name")-string(Ns),
+		string("description")-string(Ds), string("parameters")-S])])) :-
+	(	nonvar(T), T = tool(Name, Desc, Schema, _) -> true
+	;	throw(error(type_error(tool, T), Ctx))
+	),
+	must_be_(atom, Name, Ctx),
+	atom_chars(Name, Ns),
+	text_(Desc, Ds, Ctx),
+	schema_(Schema, S, Ctx).
+
+% The ways a value doesn't fit a schema, in a subset of JSON Schema: type, enum, required, properties, items
+
+schema_error_(pairs(S), V, Path, E) :-
+	(	memberchk(string("type")-T, S), \+ type_fits_(T, V)
+	->	E = type(Path, T)
+	;	memberchk(string("enum")-list(Vs), S), \+ memberchk(V, Vs)
+	->	E = enum(Path)
+	;	V = pairs(Ps)
+	->	(	memberchk(string("required")-list(Rs), S), member(string(K), Rs), \+ memberchk(string(K)-_, Ps),
+			E = required([K|Path])
+		;	memberchk(string("properties")-pairs(Props), S), member(string(K)-X, Ps),
+			memberchk(string(K)-PS, Props), schema_error_(PS, X, [K|Path], E)
+		)
+	;	V = list(Xs), memberchk(string("items")-IS, S),
+		numlist_(0, Xs, Is), pairs_(Is, Xs, IXs), member(I-X, IXs), schema_error_(IS, X, [I|Path], E)
+	).
+
+pairs_([], [], []).
+pairs_([I|Is], [X|Xs], [I-X|Ps]) :- pairs_(Is, Xs, Ps).
+
+type_fits_(list(Ts), V) :- !, member(T, Ts), type_fits_(T, V), !.
+type_fits_(string(T), V) :- type_fits__(T, V).
+
+type_fits__("string", string(_)) :- !.
+type_fits__("integer", number(N)) :- !, (integer(N) -> true ; float(N), N =:= truncate(N)).
+type_fits__("number", number(_)) :- !.
+type_fits__("boolean", boolean(_)) :- !.
+type_fits__("null", null) :- !.
+type_fits__("array", list(_)) :- !.
+type_fits__("object", pairs(_)) :- !.
+type_fits__(T, _) :- \+ memberchk(T, ["string", "integer", "number", "boolean", "null", "array", "object"]).
+
+errors_text_(Es, Content) :-
+	maplist(error_text_, Es, Ts),
+	atomic_list_concat(Ts, '; ', A),
+	format(string(Content), "Error: the arguments don't fit the tool's schema: ~w", [A]).
+
+error_text_(type(P, T), S) :- path_text_(P, Ps), type_text_(T, Ts), format(atom(S), "~w: expected ~w", [Ps, Ts]).
+error_text_(enum(P), S) :- path_text_(P, Ps), format(atom(S), "~w: not one of the allowed values", [Ps]).
+error_text_(required(P), S) :- path_text_(P, Ps), format(atom(S), "~w: missing", [Ps]).
+
+path_text_([], arguments) :- !.
+path_text_(P, T) :-
+	reverse(P, Ks),
+	foldl_(Ks, '', T).
+
+foldl_([], T, T).
+foldl_([K|Ks], A0, T) :-
+	(	integer(K) -> format(atom(A), "~w[~w]", [A0, K])
+	;	A0 == '' -> format(atom(A), "~s", [K])
+	;	format(atom(A), "~w.~s", [A0, K])
+	),
+	foldl_(Ks, A, T).
+
+type_text_(string(Cs), A) :- !, atom_chars(A, Cs).
+type_text_(list(Ts), A) :- !, findall(T, (member(string(Cs), Ts), atom_chars(T, Cs)), As), atomic_list_concat(As, ' or ', A).
+type_text_(_, 'a valid type').
 
 % Text going on from Prompt, for a model without a chat template
 
@@ -167,7 +401,10 @@ sampling_(Os, Ctx, Fields) :-
 	(	option_(grammar(G), Os) -> text_(G, Gs, Ctx), F3 = [string("grammar")-string(Gs)]
 	;	F3 = []
 	),
-	append([F0, F1, F2, F3], Fields).
+	(	option_(tools(MTs), Os) -> strip_module(MTs, _, Ts), tools_(Ts, Ctx, J), F4 = [string("tools")-J]
+	;	F4 = []
+	),
+	append([F0, F1, F2, F3, F4], Fields).
 
 model_field_(Os, Ctx, F) :-
 	(	option_(model(M), Os) -> text_(M, Ms, Ctx), F = [string("model")-string(Ms)]
@@ -272,7 +509,9 @@ text_(T, Cs, Ctx) :-
 text_chars_([], Cs) :- !, Cs = [].
 text_chars_(T, Cs) :- atom(T), !, atom_chars(T, Cs).
 text_chars_(T, Cs) :- '$string'(T), !, Cs = T.
-text_chars_(T, Cs) :- is_list(T), maplist(atom, T), Cs = T.
+text_chars_(T, Cs) :- is_list(T), maplist(char_atom_, T), Cs = T.
+
+char_atom_(C) :- atom(C), atom_length(C, 1).
 
 chars_string_(Cs, S) :- format(string(S), "~s", [Cs]).
 
