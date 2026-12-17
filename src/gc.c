@@ -442,6 +442,9 @@ static void gc_held(void *arg, cell *c)
 
 static bool gc_keep(const gc_state *m, const trail *tr)
 {
+	if (m->tidy && is_dead_trail(tr))
+		return false;
+
 	if (!m->tidy || is_frame_layout(tr) || !tr->val_ctx)
 		return true;
 

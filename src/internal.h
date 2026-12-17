@@ -643,6 +643,10 @@ struct trail_ {
 #define TRAIL_FRAME_LAYOUT (1U << 31)
 #define is_frame_layout(tr) ((tr)->var_num & TRAIL_FRAME_LAYOUT)
 
+// A dead entry, blanked in place as removing it moves the rest: a layout naming no frame, which walkers pass over.
+#define kill_trail(tr) ((tr)->val_ctx = CTX_NUL, (tr)->var_num = TRAIL_FRAME_LAYOUT, (tr)->attrs = NULL)
+#define is_dead_trail(tr) (((tr)->val_ctx == CTX_NUL) && is_frame_layout(tr))
+
 struct trail_page_ {
 	trail_page *prev, *next;
 	trail *entries;
@@ -675,6 +679,7 @@ struct frame_ {
 	bool heap_pinned:1;
 	bool holds_managed:1;				// a slot was given a counted value: release_frames() reads no other frame's
 	uint8_t tail_vetoes:4;				// tail calls in a row head unification vetoed, the last of them this frame's
+	uint16_t trails;					// no fewer than the trail entries above tp naming it; sticks at UINT16_MAX
 };
 
 // A slot of frame f, at ctx, was given a counted value: release_frames() has to look at it if backtracking discards it

@@ -34,6 +34,24 @@ void list_push_back(list *l, void *n_)
     l->cnt++;
 }
 
+// Move all of from onto the back of l, in order, leaving from empty.
+
+void list_append(list *l, list *from)
+{
+	if (!from->front)
+		return;
+
+	if (l->back) {
+		l->back->next = from->front;
+		from->front->prev = l->back;
+	} else
+		l->front = from->front;
+
+	l->back = from->back;
+	l->cnt += from->cnt;
+	list_init(from);
+}
+
 void list_insert_after(list *l, void *o_, void *n_)
 {
 	lnode *o = o_;

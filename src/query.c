@@ -1740,8 +1740,12 @@ static void trim_trail(query *q, bool reused)
 	if (tp < q->hook_tp)
 		tp = q->hook_tp;
 
+	frame *cf = GET_CURR_FRAME();
+
 	while (q->st.tp > tp) {
 		const trail *tr = get_trail(q, q->st.tp - 1);
+
+		// A dead entry stops it too, as one may lie below this frame's tp, where its later entries would then go.
 
 		if ((tr->val_ctx != q->st.cur_ctx) || is_frame_layout(tr))
 			break;
@@ -1756,6 +1760,9 @@ static void trim_trail(query *q, bool reused)
 					break;
 			}
 		}
+
+		if (cf->trails && (cf->trails != UINT16_MAX))
+			cf->trails--;
 
 		pop_trail(q);
 	}
@@ -1784,10 +1791,10 @@ static void wind_heap(query *q, const frame *f)
 	trim_heap(q);
 }
 
-// Its own trail entries, dropped as drop_frames() drops them: left in, backtracking would release them again into
-// whatever slots lie where its did by then. Not past positions an open hook or residue scan holds: there it stays.
+// Its own trail entries, gone with it: left in, backtracking would release them again into whatever slots lie where
+// its did by then. Not past positions an open hook or residue scan holds: there it stays.
 
-static bool drop_frame_entries(query *q, const frame *f)
+static bool drop_frame_entries_moving(query *q, const frame *f)
 {
 	const pl_ctx ctx = q->st.cur_ctx;
 	pl_idx w = f->tp;
@@ -1807,12 +1814,85 @@ static bool drop_frame_entries(query *q, const frame *f)
 	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
 		const trail *tr = get_trail(q, r);
 
-		if (tr->val_ctx != ctx)
+		if ((tr->val_ctx != ctx) && !is_dead_trail(tr))
 			*get_trail(q, w++) = *tr;
 	}
 
 	while (q->st.tp > w)
 		pop_trail(q);
+
+	return true;
+}
+
+// Those near the top move out and the rest die where they lie: moving all above each, which deeper calls can leave
+// many of, made deep recursion quadratic. The count says when all are found.
+
+static bool drop_frame_entries(query *q, const frame *f)
+{
+	if (!f->trails)
+		return true;
+
+	const pl_ctx ctx = q->st.cur_ctx;
+	pl_idx w = f->tp;
+
+	if (q->st.cp && (GET_CURR_CHOICE()->st.tp > w))
+		w = GET_CURR_CHOICE()->st.tp;
+
+	if ((w < q->hook_tp) || q->residue_depth || q->residue_sticky)
+		return drop_frame_entries_moving(q, f);
+
+	if (w >= q->st.tp)
+		return true;
+
+	// Within reach of the top, which grows with the entries it made, as many as are there move out.
+
+	unsigned left = f->trails == UINT16_MAX ? UINT_MAX : f->trails;
+	const pl_idx reach = 64 + 4 * (pl_idx)f->trails;
+	const pl_idx top = (q->st.tp - w) > reach ? q->st.tp - reach : w;
+	pl_idx to = top;
+
+	for (pl_idx r = top, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if (tr->val_ctx == ctx) {
+			if (left)
+				left--;
+
+			continue;
+		}
+
+		if (is_dead_trail(tr))
+			continue;
+
+		if (to != r)
+			*get_trail(q, to) = *tr;
+
+		to++;
+	}
+
+	while (q->st.tp > to)
+		pop_trail(q);
+
+	// From both ends: those made before its calls lie low, those made after high.
+
+	for (pl_idx lo = w, hi = top; left && (lo < hi); ) {
+		trail *tr = get_trail(q, lo++);
+
+		if (tr->val_ctx == ctx) {
+			kill_trail(tr);
+			left--;
+		}
+
+		if (!left || (lo == hi))
+			break;
+
+		tr = get_trail(q, --hi);
+
+		if (tr->val_ctx == ctx) {
+			kill_trail(tr);
+			left--;
+		}
+	}
 
 	return true;
 }
@@ -1878,6 +1958,13 @@ bool add_trail(query *q, pl_ctx c_ctx, unsigned c_var_nbr, cell *attrs)
 	tr->var_num = c_var_nbr;
 	tr->attrs = attrs;
 
+	if (!is_global_ctx(c_ctx)) {
+		frame *f = GET_FRAME(c_ctx);
+
+		if (f->trails != UINT16_MAX)
+			f->trails++;
+	}
+
 	// '$list_attributed'/2 reads entries back from a mark by frame index, so while a mark awaits it, keep the frame.
 
 	if ((q->residue_depth || q->residue_sticky) && !(c_var_nbr & TRAIL_FRAME_LAYOUT))
@@ -1893,6 +1980,15 @@ void undo_me(query *q)
 
 	while (q->st.tp > ch->st.tp) {
 		const trail *tr = pop_trail(q);
+
+		// A frame made before the choice outlives it: its count drops, or each retry would leave it higher.
+
+		if ((tr->val_ctx < ch->st.fp) && !is_global_ctx(tr->val_ctx)) {
+			frame *fc = GET_FRAME(tr->val_ctx);
+
+			if (fc->trails && (fc->trails != UINT16_MAX))
+				fc->trails--;
+		}
 
 		if (is_frame_layout(tr)) {
 			// A frame backtracking discards needs no layout, and may be a later call's with the index: keep that one's.
@@ -1940,6 +2036,7 @@ static void try_me(query *q, unsigned num_vars)
 	frame *f = GET_NEW_FRAME();
 	f->initial_slots = f->actual_slots = num_vars;
 	f->heap_pinned = f->holds_managed = false;
+	f->trails = 0;
 	q->total_matches++;
 
 	for (unsigned i = 0; i < num_vars; i++) {
@@ -2089,6 +2186,9 @@ static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
 		trail *tr = get_trail(q, r);
 
+		if (is_dead_trail(tr))
+			continue;
+
 		if (!is_frame_layout(tr) && ((tr->val_ctx == q->st.cur_ctx) || (tr->val_ctx == q->st.fp)))
 			continue;
 
@@ -2102,6 +2202,7 @@ static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 		pop_trail(q);
 
 	f_cur->tp = q->st.tp;
+	f_cur->trails = 0;
 	q->st.sp = f_cur->slots + f_cur->actual_slots;
 	check_slots_highwater(q);
 	q->st.dbe->tcos++;
@@ -2449,15 +2550,15 @@ void drop_choice(query *q)
 
 	release_prefetch(q, ch, cp);
 
+	// All at once, as a nest of choices each with items would otherwise move them all again at each level.
+
 	if (ch->undo && list_count(ch->undo)) {
 		list *undo = q->st.cp > 1 ? choice_undo(GET_PREV_CHOICE()) : &q->undo;
-		undo_item *u;
 
 		if (!undo)
 			undo = &q->undo;
 
-		while ((u = list_pop_front(ch->undo)) != NULL)
-			list_push_back(undo, u);
+		list_append(undo, ch->undo);
 	}
 
 	pop_choice(q);
@@ -2711,7 +2812,7 @@ static bool free_frames_from(query *q, pl_ctx lo)
 	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
 		const trail *tr = get_trail(q, r);
 
-		if ((tr->val_ctx >= lo) && (tr->val_ctx < q->st.fp))
+		if (((tr->val_ctx >= lo) && (tr->val_ctx < q->st.fp)) || is_dead_trail(tr))
 			continue;
 
 		if (w != r)
@@ -2892,7 +2993,7 @@ static void collapse_cut_frame(query *q)
 	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
 		const trail *tr = get_trail(q, r);
 
-		if ((tr->val_ctx >= lo) && (tr->val_ctx <= cur))
+		if (((tr->val_ctx >= lo) && (tr->val_ctx <= cur)) || is_dead_trail(tr))
 			continue;
 
 		if (w != r)
@@ -2912,6 +3013,7 @@ static void collapse_cut_frame(query *q)
 	f_lo->ovf = q->slot_pages->slots;
 	f_lo->initial_slots = f_lo->actual_slots = num_vars;
 	f_lo->tp = q->st.tp;
+	f_lo->trails = 0;
 	q->total_recovs += cur - lo;
 	q->st.cur_ctx = lo;
 	q->st.fp = lo + 1;
