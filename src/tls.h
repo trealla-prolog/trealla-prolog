@@ -41,13 +41,54 @@ extern int tls_write(tls_conn *c, const void *src, int len);
 extern const char *tls_servername(tls_conn *c);
 extern void tls_close(tls_conn *c);
 
-enum tls_hash { TLS_SHA256, TLS_SHA384, TLS_SHA512 };
+// Digests, named below as SWI-Prolog's library(crypto) names them. A library may lack some: mbed TLS has neither
+// BLAKE2 nor SHA-512/256, LibreSSL no BLAKE2.
+
+enum tls_hash {
+	TLS_SHA256, TLS_SHA384, TLS_SHA512, TLS_SHA1, TLS_SHA224, TLS_SHA512_256, TLS_MD5, TLS_RIPEMD160,
+	TLS_SHA3_224, TLS_SHA3_256, TLS_SHA3_384, TLS_SHA3_512, TLS_BLAKE2S256, TLS_BLAKE2B512
+};
 
 #define TLS_HASH_MAX 64
 
-// The digest of data, an HMAC when key is not NULL, into out: its length, or 0 on failure.
+// The digest of data, an HMAC when key is not NULL, into out: its length, or 0 on failure or for a digest the
+// library lacks.
 
 extern size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *data, size_t len, unsigned char *out);
+
+// PBKDF2 (RFC 8018) with algo's HMAC: len bytes into out, or false.
+
+extern bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len);
+
+// A symmetric cipher by OpenSSL's name, such as aes-128-cbc, aes-256-gcm or chacha20-poly1305: under mbed TLS AES
+// in ECB, CBC, CTR or GCM mode, or ChaCha20-Poly1305. tls_crypt() encrypts or decrypts len bytes of in into out,
+// with room for len and a block more, setting *outlen. The key is as long as the cipher says, and so is the IV, but
+// an authenticating (AEAD) cipher takes the IV length given and a cipher taking no IV ignores it. A block cipher
+// pads as PKCS#7 unless padding is false. An AEAD cipher must have a tag, written on encrypting and checked on
+// decrypting, which aad is authenticated by too; any other must not have one (TLS_CRYPT_TAG, as for a tag length
+// refused). TLS_CRYPT_FAILED says decryption failed, for a bad padding or tag alike.
+
+enum {
+	TLS_CRYPT_OK = 1, TLS_CRYPT_FAILED = 0, TLS_CRYPT_ERROR = -1, TLS_CRYPT_CIPHER = -2, TLS_CRYPT_KEY = -3,
+	TLS_CRYPT_IV = -4, TLS_CRYPT_NO_TAG = -5, TLS_CRYPT_TAG = -6, TLS_CRYPT_LENGTH = -7
+};
+
+#define TLS_BLOCK_MAX 32
+
+// Whether a cipher authenticates: 1 if so, 0 if not, -1 for one the library lacks.
+
+extern int tls_cipher_aead(const char *cipher);
+
+extern int tls_crypt(const char *cipher, bool encrypt, const unsigned char *key, size_t keylen, const unsigned char *iv, size_t ivlen, const unsigned char *aad, size_t aadlen, bool padding, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen, unsigned char *tag, size_t taglen);
+
+// Ed25519 (RFC 8032) from a 32-byte seed, and X25519 (RFC 7748). Each gives 1, 0 for a signature that doesn't
+// verify or an X25519 result of all zeros (a point of small order), or -1 when the library can't: mbed TLS has no
+// Ed25519.
+
+extern int tls_ed25519_public(const unsigned char *seed, unsigned char *pub);
+extern int tls_ed25519_sign(const unsigned char *seed, const void *data, size_t len, unsigned char *sig);
+extern int tls_ed25519_verify(const unsigned char *pub, const void *data, size_t len, const unsigned char *sig);
+extern int tls_x25519(const unsigned char *scalar, const unsigned char *point, unsigned char *out);
 
 // ECDSA on prime256v1, secp384r1 or secp521r1, as OpenSSL names them. A private key is its scalar, as long as the
 // curve's order, and a public one its point uncompressed (04, X, Y), both big-endian; a signature is DER, as
@@ -72,8 +113,9 @@ extern bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len);
 extern void tls_cleanse(void *p, size_t n);
 
 // A key, PEM or DER, a private one decrypted with password if it is encrypted: 1 for an EC key on one of the curves
-// above, giving its curve, its point and, if private, its scalar; 0 for another kind, named in *kind (ec for another
-// curve, rsa, ed25519, x25519, dh, dsa or unknown); -1 if it doesn't load.
+// above, giving its curve, its point and, if private, its scalar; 2 for an Ed25519 key where the library has them,
+// giving its 32-byte public key and, if private, its 32-byte seed; 0 for another kind, named in *kind (ec for
+// another curve, rsa, ed25519, x25519, dh, dsa or unknown); -1 if it doesn't load.
 
 extern int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind);
 

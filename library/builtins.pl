@@ -1467,8 +1467,9 @@ sys_forall(Cond, Action) :-
 	\+ (Cond, \+ Action).
 
 
-% Keys for ecdsa_sign/4 and ecdsa_verify/4, as SWI-Prolog's library(ssl) loads them: an EC key on one of the three
-% curves in full, any other key as private_key(Kind) or public_key(Kind), Kind an atom such as rsa_key or ec_key.
+% Keys as SWI-Prolog's library(ssl) loads them: an EC key on one of the three curves in full for ecdsa_sign/4 and
+% ecdsa_verify/4, an Ed25519 one as ed25519(Hex) for library(crypto), where the TLS library has them, and any other
+% key as private_key(Kind) or public_key(Kind), Kind an atom such as rsa_key or ec_key.
 
 :- if(predicate_property('$load_ec_key'(_,_,_,_,_,_,_), built_in)).
 
@@ -1484,6 +1485,8 @@ load_private_key(S, Password, Key) :-
 	(	'$load_ec_key'(Bytes, Password, true, Kind, Curve, D, Q)
 	->	(	nonvar(Curve)
 		->	Key = private_key(ec(D, Q, Curve))
+		;	Kind == ed25519, nonvar(D)
+		->	Key = private_key(ed25519(D))
 		;	atom_concat(Kind, '_key', K),
 			Key = private_key(K)
 		)
@@ -1498,6 +1501,8 @@ load_public_key(S, Key) :-
 	(	'$load_ec_key'(Bytes, '', false, Kind, Curve, _, Q)
 	->	(	nonvar(Curve)
 		->	Key = public_key(ec(-, Q, Curve))
+		;	Kind == ed25519, nonvar(Q)
+		->	Key = public_key(ed25519(Q))
 		;	atom_concat(Kind, '_key', K),
 			Key = public_key(K)
 		)

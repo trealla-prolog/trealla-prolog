@@ -5785,6 +5785,38 @@ static const char *hmac_key(query *q, cell *k, pl_ctx k_ctx, char **key, size_t 
 	return *key ? NULL : "resource_error";
 }
 
+// The digests crypto_data_hash/3 and crypto_data_hkdf/4 take, by SWI-Prolog's names, and Scryer's sha512_256.
+
+static const struct { const char *name; enum tls_hash algo; } g_digests[] = {
+	{"sha256", TLS_SHA256}, {"sha384", TLS_SHA384}, {"sha512", TLS_SHA512}, {"sha1", TLS_SHA1},
+	{"sha224", TLS_SHA224}, {"sha512_256", TLS_SHA512_256}, {"md5", TLS_MD5}, {"ripemd160", TLS_RIPEMD160},
+	{"sha3_224", TLS_SHA3_224}, {"sha3_256", TLS_SHA3_256}, {"sha3_384", TLS_SHA3_384}, {"sha3_512", TLS_SHA3_512},
+	{"blake2s256", TLS_BLAKE2S256}, {"blake2b512", TLS_BLAKE2B512}, {NULL, TLS_SHA256}
+};
+
+// A digest, an HMAC when key isn't NULL, SHA-1 the built-in one as a library need not have it: its length, or 0.
+
+static size_t crypto_digest(enum tls_hash algo, const char *key, size_t keylen, const char *data, size_t len, unsigned char *out)
+{
+	return algo == TLS_SHA1 ? sha_digest(1, key, keylen, data, len, out) : tls_hash(algo, key, keylen, data, len, out);
+}
+
+// The digest an algorithm names, if it's one the library has.
+
+static bool digest_algo(query *q, cell *c, enum tls_hash *algo)
+{
+	unsigned char tmp[TLS_HASH_MAX];
+
+	for (int i = 0; is_atom(c) && g_digests[i].name; i++) {
+		if (!CMP_STRING_TO_CSTR(q, c, g_digests[i].name)) {
+			*algo = g_digests[i].algo;
+			return crypto_digest(*algo, NULL, 0, "", 0, tmp) > 0;
+		}
+	}
+
+	return false;
+}
+
 // crypto_data_hash(+Data, -Hash, +Options): Hash is the digest as a string of lowercase hex. Data is an atom, a
 // string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code.
 
@@ -5793,7 +5825,7 @@ static bool bif_crypto_data_hash_3(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,list_or_nil);
-	unsigned sha = 256;				// sha1 is the built-in one, as the TLS backends need not have it
+	enum tls_hash algo = TLS_SHA256;
 	bool octet = false;
 	char *key = NULL, *data;
 	size_t keylen = 0, len;
@@ -5817,16 +5849,8 @@ static bool bif_crypto_data_hash_3(query *q)
 					cell tmp;
 					make_atom(&tmp, new_atom(q->pl, "sha256"));
 					unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
-					sha = 256;
-				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha1")) {
-					sha = 1;
-				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha256")) {
-					sha = 256;
-				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha384")) {
-					sha = 384;
-				} else if (!CMP_STRING_TO_CSTR(q, arg, "sha512")) {
-					sha = 512;
-				} else {
+					algo = TLS_SHA256;
+				} else if (!digest_algo(q, arg, &algo)) {
 					TPL_free(key);
 					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
 				}
@@ -5876,7 +5900,7 @@ static bool bif_crypto_data_hash_3(query *q)
 	}
 
 	unsigned char digest[TLS_HASH_MAX];
-	size_t n = sha_digest(sha, key, keylen, data, len, digest);
+	size_t n = crypto_digest(algo, key, keylen, data, len, digest);
 	TPL_free(key);
 	TPL_free(data);
 
@@ -5980,11 +6004,10 @@ static bool unify_hex(query *q, cell *p, pl_ctx p_ctx, const unsigned char *b, s
 	return ok;
 }
 
-// The bytes of Data for ecdsa_sign/4 and ecdsa_verify/4: hex by default, else as encoding(octet), utf8 or text say.
+// The bytes of Data for the signing predicates, as encoding(hex), octet, utf8 or text says, enc if not given.
 
-static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx opts_ctx, unsigned char **out, size_t *outlen, sha_err *e)
+static bool encoded_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx opts_ctx, const char *enc, unsigned char **out, size_t *outlen, sha_err *e)
 {
-	const char *enc = "hex";
 	cell *l = opts;
 	pl_ctx l_ctx = opts_ctx;
 	PROLOG_LIST_HANDLER(l);
@@ -6025,6 +6048,11 @@ static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx
 		return hex_text(q, data, data_ctx, out, outlen, e);
 
 	return sha_text(q, data, data_ctx, !strcmp(enc, "octet"), (char**)out, outlen, e);
+}
+
+static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx opts_ctx, unsigned char **out, size_t *outlen, sha_err *e)
+{
+	return encoded_data(q, data, data_ctx, opts, opts_ctx, "hex", out, outlen, e);
 }
 
 // private_key(ec(Private, Public, Curve)), or public_key(ec(_, Public, Curve)), as load_private_key/3 and
@@ -6254,8 +6282,21 @@ static bool bif_sys_load_ec_key_7(query *q)
 	cell tmp;
 
 	if (ok) {
-		make_atom(&tmp, new_atom(q->pl, r ? "ec" : kind));
+		make_atom(&tmp, new_atom(q->pl, r == 1 ? "ec" : kind));
 		ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	// An Ed25519 key pair as SWI gives it, a PKCS#8 v2 key with its public key: its seed and public key in place.
+
+	if (ok && (r == 2)) {
+		unsigned char der[83] = {0x30, 81, 2, 1, 1, 0x30, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32};
+		memcpy(der + 16, priv, 32);
+		memcpy(der + 48, "\x81\x21\x00", 3);
+		memcpy(der + 51, pub, 32);
+		ok = (!private || unify_hex(q, p6, p6_ctx, der, sizeof(der))) && unify_hex(q, p7, p7_ctx, pub, 32);
+		tls_cleanse(der, sizeof(der));
+		tls_cleanse(priv, sizeof(priv));
+		return ok;
 	}
 
 	if (ok && r) {
@@ -6273,6 +6314,762 @@ static bool bif_sys_load_ec_key_7(query *q)
 	tls_cleanse(priv, sizeof(priv));
 	return ok;
 }
+// The first Name(Arg) in an option list, as SWI's option/3 finds it, Arg dereferenced: false if there's none.
+
+static bool crypto_option(query *q, cell *l, pl_ctx l_ctx, const char *name, cell **arg, pl_ctx *arg_ctx)
+{
+	PROLOG_LIST_HANDLER(l);
+
+	while (is_iso_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		h = deref(q, h, l_ctx);
+		pl_ctx h_ctx = q->latest_ctx;
+
+		if (is_compound(h) && (get_arity(h) == 1) && !CMP_STRING_TO_CSTR(q, h, name)) {
+			cell *a = h+1;
+			*arg = deref(q, a, h_ctx);
+			*arg_ctx = q->latest_ctx;
+			return true;
+		}
+
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
+	}
+
+	return false;
+}
+
+// encoding(utf8) or encoding(octet), utf8 if not given.
+
+static bool crypto_encoding(query *q, cell *opts, pl_ctx opts_ctx, bool *octet, sha_err *e)
+{
+	cell *arg;
+	pl_ctx arg_ctx;
+	*octet = false;
+
+	if (!crypto_option(q, opts, opts_ctx, "encoding", &arg, &arg_ctx))
+		return true;
+
+	if (is_var(arg))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", arg, arg_ctx);
+
+	if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "octet"))
+		*octet = true;
+	else if (!is_atom(arg) || CMP_STRING_TO_CSTR(q, arg, "utf8"))
+		return sha_fail(e, "domain_error", "encoding", arg, arg_ctx);
+
+	return true;
+}
+
+// A non-negative integer option, def if not given, at most max (else the domain error what).
+
+static bool crypto_count(query *q, cell *opts, pl_ctx opts_ctx, const char *name, int64_t def, int64_t max, const char *what, int64_t *n, sha_err *e)
+{
+	cell *arg;
+	pl_ctx arg_ctx;
+	*n = def;
+
+	if (!crypto_option(q, opts, opts_ctx, name, &arg, &arg_ctx))
+		return true;
+
+	if (is_var(arg))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", arg, arg_ctx);
+
+	if (!is_integer(arg))
+		return sha_fail(e, "type_error", "integer", arg, arg_ctx);
+
+	if (is_negative(arg))
+		return sha_fail(e, "domain_error", "not_less_than_zero", arg, arg_ctx);
+
+	if (!is_smallint(arg) || (get_smallint(arg) > max))
+		return sha_fail(e, "domain_error", what, arg, arg_ctx);
+
+	*n = get_smallint(arg);
+	return true;
+}
+
+// HKDF (RFC 5869) with algo's HMAC: len bytes of key material into out, at most 255 digests of it.
+
+static bool hkdf(enum tls_hash algo, const char *salt, size_t saltlen, const char *ikm, size_t ikmlen, const char *info, size_t infolen, unsigned char *out, size_t len)
+{
+	unsigned char prk[TLS_HASH_MAX], t[TLS_HASH_MAX];
+	static const char zeros[TLS_HASH_MAX] = {0};
+	size_t hlen = crypto_digest(algo, NULL, 0, "", 0, t), tlen = 0;
+
+	if (!hlen || (len > 255 * hlen))
+		return false;
+
+	if (!saltlen)
+		salt = zeros, saltlen = hlen;
+
+	char *buf = TPL_malloc(hlen + infolen + 1);
+	bool ok = buf && (crypto_digest(algo, salt, saltlen, ikm, ikmlen, prk) == hlen);
+
+	for (size_t done = 0, i = 1; ok && (done < len); i++) {
+		memcpy(buf, t, tlen);
+		memcpy(buf + tlen, info, infolen);
+		buf[tlen + infolen] = (char)i;
+		ok = crypto_digest(algo, (char*)prk, hlen, buf, tlen + infolen + 1, t) == hlen;
+		tlen = hlen;
+		size_t n = (len - done) < hlen ? (len - done) : hlen;
+		memcpy(out + done, t, n);
+		done += n;
+	}
+
+	if (buf)
+		tls_cleanse(buf, hlen + infolen);
+
+	TPL_free(buf);
+	tls_cleanse(prk, sizeof(prk));
+	tls_cleanse(t, sizeof(t));
+	return ok;
+}
+
+// crypto_data_hkdf(+Data, +Length, -Bytes, +Options), as SWI's library(crypto): Length bytes of key material from
+// Data by HKDF, as a list. The options are algorithm(A), a digest crypto_data_hash/3 takes, sha256 if not given or
+// unbound; salt(Bytes) and info(Text), one byte per code; encoding(utf8|octet) for Data. A length the digest can't
+// give, 255 times its own, is a domain error, where SWI raises an OpenSSL error.
+
+static bool bif_crypto_data_hkdf_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	enum tls_hash algo = TLS_SHA256;
+	cell *arg;
+	pl_ctx arg_ctx;
+	sha_err e;
+	bool octet;
+
+	if (is_negative(p2))
+		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
+
+	if (crypto_option(q, p4, p4_ctx, "algorithm", &arg, &arg_ctx)) {
+		if (is_var(arg)) {
+			cell tmp;
+			make_atom(&tmp, new_atom(q->pl, "sha256"));
+			unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
+		} else if (!digest_algo(q, arg, &algo))
+			return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
+	}
+
+	unsigned char tmp[TLS_HASH_MAX];
+	size_t hlen = crypto_digest(algo, NULL, 0, "", 0, tmp);
+
+	if (!is_smallint(p2) || ((size_t)get_smallint(p2) > 255 * hlen))
+		return throw_error(q, p2, p2_ctx, "domain_error", "hkdf_length");
+
+	if (!crypto_encoding(q, p4, p4_ctx, &octet, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	size_t len = get_smallint(p2), datalen, saltlen = 0, infolen = 0;
+	char *data = NULL, *salt = NULL, *info = NULL;
+	bool ok = sha_text(q, p1, p1_ctx, octet, &data, &datalen, &e);
+
+	if (ok && crypto_option(q, p4, p4_ctx, "salt", &arg, &arg_ctx))
+		ok = sha_text(q, arg, arg_ctx, true, &salt, &saltlen, &e);
+
+	if (ok && crypto_option(q, p4, p4_ctx, "info", &arg, &arg_ctx))
+		ok = sha_text(q, arg, arg_ctx, true, &info, &infolen, &e);
+
+	unsigned char *out = ok ? TPL_malloc(len + 1) : NULL;
+	bool derived = out && hkdf(algo, salt ? salt : "", saltlen, data, datalen, info ? info : "", infolen, out, len);
+
+	if (data)
+		tls_cleanse(data, datalen);
+
+	TPL_free(data);
+	TPL_free(salt);
+	TPL_free(info);
+
+	if (!ok)
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!derived) {
+		TPL_free(out);
+		return out ? throw_error(q, p1, p1_ctx, "system_error", "crypto_data_hkdf") : false;
+	}
+
+	ok = unify_bytes(q, p3, p3_ctx, out, len);
+	tls_cleanse(out, len);
+	TPL_free(out);
+	return ok;
+}
+
+// Password hashes in the PHC string format SWI and Scryer write, $pbkdf2-sha512$t=Iterations$Salt$Hash, the salt
+// and hash in Base64 without padding.
+
+#define PBKDF2_LEN 64
+#define PBKDF2_MAX_ITERATIONS (1 << 24)
+
+static const char g_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static size_t b64_unpadded(const unsigned char *b, size_t len, char *out)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < len; i += 3) {
+		unsigned v = ((unsigned)b[i] << 16) | ((i+1 < len) ? (unsigned)b[i+1] << 8 : 0)
+			| ((i+2 < len) ? b[i+2] : 0);
+		out[n++] = g_b64[(v >> 18) & 63];
+		out[n++] = g_b64[(v >> 12) & 63];
+
+		if (i+1 < len)
+			out[n++] = g_b64[(v >> 6) & 63];
+
+		if (i+2 < len)
+			out[n++] = g_b64[v & 63];
+	}
+
+	out[n] = '\0';
+	return n;
+}
+
+static bool b64_unpadded_decode(const char *s, size_t len, unsigned char *out, size_t *outlen)
+{
+	unsigned v = 0, bits = 0;
+	size_t n = 0;
+
+	if ((len % 4) == 1)
+		return false;
+
+	for (size_t i = 0; i < len; i++) {
+		const char *p = s[i] ? strchr(g_b64, s[i]) : NULL;
+
+		if (!p)
+			return false;
+
+		v = (v << 6) | (unsigned)(p - g_b64);
+		bits += 6;
+
+		if (bits >= 8) {
+			bits -= 8;
+			out[n++] = (unsigned char)(v >> bits);
+		}
+	}
+
+	*outlen = n;
+	return true;
+}
+
+static bool password_hash(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, cell *opts, pl_ctx opts_ctx)
+{
+	unsigned char salt[256], hash[PBKDF2_LEN];
+	size_t saltlen = 16, pwlen;
+	int64_t cost = 17;
+	cell *arg;
+	pl_ctx arg_ctx;
+	char *pw;
+	sha_err e;
+
+	if (opts && !crypto_count(q, opts, opts_ctx, "cost", 17, 62, "pbkdf2_iterations", &cost, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (cost > 24) {
+		cell tmp;
+		make_int(&tmp, (pl_int)1 << cost);
+		return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "pbkdf2_iterations");
+	}
+
+	if (opts && crypto_option(q, opts, opts_ctx, "algorithm", &arg, &arg_ctx)) {
+		if (is_var(arg)) {
+			cell tmp;
+			make_atom(&tmp, new_atom(q->pl, "pbkdf2-sha512"));
+			unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
+		} else if (!is_atom(arg) || CMP_STRING_TO_CSTR(q, arg, "pbkdf2-sha512"))
+			return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
+	}
+
+	if (opts && crypto_option(q, opts, opts_ctx, "salt", &arg, &arg_ctx)) {
+		char *s;
+
+		if (!sha_text(q, arg, arg_ctx, true, &s, &saltlen, &e))
+			return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+		if (saltlen > sizeof(salt)) {
+			TPL_free(s);
+			return throw_error(q, arg, arg_ctx, "domain_error", "salt");
+		}
+
+		memcpy(salt, s, saltlen);
+		TPL_free(s);
+	} else if (!os_random_bytes(salt, saltlen))
+		return throw_error(q, p1, p1_ctx, "system_error", "random_source");
+
+	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	bool ok = tls_pbkdf2(TLS_SHA512, pw, pwlen, salt, saltlen, 1U << cost, hash, PBKDF2_LEN);
+	tls_cleanse(pw, pwlen);
+	TPL_free(pw);
+
+	if (!ok)
+		return throw_error(q, p1, p1_ctx, "system_error", "crypto_password_hash");
+
+	char out[64 + (sizeof(salt)*4/3) + (PBKDF2_LEN*4/3) + 16];
+	size_t n = (size_t)snprintf(out, sizeof(out), "$pbkdf2-sha512$t=%u$", 1U << cost);
+	n += b64_unpadded(salt, saltlen, out + n);
+	out[n++] = '$';
+	n += b64_unpadded(hash, PBKDF2_LEN, out + n);
+	tls_cleanse(hash, sizeof(hash));
+	cell tmp;
+
+	if (!make_cstringn(&tmp, out, n))		// not interned: each hash is new
+		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+
+	ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// crypto_password_hash(+Password, -Hash, +Options), as SWI's library(crypto): Hash, an atom, is PBKDF2 of
+// Password's UTF-8 with HMAC-SHA512, with its parameters. The options are cost(C) for 2^C iterations, 17 if not
+// given and at most 24; salt(Bytes), 16 random bytes if not given; and algorithm(pbkdf2-sha512), the only one, as
+// SWI's bcrypt isn't here.
+
+static bool bif_crypto_password_hash_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,list_or_nil);
+	return password_hash(q, p1, p1_ctx, p2, p2_ctx, p3, p3_ctx);
+}
+
+// crypto_password_hash(+Password, ?Hash): with Hash unbound, as crypto_password_hash/3 with no options; else true
+// if Hash is Password's. A hash that isn't one this writes fails.
+
+static bool bif_crypto_password_hash_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+
+	if (is_var(p2))
+		return password_hash(q, p1, p1_ctx, p2, p2_ctx, NULL, 0);
+
+	if (!is_atom(p2))
+		return throw_error(q, p2, p2_ctx, "type_error", "atom");
+
+	const char *s = C_STR(q, p2), *prefix = "$pbkdf2-sha512$t=";
+	size_t slen = C_STRLEN(q, p2);
+
+	if ((slen < strlen(prefix)) || strncmp(s, prefix, strlen(prefix)))
+		return false;
+
+	const char *p = s + strlen(prefix), *end = s + slen;
+	uint64_t iterations = 0;
+
+	for (; (p < end) && isdigit((unsigned char)*p); p++) {
+		if (iterations < PL_INT_MAX / 10)			// past that it's out of range anyway
+			iterations = (iterations * 10) + (unsigned)(*p - '0');
+	}
+
+	if ((p == s + strlen(prefix)) || (p == end) || (*p++ != '$'))
+		return false;
+
+	if (!iterations || (iterations > PBKDF2_MAX_ITERATIONS)) {
+		cell tmp;
+		make_int(&tmp, (pl_int)iterations);
+		return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "pbkdf2_iterations");
+	}
+
+	const char *dollar = memchr(p, '$', end - p);
+
+	if (!dollar)
+		return false;
+
+	unsigned char salt[256], stored[PBKDF2_LEN + 3], hash[PBKDF2_LEN];
+	size_t saltlen, storedlen, pwlen;
+
+	if (((size_t)(dollar - p) > sizeof(salt)) || ((size_t)(end - dollar - 1) > ((PBKDF2_LEN + 2) / 3) * 4)
+		|| !b64_unpadded_decode(p, dollar - p, salt, &saltlen)
+		|| !b64_unpadded_decode(dollar + 1, end - dollar - 1, stored, &storedlen) || (storedlen != PBKDF2_LEN))
+		return false;
+
+	char *pw;
+	sha_err e;
+
+	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	bool ok = tls_pbkdf2(TLS_SHA512, pw, pwlen, salt, saltlen, (unsigned)iterations, hash, PBKDF2_LEN);
+	tls_cleanse(pw, pwlen);
+	TPL_free(pw);
+
+	if (!ok)
+		return throw_error(q, p1, p1_ctx, "system_error", "crypto_password_hash");
+
+	unsigned char diff = 0;
+
+	for (size_t i = 0; i < PBKDF2_LEN; i++)
+		diff |= hash[i] ^ stored[i];
+
+	tls_cleanse(hash, sizeof(hash));
+	return !diff;
+}
+
+// Bytes as text: as UTF-8, a byte that isn't part of a well-formed sequence taken as the code it is, as SWI does,
+// or with octet each byte as a code. b has a NUL after its len bytes.
+
+static bool unify_byte_text(query *q, cell *p, pl_ctx p_ctx, const unsigned char *b, size_t len, bool octet)
+{
+	if (!len)
+		return unify(q, p, p_ctx, make_nil(), q->st.cur_ctx);
+
+	char *buf = TPL_malloc((len * 2) + 1);
+	CHECKED(buf);
+	const char *s = (const char*)b, *end = s + len;
+	size_t n = 0;
+
+	while (s < end) {
+		const char *save = s;
+		int ch = octet ? (unsigned char)*s++ : get_char_utf8_strict(&s);
+
+		if ((ch == UTF8_INVALID) || (ch < 0) || (s > end)) {
+			s = save + 1;
+			ch = (unsigned char)*save;
+		}
+
+		n += put_char_utf8(buf + n, ch);
+	}
+
+	cell tmp;
+	bool ok = make_stringn(&tmp, buf, n);
+	tls_cleanse(buf, n);
+	TPL_free(buf);
+
+	if (!ok)
+		return false;
+
+	ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// crypto_data_encrypt/6 and crypto_data_decrypt/6, as SWI's library(crypto). Key and IV are lists of bytes, or
+// atoms or strings one byte per code; the cipher text is a string of such codes, the plain text read and given as
+// encoding(utf8|octet) says. padding(block|none) is for block ciphers, and aad(Data), from Scryer, is authenticated
+// with the text. Encrypting, tag(Tag) gives an authenticating cipher's tag as tag_length(L) bytes, 16 if not given;
+// decrypting, it takes one, at least min_tag_length(L) bytes long, 16 if not given. The tag option is ignored for a
+// cipher that doesn't authenticate. A failed decryption is error(ssl_error(decrypt, crypto, crypto_data_decrypt,
+// 'decryption failed'), _), as in SWI.
+
+#define MAX_TAG_LEN 256
+
+static bool throw_ssl_error(query *q, const char *op, const char *pred, const char *msg)
+{
+	cell *tmp = alloc_heap(q, 7);
+	CHECKED(tmp);
+	int var_num = create_vars(q, 1);
+
+	if (var_num < 0)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+	make_instr(tmp, g_error_s, NULL, 2, 6);
+	make_instr(tmp+1, new_atom(q->pl, "ssl_error"), NULL, 4, 4);
+	make_atom(tmp+2, new_atom(q->pl, op));
+	make_atom(tmp+3, new_atom(q->pl, "crypto"));
+	make_atom(tmp+4, new_atom(q->pl, pred));
+	make_atom(tmp+5, new_atom(q->pl, msg));
+	make_ref(tmp+6, var_num, q->st.cur_ctx);
+	cell *img = make_ball_image(q, tmp, q->st.cur_ctx);
+
+	if (!img)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+	q->did_throw = true;
+	bool ok = find_exception_handler(q, img);
+	free_ball_image(img);
+	return ok;
+}
+
+static bool crypto_crypt(query *q, bool enc)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,any);
+	GET_NEXT_ARG(p5,any);
+	GET_NEXT_ARG(p6,list_or_nil);
+	cell *arg, *tag_c = NULL;
+	pl_ctx arg_ctx, tag_ctx = 0;
+	bool octet, padding = true;
+	int64_t taglen = 16, mintag = 16;
+	sha_err e = {0};
+
+	if (is_var(p2))
+		return throw_error(q, p2, p2_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (!is_atom(p2) && !is_string(p2))
+		return throw_error(q, p2, p2_ctx, "type_error", "atom");
+
+	if (!crypto_encoding(q, p6, p6_ctx, &octet, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (crypto_option(q, p6, p6_ctx, "padding", &arg, &arg_ctx)) {
+		if (is_var(arg))
+			return throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated");
+		else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "none"))
+			padding = false;
+		else if (!is_atom(arg) || CMP_STRING_TO_CSTR(q, arg, "block"))
+			return throw_error(q, arg, arg_ctx, "domain_error", "padding");
+	}
+
+	if (!crypto_count(q, p6, p6_ctx, "tag_length", 16, MAX_TAG_LEN, "tag_length", &taglen, &e)
+		|| !crypto_count(q, p6, p6_ctx, "min_tag_length", 16, MAX_TAG_LEN, "min_tag_length", &mintag, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (crypto_option(q, p6, p6_ctx, "tag", &arg, &arg_ctx))
+		tag_c = arg, tag_ctx = arg_ctx;
+
+	char name[64];
+	size_t namelen = C_STRLEN(q, p2);
+
+	if (namelen >= sizeof(name))
+		return throw_error(q, p2, p2_ctx, "domain_error", "cipher");
+
+	memcpy(name, C_STR(q, p2), namelen);
+	name[namelen] = '\0';
+	int aead = tls_cipher_aead(name);
+
+	if (aead < 0)
+		return throw_error(q, p2, p2_ctx, "domain_error", "cipher");
+
+	if (aead && !tag_c) {
+		cell tmp;
+		make_atom(&tmp, new_atom(q->pl, "tag"));
+		return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "option");
+	}
+
+	char *text = NULL, *key = NULL, *iv = NULL, *aad = NULL, *tag = NULL;
+	size_t len = 0, keylen = 0, ivlen = 0, aadlen = 0, n = 0;
+	bool ok = sha_text(q, p1, p1_ctx, !enc || octet, &text, &len, &e)
+		&& sha_text(q, p3, p3_ctx, true, &key, &keylen, &e)
+		&& sha_text(q, p4, p4_ctx, true, &iv, &ivlen, &e);
+
+	if (ok && crypto_option(q, p6, p6_ctx, "aad", &arg, &arg_ctx))
+		ok = sha_text(q, arg, arg_ctx, octet, &aad, &aadlen, &e);
+
+	if (ok && aead && !enc) {
+		size_t given;
+		ok = sha_text(q, tag_c, tag_ctx, true, &tag, &given, &e);
+		taglen = (int64_t)given;
+
+		if (ok && (taglen < mintag)) {
+			e.type = "domain_error", e.what = "tag_is_too_short", e.c = tag_c, e.c_ctx = tag_ctx;
+			ok = false;
+		}
+	} else if (ok && aead)
+		ok = (tag = TPL_malloc(taglen + 1)) != NULL;
+
+	unsigned char *out = ok ? TPL_malloc(len + TLS_BLOCK_MAX + 1) : NULL;
+	int rc = !ok ? TLS_CRYPT_ERROR : !out ? TLS_CRYPT_ERROR
+		: tls_crypt(name, enc, (unsigned char*)key, keylen, (unsigned char*)iv, ivlen, (unsigned char*)aad,
+			aadlen, padding, (unsigned char*)text, len, out, &n, aead ? (unsigned char*)tag : NULL,
+			aead ? taglen : 0);
+
+	if (text)
+		tls_cleanse(text, len);
+
+	if (key)
+		tls_cleanse(key, keylen);
+
+	TPL_free(text);
+	TPL_free(key);
+	TPL_free(iv);
+	TPL_free(aad);
+
+	if (!ok) {
+		TPL_free(tag);
+		TPL_free(out);
+		if (!e.type)
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	if (rc != TLS_CRYPT_OK) {
+		TPL_free(tag);
+
+		if (out)
+			tls_cleanse(out, len + TLS_BLOCK_MAX);
+
+		TPL_free(out);
+
+		if (!out)
+			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
+
+		cell tmp;
+
+		switch (rc) {
+		case TLS_CRYPT_CIPHER: return throw_error(q, p2, p2_ctx, "domain_error", "cipher");
+		case TLS_CRYPT_KEY: return throw_error(q, p3, p3_ctx, "domain_error", "cipher_key_length");
+		case TLS_CRYPT_IV: return throw_error(q, p4, p4_ctx, "domain_error", "cipher_iv_length");
+		case TLS_CRYPT_LENGTH:
+			return throw_ssl_error(q, "encrypt", "crypto_data_encrypt", "wrong final block length");
+		case TLS_CRYPT_TAG:
+			make_int(&tmp, taglen);
+			return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "tag_length");
+		case TLS_CRYPT_FAILED:
+			return throw_ssl_error(q, "decrypt", "crypto_data_decrypt", "decryption failed");
+		default:
+			return throw_error(q, p2, p2_ctx, "system_error", enc ? "crypto_data_encrypt" : "crypto_data_decrypt");
+		}
+	}
+
+	out[n] = '\0';
+	ok = unify_byte_text(q, p5, p5_ctx, out, n, enc || octet);
+	tls_cleanse(out, n);
+	TPL_free(out);
+
+	if (ok && aead && enc)
+		ok = unify_bytes(q, tag_c, tag_ctx, (unsigned char*)tag, taglen);
+
+	TPL_free(tag);
+	return ok;
+}
+
+static bool bif_crypto_data_encrypt_6(query *q)
+{
+	return crypto_crypt(q, true);
+}
+
+static bool bif_crypto_data_decrypt_6(query *q)
+{
+	return crypto_crypt(q, false);
+}
+
+// The primitives under library(crypto)'s Ed25519 and X25519 predicates. Seeds, keys, points and signatures are
+// lists of bytes; Data is text, as utf8, octet or text says. A library without them raises domain_error(algorithm,
+// ed25519) or domain_error(algorithm, x25519).
+
+// '$crypto_hex_bytes'(+Hex, -Bytes): Hex an atom, string or list of codes or chars, either case.
+
+static bool bif_sys_crypto_hex_bytes_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	unsigned char *b;
+	size_t n;
+	sha_err e;
+
+	if (!hex_text(q, p1, p1_ctx, &b, &n, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	bool ok = unify_bytes(q, p2, p2_ctx, b, n);
+	tls_cleanse(b, n);
+	TPL_free(b);
+	return ok;
+}
+
+static bool crypto_bytes(query *q, cell *p, pl_ctx p_ctx, size_t want, unsigned char *out, sha_err *e)
+{
+	char *s;
+	size_t n;
+
+	if (!sha_text(q, p, p_ctx, true, &s, &n, e))
+		return false;
+
+	bool ok = n == want;
+
+	if (ok)
+		memcpy(out, s, n);
+
+	tls_cleanse(s, n);
+	TPL_free(s);
+	return ok ? true : sha_fail(e, "domain_error", "bytes", p, p_ctx);
+}
+
+static bool unavailable_25519(query *q, const char *name)
+{
+	cell tmp;
+	make_atom(&tmp, new_atom(q->pl, name));
+	return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "algorithm");
+}
+
+static bool bif_sys_ed25519_public_key_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	unsigned char seed[32], pub[32];
+	sha_err e;
+
+	if (!crypto_bytes(q, p1, p1_ctx, 32, seed, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	int r = tls_ed25519_public(seed, pub);
+	tls_cleanse(seed, sizeof(seed));
+	return r < 0 ? unavailable_25519(q, "ed25519") : unify_bytes(q, p2, p2_ctx, pub, 32);
+}
+
+static bool bif_sys_ed25519_sign_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,atom);
+	GET_NEXT_ARG(p4,any);
+	unsigned char seed[32], sig[64];
+	char *data;
+	size_t len;
+	sha_err e;
+
+	if (!crypto_bytes(q, p1, p1_ctx, 32, seed, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!sha_text(q, p2, p2_ctx, !CMP_STRING_TO_CSTR(q, p3, "octet"), &data, &len, &e)) {
+		tls_cleanse(seed, sizeof(seed));
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	int r = tls_ed25519_sign(seed, data, len, sig);
+	tls_cleanse(seed, sizeof(seed));
+	TPL_free(data);
+	return r < 0 ? unavailable_25519(q, "ed25519") : unify_bytes(q, p4, p4_ctx, sig, 64);
+}
+
+static bool bif_sys_ed25519_verify_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,atom);
+	GET_NEXT_ARG(p4,any);
+	unsigned char pub[32], sig[64];
+	char *data;
+	size_t len;
+	sha_err e;
+
+	if (!crypto_bytes(q, p1, p1_ctx, 32, pub, &e) || !crypto_bytes(q, p4, p4_ctx, 64, sig, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!sha_text(q, p2, p2_ctx, !CMP_STRING_TO_CSTR(q, p3, "octet"), &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	int r = tls_ed25519_verify(pub, data, len, sig);
+	TPL_free(data);
+	return r < 0 ? unavailable_25519(q, "ed25519") : r == 1;
+}
+
+static bool bif_sys_x25519_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	unsigned char scalar[32], point[32], out[32];
+	sha_err e;
+
+	if (!crypto_bytes(q, p1, p1_ctx, 32, scalar, &e) || !crypto_bytes(q, p2, p2_ctx, 32, point, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	int r = tls_x25519(scalar, point, out);
+	tls_cleanse(scalar, sizeof(scalar));
+
+	if (r < 0)
+		return unavailable_25519(q, "x25519");
+
+	return r && unify_bytes(q, p3, p3_ctx, out, 32);
+}
+
 #endif
 
 static int do_b64encode_2(query *q, const char *str, size_t len, cell *p2, pl_ctx p2_ctx)
@@ -9236,6 +10033,16 @@ builtins g_other_bifs[] =
 	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
 	{"$load_ec_key", 7, bif_sys_load_ec_key_7, "+string,+string,+atom,-atom,-atom,-string,-string", false, false, BLAH},
+	{"crypto_data_hkdf", 4, bif_crypto_data_hkdf_4, "+term,+integer,-list,+list", false, false, BLAH},
+	{"crypto_password_hash", 2, bif_crypto_password_hash_2, "+term,?atom", false, false, BLAH},
+	{"crypto_password_hash", 3, bif_crypto_password_hash_3, "+term,-atom,+list", false, false, BLAH},
+	{"crypto_data_encrypt", 6, bif_crypto_data_encrypt_6, "+term,+atom,+term,+term,-string,+list", false, false, BLAH},
+	{"crypto_data_decrypt", 6, bif_crypto_data_decrypt_6, "+term,+atom,+term,+term,-string,+list", false, false, BLAH},
+	{"$crypto_hex_bytes", 2, bif_sys_crypto_hex_bytes_2, "+term,-list", false, false, BLAH},
+	{"$ed25519_public_key", 2, bif_sys_ed25519_public_key_2, "+list,-list", false, false, BLAH},
+	{"$ed25519_sign", 4, bif_sys_ed25519_sign_4, "+list,+term,+atom,-list", false, false, BLAH},
+	{"$ed25519_verify", 4, bif_sys_ed25519_verify_4, "+list,+term,+atom,+list", false, false, BLAH},
+	{"$x25519", 3, bif_sys_x25519_3, "+list,+list,-list", false, false, BLAH},
 #endif
 
 	{"$clone_term", 2, bif_sys_clone_term_2, "+term,?term", false, false, BLAH},

@@ -109,6 +109,8 @@ extern unsigned char library_actors_webnodes_pl[];
 extern unsigned int library_actors_webnodes_pl_len;
 extern unsigned char library_concurrent_pl[];
 extern unsigned int library_concurrent_pl_len;
+extern unsigned char library_crypto_pl[];
+extern unsigned int library_crypto_pl_len;
 extern unsigned char library_gen_server_pl[];
 extern unsigned int library_gen_server_pl_len;
 extern unsigned char library_gen_statem_pl[];
@@ -183,6 +185,7 @@ library g_libs[] = {
 	 {"concurrent", library_concurrent_pl, &library_concurrent_pl_len},
 	 {"clpb", library_clpb_pl, &library_clpb_pl_len},
 	 {"clpz", library_clpz_pl, &library_clpz_pl_len},
+	 {"crypto", library_crypto_pl, &library_crypto_pl_len},
 	 {"curl", library_curl_pl, &library_curl_pl_len},
 	 {"debug", library_debug_pl, &library_debug_pl_len},
 	 {"dif", library_dif_pl, &library_dif_pl_len},

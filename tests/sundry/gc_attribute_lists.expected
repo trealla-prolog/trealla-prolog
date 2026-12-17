@@ -1,0 +1,11 @@
+interior-ok
+goal-ok
+backtrack-ok
+cut-ok
+loop-ok
+residue-ok
+residue_vars-ok
+dif-ok
+dif_loop-ok
+copy-ok
+memory-ok

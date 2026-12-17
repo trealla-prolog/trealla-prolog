@@ -5,6 +5,8 @@
 #endif
 
 #include <errno.h>
+#include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -373,15 +375,237 @@ void tls_close(tls_conn *c)
 		tls_server_release();
 }
 
+// A digest by its long name, which every library here looks up: NULL for one it lacks.
+
+static const EVP_MD *tls_md(enum tls_hash algo)
+{
+	static const char *names[] = {
+		"sha256", "sha384", "sha512", "sha1", "sha224", "sha512-256", "md5", "ripemd160",
+		"sha3-224", "sha3-256", "sha3-384", "sha3-512", "blake2s256", "blake2b512"
+	};
+
+	if ((unsigned)algo >= sizeof(names)/sizeof(*names))
+		return NULL;
+
+	const EVP_MD *md = EVP_get_digestbyname(names[algo]);
+
+	if (!md) {											// wolfSSL knows some only in upper case, as SHA3-256
+		char up[16];
+		size_t i = 0;
+
+		for (; names[algo][i]; i++)
+			up[i] = (char)toupper((unsigned char)names[algo][i]);
+
+		up[i] = '\0';
+		md = EVP_get_digestbyname(up);
+	}
+
+	ERR_clear_error();
+	return md;
+}
+
 size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *data, size_t len, unsigned char *out)
 {
-	const EVP_MD *md = algo == TLS_SHA512 ? EVP_sha512() : algo == TLS_SHA384 ? EVP_sha384() : EVP_sha256();
+	const EVP_MD *md = tls_md(algo);
 	unsigned n = 0;
 
-	if (key)
-		return HMAC(md, key, (int)keylen, data, len, out, &n) ? n : 0;
+	if (!md || (EVP_MD_size(md) > TLS_HASH_MAX))
+		return 0;
 
-	return EVP_Digest(data, len, out, &n, md, NULL) ? n : 0;
+	if (key)
+		n = HMAC(md, key, (int)keylen, data, len, out, &n) ? n : 0;
+	else
+		n = EVP_Digest(data, len, out, &n, md, NULL) ? n : 0;
+
+	ERR_clear_error();
+	return n;
+}
+
+bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len)
+{
+	const EVP_MD *md = tls_md(algo);
+	bool ok = md && (pwlen <= INT_MAX) && (saltlen <= INT_MAX) && (iterations <= INT_MAX) && (len <= INT_MAX)
+		&& PKCS5_PBKDF2_HMAC(pw, (int)pwlen, salt, (int)saltlen, (int)iterations, md, (int)len, out) == 1;
+	ERR_clear_error();
+	return ok;
+}
+
+// Ciphers, as SWI-Prolog's library(crypto) sets them up: a key of another length only for a cipher whose key length
+// varies, and an IV of another length only for an AEAD cipher.
+
+static int crypt_init(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher, bool enc, const unsigned char *key, size_t keylen, const unsigned char *iv, size_t ivlen)
+{
+	if (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, enc) != 1)
+		return TLS_CRYPT_ERROR;
+
+	if (keylen != (size_t)EVP_CIPHER_CTX_key_length(ctx)) {
+		if (!(EVP_CIPHER_flags(cipher) & EVP_CIPH_VARIABLE_LENGTH) || (keylen > INT_MAX)
+			|| (EVP_CIPHER_CTX_set_key_length(ctx, (int)keylen) != 1))
+			return TLS_CRYPT_KEY;
+	}
+
+	int civlen = EVP_CIPHER_CTX_iv_length(ctx);
+
+	if (!civlen)
+		iv = NULL;
+	else if (ivlen != (size_t)civlen) {
+		if (!(EVP_CIPHER_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER) || !ivlen || (ivlen > INT_MAX)
+			|| (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, (int)ivlen, NULL) != 1))
+			return TLS_CRYPT_IV;
+	}
+
+	if (EVP_CipherInit_ex(ctx, NULL, NULL, key, iv, enc) == 1)
+		return TLS_CRYPT_OK;
+
+	return iv && (ivlen != (size_t)civlen) ? TLS_CRYPT_IV : TLS_CRYPT_ERROR;	// wolfSSL refuses a GCM IV under 8 bytes here
+}
+
+int tls_cipher_aead(const char *name)
+{
+	const EVP_CIPHER *cipher = EVP_get_cipherbyname(name);
+	ERR_clear_error();
+	return !cipher ? -1 : (EVP_CIPHER_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER) ? 1 : 0;
+}
+
+int tls_crypt(const char *name, bool enc, const unsigned char *key, size_t keylen, const unsigned char *iv, size_t ivlen, const unsigned char *aad, size_t aadlen, bool padding, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen, unsigned char *tag, size_t taglen)
+{
+	const EVP_CIPHER *cipher = EVP_get_cipherbyname(name);
+
+	if (!cipher) {
+		ERR_clear_error();
+		return TLS_CRYPT_CIPHER;
+	}
+
+	bool aead = EVP_CIPHER_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER;
+
+	if (aead != (tag != NULL))
+		return aead ? TLS_CRYPT_NO_TAG : TLS_CRYPT_TAG;
+
+	if ((len > INT_MAX - TLS_BLOCK_MAX) || (aadlen > INT_MAX) || (taglen > INT_MAX)
+		|| (EVP_CIPHER_block_size(cipher) > TLS_BLOCK_MAX))
+		return TLS_CRYPT_ERROR;
+
+	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+
+	if (!ctx)
+		return TLS_CRYPT_ERROR;
+
+	int rc = crypt_init(ctx, cipher, enc, key, keylen, iv, ivlen), n = 0, last = 0;
+
+	if ((rc == TLS_CRYPT_OK) && aead && !enc && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, (int)taglen, tag) != 1))
+		rc = TLS_CRYPT_TAG;
+
+	if (rc == TLS_CRYPT_OK) {
+		EVP_CIPHER_CTX_set_padding(ctx, padding);
+
+		if (aadlen && (EVP_CipherUpdate(ctx, NULL, &n, aad, (int)aadlen) != 1))
+			rc = TLS_CRYPT_ERROR;
+		else if (EVP_CipherUpdate(ctx, out, &n, in, (int)len) != 1)
+			rc = TLS_CRYPT_ERROR;
+		else if (EVP_CipherFinal_ex(ctx, out + n, &last) != 1)
+			rc = enc ? (padding ? TLS_CRYPT_ERROR : TLS_CRYPT_LENGTH) : TLS_CRYPT_FAILED;
+		else if (aead && enc && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, (int)taglen, tag) != 1))
+			rc = TLS_CRYPT_TAG;
+	}
+
+	*outlen = (size_t)n + (size_t)last;
+	EVP_CIPHER_CTX_free(ctx);
+	ERR_clear_error();
+	return rc;
+}
+
+// Ed25519 and X25519 on raw keys, where the library has them: OpenSSL from 1.1.1, LibreSSL from 3.7.
+
+#if defined(EVP_PKEY_ED25519) && defined(EVP_PKEY_X25519) && !USE_WOLFSSL
+#define TLS_HAS_25519 1
+#else
+#define TLS_HAS_25519 0
+#endif
+
+int tls_ed25519_public(const unsigned char *seed, unsigned char *pub)
+{
+#if TLS_HAS_25519
+	EVP_PKEY *pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, seed, 32);
+	size_t n = 32;
+	int ok = pkey && (EVP_PKEY_get_raw_public_key(pkey, pub, &n) == 1) && (n == 32);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok ? 1 : -1;
+#else
+	(void)seed, (void)pub;
+	return -1;
+#endif
+}
+
+int tls_ed25519_sign(const unsigned char *seed, const void *data, size_t len, unsigned char *sig)
+{
+#if TLS_HAS_25519
+	EVP_PKEY *pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, seed, 32);
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+	size_t n = 64;
+	int ok = pkey && ctx && (EVP_DigestSignInit(ctx, NULL, NULL, NULL, pkey) == 1)
+		&& (EVP_DigestSign(ctx, sig, &n, data, len) == 1) && (n == 64);
+	EVP_MD_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok ? 1 : -1;
+#else
+	(void)seed, (void)data, (void)len, (void)sig;
+	return -1;
+#endif
+}
+
+int tls_ed25519_verify(const unsigned char *pub, const void *data, size_t len, const unsigned char *sig)
+{
+#if TLS_HAS_25519
+	EVP_PKEY *pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, pub, 32);
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+	int ok = -1;
+
+	if (!pkey)
+		ok = 0;						// not a point on the curve
+	else if (ctx && (EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey) == 1))
+		ok = EVP_DigestVerify(ctx, sig, 64, data, len) == 1;
+
+	EVP_MD_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok;
+#else
+	(void)pub, (void)data, (void)len, (void)sig;
+	return -1;
+#endif
+}
+
+int tls_x25519(const unsigned char *scalar, const unsigned char *point, unsigned char *out)
+{
+#if TLS_HAS_25519
+	EVP_PKEY *priv = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, scalar, 32);
+	EVP_PKEY *peer = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, point, 32);
+	EVP_PKEY_CTX *ctx = priv ? EVP_PKEY_CTX_new(priv, NULL) : NULL;
+	size_t n = 32;
+	int ok = -1;
+
+	if (peer && ctx && (EVP_PKEY_derive_init(ctx) == 1) && (EVP_PKEY_derive_set_peer(ctx, peer) == 1))
+		ok = (EVP_PKEY_derive(ctx, out, &n) == 1) && (n == 32);
+
+	unsigned char any = 0;
+
+	for (int i = 0; (ok == 1) && (i < 32); i++)
+		any |= out[i];
+
+	if ((ok == 1) && !any)
+		ok = 0;
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(peer);
+	EVP_PKEY_free(priv);
+	ERR_clear_error();
+	return ok;
+#else
+	(void)scalar, (void)point, (void)out;
+	return -1;
+#endif
 }
 
 // ECDSA
@@ -730,8 +954,20 @@ int tls_load_ec_key(const void *data, size_t len, const char *password, bool pri
 		*kind = "rsa";
 #endif
 #ifdef EVP_PKEY_ED25519
-	else if (id == EVP_PKEY_ED25519)
+	else if (id == EVP_PKEY_ED25519) {
 		*kind = "ed25519";
+#if TLS_HAS_25519
+		size_t n = 32, m = 32;
+
+		if ((EVP_PKEY_get_raw_public_key(pkey, pub, &n) == 1) && (n == 32)
+			&& (!private || ((EVP_PKEY_get_raw_private_key(pkey, priv, &m) == 1) && (m == 32)))) {
+			*curve = "ed25519";
+			*publen = 32;
+			*privlen = private ? 32 : 0;
+			ok = 2;
+		}
+#endif
+	}
 #endif
 #ifdef EVP_PKEY_X25519
 	else if (id == EVP_PKEY_X25519)

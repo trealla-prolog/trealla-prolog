@@ -1,0 +1,10 @@
+'a\x80\b' same
+'a\x85\b' same
+'a\x9b\b' same
+'a\x9f\b' same
+'a\xa0\b' same
+'a¡b' same
+['\x9b\']
+'\x9b\'
+'\x9b\'
+

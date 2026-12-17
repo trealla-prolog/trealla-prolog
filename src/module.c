@@ -1643,7 +1643,6 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 
 		if (!strcmp(name, "between")
 		    || !strcmp(name, "cont")
-		    || !strcmp(name, "crypto")
 		    || !strcmp(name, "dcgs")
 		    || !strcmp(name, "ffi")
 		    || !strcmp(name, "files")

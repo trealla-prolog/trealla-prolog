@@ -824,6 +824,16 @@ bool undo_on_backtrack(query *q, void *v, enum undo_item type)
 	else
 		u->is_cells = true;
 
+	// The collector frees an attribute list nothing holds, so the lists count towards its trigger as heap cells do
+
+	if (type == UNDO_ATTRS) {
+		u->is_attrs = true;
+
+		if (__atomic_load_n(&q->pl->gc, __ATOMIC_RELAXED)
+			&& ((q->gc_alloc += u->c->num_cells + GC_UNDO_CELLS) >= q->gc_trigger))
+			q->gc_due = q->goal_trap = true;
+	}
+
 	return true;
 }
 

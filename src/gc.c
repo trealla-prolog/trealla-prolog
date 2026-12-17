@@ -224,6 +224,11 @@ typedef struct {
 } gc_page;
 
 typedef struct { cell *src, *dst; pl_idx n; } gc_run;
+
+// An attribute list the newest undo list holds, which nothing older can refer to: freed unless marking reaches it.
+
+typedef struct { cell *lo, *hi; undo_item *u; bool qmark, qfix; } gc_cand;
+
 typedef struct { cell *c; pl_ctx ctx; pl_idx gi; } gc_item;	// a term in the region with its context, or (c NULL) global slot gi
 
 typedef struct {
@@ -237,6 +242,14 @@ typedef struct {
 	pl_idx *tranks;
 	uint64_t *oldseen;				// global slots below g_lo walked already, which the trail can name many times
 	gc_set seen;
+	gc_set resid;					// slots a trail entry kept only for residue scans names: one entry each is enough
+	gc_cand *cands;					// by address
+	size_t ncands, npend;
+	gc_cand **pend;					// lists a cell refers into, walked from the drain rather than by recursion
+	list *cand_list;
+	const cell *cand_lo, *cand_hi;
+	uint64_t array_cells;			// in the malloc'd arrays marking walked
+	uint64_t freed_arrays, freed_bytes;
 	gc_item *stack;
 	size_t n, cap;
 	gc_run *runs;
@@ -250,6 +263,41 @@ typedef struct {
 	bool odd;						// met something it cannot move: give up before writing anything
 	bool oom;
 } gc_state;
+
+static gc_cand *gc_cand_find(const gc_state *m, const cell *c)
+{
+	if (!m->ncands || (c < m->cand_lo) || (c >= m->cand_hi))
+		return NULL;
+
+	size_t lo = 0, hi = m->ncands;
+
+	while (lo < hi) {
+		size_t mid = (lo + hi) / 2;
+
+		if (m->cands[mid].lo <= c)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	return lo && (c < m->cands[lo-1].hi) ? m->cands + lo - 1 : NULL;
+}
+
+// Reached from a cell or code: walked later, once per phase. Room for every one was taken with the list.
+
+static void gc_reach(gc_state *m, gc_cand *k)
+{
+	bool *done = m->fix ? &k->qfix : &k->qmark;
+
+	if (*done)
+		return;
+
+	if (m->fix && !k->qmark)
+		gc_fatal(m->q, "an attribute list not met while marking", k->lo);
+
+	*done = true;
+	m->pend[m->npend++] = k;
+}
 
 static gc_page *gc_find(const gc_state *m, const cell *c)
 {
@@ -349,8 +397,14 @@ static void gc_cell(gc_state *m, cell *c, pl_ctx ctx)
 	} else if (is_indirect(c)) {
 		gc_page *p = gc_find(m, c->val_ptr);
 
-		if (!p)
+		if (!p) {
+			gc_cand *k = gc_cand_find(m, c->val_ptr);
+
+			if (k)
+				gc_reach(m, k);
+
 			return;
+		}
 
 		if (m->fix)
 			c->val_ptr = gc_forward(m, p, c->val_ptr);
@@ -372,6 +426,17 @@ static void gc_array(gc_state *m, cell *a)
 {
 	if (!a)
 		return;
+
+	gc_cand *k = gc_cand_find(m, a);
+
+	if (k) {
+		a = k->lo;
+
+		if (m->fix)
+			k->qfix = true;
+		else
+			k->qmark = true;
+	}
 
 	if (!m->fix) {
 		gc_entry *e = gc_set_find(&m->seen, a);
@@ -395,6 +460,9 @@ static void gc_array(gc_state *m, cell *a)
 		e->done = true;
 	}
 
+	if (!m->fix)
+		m->array_cells += a->num_cells;
+
 	gc_cells(m, a, a->num_cells, 0);
 }
 
@@ -410,8 +478,14 @@ static void gc_ptr(gc_state *m, cell **pp, pl_ctx ctx)
 {
 	gc_page *p = *pp ? gc_find(m, *pp) : NULL;
 
-	if (!p)
+	if (!p) {
+		gc_cand *k = *pp ? gc_cand_find(m, *pp) : NULL;
+
+		if (k)
+			gc_reach(m, k);
+
 		return;
+	}
 
 	if (m->fix)
 		*pp = gc_forward(m, p, *pp);
@@ -436,17 +510,29 @@ static void gc_held(void *arg, cell *c)
 	gc_array(m, c);
 }
 
+// Code running from an attribute list, as a goal a hook took from one, keeps it.
+
+static void gc_code(gc_state *m, const cell *instr)
+{
+	gc_cand *k = instr ? gc_cand_find(m, instr) : NULL;
+
+	if (k)
+		gc_reach(m, k);
+}
+
 // Whether a trail entry above the floor stays. Backtracking to the floor needs those naming the query's variables,
 // older global slots and frames older than the floor; the rest only residue scans read, which list an unbound
-// attributed variable.
+// attributed variable: GC_RESIDUE, as one such entry for a slot does.
 
-static bool gc_keep(const gc_state *m, const trail *tr)
+enum { GC_DROP, GC_KEEP, GC_RESIDUE };
+
+static int gc_keep(const gc_state *m, const trail *tr, const cell **at)
 {
 	if (m->tidy && is_dead_trail(tr))
-		return false;
+		return GC_DROP;
 
 	if (!m->tidy || is_frame_layout(tr) || !tr->val_ctx)
-		return true;
+		return GC_KEEP;
 
 	query *q = m->q;
 	pl_ctx ctx = tr->val_ctx;
@@ -454,24 +540,27 @@ static bool gc_keep(const gc_state *m, const trail *tr)
 
 	if (is_global_ctx(ctx)) {
 		if (global_index(ctx, var_num) < m->g_lo)
-			return true;
+			return GC_KEEP;
 	} else if (ctx < m->floor_fp)
-		return true;
+		return GC_KEEP;
 
 	for (unsigned hops = 0; hops < 1000; hops++) {
 		if (is_global_ctx(ctx) ? (global_index(ctx, var_num) >= q->st.g_used) : ((ctx >= q->st.fp) || (var_num >= GET_FRAME(ctx)->actual_slots)))
-			return false;
+			return GC_DROP;
 
 		const cell *c = is_global_ctx(ctx) ? &gc_gslot(q, global_index(ctx, var_num))->c : &get_slot(q, GET_FRAME(ctx), var_num)->c;
 
+		if (!hops)
+			*at = c;
+
 		if (!is_ref(c))
-			return is_empty(c) && c->val_attrs;
+			return is_empty(c) && c->val_attrs ? GC_RESIDUE : GC_DROP;
 
 		ctx = c->val_ctx;
 		var_num = c->var_num;
 	}
 
-	return true;
+	return GC_KEEP;
 }
 
 // Marking drains as it goes, so the stack holds what one root reaches rather than what all of them do.
@@ -496,6 +585,8 @@ static void gc_roots(gc_state *m)
 
 		if (!m->fix && f->instr && gc_find(m, f->instr))
 			m->odd = true;
+
+		gc_code(m, f->instr);
 
 		if (!m->fix && (m->n > GC_DRAIN_AT))
 			gc_drain(m);
@@ -529,9 +620,23 @@ static void gc_roots(gc_state *m)
 		if (!m->fix && (m->n > GC_DRAIN_AT))
 			gc_drain(m);
 
-		if (!m->fix && gc_keep(m, tr)) {
-			bit_set(m->tkeep, j);
-			m->kept++;
+		if (!m->fix) {
+			const cell *at = NULL;
+			int keep = gc_keep(m, tr, &at);
+
+			if (keep == GC_RESIDUE) {
+				gc_entry *e = gc_set_find(&m->resid, at);
+
+				if (e && e->key)
+					keep = GC_DROP;
+				else if (!gc_set_add(&m->resid, at))
+					m->oom = true;
+			}
+
+			if (keep != GC_DROP) {
+				bit_set(m->tkeep, j);
+				m->kept++;
+			}
 		}
 
 		if (!bit_get(m->tkeep, j) || is_frame_layout(tr))
@@ -566,7 +671,7 @@ static void gc_roots(gc_state *m)
 			continue;
 
 		for (const undo_item *u = list_front(undo); u; u = list_next((void*)u)) {
-			if (u->is_cells)
+			if (u->is_cells && !(u->is_attrs && (undo == m->cand_list)))
 				gc_array(m, u->c);
 			else if (u->is_gvar || u->is_bboard)
 				undo_item_value(q, u, gc_held, m);
@@ -575,6 +680,8 @@ static void gc_roots(gc_state *m)
 
 	if (!m->fix && q->st.instr && gc_find(m, q->st.instr))
 		m->odd = true;
+
+	gc_code(m, q->st.instr);
 
 	gc_ptr(m, &q->ball, q->ball_ctx);
 	gc_ptr(m, &q->cont, q->cont_ctx);
@@ -587,7 +694,12 @@ static void gc_drain(gc_state *m)
 {
 	query *q = m->q;
 
-	while (m->n && !m->oom) {
+	while ((m->n || m->npend) && !m->oom) {
+		if (!m->n) {
+			gc_array(m, m->pend[--m->npend]->lo);
+			continue;
+		}
+
 		const gc_item w = m->stack[--m->n];
 
 		if (!w.c) {
@@ -828,6 +940,9 @@ static void gc_free(gc_state *m)
 	TPL_free(m->tranks);
 	TPL_free(m->oldseen);
 	TPL_free(m->seen.e);
+	TPL_free(m->resid.e);
+	TPL_free(m->cands);
+	TPL_free(m->pend);
 	TPL_free(m->stack);
 	TPL_free(m->runs);
 }
@@ -838,14 +953,74 @@ static void gc_free(gc_state *m)
 static uint64_t gc_next_trigger(const query *q, const gc_state *m)
 {
 	uint64_t t = gc_least_trigger(q);
+	const uint64_t live = m->live + m->array_cells;
 
-	if ((m->live * 2) > t)
-		t = m->live * 2;
+	if ((live * 2) > t)
+		t = live * 2;
 
 	if (m->roots > t)
 		t = m->roots;
 
 	return t;
+}
+
+static int gc_cand_cmp(const void *a, const void *b)
+{
+	const cell *x = ((const gc_cand*)a)->lo, *y = ((const gc_cand*)b)->lo;
+	return x < y ? -1 : x > y;
+}
+
+// The attribute lists made since the newest choicepoint: what refers to them is all in what a collection scans, as
+// what is older than the choicepoint cannot.
+
+static void gc_cands(gc_state *m)
+{
+	list *l = m->cand_list;
+	size_t n = 0;
+
+	for (const undo_item *u = l ? list_front(l) : NULL; u; u = list_next((void*)u))
+		n += u->is_attrs;
+
+	if (!n)
+		return;
+
+	m->cands = TPL_malloc(sizeof(gc_cand) * n);
+	m->pend = TPL_malloc(sizeof(gc_cand*) * n);
+
+	if (!m->cands || !m->pend) {
+		m->oom = true;
+		return;
+	}
+
+	for (undo_item *u = list_front(l); u; u = list_next(u)) {
+		if (u->is_attrs)
+			m->cands[m->ncands++] = (gc_cand){.lo = u->c, .hi = u->c + u->c->num_cells, .u = u};
+	}
+
+	qsort(m->cands, m->ncands, sizeof(gc_cand), gc_cand_cmp);
+	m->cand_lo = m->cands[0].lo;
+
+	for (size_t i = 0; i < m->ncands; i++) {
+		if (m->cands[i].hi > m->cand_hi)
+			m->cand_hi = m->cands[i].hi;
+	}
+}
+
+static void gc_free_cands(gc_state *m)
+{
+	for (size_t i = 0; i < m->ncands; i++) {
+		gc_cand *k = m->cands + i;
+
+		if (k->qmark)
+			continue;
+
+		list_remove(m->cand_list, k->u);
+		m->freed_arrays++;
+		m->freed_bytes += sizeof(cell) * k->lo->num_cells + sizeof(undo_item);
+		unshare_cells(k->lo, k->lo->num_cells);
+		TPL_free(k->lo);
+		TPL_free(k->u);
+	}
 }
 
 static void gc_collect(query *q)
@@ -864,6 +1039,8 @@ static void gc_collect(query *q)
 	}
 
 	m.g_hi = q->st.g_used;
+	m.cand_list = q->st.cp ? GET_CURR_CHOICE()->undo : &q->undo;
+	gc_cands(&m);
 
 	// The region's pages, oldest first. A mark's ghp_num is one past the page it was taken on: that page is the
 	// region from ghp, later ones wholly.
@@ -954,6 +1131,8 @@ static void gc_collect(query *q)
 
 	// Nothing has been written until here.
 
+	gc_free_cands(&m);
+
 	if (compact) {
 		m.fix = true;
 		memset(m.oldseen, 0, sizeof(uint64_t) * (m.g_lo / 64 + 1));
@@ -964,6 +1143,9 @@ static void gc_collect(query *q)
 
 		for (pl_idx gi = bit_next(m.gbits, 0, slots, true); gi < slots; gi = bit_next(m.gbits, gi + 1, slots, true))
 			gc_slot_cell(&m, &gc_gslot(q, m.g_lo + gi)->c, gc_chunk(m.g_lo + gi));
+
+		while (m.npend)
+			gc_array(&m, m.pend[--m.npend]->lo);
 	}
 
 	const uint64_t t_fix = gc_ns();
@@ -989,6 +1171,8 @@ static void gc_collect(query *q)
 	if (compact)
 		q->gc_freed += (m.region - m.live) * sizeof(cell) + (slots - m.live_slots) * sizeof(slot);
 
+	q->gc_freed += m.freed_bytes;
+
 	q->gc_ns += ns;
 	q->gc_left = total * sizeof(cell) + q->st.g_used * sizeof(slot);
 	q->gc_alloc = 0;
@@ -1008,11 +1192,12 @@ static void gc_collect(query *q)
 
 	if (g_gc_trace)
 		fprintf(stderr, "%% gc %llu: %llu choices; region %llu cells in %u pages, %llu live; slots %llu, %llu live; "
-			"trail %llu, %llu kept; heap now %llu, store %llu;%s %.2f ms (roots %.2f, mark %.2f, fix %.2f, trail %.2f, move %.2f)\n",
+			"trail %llu, %llu kept; attribute lists %llu, %llu freed; heap now %llu, store %llu;%s "
+			"%.2f ms (roots %.2f, mark %.2f, fix %.2f, trail %.2f, move %.2f)\n",
 			(unsigned long long)g_gc.runs, (unsigned long long)q->st.cp, (unsigned long long)m.region, m.npages,
 			(unsigned long long)m.live, (unsigned long long)slots, (unsigned long long)m.live_slots,
 			(unsigned long long)(m.old_tp - m.floor_tp), (unsigned long long)(m.tidy ? m.kept : m.old_tp - m.floor_tp),
-			(unsigned long long)total, (unsigned long long)q->st.g_used, compact ? "" : " not moved;", ns / 1e6,
+			(unsigned long long)m.ncands, (unsigned long long)m.freed_arrays, (unsigned long long)total, (unsigned long long)q->st.g_used, compact ? "" : " not moved;", ns / 1e6,
 			(m.t_roots - t0) / 1e6, (m.t_mark - m.t_roots) / 1e6, (t_fix - m.t_mark) / 1e6, (t_trail - t_fix) / 1e6, (gc_ns() - t_trail) / 1e6);
 
 	gc_free(&m);
@@ -1034,6 +1219,13 @@ static uint64_t gc_region_cells(const query *q)
 
 	for (const page *a = q->gheap_pages; a && ((a->num + 1) >= floor_num); a = a->next)
 		n += a->idx - ((((a->num + 1) == floor_num) && (floor_hp <= a->idx)) ? floor_hp : 0);
+
+	// And the newest undo list, whose attribute lists a collection there can free.
+
+	list *undo = q->st.cp ? GET_CURR_CHOICE()->undo : (list*)&q->undo;
+
+	if (undo)
+		n += (uint64_t)list_count(undo) * GC_UNDO_CELLS;
 
 	return n;
 }

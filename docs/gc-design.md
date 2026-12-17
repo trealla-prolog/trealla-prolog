@@ -80,7 +80,7 @@ can't drift apart.
   remembered set);
 - global variable values (as built, only those the query's own `b_setval/2` and
   `bb_b_put/2` calls stored: see "Where it differs");
-- choicepoint undo cells;
+- choicepoint undo cells, but for the attribute lists on the newest undo list (see "Attribute lists");
 - `q->ball`, `cont`, `variable_names`, `suspect` and `st.key`.
 
 **The trail rule depends on whether the trail will be tidied:**
@@ -91,7 +91,9 @@ can't drift apart.
   - Each entry above the floor is classed keep or drop during marking, while
     nothing has moved, and the results go in a bitmap.
   - Kept: entries naming old global slots, frames below the floor's `fp`, or an
-    attributed variable as above, plus frame-layout entries.
+    attributed variable as above, plus frame-layout entries. Of those kept only
+    for an attributed variable, one a slot is enough for the listing, so a loop
+    that puts attributes on one variable keeps one entry, not one a `put_atts/2`.
   - Dropped: entries naming other region slots, or frames at or above the floor's
     `fp`. Backtracking to the floor discards those anyway.
 - **Residue mode.** `'$mark_start'/1` has handed out trail positions as Prolog
@@ -188,11 +190,37 @@ new index lies inside the old range.
   again at every collection costs more than it saves. The cost is that chunks
   stay at their high-water size (question 4).
 
+## Attribute lists
+
+Each `put_atts/2` mallocs a new attribute list and hands it to an undo item, which
+frees it on backtracking. A deterministic attribute loop never backtracks, so
+those piled up: a 1M `dif(X, a), X = b` loop took 410 MB.
+
+- **Candidates.** The lists on the newest undo list (the newest choicepoint's, or
+  the query's when there is none) were made since that choicepoint, so only what
+  a collection scans can refer to them. They are not roots. Older lists stay
+  roots, as before.
+- **Interior pointers.** `get_atts/2` unifies straight into a list, so a slot or
+  cell can point into the middle of one. Marking looks up each pointer that is
+  not into the region among the candidates, sorted by address, and marks the
+  whole list. So does code: a frame's `instr` or `q->st.instr` running a goal a
+  hook took from a list. A list reached from a cell is queued and walked from the
+  drain, not by recursion.
+- **Freeing.** After step 2, a candidate marking did not reach is unlinked from
+  its undo list and freed with its item. Nothing refers to it, so fixing never
+  meets it.
+- **Trigger.** A list counts towards `gc_alloc` as heap cells do, with a few more
+  for its undo item, and the newest undo list counts in the region size the
+  deferral rule checks. Otherwise a loop doing only `put_atts/2` never collects.
+- Lists from `import_term()` (tabling answers, blackboard values with
+  attributes) are not candidates: some are held where the collector doesn't look.
+
 ## Order of one collection
 
 1. Mark, classing each trail entry keep or drop.
 2. Give up if anything odd turned up or memory ran out.
-3. Plan the heap runs and the slot prefix counts.
+3. Plan the heap runs and the slot prefix counts, and free the attribute lists
+   marking did not reach.
 4. Rewrite every holder. Region cells and slots are fixed in place.
 5. Close up the trail, and remap `f->tp` and `q->st.tp`.
 6. Unshare dead cells and slots.
