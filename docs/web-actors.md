@@ -327,10 +327,10 @@ Probed on 2026-12-18 on `nodes` at de1d50cd, and on main where it says so.
 - **Declaring them safe isn't enough.** Whether `actor_send(P, M)` may go depends on what `P` is when it runs, which the check doesn't see.
 - **A goal run in `user` reaches the node's own code.** With `wipe_accounts :- retractall(account(_))` in `user`, `safe_goal(user:wipe_accounts)` passes, as its body is safe, and `retract/1` of a fact passes in the goal's own module. In a module of its own, the check refuses a call to a `user` predicate with `existence_error`, though at run time the call would fall through to `user`.
 - **`safe_load/2` refuses a sent text as written.** Its first term, `:- module(M, Es)`, and `:- use_module(helper)` of a sibling each raise `permission_error(execute, sandboxed_directive, _)`. `use_module(library(...))` loads, `library(actors/webnodes)` included.
-- **`call_with_time_limit/2` lands in the wrong task**, on main too. An alarm is kept per thread, so it is raised in whichever task or query runs when it expires. An actor waiting in `actor_recv/1` under a 0.2 s limit never timed out, and another, spinning with no limit, got `time_limit_exceeded` at 0.2 s. With no other actor, the main query's own receive got it. Thread actors keep their own. It passes `safe_goal/1`, so a sandboxed actor could throw it into any task of its thread.
+- **`call_with_time_limit/2` lands in the wrong task**, on main too. An alarm is kept per thread, so it is raised in whichever task or query runs when it expires. An actor waiting in `actor_recv/1` under a 0.2 s limit never timed out, and another, spinning with no limit, got `time_limit_exceeded` at 0.2 s. With no other actor, the main query's own receive got it. Thread actors keep their own. It passes `safe_goal/1`, so a sandboxed actor could throw it into any task of its thread. Fixed on main the same day (*Fixed on main*, below).
 - **`call_with_inference_limit/3` works per task.** It stopped `loop :- loop` in 34 ms. An actor waiting under a limit of 50,000 spent none of it while another ran 200,000 turns of a counting loop. A limit set inside it can't outlast it: under an outer 100,000, a loop of inner limits of 10^9 got one `inference_limit_exceeded` from the inner call, and the outer one then ended it, in 4 ms.
 - **Neither limit stops a goal that catches everything.** Under each, `repeat, catch(loop, _, true), fail` ran till the probe's 5 s timeout, as each limit is an ordinary exception. A kill can't be caught: with `task_time_slice` at 10, `actor_exit(A, kill)` ended such a loop at once, given a builtin in it for the slice to stop at (next point).
-- **Tasks share their thread's time only when sliced.** With `task_time_slice` at 0, the default, an actor spinning for 0.5 s held another off for 500 ms; at 10, for 13 ms. A slice is taken only at a builtin, though, so `loop :- loop`, which calls none, kept its thread even at 10, on main too. Nothing on the thread ran again, so nothing there could kill it.
+- **Tasks share their thread's time only when sliced.** With `task_time_slice` at 0, the default, an actor spinning for 0.5 s held another off for 500 ms; at 10, for 13 ms. A slice is taken only at a builtin, though, so `loop :- loop`, which calls none, kept its thread even at 10, on main too. Nothing on the thread ran again, so nothing there could kill it. Fixed on main the same day (*Fixed on main*, below).
 - **Memory isn't counted.** `length(L, 2000000)` ran within a limit of 100 inferences.
 - **Remote spawns share one thread.** Task actors from other nodes run on `'$node'` (Remote spawn), so one that never yields holds up every later spawn, from every peer.
 
@@ -396,7 +396,7 @@ Each keeps its options, and none is taken yet.
    - Spawning afresh doesn't escape any of them for long: `max_spawns` bounds the actors alive and `max_rate` the spawns a second.
 3. **Fair time.**
    - Option, proposed: a thread per sandbox, so a sandbox can starve only itself, with no change to how other tasks share time. It costs a thread for each entry in use.
-   - Option: turn `task_time_slice` on whenever a sandboxed peer is configured, once the slice check fires in goals that call no builtin. That changes how every task on the node shares its thread: a get and then a set between tasks, unprotected, can lose updates.
+   - Option: turn `task_time_slice` on whenever a sandboxed peer is configured; since c6d27d7c a slice is taken in goals that call no builtin too. That changes how every task on the node shares its thread: a get and then a set between tasks, unprotected, can lose updates.
    - Option: both.
 4. **Who may send which module.**
    - Option, proposed: `modules(Names)` per entry.
@@ -409,16 +409,16 @@ Each keeps its options, and none is taken yet.
    - Option: keep that, as in Erlang, where links and monitors tell those who care.
    - Option: end a sandbox's actors with `noconnection` once no peer of its entry is connected, as nothing else answers for them.
 
-### First, on main
+### Fixed on main
 
-Both are bugs for any program with task actors, sandbox or not:
+Both were bugs for any program with task actors, sandbox or not. Both were fixed on main on 2026-12-18 and merged into `nodes` as a46be4e4:
 
-- `call_with_time_limit/2` in a task actor, found above: the alarm should belong to the task that set it. With a thread per sandbox a misfire could reach only that sandbox's actors, but the fix belongs on main either way. A sundry test with two task actors, as probed, fails on main today.
-- The slice check in goals that call no builtin, which decision 3's second option needs.
+- b93a2b8c: `call_with_time_limit/2` in a task actor is raised in the task that set it, not in whichever task runs when it is due. Tested by `tests/sundry/task_time_limit.pl`.
+- c6d27d7c: a sliced task is preempted at a user goal too, so a loop that calls no builtin gives way, as decision 3's second option needs. Tested by `tests/sundry/task_time_slice.pl` and `tests/slow/task_slice_fuzz.pl`.
 
 ### Order of work
 
-1. On main, the time limit fix.
+1. On main, the time limit fix. Done (b93a2b8c).
 2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged.
 3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module.
 4. The actor clauses and their run-time checks, by Pid, name and node.
