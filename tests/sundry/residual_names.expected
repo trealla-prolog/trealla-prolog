@@ -1,0 +1,23 @@
+   true.
+   true.
+   true.
+   true.
+   true.
+   true.
+   true.
+   X = f(_A),
+   freeze:freeze(_A,true).
+   X = h(_A,_B),
+   dif:dif(_A,_B).
+   X = f(_A,_B),
+   freeze:freeze(_A,_B=1).
+   X = k(_A),
+   clpz:(_A in 4..sup).
+   X = f(_A), Y = f(_B),
+   freeze:freeze(_A,true), freeze:freeze(_B,true).
+   X = f(_A), Vs = [_A],
+   freeze:freeze(_A,true).
+   X = f(_A), Y = f(_B), Gs = [freeze:freeze(_B,true)],
+   freeze:freeze(_A,true).
+   X = f(_A),
+   freeze:freeze(V,true), freeze:freeze(_A,true).

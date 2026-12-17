@@ -623,12 +623,11 @@ void dump_vars(query *q, bool partial)
 	else if (any_atts)
 		fprintf(stdout, "%s", " ");
 
-	// Print residual goals of attributed variables...
+	// Print residual goals of attributed variables, with the names the answer gave them
 
 	partial_clear_write_options(q);
 	q->variable_names = vlist;
 	q->variable_names_ctx = 0;
-	q->print_idx = q->name_idx = 0;
 
 	if (any_atts) {
 		cell p1[2];

@@ -901,17 +901,64 @@ static bool grow_slot_names(query *q)
 		return false;
 
 	q->tab2 = tab2;
+	pl_ctx *tab_ctx = TPL_realloc(q->tab_ctx, wanted * sizeof(pl_ctx));
+
+	if (!tab_ctx)
+		return false;
+
+	q->tab_ctx = tab_ctx;
+	unsigned *tab_var = TPL_realloc(q->tab_var, wanted * sizeof(unsigned));
+
+	if (!tab_var)
+		return false;
+
+	q->tab_var = tab_var;
 	q->tabs_alloc = wanted;
 	return true;
 }
 
-static const char *get_slot_name(query *q, pl_idx slot_nbr, bool listing, char tmpbuf[256])
+// A residual goal's hook can move an answer's variable to a global slot: the slot named in the answer leads to it.
+
+static int moved_name(query *q, pl_ctx ctx, unsigned var_num)
+{
+	if (!q->in_attvar_print || (ctx == NO_NAME_CTX))
+		return -1;
+
+	const slot *target = get_slot(q, GET_FRAME(ctx), var_num);
+
+	for (unsigned i = 0; i < q->print_idx; i++) {
+		pl_ctx e_ctx = q->tab_ctx[i];
+		unsigned e_var = q->tab_var[i];
+
+		if ((e_ctx == NO_NAME_CTX) || (e_ctx >= q->st.fp) || (e_var >= GET_FRAME(e_ctx)->actual_slots))
+			continue;
+
+		const slot *e = get_slot(q, GET_FRAME(e_ctx), e_var);
+
+		for (unsigned k = 0; is_ref(&e->c) && (k < 64); k++) {
+			if ((e->c.val_ctx >= q->st.fp) || (e->c.var_num >= GET_FRAME(e->c.val_ctx)->actual_slots))
+				break;
+
+			e = get_slot(q, GET_FRAME(e->c.val_ctx), e->c.var_num);
+		}
+
+		if (e == target)
+			return (int)i;
+	}
+
+	return -1;
+}
+
+static const char *get_slot_name(query *q, pl_idx slot_nbr, pl_ctx ctx, unsigned var_num, bool listing,
+	char tmpbuf[256])
 {
 	for (unsigned i = 0; i < q->print_idx; i++) {
 		if (q->tab1[i] == slot_nbr) {
 			return varformat(tmpbuf, 256, q->tab2[i], listing);
 		}
 	}
+
+	int moved = moved_name(q, ctx, var_num);
 
 	// tab1/tab2 were fixed at MAX_TABS and written without a bound
 	// check, so a term with more distinct variables than that corrupted
@@ -927,6 +974,13 @@ static const char *get_slot_name(query *q, pl_idx slot_nbr, bool listing, char t
 
 	unsigned i = q->print_idx++;
 	q->tab1[i] = slot_nbr;
+	q->tab_ctx[i] = ctx;
+	q->tab_var[i] = var_num;
+
+	if (moved >= 0) {
+		q->tab2[i] = q->tab2[moved];
+		return varformat(tmpbuf, 256, q->tab2[i], listing);
+	}
 
 	while ((q->name_idx < MAX_IGNORES) && name_is_ignored(q, q->name_idx))
 		q->name_idx++;
@@ -949,26 +1003,27 @@ static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
 		slot_nbr = q->copy_names[c->var_num];
 
 	char tmpbuf[256];
+	const pl_ctx n_ctx = running ? c_ctx : NO_NAME_CTX;
 
 	if (q->varnames && !is_anon(c) && running && !q->cycle_error && (c_ctx == 0)) {
 		if (vartab_off(q->top, c->var_num)) {
 			emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
 		} else {
-			emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
+			emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
 		}
 	} else if (q->portray_vars || (q->is_dump_vars && q->cycle_error)) {
-		emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
+		emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
 	} else if (q->is_dump_vars) {
 		if ((c_ctx == 0) && (c->var_num < q->top->num_vars) && !is_anon(c)
 			&& (strcmp(GET_POOL(q, vartab_off(q->top, c->var_num)), "_"))) {
 			emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
 		} else {
-			emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
+			emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
 		}
 	} else if (q->listing && is_anon(c)) {
 		emit(q, "_");			// one from functor/3 has no name
 	} else if (q->listing) {
-		emit(q, get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf));
+		emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
 	} else if (!running && !is_ref(c)) {
 		emit(q, C_STR(q, c));
 	} else if (slot_nbr >= GLOBAL_NAME_BASE) {
@@ -1062,7 +1117,8 @@ const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256])
 {
 	const frame *f = GET_FRAME(q->cycle_vars[n-1].ctx);
 	pl_idx slot_nbr = (pl_idx)get_actual_slot_num(q, f, q->cycle_vars[n-1].var_num);
-	return get_slot_name(q, slot_nbr, q->listing||q->portray_vars, tmpbuf);
+	return get_slot_name(q, slot_nbr, q->cycle_vars[n-1].ctx, q->cycle_vars[n-1].var_num,
+		q->listing||q->portray_vars, tmpbuf);
 }
 
 static void emit_cycle_slot(query *q, unsigned n)

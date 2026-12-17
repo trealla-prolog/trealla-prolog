@@ -4853,6 +4853,8 @@ void query_destroy(query *q)
 
 	TPL_free(q->tab1);
 	TPL_free(q->tab2);
+	TPL_free(q->tab_ctx);
+	TPL_free(q->tab_var);
 	TPL_free(q->ignores);
 	mp_int_clear(&q->tmp_ival);
 	mp_rat_clear(&q->tmp_irat);
