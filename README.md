@@ -3219,8 +3219,13 @@ the protocol alone, so `user_output` is stderr while it serves. Over
 unless `token(Token)` is given for clients to present as a bearer token,
 and refuses Origin headers that aren't loopback or listed in
 `origins/1`. Each POST is answered on a thread of its own, so a slow
-tool holds up no other request. A tool whose goal is an *actor_call/3*
-to `Name@Node` puts a whole cluster behind one endpoint:
+tool holds up no other request. Hosts of both protocol eras are served:
+legacy ones (2024-11-05 to 2025-11-25) by `initialize`, and modern ones
+(2026-07-28), which name the version on each request, with
+`server/discover`; over HTTP a modern request's `Mcp-Method`, `Mcp-Name`
+and `Mcp-Param-` headers (for schema properties marked `x-mcp-header`)
+must match its body. A tool whose goal is an *actor_call/3* to
+`Name@Node` puts a whole cluster behind one endpoint:
 
 ```prolog
 	main :- mcp_serve(stdio, [tool(weather, "Weather in a city",

@@ -20,19 +20,41 @@ local_origin: 200 {"jsonrpc":"2.0","id":2,"result":{}}
 listed_origin: 200 {"jsonrpc":"2.0","id":2,"result":{}}
 origin_port: 403 Forbidden: /mcp
 
-bad_version: 400 unsupported MCP-Protocol-Version
-
+bad_version: 400 {"jsonrpc":"2.0","id":2,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"1999-01-01"}}}
 good_version: 200 {"jsonrpc":"2.0","id":2,"result":{}}
 while_held: 200 {"jsonrpc":"2.0","id":2,"result":{}}
 held: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
 over_max_spawned: 503 Service Unavailable: busy
 
 held_alone: 200 {"jsonrpc":"2.0","id":9,"result":{"content":[{"type":"text","text":"released"}],"isError":false}}
+m_discover: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"capabilities":{"tools":{"listChanged":false}},"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_call: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"Sunny in Zürich"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_name_base64: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"Sunny in Zürich"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_name_bad_base64: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Mcp-Name header doesn't match the body"}}
+m_name_mismatch: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Mcp-Name header doesn't match the body"}}
+m_no_name: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Missing Mcp-Name header"}}
+m_no_method: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Missing Mcp-Method header"}}
+m_method_mismatch: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Mcp-Method header doesn't match the body"}}
+m_no_version: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Missing MCP-Protocol-Version header"}}
+m_old_version: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"MCP-Protocol-Version header doesn't match the body"}}
+m_new_version: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"2099-01-01"}}}
+m_no_meta: 400 {"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Missing io.modelcontextprotocol\/protocolVersion in _meta"}}
+m_unknown_method: 404 {"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found"}}
+m_param: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"in us-west1"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_param_missing: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Missing Mcp-Param-Region header"}}
+m_param_mismatch: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Mcp-Param-Region header doesn't match the body"}}
+m_param_base64: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"in Zürich"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_param_raw_utf8: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Invalid characters in Mcp-Param-Region header"}}
+m_param_nested: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"in eu"}],"isError":false,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_param_nested_missing: 400 {"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"Missing Mcp-Param-Dry-Run header"}}
+m_param_null: 200 {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"Error: the arguments don't fit the tool's schema: opts.dry: expected boolean"}],"isError":true,"_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"2.0"}}}}
+m_batch: 400 {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}
+m_notification: 202 
+m_token: 200 {"jsonrpc":"2.0","id":8,"result":{"resultType":"complete","tools":[{"name":"weather","description":"Weather in a city","inputSchema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}},{"name":"temp","description":"A JSON result","inputSchema":{"type":"object"}},{"name":"noisy","description":"Writes to user_output, then answers","inputSchema":{"type":"object"}},{"name":"boom","description":"Raises an error","inputSchema":{"type":"object"}},{"name":"nope","description":"Fails","inputSchema":{"type":"object"}},{"name":"echo","description":"Calls the actor echo","inputSchema":{"type":"object"}},{"name":"odd","description":"Gives a term that is neither text nor JSON","inputSchema":{"type":"object"}},{"name":"hold","description":"Waits till released","inputSchema":{"type":"object"}},{"name":"region","description":"Names a region","inputSchema":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"opts":{"type":"object","properties":{"dry":{"type":"boolean","x-mcp-header":"Dry-Run"}}}},"required":["region"]}}],"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol\/serverInfo":{"name":"tpl","version":"3.0"}}}}
 no_token: 401 unauthorized
 
 wrong_token: 401 unauthorized
 
 token: 200 {"jsonrpc":"2.0","id":2,"result":{}}
-token_bad_version: 400 unsupported MCP-Protocol-Version
-
+token_bad_version: 400 {"jsonrpc":"2.0","id":2,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"x"}}}
 stopped: true true true
