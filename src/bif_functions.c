@@ -2439,6 +2439,49 @@ static bool bif_gcd_2(query *q)
 	return int_arith_2(q, &p1, &p2, mp_int_gcd, false);
 }
 
+// B^E mod M, as SWI's powm/3: integers, B and E at least 0 and M at least 1
+
+static bool bif_powm_3(query *q)
+{
+	START_FUNCTION(q);
+	GET_FIRST_ARG(p1_tmp,any);
+	GET_NEXT_ARG(p2_tmp,any);
+	GET_NEXT_ARG(p3_tmp,any);
+	CLEANUP cell p1 = eval(q, p1_tmp);
+	CLEANUP cell p2 = eval(q, p2_tmp);
+	CLEANUP cell p3 = eval(q, p3_tmp);
+	cell *args[] = {&p1, &p2, &p3};
+
+	for (unsigned i = 0; i < 3; i++) {
+		if (!is_integer(args[i]))
+			return throw_error(q, args[i], q->st.cur_ctx, "type_error", "integer");
+	}
+
+	if (num_sign(&p1) < 0)
+		return throw_error(q, &p1, q->st.cur_ctx, "domain_error", "not_less_than_zero");
+
+	if (num_sign(&p2) < 0)
+		return throw_error(q, &p2, q->st.cur_ctx, "domain_error", "not_less_than_zero");
+
+	if (num_sign(&p3) < 1)
+		return throw_error(q, &p3, q->st.cur_ctx, "domain_error", "not_less_than_one");
+
+	mpz_t t1, t2, t3;
+	mp_int_init(&t1);
+	mp_int_init(&t2);
+	mp_int_init(&t3);
+	mp_int m = int_operand(&p3, &t3);
+	mp_result r = mp_int_exptmod(int_operand(&p1, &t1), int_operand(&p2, &t2), m, &q->tmp_ival);
+
+	if ((r == MP_OK) && (mp_int_compare_value(m, 1) == 0))		// 0, not B^0
+		r = mp_int_set_value(&q->tmp_ival, 0);
+
+	mp_int_clear(&t1);
+	mp_int_clear(&t2);
+	mp_int_clear(&t3);
+	return (r == MP_OK) && accum_int(q) ? true : throw_oom(q, &p1);
+}
+
 // Q is X div Y and R is X mod Y, as in SWI: both floor, so X = Q*Y + R
 
 static bool bif_divmod_4(query *q)
@@ -2615,6 +2658,7 @@ builtins g_evaluable_bifs[] =
 	{"random_float", 0, bif_random_float_0, "-float", false, true, BLAH},
 	{"rand", 0, bif_rand_0, "-integer", false, true, BLAH},
 	{"gcd", 2, bif_gcd_2, "+integer,+integer,-integer", false, true, BLAH},
+	{"powm", 3, bif_powm_3, "+integer,+integer,+integer,-integer", false, true, BLAH},
 	{"popcount", 1, bif_popcount_1, "+integer,-integer", false, true, BLAH},
 	{"lsb", 1, bif_lsb_1, "+integer,-integer", false, true, BLAH},
 	{"msb", 1, bif_msb_1, "+integer,-integer", false, true, BLAH},

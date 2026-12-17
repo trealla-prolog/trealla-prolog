@@ -488,9 +488,9 @@ static bool format_into(stringbuf *sb, const char *src, int srclen, bool dq, boo
 		} else if (ch == (dq?'"':'\'')) {
 			if (!sb_try_putchar(sb, '\\')) return false;
 			if (!sb_try_putchar(sb, ch)) return false;
-		} else if ((!json && (ch > 127) && is_space_utf8(ch))
-			|| (!json && ((ch == 0x85) || (ch == 0xA0) || (ch == 0x2007) || (ch == 0x202f)))
-			|| (!json && (ch < ' '))) {
+		} else if ((!json && (ch > 127) && is_space_utf8(ch))	// C0 and C1 controls too, as SWI and Scryer
+			|| (!json && ((ch == 0xA0) || (ch == 0x2007) || (ch == 0x202f)))
+			|| (!json && ((ch < ' ') || ((ch >= 0x80) && (ch <= 0x9F))))) {
 			snprintf(tmpbuf, sizeof(tmpbuf), "\\x%x\\", ch);
 			if (!sb_try_strcat(sb, tmpbuf)) return false;
 		} else if (json && (ch < ' ')) {

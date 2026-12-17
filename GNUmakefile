@@ -454,6 +454,7 @@ LIBOBJECTS +=  \
 	library/tmp/concurrent.o \
 	library/tmp/clpb.o \
 	library/tmp/clpz.o \
+	library/tmp/crypto.o \
 	library/tmp/curl.o \
 	library/tmp/debug.o \
 	library/tmp/dif.o \

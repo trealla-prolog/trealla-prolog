@@ -38,7 +38,7 @@ hash(octet_sha1, 'dög', [encoding(octet), algorithm(sha1)], '675901bbb5a60dee3b
 hash(octet_then_utf8, abc, [encoding(octet), encoding(utf8)], 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad').
 
 errs([
-	bad_algorithm-[algorithm(md5)]-domain_error(algorithm, md5),
+	bad_algorithm-[algorithm(md4)]-domain_error(algorithm, md4),
 	bad_option-[salt(x)]-domain_error(hash_option, salt(x)),
 	bad_key-[hmac(f(x))]-domain_error(hash_option, hmac(f(x))),
 	big_code-[hmac([300])]-domain_error(hash_option, hmac([300])),

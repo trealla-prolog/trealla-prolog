@@ -1,5 +1,6 @@
 // TLS through mbed TLS: 4.x, and 3.6 LTS with the random generator handed over that 4.x keeps to itself.
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -26,6 +27,10 @@
 #endif
 
 #include <mbedtls/psa_util.h>
+
+#if (MBEDTLS_VERSION_MAJOR == 3) && defined(MBEDTLS_PKCS5_C)
+#include <mbedtls/pkcs5.h>
+#endif
 
 #if USE_THREADS && !defined(MBEDTLS_THREADING_C)
 #warning "mbed TLS was built without MBEDTLS_THREADING_C: TLS in two threads at once is unsafe"
@@ -552,13 +557,31 @@ void tls_close(tls_conn *c)
 // Hashes and HMACs through PSA, where 4.x keeps them. An empty HMAC key is given as one zero byte, which PSA
 // accepts where it refuses none, and which HMAC pads to the same block of zeros.
 
+static psa_algorithm_t hash_alg(enum tls_hash algo)
+{
+	switch (algo) {
+	case TLS_SHA256: return PSA_ALG_SHA_256;
+	case TLS_SHA384: return PSA_ALG_SHA_384;
+	case TLS_SHA512: return PSA_ALG_SHA_512;
+	case TLS_SHA1: return PSA_ALG_SHA_1;
+	case TLS_SHA224: return PSA_ALG_SHA_224;
+	case TLS_MD5: return PSA_ALG_MD5;
+	case TLS_RIPEMD160: return PSA_ALG_RIPEMD160;
+	case TLS_SHA3_224: return PSA_ALG_SHA3_224;
+	case TLS_SHA3_256: return PSA_ALG_SHA3_256;
+	case TLS_SHA3_384: return PSA_ALG_SHA3_384;
+	case TLS_SHA3_512: return PSA_ALG_SHA3_512;
+	default: return PSA_ALG_NONE;		// SHA-512/256 and BLAKE2, which mbed TLS lacks
+	}
+}
+
 size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *data, size_t len, unsigned char *out)
 {
-	if (!tls_start())
-		return 0;
-
-	psa_algorithm_t alg = algo == TLS_SHA512 ? PSA_ALG_SHA_512 : algo == TLS_SHA384 ? PSA_ALG_SHA_384 : PSA_ALG_SHA_256;
+	psa_algorithm_t alg = hash_alg(algo);
 	size_t n = 0;
+
+	if ((alg == PSA_ALG_NONE) || !tls_start())
+		return 0;
 
 	if (!key)
 		return psa_hash_compute(alg, data, len, out, TLS_HASH_MAX, &n) == PSA_SUCCESS ? n : 0;
@@ -576,6 +599,276 @@ size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *
 	psa_status_t st = psa_mac_compute(id, PSA_ALG_HMAC(alg), data, len, out, TLS_HASH_MAX, &n);
 	psa_destroy_key(id);
 	return st == PSA_SUCCESS ? n : 0;
+}
+
+bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len)
+{
+	psa_algorithm_t alg = hash_alg(algo);
+
+	if ((alg == PSA_ALG_NONE) || !tls_start())
+		return false;
+
+	psa_key_derivation_operation_t op = PSA_KEY_DERIVATION_OPERATION_INIT;
+	bool ok = (psa_key_derivation_setup(&op, PSA_ALG_PBKDF2_HMAC(alg)) == PSA_SUCCESS)
+		&& (psa_key_derivation_input_integer(&op, PSA_KEY_DERIVATION_INPUT_COST, iterations) == PSA_SUCCESS)
+		&& (psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_SALT, salt, saltlen) == PSA_SUCCESS)
+		&& (psa_key_derivation_input_bytes(&op, PSA_KEY_DERIVATION_INPUT_PASSWORD, pw, pwlen) == PSA_SUCCESS)
+		&& (psa_key_derivation_output_bytes(&op, out, len) == PSA_SUCCESS);
+	psa_key_derivation_abort(&op);
+
+	// 3.6 builds PSA's PBKDF2 only when configured through PSA, which isn't the default; its PKCS#5 module has it.
+
+#if (MBEDTLS_VERSION_MAJOR == 3) && defined(MBEDTLS_PKCS5_C)
+	if (!ok)
+		ok = !mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_type_from_psa_alg(alg), pw, pwlen, salt, saltlen, iterations,
+			(uint32_t)len, out);
+#endif
+
+	return ok;
+}
+
+// The ciphers PSA offers, by OpenSSL's names. Block ciphers run unpadded, padding done here, as PSA has no PKCS#7
+// for ECB.
+
+static const struct {
+	const char *name;
+	psa_key_type_t type;
+	size_t keylen, ivlen, block;
+	psa_algorithm_t alg;
+	bool aead;
+} g_ciphers[] = {
+	{"aes-128-ecb", PSA_KEY_TYPE_AES, 16, 0, 16, PSA_ALG_ECB_NO_PADDING, false},
+	{"aes-192-ecb", PSA_KEY_TYPE_AES, 24, 0, 16, PSA_ALG_ECB_NO_PADDING, false},
+	{"aes-256-ecb", PSA_KEY_TYPE_AES, 32, 0, 16, PSA_ALG_ECB_NO_PADDING, false},
+	{"aes-128-cbc", PSA_KEY_TYPE_AES, 16, 16, 16, PSA_ALG_CBC_NO_PADDING, false},
+	{"aes-192-cbc", PSA_KEY_TYPE_AES, 24, 16, 16, PSA_ALG_CBC_NO_PADDING, false},
+	{"aes-256-cbc", PSA_KEY_TYPE_AES, 32, 16, 16, PSA_ALG_CBC_NO_PADDING, false},
+	{"aes-128-ctr", PSA_KEY_TYPE_AES, 16, 16, 1, PSA_ALG_CTR, false},
+	{"aes-192-ctr", PSA_KEY_TYPE_AES, 24, 16, 1, PSA_ALG_CTR, false},
+	{"aes-256-ctr", PSA_KEY_TYPE_AES, 32, 16, 1, PSA_ALG_CTR, false},
+	{"aes-128-gcm", PSA_KEY_TYPE_AES, 16, 12, 1, PSA_ALG_GCM, true},
+	{"aes-192-gcm", PSA_KEY_TYPE_AES, 24, 12, 1, PSA_ALG_GCM, true},
+	{"aes-256-gcm", PSA_KEY_TYPE_AES, 32, 12, 1, PSA_ALG_GCM, true},
+	{"chacha20-poly1305", PSA_KEY_TYPE_CHACHA20, 32, 12, 1, PSA_ALG_CHACHA20_POLY1305, true},
+};
+
+static int crypt_key(psa_key_type_t type, size_t keylen, psa_algorithm_t alg, const unsigned char *key, mbedtls_svc_key_id_t *id)
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_set_key_type(&attr, type);
+	psa_set_key_bits(&attr, keylen * 8);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+	psa_set_key_algorithm(&attr, alg);
+	return psa_import_key(&attr, key, keylen, id) == PSA_SUCCESS ? TLS_CRYPT_OK : TLS_CRYPT_ERROR;
+}
+
+// GCM takes a tag of 4, 8 or 12 to 16 bytes and any IV length; ChaCha20-Poly1305 a tag of 16 and an IV of 12.
+
+static int crypt_aead(int c, bool enc, const unsigned char *key, const unsigned char *iv, size_t ivlen, const unsigned char *aad, size_t aadlen, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen, unsigned char *tag, size_t taglen)
+{
+	bool gcm = g_ciphers[c].alg == PSA_ALG_GCM;
+
+	if (gcm ? !ivlen : (ivlen != 12))
+		return TLS_CRYPT_IV;
+
+	if (gcm ? ((taglen != 4) && (taglen != 8) && ((taglen < 12) || (taglen > 16))) : (taglen != 16))
+		return TLS_CRYPT_TAG;
+
+	psa_algorithm_t alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(g_ciphers[c].alg, taglen);
+	mbedtls_svc_key_id_t id;
+	unsigned char *buf = malloc(len + taglen + 1);
+
+	if (!buf)
+		return TLS_CRYPT_ERROR;
+
+	int rc = crypt_key(g_ciphers[c].type, g_ciphers[c].keylen, alg, key, &id);
+	bool have_key = rc == TLS_CRYPT_OK;
+	size_t n = 0;
+
+	if ((rc == TLS_CRYPT_OK) && enc) {
+		if ((psa_aead_encrypt(id, alg, iv, ivlen, aad, aadlen, in, len, buf, len + taglen, &n) != PSA_SUCCESS)
+			|| (n != len + taglen))
+			rc = TLS_CRYPT_ERROR;
+		else {
+			memcpy(out, buf, len);
+			memcpy(tag, buf + len, taglen);
+			*outlen = len;
+		}
+	} else if (rc == TLS_CRYPT_OK) {
+		memcpy(buf, in, len);
+		memcpy(buf + len, tag, taglen);
+		psa_status_t st = psa_aead_decrypt(id, alg, iv, ivlen, aad, aadlen, buf, len + taglen, out, len + 1, &n);
+
+		if (st == PSA_ERROR_INVALID_SIGNATURE)
+			rc = TLS_CRYPT_FAILED;
+		else if (st != PSA_SUCCESS)
+			rc = TLS_CRYPT_ERROR;
+		else
+			*outlen = n;
+	}
+
+	if (have_key)
+		psa_destroy_key(id);
+
+	mbedtls_platform_zeroize(buf, len + taglen);
+	free(buf);
+	return rc;
+}
+
+// A name in any case, as OpenSSL takes them.
+
+static bool same_name(const char *a, const char *b)
+{
+	while (*a && (tolower((unsigned char)*a) == tolower((unsigned char)*b)))
+		a++, b++;
+
+	return !*a && !*b;
+}
+
+int tls_cipher_aead(const char *name)
+{
+	for (size_t c = 0; c < sizeof(g_ciphers)/sizeof(*g_ciphers); c++) {
+		if (same_name(g_ciphers[c].name, name))
+			return g_ciphers[c].aead;
+	}
+
+	return -1;
+}
+
+int tls_crypt(const char *name, bool enc, const unsigned char *key, size_t keylen, const unsigned char *iv, size_t ivlen, const unsigned char *aad, size_t aadlen, bool padding, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen, unsigned char *tag, size_t taglen)
+{
+	int c = 0, nciphers = sizeof(g_ciphers)/sizeof(*g_ciphers);
+
+	while ((c < nciphers) && !same_name(g_ciphers[c].name, name))
+		c++;
+
+	*outlen = 0;
+
+	if (c == nciphers)
+		return TLS_CRYPT_CIPHER;
+
+	if (g_ciphers[c].aead != (tag != NULL))
+		return g_ciphers[c].aead ? TLS_CRYPT_NO_TAG : TLS_CRYPT_TAG;
+
+	if (keylen != g_ciphers[c].keylen)
+		return TLS_CRYPT_KEY;
+
+	if (!tls_start())
+		return TLS_CRYPT_ERROR;
+
+	if (g_ciphers[c].aead)
+		return crypt_aead(c, enc, key, iv, ivlen, aad, aadlen, in, len, out, outlen, tag, taglen);
+
+	size_t block = g_ciphers[c].block, pad = 0;
+	padding = padding && (block > 1);
+
+	if (g_ciphers[c].ivlen && (ivlen != g_ciphers[c].ivlen))
+		return TLS_CRYPT_IV;
+
+	if (!padding && (len % block))
+		return enc ? TLS_CRYPT_LENGTH : TLS_CRYPT_FAILED;
+
+	if (padding && !enc && (!len || (len % block)))
+		return TLS_CRYPT_FAILED;
+
+	if (padding && enc)
+		pad = block - (len % block);
+
+	unsigned char *buf = malloc(len + pad + 1);
+
+	if (!buf)
+		return TLS_CRYPT_ERROR;
+
+	memcpy(buf, in, len);
+	memset(buf + len, (int)pad, pad);
+	mbedtls_svc_key_id_t id;
+	int rc = crypt_key(g_ciphers[c].type, keylen, g_ciphers[c].alg, key, &id);
+
+	if (rc == TLS_CRYPT_OK) {
+		psa_cipher_operation_t op = PSA_CIPHER_OPERATION_INIT;
+		size_t n = 0, last = 0;
+		bool ok = (enc ? psa_cipher_encrypt_setup(&op, id, g_ciphers[c].alg)
+			: psa_cipher_decrypt_setup(&op, id, g_ciphers[c].alg)) == PSA_SUCCESS;
+		ok = ok && (!g_ciphers[c].ivlen || (psa_cipher_set_iv(&op, iv, ivlen) == PSA_SUCCESS));
+		ok = ok && (psa_cipher_update(&op, buf, len + pad, out, len + pad + block, &n) == PSA_SUCCESS);
+		ok = ok && (psa_cipher_finish(&op, out + n, len + pad + block - n, &last) == PSA_SUCCESS);
+		psa_cipher_abort(&op);
+		psa_destroy_key(id);
+		n += last;
+
+		if (!ok)
+			rc = TLS_CRYPT_ERROR;
+		else if (padding && !enc) {
+			size_t p = out[n-1];
+			unsigned char bad = (p < 1) || (p > block);
+
+			for (size_t i = 0; !bad && (i < p); i++)
+				bad |= out[n-1-i] != p;
+
+			if (bad)
+				rc = TLS_CRYPT_FAILED;
+			else
+				*outlen = n - p;
+		} else
+			*outlen = n;
+	}
+
+	mbedtls_platform_zeroize(buf, len + pad);
+	free(buf);
+	return rc;
+}
+
+// mbed TLS has no Ed25519.
+
+int tls_ed25519_public(const unsigned char *seed, unsigned char *pub)
+{
+	(void)seed, (void)pub;
+	return -1;
+}
+
+int tls_ed25519_sign(const unsigned char *seed, const void *data, size_t len, unsigned char *sig)
+{
+	(void)seed, (void)data, (void)len, (void)sig;
+	return -1;
+}
+
+int tls_ed25519_verify(const unsigned char *pub, const void *data, size_t len, const unsigned char *sig)
+{
+	(void)pub, (void)data, (void)len, (void)sig;
+	return -1;
+}
+
+// X25519 as an ECDH on Montgomery's curve, which clamps the scalar as RFC 7748 does.
+
+int tls_x25519(const unsigned char *scalar, const unsigned char *point, unsigned char *out)
+{
+	if (!tls_start())
+		return -1;
+
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
+	psa_set_key_bits(&attr, 255);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
+	mbedtls_svc_key_id_t id;
+	psa_status_t st = psa_import_key(&attr, scalar, 32, &id);
+
+	if (st != PSA_SUCCESS)
+		return st == PSA_ERROR_NOT_SUPPORTED ? -1 : 0;
+
+	size_t n = 0;
+	st = psa_raw_key_agreement(PSA_ALG_ECDH, id, point, 32, out, 32, &n);
+	psa_destroy_key(id);
+
+	if (st == PSA_ERROR_NOT_SUPPORTED)
+		return -1;
+
+	unsigned char any = 0;
+
+	for (int i = 0; (st == PSA_SUCCESS) && (i < 32); i++)
+		any |= out[i];
+
+	return (st == PSA_SUCCESS) && (n == 32) && any ? 1 : 0;
 }
 
 // ECDSA, through PSA. A signature is DER outside, r and s inside.
