@@ -30,6 +30,7 @@ void list_insert_after(list *l, void *old, void *new);
 void *list_remove(list *l, void *old);
 void *list_pop_front(list *l);
 void *list_pop_back(list *l);
+void list_append(list *l, list *from);
 
 void *list_front(list *l);
 void *list_back(list *l);
