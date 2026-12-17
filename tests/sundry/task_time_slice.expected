@@ -8,3 +8,5 @@ atomic_bump: ok
 plain_bump_control: ok
 tabled: ok
 gensym_unique: ok
+no_builtin: ok
+no_builtin_redo: ok

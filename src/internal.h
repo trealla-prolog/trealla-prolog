@@ -783,6 +783,7 @@ struct choice_ {
 	bool succeed_on_retry:1;
 	bool reset:1;
 	bool owns_pr:1;						// pushed by a clause matcher, so it holds st.pr's reference
+	bool rerun_on_retry:1;				// a task preempted at this goal: run it afresh, see do_yield_before()
 	uint8_t residue_depth;				// q->residue_depth here, restored on retry
 	uint8_t capture_depth;				// q's open captures at a reset/3, see bif_shift_1()
 	pl_idx hook_tp;						// q->hook_tp here, restored on retry
@@ -1237,7 +1238,7 @@ struct query_ {
 	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
-	bool goal_trap;							// inference_limit, stack_over or cancel_due armed: one test per goal while none is
+	uint8_t goal_trap;						// inference_limit, stack_over, cancel_due or a slice armed: one test per goal while none is
 	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
 	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
 	uint64_t gc_alloc;						// global heap cells taken since the last collection

@@ -63,13 +63,20 @@ static void msleep(int ms)
 
 #define SCHED_IO_BACKSTOP_MS 1000
 
-bool do_yield(query *q, int msecs)
+// Only tasks, and WASI top-level queries, can yield; anything else carries on.
+
+static bool can_yield(const query *q)
 {
 #ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
+	return q->is_task || q->pl->is_query;
 #else
-	if (!q->is_task)
+	return q->is_task;
 #endif
+}
+
+bool do_yield(query *q, int msecs)
+{
+	if (!can_yield(q))
 		return true;
 
 	CHECKED(push_choice(q));
@@ -82,11 +89,7 @@ bool do_yield(query *q, int msecs)
 
 bool do_yield_then(query *q, bool status)
 {
-#ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
-#else
-	if (!q->is_task)
-#endif
+	if (!can_yield(q))
 		return true;
 
 	// Push a choice point with the same result as the goal we hijacked
@@ -119,11 +122,7 @@ bool do_yield_then(query *q, bool status)
 
 bool do_yield_now(query *q)
 {
-#ifdef __wasi__
-	if (!q->is_task && !q->pl->is_query)
-#else
-	if (!q->is_task)
-#endif
+	if (!can_yield(q))
 		return true;
 
 	CHECKED(push_choice(q));
@@ -133,10 +132,33 @@ bool do_yield_now(query *q)
 	return false;
 }
 
+// A slice up before the goal at q->st.instr, as in a loop that calls no builtin: the goal runs afresh on resuming.
+
+bool do_yield_before(query *q)
+{
+	if (!can_yield(q))
+		return true;
+
+	CHECKED(push_choice(q));
+	GET_CURR_CHOICE()->rerun_on_retry = true;
+	q->total_goals--;									// counted again when it runs
+	q->yield_at = 0;
+	q->yielded = true;
+	q->tmo_msecs = q->is_task ? 0 : monotonic_time_in_usec() / 1000 + 1;
+	q->retry = QUERY_RETRY;
+	return false;
+}
+
+// The goal trap carries the check, so a slice is up at any goal and not only after a builtin.
+
 void do_yield_at(query *q, unsigned int time_in_ms)
 {
+	if (!can_yield(q))
+		return;
+
 	q->yield_at = monotonic_time_in_usec() / 1000;		// a clock change must not stretch or cut a slice
 	q->yield_at += time_in_ms > 0 ? time_in_ms : 1;
+	q->goal_trap |= TRAP_SLICE;
 }
 
 // Yield knowing what we are actually waiting for, so the scheduler can
