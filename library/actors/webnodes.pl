@@ -366,7 +366,7 @@ connect_steps(WS, self(CName, CInc, CMax, Keys, Own), U, Deadline, peer(AName, A
 	;	unexpected(T)
 	),
 	(memberchk(AName, Own) -> refuse(self) ; true),
-	((conn(AName, AInc, _, _, _, _) ; acked(AName, AInc, _)) -> refuse(known(AName, AInc)) ; true),
+	((acked(AName, AInc, _) ; conn(AName, AInc, _, _, _, _)) -> refuse(known(AName, AInc)) ; true),	% mark first: see register/10
 	(peer_key(Keys, AName, Cookie, _) -> true ; refuse(no_key)),
 	random_hex(16, Nc),
 	Data = data(AName, AInc, AMax, CName, CInc, CMax, U, Na, Nc),
@@ -873,7 +873,7 @@ notify_up(Name) :-
 
 node_self(Name) :- '$node_name'(Name).
 
-nodes(Names) :- findall(N, conn(N, _, _, _, _, _), Names).
+nodes(Names) :- findall(N, conn(N, _, _, _, _, _), Ns), list_to_set(Ns, Names).	% two for a moment in a swap
 
 % node_connect(+Node) connects, if not connected already. One that can't be made raises existence_error(node, Node),
 % with why in its context.
@@ -1052,7 +1052,9 @@ join_acked(Name, Inc, W, J) :-
 known_as(U, Name, R0, Ws, R) :-
 	take_dial(U, Ws),
 	(	\+ node(_, _) -> R = refused(not_started)
-	;	R0 == ok -> (U \== Name -> retractall(dialled_as(U, _)), assertz(dialled_as(U, Name)) ; true), R = ok
+	;	R0 == ok ->
+		(U \== Name, \+ dialled_as(U, Name) -> retractall(dialled_as(U, _)), assertz(dialled_as(U, Name)) ; true),
+		R = ok
 	;	R = R0
 	).
 
@@ -1094,20 +1096,18 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 % handshake from it acked, stops at the challenge (confirm/4), so one that dialled has given the other up: if this
 % node dialled the other, and registered it before its challenge to this one (Since), the other is given up too, as
 % in both dialling at once it was registered after. A URL dialled is recorded as reaching the peer, in place of any
-% it reached before; an accepted one's waiters are the dials that joined it.
+% it reached before; an accepted one's waiters are the dials that joined it. Readers without the lock take no
+% connection as node down: in a duplicate swap the new one goes in before the old comes out, and an acked mark comes
+% out only after, so a reader that looks for the mark first always finds one or the other; one that goes down comes
+% out before its count is raised, as before.
 
 register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
-	(nonvar(U) -> take_dial(U, Ws) ; take_acked(WS, Ws)),
 	(	\+ node(_, _) -> Reg = stopped
 	;	conn(Name, OldInc, _, _, Old, OldDialler) ->
 		(	OldInc == Inc, OldDialler \== Dialler, \+ given_up(Dialler, Name, Since) ->
 			node(self(Me, _, _, _, _), _),
 			(Me @> Name -> Keep = true ; Keep = false),
-			(	Dialler == Keep ->
-				retract(conn(Name, _, _, _, Old, _)),
-				Reg = duplicate(Old)
-			;	Reg = duplicate(W)
-			)
+			(Dialler == Keep -> Reg = duplicate(Old) ; Reg = duplicate(W))
 		;	retract(conn(Name, _, _, _, Old, _)),
 			take_down(Name, D),
 			Reg = replaced(Old, D)
@@ -1117,6 +1117,7 @@ register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 	(	Reg == stopped -> true
 	;	Reg == duplicate(W) -> true
 	;	assertz(conn(Name, Inc, Max, WS, W, Dialler)),
+		(Reg = duplicate(Old) -> retract(conn(Name, _, _, _, Old, _)) ; true),
 		registered_now(N0),
 		N is N0 + 1,
 		retractall(registered(_)),
@@ -1124,7 +1125,8 @@ register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 		retractall(conn_seq(Name, _)),
 		assertz(conn_seq(Name, N))
 	),
-	(	nonvar(U), U \== Name, Reg \== stopped ->
+	(nonvar(U) -> take_dial(U, Ws) ; take_acked(WS, Ws)),
+	(	nonvar(U), U \== Name, Reg \== stopped, \+ dialled_as(U, Name) ->
 		retractall(dialled_as(U, _)),
 		assertz(dialled_as(U, Name))
 	;	true
