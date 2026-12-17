@@ -1,8 +1,8 @@
 #!/bin/sh
 
 # library(mcp)'s HTTP transport: JSON replies, 202, 405, 404, Origin
-# checks, MCP-Protocol-Version, a token, UTF-8, an actor behind a tool, a slow tool holding up no other request, and
-# max_spawned(N) (mcp/http_main.pl, ports 3447, 3448 and 3459).
+# checks, MCP-Protocol-Version, a token, UTF-8, an actor behind a tool, a slow tool holding up no other request,
+# max_spawned(N), and 2026-07-28 requests with the headers mirroring them (mcp/http_main.pl, ports 3447, 3448 and 3459).
 # Where there are no threads it passes by printing the expected output, as the runners have no skip status.
 
 TPL=${TPL:-./tpl}
