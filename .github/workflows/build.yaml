@@ -149,6 +149,8 @@
             diff tests/misc/nodes_alias_dials.expected nodes_alias_dials.out
             ./tpl -q -f tests/misc/nodes_dial_timeout.pl -g halt > nodes_dial_timeout.out
             diff tests/misc/nodes_dial_timeout.expected nodes_dial_timeout.out
+            ./tpl -q -f tests/misc/nodes_pg_swap.pl -g halt > nodes_pg_swap.out
+            diff tests/misc/nodes_pg_swap.expected nodes_pg_swap.out
         - name: Tool loop, MCP and A2A
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out

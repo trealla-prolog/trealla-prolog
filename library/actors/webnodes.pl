@@ -90,6 +90,16 @@ unless the peer closed it first.
 
 locked(G) :- with_mutex('$webnodes', G).
 
+% Puts each of News in, then takes out the facts matching Old that were there before, so a reader without the lock
+% finds the old or the new, never neither: assertz puts News after them. One thread at a time writes Old's facts, so
+% the count holds.
+
+swap_facts(Old, News) :-
+	findall(x, Old, Xs),
+	length(Xs, N),
+	forall(member(New, News), assertz(New)),
+	forall(between(1, N, _), once(retract(Old))).
+
 % The dialects offered and accepted, the first a peer offers being taken: tpl-node.2 adds code/3 and code_reply/2, and
 % need_code(Missing) as a spawn's answer. Tests take tpl-node.2 away.
 
@@ -600,8 +610,7 @@ start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 			locked((
 				retractall(starting),
 				retractall(slot(_, _)),
-				retractall(own(_)),
-				assertz(own(Own)),
+				swap_facts(own(_), [own(Own)]),
 				assertz(node(self(Name, Inc, Max, Keys, Own), info(Port, Scheme, Path, Tick, T)))
 			)),
 			task_send(S, '$node_go'(Ref, go))
@@ -1597,8 +1606,7 @@ pg(seed(URLs)) :- !, actor_spawn(webnodes:seed(URLs), _).
 pg(_).
 
 pg_local_call(join(G, Pid, Card)) :-
-	retractall(pg_local(G, Pid, _)),
-	assertz(pg_local(G, Pid, Card)),
+	swap_facts(pg_local(G, Pid, _), [pg_local(G, Pid, Card)]),
 	(	pg_mon(Pid, _) -> true
 	;	actor_monitor(Pid, Ref),
 		assertz(pg_mon(Pid, Ref))
@@ -1618,14 +1626,13 @@ pg_local_call(leave(G, Pid)) :-
 pg_remote_msg(join(G, P, Card), Node) :-
 	ground(G),
 	pg_own(P, Node),
-	retractall(pg_remote(Node, G, P, _)),
-	assertz(pg_remote(Node, G, P, Card)).
+	swap_facts(pg_remote(Node, G, P, _), [pg_remote(Node, G, P, Card)]).
 pg_remote_msg(leave(G, P), Node) :-
 	retractall(pg_remote(Node, G, P, _)).
 pg_remote_msg(sync(Ms), Node) :-
 	is_list(Ms),
-	retractall(pg_remote(Node, _, _, _)),
-	forall((member(m(G, P, C), Ms), ground(G), pg_own(P, Node)), assertz(pg_remote(Node, G, P, C))).
+	findall(pg_remote(Node, G, P, C), (member(m(G, P, C), Ms), ground(G), pg_own(P, Node)), News),
+	swap_facts(pg_remote(Node, _, _, _), News).
 pg_remote_msg('$call'(From, nodes), Node) :-
 	level_of(Node, trusted),
 	nodes(Ns),
@@ -1962,7 +1969,7 @@ node_code(M) :-
 	;	prolog_load_context(file, F), read_file_to_string(F, Text0, []), declares(Text0, M) ->
 		atom_string(Text, Text0),
 		code_hash(Text, H),
-		locked((retractall(code_text(M, _, _, _)), assertz(code_text(M, H, Text, file(F)))))
+		locked(swap_facts(code_text(M, _, _, _), [code_text(M, H, Text, file(F))]))
 	;	code_text(M, _, _, _) -> true
 	;	throw(error(permission_error(declare, node_code, M), node_code/1))
 	).
