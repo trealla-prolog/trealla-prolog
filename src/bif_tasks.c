@@ -1674,6 +1674,73 @@ static query *lock_task(query *q, uint64_t task_id, thread **owner)
 // yet joined still has its tasks). Both go under the owner's tasks_guard, so a link asserted before a live answer is
 // seen by the notices sent after going down.
 
+// A sandboxed actor may send to, exit or kill only actors of its own sandbox: a tag set by '$task_sandbox'/1 and
+// passed on to all a task makes. Its death path is library code telling linked and watching actors of any sandbox,
+// so from '$task_actor_down' on it isn't checked. A target not found is left to the caller's existence error.
+
+static bool sandbox_bars(query *q, uint64_t task_id)
+{
+	if (!q->sandbox || q->actor_down)
+		return false;
+
+	thread *owner = find_task_owner(q, task_id);
+
+	if (!owner)
+		return false;
+
+	acquire_lock(&owner->tasks_guard);
+	const void *v = NULL;
+	bool found = owner->tasks
+		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
+	unsigned tag = found ? ((query*)v)->sandbox : 0;
+	release_lock(&owner->tasks_guard);
+	return found && (tag != q->sandbox);
+}
+
+// '$task_sandbox'(?Tag): this task's sandbox, 0 for none, or given one, puts this task in it. A task in a sandbox
+// stays there: it can't leave it or join another.
+
+static bool bif_sys_task_sandbox_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer_or_var);
+
+	if (is_var(p1)) {
+		cell tmp;
+		make_int(&tmp, q->sandbox);
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	if (!is_smallint(p1) || (get_smallint(p1) < 1) || (get_smallint(p1) > UINT_MAX))
+		return throw_error(q, p1, p1_ctx, "domain_error", "sandbox");
+
+	unsigned tag = (unsigned)get_smallint(p1);
+
+	if (q->sandbox == tag)
+		return true;
+
+	if (q->sandbox)
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,sandbox");
+
+	thread *owner = q->is_registered ? q->task_owner : NULL;		// another thread's send reads it under this lock
+	if (owner) acquire_lock(&owner->tasks_guard);
+	q->sandbox = tag;
+	if (owner) release_lock(&owner->tasks_guard);
+	return true;
+}
+
+// '$task_may_reach'(+Pid): Pid is an actor this task may send to, exit or kill, as sandbox_bars() says; else
+// permission_error(access, actor, Pid). For actor_exit/2, whose kill of a thread actor goes by thread_cancel/1.
+
+static bool bif_sys_task_may_reach_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+
+	if (sandbox_bars(q, (uint64_t)get_smallint(p1)))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
+	return true;
+}
+
 static bool bif_sys_task_alive_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
@@ -2008,6 +2075,10 @@ static bool bif_task_cancel_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	uint64_t task_id = (uint64_t)get_smallint(p1);
+
+	if (sandbox_bars(q, task_id))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
 	thread *owner = find_task_owner(q, task_id);
 
 	if (!owner)
@@ -2264,6 +2335,10 @@ static bool bif_task_send_2(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,nonvar);
 	uint64_t task_id = (uint64_t)get_smallint(p1);
+
+	if (sandbox_bars(q, task_id))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
 	thread *owner = find_task_owner(q, task_id);
 
 	if (!owner)
@@ -2306,6 +2381,10 @@ static bool bif_sys_task_send_after_4(query *q)
 	GET_NEXT_ARG(p3,nonvar);
 	GET_NEXT_ARG(p4,var);
 	uint64_t us = (uint64_t)get_smallint(p1), now = monotonic_time_in_usec();
+
+	if (is_smallint(p2) && sandbox_bars(q, (uint64_t)get_smallint(p2)))
+		return throw_error(q, p2, p2_ctx, "permission_error", "access,actor");
+
 	scheduler *s = sched_get(q);
 	thread *t = get_self_query(q);
 
@@ -2775,6 +2854,8 @@ builtins g_tasks_bifs[] =
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_create_actor", 3, bif_sys_task_create_actor_3, ":callable,-integer,-term", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
+	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
+	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},

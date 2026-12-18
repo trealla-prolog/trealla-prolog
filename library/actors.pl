@@ -634,11 +634,13 @@ actor_flag(F, B) :-
 	).
 
 % kill gets through a trap and ends the actor as killed; anything else is
-% an exit signal as from a linked death.
+% an exit signal as from a linked death. A sandboxed actor may exit only
+% its own sandbox's actors, a thread actor's kill included.
 
 actor_exit(P, Reason) :-
 	'$actor_target'(P, Pid, actor_exit/2),
 	( var(Reason) -> throw(error(instantiation_error, actor_exit/2)) ; true ),
+	( integer(Pid) -> '$task_may_reach'(Pid) ; true ),
 	task_self(Me),
 	(	Reason == kill
 	->	'$actor_kill'(Pid, Me, killed)

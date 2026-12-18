@@ -5083,6 +5083,7 @@ static query *create_subquery(query *q, cell *instr, bool is_task)
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
+	subq->sandbox = q->sandbox;				// a sandbox's tag holds in all it runs
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
@@ -5124,6 +5125,7 @@ static query *create_subquery_rebased(query *q, cell *instr, pl_idx num_cells, u
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;		// so a task joins the run queue of the thread that spawned it
 	subq->sig_block = q->sig_block;
+	subq->sandbox = q->sandbox;				// so a sandboxed actor's tasks and actors are its sandbox's too
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
@@ -5181,6 +5183,7 @@ query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
+	subq->sandbox = q->sandbox;
 	subq->depth_limit = q->depth_limit;
 	subq->is_callback = true;
 	subq->st.fp = FIRST_STACK_FRAME;

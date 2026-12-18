@@ -125,6 +125,7 @@ static bool bif_engine_create_4(query *q)
 	str->engine->is_engine = true;
 	str->engine->out_of = NULL;			// its output is its own, as in SWI
 	str->engine->trace = q->trace;
+	str->engine->sandbox = q->sandbox;		// an engine of a sandboxed actor is its sandbox's too
 
 	// A context is a frame index, meaningless in the engine: clone the call whole and number its variables from 0 for the engine's frame 0.
 

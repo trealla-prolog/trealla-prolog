@@ -431,7 +431,12 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
 ### Order of work
 
 1. On main, the time limit fix. Done (b93a2b8c).
-2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged.
+2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged. Built on 2026-12-18:
+   - `unsigned sandbox` on the query. `'$task_sandbox'(?Tag)` reads it, or sets it once: a task can't leave its sandbox or join another. Webnodes will call it as a sandboxed spawn's first goal, before any of the peer's code runs. Every task, subquery and engine a tagged task makes takes its tag as it is made.
+   - `task_send/2`, the send-after timer and `task_cancel/1` refuse a tagged task's act on a task of another tag with `permission_error(access, actor, Pid)`. `actor_exit/2` asks `'$task_may_reach'/1` first, as its kill of a thread actor goes by `thread_cancel/1`. An untagged task pays one test.
+   - Found in building: a death path sends exits, kills and `down`s to linked and watching actors of any tag, the node's own among them. So a task past `'$task_actor_down'` isn't checked; by then only library code runs in it.
+   - Found in building, for step 4: a timer to a name marks itself down before it sends, so it skips the check. Sends by name get their check in Prolog there, which `actor_send_after/4` needs too.
+   - `tests/sundry/task_sandbox.pl`: 22 checks, all three faults (no check, no death-path exemption, no inheritance) caught. skynet with a million actors on one thread: 101.43 and 101.45 billion instructions before and after, 0.02%. `make test`, `make misc` and the actor tests under ASan pass.
 3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module.
 4. The actor clauses and their run-time checks, by Pid, name and node.
 5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile.
