@@ -164,9 +164,19 @@ actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
 
 actor_spawn(Goal, Pid, Opts) :-
 	must_be(list, Opts),
-	(	'$task_sandboxed'(Tag)
-	->	'$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts)
-	;	memberchk(node(N), Opts), '$actor_node'(N, other, actor_spawn/3)
+	'$actor_spawn_route'(Opts, Route),
+	'$actor_spawn_by'(Route, Goal, Pid, Opts).
+
+% How actor_spawn/3 makes the actor, by '$actor_spawn_route'/2: a task actor; one of a sandbox's; or as node(N) or
+% thread(true) asks, else a task actor.
+
+'$actor_spawn_by'(task, Goal, Pid, Opts) :-
+	'$actor_spawn_task'(Goal, Pid, Opts).
+'$actor_spawn_by'(sandboxed, Goal, Pid, Opts) :-
+	'$task_sandboxed'(Tag),
+	'$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts).
+'$actor_spawn_by'(options, Goal, Pid, Opts) :-
+	(	memberchk(node(N), Opts), '$actor_node'(N, other, actor_spawn/3)
 	->	'$actor_spawn_node'(Goal, Pid, Opts, N)
 	;	memberchk(thread(true), Opts)
 	->	'$actor_spawn_thread'(Goal, Pid, Opts)

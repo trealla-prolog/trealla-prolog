@@ -1744,6 +1744,59 @@ static bool bif_sys_task_sandboxed_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// '$actor_spawn_route'(+Opts, -Route): how actor_spawn/3 makes an actor, found in one call, as a branch for each case
+// in Prolog cost a spawn more than the rest of the choice: sandboxed in a sandbox (as '$task_sandboxed'/1 succeeds),
+// options for options naming node/1 or thread/1 or holding a variable, else task. The atoms are looked up once.
+
+static pl_idx s_route_task = ERR_IDX, s_route_options = ERR_IDX, s_route_sandboxed = ERR_IDX;
+
+static pl_idx route_atom(query *q, pl_idx *cache, const char *name)
+{
+	pl_idx a = __atomic_load_n(cache, __ATOMIC_RELAXED);
+
+	if (a == ERR_IDX) {
+		a = new_atom(q->pl, name);
+		__atomic_store_n(cache, a, __ATOMIC_RELAXED);
+	}
+
+	return a;
+}
+
+static bool bif_sys_actor_spawn_route_2(query *q)
+{
+	GET_FIRST_ARG(p1,list_or_nil);
+	GET_NEXT_ARG(p2,var);
+	pl_idx *cache = &s_route_task;
+	const char *name = "task";
+
+	if (q->sandbox && !q->actor_down) {
+		cache = &s_route_sandboxed;
+		name = "sandboxed";
+	} else {
+		PROLOG_LIST_HANDLER(p1);
+
+		while (is_iso_list(p1)) {
+			cell *h = PROLOG_LIST_HEAD(p1);
+			h = deref(q, h, p1_ctx);
+
+			if (is_var(h) || (is_compound(h) && (get_arity(h) == 1)
+				&& (!CMP_STRING_TO_CSTR(q, h, "node") || !CMP_STRING_TO_CSTR(q, h, "thread")))) {
+				cache = &s_route_options;
+				name = "options";
+				break;
+			}
+
+			p1 = PROLOG_LIST_TAIL(p1);
+			p1 = deref(q, p1, p1_ctx);
+			p1_ctx = q->latest_ctx;
+		}
+	}
+
+	cell tmp;
+	make_atom(&tmp, route_atom(q, cache, name));
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
 // '$task_may_reach'(+Pid): Pid is an actor this task may send to, exit or kill, as sandbox_bars() says; else
 // permission_error(access, actor, Pid). For actor_exit/2, whose kill of a thread actor goes by thread_cancel/1.
 
@@ -2889,6 +2942,7 @@ builtins g_tasks_bifs[] =
 	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
 	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
 	{"$task_sandboxed", 1, bif_sys_task_sandboxed_1, "-integer", false, false, BLAH},
+	{"$actor_spawn_route", 2, bif_sys_actor_spawn_route_2, "+list,-atom", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
