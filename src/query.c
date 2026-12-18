@@ -3756,7 +3756,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 		if (is_cstring(c))
 			convert_owned_to_literal(m, c);
 
-		pr = inherit ? search_predicate(m, c) : find_predicate(m, c);
+		pr = inherit ? search_db_predicate(m, c) : find_predicate(m, c);
 		return pr ? thread_local_shadow(pr) : NULL;
 	}
 
@@ -3764,6 +3764,11 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 		pr = c->match;
 	else if (is_cstring(c))
 		convert_owned_to_literal(q->st.m, c);
+
+	if (q->st.m->is_sandbox) {
+		pr = find_predicate(q->st.m, c);				// its own only, whatever match the term has cached
+		return pr ? thread_local_shadow(pr) : NULL;
+	}
 
 	if (pr && pr->is_abolished) {
 		if ((pr = search_predicate(q->st.m, c)) != NULL)

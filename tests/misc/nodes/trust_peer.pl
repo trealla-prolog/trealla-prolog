@@ -1,6 +1,8 @@
 % Peer nodes for tests/misc/nodes_trust.sh. B, at port 3466, knows A by key k1 and trusts it. C, at port 3467, knows A
 % by key k2 and restricts it: A may reach echo and counter, spawn worker/1 and lists:length/2, two at once, at 40 terms
-% a second. secret counts what reaches it, for echo to report.
+% a second. secret counts what reaches it, for echo to report. D, at port 3469, knows A by key k3 and sandboxes it: A
+% may reach echo, spawn worker/1 and report_tag/1, and any goal safe_goal/1 passes in '$sandbox_1', three at once.
+% ledger/1 and wipe/0 are D's own, for a sandboxed goal not to reach.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -22,6 +24,17 @@ peer(c) :-
 	actor_spawn(counter(0), _, [name(counter)]),
 	actor_spawn(counter(0), _, [name(secret)]),
 	actor_recv(_).
+peer(d) :-
+	a(A),
+	node_start([port(3469), name('ws://127.0.0.1:3469/node'), tick(2),
+		peers([peer(A, k3, sandboxed([names([echo]), entry_points([worker/1, report_tag/1]), max_spawns(3)]))])]),
+	actor_spawn(echo, _, [name(echo)]),
+	actor_recv(_).
+
+:- dynamic(ledger/1).
+ledger(1).
+
+wipe :- retractall(ledger(_)).
 
 echo :-
 	actor_recv(M),
@@ -39,6 +52,10 @@ echo('$call'(From, Req)) :-
 echo(groups(From)) :-
 	pg_groups(Gs),
 	actor_send(From, groups(Gs)).
+echo(facts(From, M, F/N)) :-
+	functor(H, F, N),
+	findall(H, catch(M:H, _, fail), Hs),
+	actor_send(From, facts(M, F, Hs)).
 
 counter(N) :-
 	actor_recv(M),
@@ -50,6 +67,10 @@ worker(From) :-
 	actor_self(Me),
 	actor_send(From, started(Me)),
 	worker_loop(From).
+
+report_tag(From) :-
+	'$task_sandbox'(T),
+	actor_send(From, tag(T)).
 
 worker_loop(From) :-
 	actor_recv(M),

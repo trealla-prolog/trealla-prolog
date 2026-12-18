@@ -1545,6 +1545,7 @@ struct module_ {
 	bool run_init:1;
 	bool reading_file;					// its module/2 file is being read: filename is that file, not its name
 	bool bif_overrides;					// some predicate here is_bif_override, read unlocked by get_builtin_term()
+	bool is_sandbox;					// a sandbox's ('$sandbox_module'/1): database builtins here see its own predicates only
 };
 
 #define OP_NAMES_BITS 8192

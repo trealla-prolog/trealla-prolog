@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, not built. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 3 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -56,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The sandboxed level is designed in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The sandboxed level is designed, and being built, in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -317,7 +317,7 @@ The proposal:
 
 ## The sandboxed level
 
-Designed on 2026-12-18 and not built. Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
+Designed on 2026-12-18, and built as far as step 3 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
 
 ### What was found
 
@@ -350,7 +350,7 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 
 **A module per sandbox.**
 - Each `peer(Pattern, Key, sandboxed(Opts))` entry gets a module, named by its place in the list (`'$sandbox_1'` and so on), made at its first spawn.
-- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. Code the owner wants a sandbox to reach goes in an entry point or a library.
+- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. A flag in C makes the module's database builtins see its own predicates only, as otherwise they fall back to `user`'s (Order of work, 3). Code the owner wants a sandbox to reach goes in an entry point or a library.
 - One per entry, not per peer name: a pattern can match any number of names, a module can't be dropped, and a pattern's key is shared by its group anyway (Closing the gaps, 1). The peers of one entry share its facts.
 
 **The actors of a sandbox.**
@@ -437,7 +437,13 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
    - Found in building: a death path sends exits, kills and `down`s to linked and watching actors of any tag, the node's own among them. So a task past `'$task_actor_down'` isn't checked; by then only library code runs in it.
    - Found in building, for step 4: a timer to a name marks itself down before it sends, so it skips the check. Sends by name get their check in Prolog there, which `actor_send_after/4` needs too.
    - `tests/sundry/task_sandbox.pl`: 22 checks, all three faults (no check, no death-path exemption, no inheritance) caught. skynet with a million actors on one thread: 101.43 and 101.45 billion instructions before and after, 0.02%. `make test`, `make misc` and the actor tests under ASan pass.
-3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module.
+3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module. Built on 2026-12-18:
+   - `sandboxed(Opts)` takes a restricted peer's options and `budget(N)`, `memory(Bytes)` and `modules(Names)`, checked and kept for steps 5 and 6. `library(sandbox)` loads with the first sandboxed entry, as it adds 10 ms to a start.
+   - The module is `'$sandbox_I'` for the I-th entry of `peers(...)`, made at its first spawn, and the tag is I. `node_stop/0` doesn't drop a module, so a node started again in the same process with its entries in another order would give one sandbox another's facts.
+   - The check runs in the connection's reader, as a restricted peer's does, and gives the term to act on (`allowed/4`). An allowed spawn goes to `'$node'` as `in_sandbox(Tag, G)`, which sets the tag before G runs: an entry point as `user:Goal`, any other goal as `'$sandbox_I':Goal`. The check runs on a copy of the goal.
+   - Found in building: in a module without a predicate of its own, `retract/1`, `retractall/1`, `clause/2` and `abolish/1` fell back to `user`'s. A sandboxed `retractall(ledger(_))` emptied the node's own `ledger/1`, and `clause/2` read it, and `safe_goal/1` passes both, as acting on the goal's own module. In SWI, `retract/1` and `retractall/1` act on the module's own predicate only, but `clause/2` reads `user`'s too.
+   - Decided: a flag in C, set by `'$sandbox_module'/1`, so the database builtins in a sandbox's module see its own predicates only (`search_db_predicate()`, and `find_db_predicate()` ignoring a match cached on the term). A call there still falls back at run time, but the check refuses one to a predicate the module lacks. `current_predicate/1` and `predicate_property/2` don't see `user`'s from there either. SWI's rule for `retract/1` on main is a separate question, on the to-do list.
+   - `nodes_trust.sh` has a fourth node, D, on port 3469, sandboxing A. A safe goal runs, and its fact is in the sandbox and not in `user`; D's `ledger/1` is neither read by `clause/2` nor emptied by `retractall/1`; a fact of the same name goes in the sandbox only; `halt`, `wipe` and `user:wipe` are refused; and an entry point runs under tag 1. It caught five faults: the module unflagged, `find_db_predicate()` without its sandbox test, no `safe_goal/1`, the goal run outside the module, and no tag. `make test`, `make misc`, and `make test` under ASan pass.
 4. The actor clauses and their run-time checks, by Pid, name and node.
 5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile.
 6. Sent code through `safe_load/2`, and a module name on two entries' lists refused.

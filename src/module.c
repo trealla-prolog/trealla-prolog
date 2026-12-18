@@ -353,6 +353,13 @@ predicate *search_predicate(module *m, cell *c)
 	return NULL;
 }
 
+// What a database builtin acts on: in a sandbox's module its own predicate only, so a sandboxed goal can't reach user's.
+
+predicate *search_db_predicate(module *m, cell *c)
+{
+	return m->is_sandbox ? find_predicate(m, c) : search_predicate(m, c);
+}
+
 // Exporting a builtin leaves an empty entry (and its importers' aliases) that must not hide it
 
 builtins *builtin_behind(const predicate *pr)
@@ -4545,6 +4552,7 @@ static module *module_reuse(prolog *pl)
 	m->in_quad = m->quad_recorded = m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = m->wild_goal_expansion = m->run_init = m->reading_file = false;
+	m->is_sandbox = false;
 	return m;
 }
 

@@ -1,5 +1,6 @@
-% Node A of tests/misc/nodes_trust.sh, at ws://127.0.0.1:3465/node, with no cookie: B by key k1, and C, matched by a
-% pattern, by k2. B trusts A; C restricts it (nodes/trust_peer.pl). Closing the gaps, 1, of docs/web-actors.md.
+% Node A of tests/misc/nodes_trust.sh, at ws://127.0.0.1:3465/node, with no cookie: B by key k1, C, matched by a
+% pattern, by k2, and D by k3. B trusts A; C restricts it and D sandboxes it (nodes/trust_peer.pl). Closing the gaps,
+% 1, and The sandboxed level, of docs/web-actors.md.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -9,12 +10,15 @@
 a('ws://127.0.0.1:3465/node').
 b('ws://127.0.0.1:3466/node').
 c('ws://127.0.0.1:3467/node').
+d('ws://127.0.0.1:3469/node').
 
 main :-
-	a(A), b(B), c(C),
-	node_start([port(3465), name(A), tick(2), peers([peer(B, k1, trusted), peer('ws://127.0.0.1:3467/*', k2, trusted)])]),
+	a(A), b(B), c(C), d(D),
+	node_start([port(3465), name(A), tick(2), peers([peer(B, k1, trusted), peer('ws://127.0.0.1:3467/*', k2, trusted),
+		peer(D, k3, trusted)])]),
 	await_node(B, 100),
 	await_node(C, 100),
+	await_node(D, 100),
 	say(keyed, yes),
 	trusted(B),
 	names(C),
@@ -25,6 +29,7 @@ main :-
 	monitors(C),
 	calls(C),
 	groups(B, C),
+	sandboxed(D),
 	insecure,
 	rate(C),
 	halt.
@@ -162,6 +167,55 @@ until_groups(B, Want, N, Got) :-
 	;	N > 1 -> \+ actor_recv('$never_sent', [timeout(0.05)]), N1 is N - 1, until_groups(B, Want, N1, Got)
 	;	Got = Gs
 	).
+
+% D sandboxes A. A goal safe_goal/1 passes runs in '$sandbox_1', where its facts go, one of a name D has too
+% included; D's own predicates are out of reach, called, read or retracted; an unsafe goal is refused; and an entry
+% point runs as D's code, under the sandbox's tag.
+
+sandboxed(D) :-
+	run_on(D, (X is 2 + 3, assertz(note(X))), R1),
+	say(sandboxed_safe_goal, R1),
+	facts(D, '$sandbox_1', note/1, F1),
+	say(fact_in_sandbox, F1),
+	facts(D, user, note/1, F2),
+	say(fact_not_in_user, F2),
+	run_on(D, (clause(ledger(Y), true) -> assertz(seen(Y)) ; assertz(seen(none))), R2),
+	facts(D, '$sandbox_1', seen/1, F3),
+	say(clause_of_user_fact, R2-F3),
+	run_on(D, retractall(ledger(_)), R3),
+	facts(D, user, ledger/1, F4),
+	say(retractall_of_user_fact, R3-F4),
+	run_on(D, assertz(ledger(2)), R4),
+	facts(D, user, ledger/1, F5),
+	facts(D, '$sandbox_1', ledger/1, F6),
+	say(same_name_fact, R4-F5-F6),
+	run_on(D, halt, E1),
+	say(unsafe_refused, E1),
+	run_on(D, wipe, E2),
+	say(user_predicate_refused, E2),
+	run_on(D, user:wipe, E3),
+	say(user_qualified_refused, E3),
+	facts(D, user, ledger/1, F7),
+	say(user_facts_after, F7),
+	actor_self(Me),
+	actor_spawn(report_tag(Me), _, [node(D)]),
+	(actor_recv(tag(T), [timeout(5)]) -> say(entry_point_tag, T) ; say(entry_point_tag, timeout)).
+
+% Goal spawned on N and waited for: its exit reason, or the error its spawn raised.
+
+run_on(N, Goal, R) :-
+	catch(
+		(	actor_spawn(Goal, P, [node(N), monitor(Ref)]),
+			(actor_recv(down(Ref, P, R0), [timeout(5)]) -> R = R0 ; R = timeout)
+		),
+		error(E, _),
+		R = E).
+
+facts(N, M, PI, Hs) :-
+	actor_self(Me),
+	actor_send(echo@N, facts(Me, M, PI)),
+	PI = F/_,
+	(actor_recv(facts(M, F, Hs0), [timeout(5)]) -> Hs = Hs0 ; Hs = timeout).
 
 % With peers(...), plain ws:// goes only to loopback and named hosts.
 
