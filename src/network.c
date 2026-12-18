@@ -269,7 +269,62 @@ int tpl_domain_server(const char *name, bool udp)
 #endif
 }
 
-int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
+#if !defined(__wasi__)
+static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline);
+
+static void sock_nonblocking(tpl_sock s, bool on)
+{
+#if defined(_WIN32)
+	u_long flag = on;
+	ioctlsocket(s, FIONBIO, &flag);
+#else
+	int flag = on;
+	ioctl(s, FIONBIO, &flag);
+#endif
+}
+
+// A connect begun on a non-blocking socket, seen through: 1 when made, 0 with errno set when refused or failed (the
+// next address may do), -1 with errno set when interrupted (as wait_sock() sets it) or ETIMEDOUT once the deadline
+// has passed.
+
+static int connect_wait(query *q, tpl_sock s, uint64_t deadline)
+{
+	int r = wait_sock(q, s, true, NULL, deadline);
+
+	if (r <= 0) {
+		if (r < 0)
+			errno = ETIMEDOUT;
+
+		return -1;
+	}
+
+	int err = 0;
+	socklen_t len = sizeof(err);
+
+	if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len) < 0) {
+		TPL_SOCK_ERRNO();
+		return 0;
+	}
+
+	if (err) {
+#if defined(_WIN32)
+		WSASetLastError(err);
+		TPL_SOCK_ERRNO();
+#else
+		errno = err;
+#endif
+		return 0;
+	}
+
+	return 1;
+}
+#endif
+
+// Each address in turn, on a non-blocking socket waited for as reads are, so an alarm, an interrupt or
+// thread_cancel/1 reaches it and a deadline, if not 0, bounds the whole: a host that never answers can't hold the
+// caller for as long as the OS allows. The lookup can't be cut short, but counts against the deadline.
+
+int tpl_connect(query *q, const char *hostname, unsigned port, bool udp, bool nodelay, uint64_t deadline)
 {
 #if !defined(__wasi__)
 	NET_CHECK_METAL();
@@ -301,15 +356,30 @@ int tpl_connect(const char *hostname, unsigned port, bool udp, bool nodelay)
 		int flag = 1;
 		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char*)&flag, sizeof(flag));
 		//setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &flag, sizeof(flag));
+		sock_nonblocking(fd, true);
+		int r = connect(fd, rp->ai_addr, rp->ai_addrlen) != -1;
 
-		if (connect(fd, rp->ai_addr, rp->ai_addrlen) != -1)
+		if (!r) {
+			TPL_SOCK_ERRNO();
+
+			if ((errno == EINPROGRESS) || (errno == EAGAIN) || (errno == EWOULDBLOCK) || (errno == EINTR))
+				r = connect_wait(q, fd, deadline);
+		}
+
+		if (r > 0) {
+			sock_nonblocking(fd, false);
 			break;
+		}
 
 		// Saved before the cleanup below, which may clobber it.
 
-		TPL_SOCK_ERRNO();
 		save_errno = errno;
 		tpl_sock_close(fd);
+
+		if (r < 0) {
+			rp = NULL;		// interrupted or out of time: no more addresses
+			break;
+		}
 	}
 
 	freeaddrinfo(result);
@@ -1033,16 +1103,12 @@ static uint64_t read_deadline(stream *str)
 	return monotonic_time_in_usec() + (uint64_t)str->timeout_ms * 1000;
 }
 
-#if defined(_WIN32)
-// select() rather than WSAPoll(), on the SOCKET under the stream's descriptor (see tpl_sock_fd()).
-static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
+#if !defined(__wasi__)
+// The wait itself, on the OS's socket (a SOCKET on Windows), until deadline if not 0: 1 when ready, 0 with errno set
+// if interrupted (EINTR) or the stream held closed under it (EPIPE), -1 once the deadline has passed.
+
+static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline)
 {
-	if (fd < 0)
-		return true;
-
-	SOCKET sock = SOCK_OF(fd);
-	uint64_t deadline = read_deadline(str);
-
 	// Held while it waits, so another thread's close leaves the stream be (stream_hold()).
 
 	if (str)
@@ -1051,7 +1117,7 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 	for (;;) {
 		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
 			errno = EINTR;
-			return false;
+			return 0;
 		}
 
 		// A stream this builtin holds closed by another thread: a read of that socket finds end of file, its reading
@@ -1059,88 +1125,63 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 
 		if (stream_held_closing(q)) {
 			if (str && !for_write && str->close_pending)
-				return true;
+				return 1;
 
 			errno = EPIPE;
-			return false;
+			return 0;
 		}
 
 		int wait_ms;
 
-		if (!next_wait_ms(q, deadline, &wait_ms)) {
-			str->timed_out = true;
-			errno = EINTR;
-			return false;
-		}
+		if (!next_wait_ms(q, deadline, &wait_ms))
+			return -1;
 
-		fd_set fds;
+#if defined(_WIN32)
+		// select() rather than WSAPoll(). One that waits holds a non-overlapped socket for as long, and a send() from
+		// another thread (a linda server answering one client from another's thread) queues behind it: poll, and
+		// sleep outside. A connect that failed shows in the exceptions, not as writable.
+
+		fd_set fds, efds;
 		FD_ZERO(&fds);
 		FD_SET(sock, &fds);
-
-		// A select() that waits holds a non-overlapped socket for as long, and a send() from another thread
-		// (a linda server answering one client from another's thread) queues behind it: poll, and sleep outside.
+		FD_ZERO(&efds);
+		FD_SET(sock, &efds);
 		struct timeval tv = { 0, 0 };
 
 		int n = for_write
-			? select(0, NULL, &fds, NULL, &tv)	// nfds ignored on Windows
+			? select(0, NULL, &fds, &efds, &tv)	// nfds ignored on Windows
 			: select(0, &fds, NULL, NULL, &tv);
 
 		if (n != 0)
-			return true;	// ready, or select() itself errored - let the real call report it
+			return 1;	// ready, or select() itself errored - let the real call report it
 
 		Sleep(wait_ms < 1 ? 0 : 1);
-	}
-}
-
-bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str); }
-bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true, NULL); }
-#elif !defined(__wasi__)
-static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
-{
-	if (fd < 0)
-		return true;
-
-	uint64_t deadline = read_deadline(str);
-
-	// Held while it waits, so another thread's close leaves the stream be (stream_hold()).
-
-	if (str)
-		stream_hold_str(q, str);
-
-	for (;;) {
-		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
-			errno = EINTR;
-			return false;
-		}
-
-		// A stream this builtin holds closed by another thread: a read of that socket finds end of file, its reading
-		// side shut; any other wait fails, so as not to wait on or spin at it.
-
-		if (stream_held_closing(q)) {
-			if (str && !for_write && str->close_pending)
-				return true;
-
-			errno = EPIPE;
-			return false;
-		}
-
-		int wait_ms;
-
-		if (!next_wait_ms(q, deadline, &wait_ms)) {
-			str->timed_out = true;
-			errno = EINTR;
-			return false;
-		}
-
-		struct pollfd pfd = { .fd = fd, .events = for_write ? POLLOUT : POLLIN };
+#else
+		struct pollfd pfd = { .fd = sock, .events = for_write ? POLLOUT : POLLIN };
 		int n = poll(&pfd, 1, wait_ms);
 
 		if ((n < 0) && (errno == EINTR))
 			continue;		// a signal: round again, where an alert or interrupt is seen
 
 		if (n != 0)
-			return true;	// ready, or poll() itself errored - let the real call report it
+			return 1;	// ready, or poll() itself errored - let the real call report it
+#endif
 	}
+}
+
+static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
+{
+	if (fd < 0)
+		return true;
+
+	int r = wait_sock(q, SOCK_OF(fd), for_write, str, read_deadline(str));
+
+	if (r < 0) {
+		str->timed_out = true;
+		errno = EINTR;
+	}
+
+	return r > 0;
 }
 
 bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str); }
@@ -1179,23 +1220,12 @@ bool tpl_accept_ssl(query *q, stream *str, unsigned ms)
 
 		tpl_set_nonblocking(str);
 		uint64_t deadline = monotonic_time_in_usec() + (uint64_t)ms * 1000;
-		int timeout_ms = str->timeout_ms;
 		int r;
 
 		while ((r = tls_handshake(c)) < 0) {
-			uint64_t now = monotonic_time_in_usec();
-
-			if (now >= deadline)
-				break;
-
-			str->timeout_ms = (int)((deadline - now + 999) / 1000);
-
-			if (!tpl_wait_fd(q, fd, r == TLS_WANT_WRITE, str))
+			if (wait_sock(q, (tpl_sock)sock, r == TLS_WANT_WRITE, str, deadline) <= 0)
 				break;
 		}
-
-		str->timeout_ms = timeout_ms;
-		str->timed_out = false;
 
 		if (r != 1) {
 			tls_close(c);
@@ -1217,6 +1247,54 @@ bool tpl_accept_ssl(query *q, stream *str, unsigned ms)
 	(void)str;
 	(void)ms;
 	return false;
+#endif
+}
+
+// A client's TLS handshake on str's socket, made non-blocking and waited for as reads are, so an interrupt or cancel
+// reaches it, within deadline if not 0. False if it failed, with reason set, or with reason NULL and errno set if
+// interrupted (as wait_sock() sets it) or ETIMEDOUT once the deadline had passed.
+
+bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason)
+{
+#if TPL_FEATURE_TLS && !defined(__wasi__)
+	int fd = fileno(str->fp_in);
+	tls_conn *c = tls_connect_start((intptr_t)SOCK_OF(fd), hostname, verify, cafile, reason);
+
+	if (!c)
+		return false;
+
+	tpl_set_nonblocking(str);
+	*reason = NULL;
+	int r;
+
+	while ((r = tls_handshake(c)) < 0) {
+		int w = wait_sock(q, SOCK_OF(fd), r == TLS_WANT_WRITE, str, deadline);
+
+		if (w <= 0) {
+			if (w < 0)
+				errno = ETIMEDOUT;
+
+			break;
+		}
+	}
+
+	if (r == 0)
+		*reason = tls_connect_failed(c);
+
+	if (r != 1) {
+		int err = errno;
+		tls_close(c);
+		errno = err;
+		return false;
+	}
+
+	str->sslptr = c;
+	return true;
+#else
+	(void)q;
+	(void)deadline;
+	str->sslptr = tpl_enable_ssl(fileno(str->fp_in), hostname, false, verify, cafile, reason);
+	return str->sslptr != NULL;
 #endif
 }
 

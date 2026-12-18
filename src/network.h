@@ -4,7 +4,7 @@
 
 // -1 with errno set if the socket fails, or -2 with reason set if TLS can't load the key or certificate.
 extern int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *keyfile, const char *certfile, const char **reason);
-extern int tpl_connect(const char *hostname, unsigned port, bool is_udp, bool is_nodelay);
+extern int tpl_connect(query *q, const char *hostname, unsigned port, bool is_udp, bool is_nodelay, uint64_t deadline);
 
 extern int tpl_domain_server(const char *name, bool is_udp);
 extern int tpl_domain_connect(const char *name, bool is_udp);
@@ -19,6 +19,7 @@ extern int tpl_sock_send(stream *str, const void *src, size_t len);
 #endif
 extern void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason);
 extern bool tpl_accept_ssl(query *q, stream *str, unsigned ms);
+extern bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason);
 extern const char *tpl_servername(stream *str);
 extern size_t tpl_read(void *ptr, size_t len, stream *str);
 extern int tpl_getline(char **lineptr, size_t *n, query *q, stream *str);
