@@ -522,6 +522,7 @@ static bool bif_sys_client_5(query *q)
 	int udp = 0, nodelay = 1, ssl = 0, domain = 0, level = 0, verify = 1;
 	hostname[0] = path[0] = '\0';
 	unsigned port = 80;
+	uint64_t timeout_us = 0;
 	char *filename = NULL;
 
 	// Host:Port is taken as it is, not parsed as text, so an IPv6 host keeps its colons.
@@ -608,6 +609,12 @@ static bool bif_sys_client_5(query *q)
 
 				if (is_integer(c))
 					level = (int)get_smallint(c);
+			} else if (!CMP_STRING_TO_CSTR(q, c, "timeout")) {
+				c = deref(q, c + 1, c_ctx);
+				double secs = is_smallint(c) ? (double)get_smallint(c) : is_float(c) ? get_float(c) : 0.0;
+
+				// Bounds the connect and a TLS handshake; library(sockets) makes it the stream's read timeout too.
+				timeout_us = secs <= 0.0 ? 0 : secs >= 1e9 ? UINT64_C(1000000000000000) : (uint64_t)(secs * 1e6);
 			}
 		}
 
@@ -631,12 +638,20 @@ static bool bif_sys_client_5(query *q)
 	if (ssl && !TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
 
+	// One deadline for the connect, over every address the name has, and the handshake, both waited for as reads
+	// are: an interrupt, a time limit, a signal or thread_cancel/1 reaches them.
+
+	uint64_t deadline = timeout_us ? monotonic_time_in_usec() + timeout_us : 0;
 	int fd = domain
 		? tpl_domain_connect(path, udp)
-		: tpl_connect(hostname, port, udp, nodelay);
+		: tpl_connect(q, hostname, port, udp, nodelay, deadline);
 
-	if (fd == -1)
+	if (fd == -1) {
+		if (!domain && (errno == EINTR))
+			return throw_timeout(q);
+
 		return throw_error(q, p1, p1_ctx, "socket_error", tpl_socket_errname(errno));
+	}
 
 	int n = new_stream(q->pl);
 
@@ -693,13 +708,18 @@ static bool bif_sys_client_5(query *q)
 		// given, not by the address connected to: a caller can resolve and
 		// vet an address itself, connect to just that, and still verify the name.
 
-		str->sslptr = tpl_enable_ssl(fd, server_name ? server_name : hostname, false, verify, cafile, &reason);
-
-		if (!str->sslptr) {
+		if (!tpl_connect_ssl(q, str, server_name ? server_name : hostname, verify, cafile, deadline, &reason)) {
+			int err = errno;
 			str->ssl = false;
 			stream_close(q, n);
 
-			return throw_error(q, p1, p1_ctx, "ssl_error", reason ? reason : "handshake_failed");
+			if (!reason && (err == EINTR))
+				return throw_timeout(q);
+
+			if (!reason)
+				return throw_error(q, p1, p1_ctx, "socket_error", tpl_socket_errname(err));
+
+			return throw_error(q, p1, p1_ctx, "ssl_error", reason);
 		}
 	}
 
@@ -780,15 +800,30 @@ static bool bif_sys_client_tls_4(query *q)
 		return ssl_unavailable(q);
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
-	int fd = fileno(str->fp_in);
 	const char *hostname = C_STR(q, p1);
 	bool verify = CMP_STRING_TO_CSTR(q, p2, "false") != 0;
 	const char *cafile = is_atom(p3) ? C_STR(q, p3) : NULL;
 	const char *reason;
-	str->sslptr = tls_upgrade(str, fd, hostname, false, verify, cafile, &reason);
 
-	if (!str->sslptr)
-		return throw_error(q, p1, p1_ctx, "ssl_error", reason ? reason : "handshake_failed");
+	// Stepped on the socket made non-blocking, as '$client'/5's is, so a time limit or thread_cancel/1 reaches it.
+
+	bool nb = str->sock_nb;
+	bool ok = tpl_connect_ssl(q, str, hostname, verify, cafile, 0, &reason);
+	int err = errno;
+
+	if (!nb) {
+		tpl_set_blocking(str);
+		str->sock_nb = false;
+	}
+
+	if (!ok && !reason && (err == EINTR))
+		return throw_timeout(q);
+
+	if (!ok && !reason)
+		return throw_error(q, p1, p1_ctx, "socket_error", tpl_socket_errname(err));
+
+	if (!ok)
+		return throw_error(q, p1, p1_ctx, "ssl_error", reason);
 
 	str->ssl = true;						// as $server_tls/2
 	return true;

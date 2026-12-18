@@ -23,6 +23,8 @@
 %  * `verify(+Boolean)`: With SSL, check the server's certificate chain and that it names the host (default true)
 %  * `cacert(+Filename)`: With SSL, trust the CAs in Filename instead of the system store
 %  * `server_name(+Host)`: With SSL, send Host as the server name (SNI) and verify the certificate against it, rather than the address connected to
+%  * `timeout(+Secs)`: The stream's read timeout, as set_stream/2's. It also bounds connecting, over every address the
+%    host has, and the TLS handshake as a whole, which throw `socket_error(etimedout, Address)` if they take longer
 %  * `alias(+Alias)`: Set an alias to the stream
 %  * `eof_action(+Action)`: Defined what happens if the end of the stream is reached. Values: `error`, `eof_code` and `reset`.
 %  * `type(+Type)`: Type can be `text` or `binary`. Defines the type of the stream, if it's optimized for plain text

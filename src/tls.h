@@ -36,6 +36,13 @@ extern int tls_handshake(tls_conn *c);
 
 extern tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason);
 
+// tls_connect() in steps, as tls_accept_start() is: tls_connect_start() fails only as setting up can (unavailable,
+// cacert_load_failed, handshake_failed), tls_handshake() goes on from there, and tls_connect_failed() gives the
+// reason a handshake failed before the one not done is dropped with tls_close().
+
+extern tls_conn *tls_connect_start(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason);
+extern const char *tls_connect_failed(tls_conn *c);
+
 extern int tls_read(tls_conn *c, void *dst, int len);
 extern int tls_write(tls_conn *c, const void *src, int len);
 extern const char *tls_servername(tls_conn *c);

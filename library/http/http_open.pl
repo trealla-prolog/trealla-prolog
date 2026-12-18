@@ -30,7 +30,9 @@ Options are those of SWI-Prolog, less proxies and keep-alive:
     most, unless redirect(false). A redirect to another scheme, host or
     port drops authorization/1 and the Authorization, Proxy-Authorization
     and Cookie request headers.
-  * timeout(+Seconds): on the connection's reads.
+  * timeout(+Seconds): on the connection's reads, and on connecting,
+    the TLS handshake included, which raises socket_error(etimedout, Addr)
+    if it takes longer.
   * address_filter(:Filter): connect only to an address IP for which
     call(Filter, Host, IP) succeeds, as tcp_connect/3 does, at every hop of
     a redirect; ip_class/2 in library(socket) tells which are public, as in
@@ -272,15 +274,15 @@ credential_option(request_header(Name=_)) :-
 
 connect(url(Scheme, Host, Port, _), S, Options) :-
 	atom_chars(HostA, Host),
-	(Scheme == https -> tls_options(Options, TLSOpts), SockOpts = [ssl(true)|TLSOpts] ; SockOpts = []),
+	(memberchk(timeout(T), Options), T \== infinite -> SockOpts = [timeout(T)|SockOpts0] ; SockOpts = SockOpts0),
+	(Scheme == https -> tls_options(Options, TLSOpts), SockOpts0 = [ssl(true)|TLSOpts] ; SockOpts0 = []),
 	(	memberchk(address_filter(Filter), Options) ->
 		socket:'$address_pairs'(HostA, Pairs),
 		(Scheme == https -> AtOpts = [server_name(HostA)|SockOpts] ; AtOpts = SockOpts),
 		socket:'$connect_allowed'(Pairs, HostA, Filter, http_open:connect_at(Port, AtOpts),
 			error(socket_error(enoent, HostA:Port), http_open/3), http_open/3, none, S)
 	;	socket_client_open(HostA:Port, S, SockOpts)
-	),
-	(memberchk(timeout(T), Options), T \== infinite -> set_stream(S, timeout(T)) ; true).
+	).
 
 % An address vetted, connected to by its number, TLS taking the name from the URL.
 

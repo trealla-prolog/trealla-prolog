@@ -49,6 +49,7 @@ struct tls_conn_ {
 	intptr_t sock;
 	char *servername;			// the name a client asked a server for (SNI)
 	bool is_server, eintr, handshaken;
+	bool verify, is_ip;			// a client's, for tls_connect_failed()
 };
 
 // The shared server configuration. Each tls_server_setup() adds its key and certificate (a list, kept until the
@@ -438,7 +439,7 @@ static bool is_ip_address(const char *s)
 	return strspn(s, "0123456789.") == strlen(s);
 }
 
-tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
+tls_conn *tls_connect_start(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
 {
 	*reason = "handshake_failed";
 
@@ -478,17 +479,33 @@ tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const ch
 	}
 
 	mbedtls_ssl_set_bio(&c->ssl, c, bio_send, bio_recv, NULL);
+	c->verify = verify;
+	c->is_ip = is_ip_address(hostname);
+	*reason = NULL;
+	return c;
+}
 
-	if (handshake(c)) {
-		uint32_t flags = mbedtls_ssl_get_verify_result(&c->ssl);
+const char *tls_connect_failed(tls_conn *c)
+{
+	uint32_t flags = mbedtls_ssl_get_verify_result(&c->ssl);
 
-		// A certificate that fails for any other reason fails for that, as OpenSSL checks the name last.
-		if ((flags == MBEDTLS_X509_BADCERT_CN_MISMATCH) && verify)
-			*reason = is_ip_address(hostname) ? "ip_address_mismatch" : "hostname_mismatch";
-		else if (flags && (flags != (uint32_t)-1) && verify)
-			*reason = "certificate_verify_failed";
+	// A certificate that fails for any other reason fails for that, as OpenSSL checks the name last.
+	if ((flags == MBEDTLS_X509_BADCERT_CN_MISMATCH) && c->verify)
+		return c->is_ip ? "ip_address_mismatch" : "hostname_mismatch";
 
-		free_conn(c);
+	if (flags && (flags != (uint32_t)-1) && c->verify)
+		return "certificate_verify_failed";
+
+	return "handshake_failed";
+}
+
+tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
+{
+	tls_conn *c = tls_connect_start(sock, hostname, verify, cafile, reason);
+
+	if (c && (tls_handshake(c) != 1)) {
+		*reason = tls_connect_failed(c);
+		tls_close(c);
 		return NULL;
 	}
 

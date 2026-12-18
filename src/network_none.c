@@ -70,7 +70,7 @@ int tpl_server(const char *hostname, unsigned port, bool is_udp, const char *key
 	return unavailable();
 }
 
-int tpl_connect(const char *hostname, unsigned port, bool is_udp, bool is_nodelay)
+int tpl_connect(query *q, const char *hostname, unsigned port, bool is_udp, bool is_nodelay, uint64_t deadline)
 {
 	(void)hostname; (void)port; (void)is_udp; (void)is_nodelay;
 	return unavailable();
@@ -106,6 +106,7 @@ void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, 
 }
 
 bool tpl_accept_ssl(query *q, stream *str, unsigned ms) { (void)q; (void)str; (void)ms; return false; }
+bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason) { (void)q; (void)str; (void)hostname; (void)verify; (void)cafile; (void)deadline; *reason = "unavailable"; return false; }
 const char *tpl_servername(stream *str) { (void)str; return NULL; }
 
 size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
