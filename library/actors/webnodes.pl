@@ -24,7 +24,7 @@ its writer and reader, the upgrade's checks and the handshake;
 node_start/1, node_stop/0, the registry, dials, a reader per connection,
 the writers on '$node_io', ticks and node down, with sends; links,
 monitors, exits and kills across nodes, and so actor_call/3; and remote
-spawns on thread '$node', actor_whereis/2 and links by Name@Node. From
+spawns on thread '$node' (a sandbox's on a thread of its own), actor_whereis/2 and links by Name@Node. From
 Closing the gaps: a key per peer and trust levels (1), process groups
 with nodeup notices and seeds (2), and code sent to other nodes by hash
 with node_code/1 and the spawn option code(Modules), in the dialect
@@ -77,8 +77,8 @@ unless the peer closed it first.
 				% or that wait for this node's dial WS to end
 :- dynamic(pending/4).		% Ref, Name, Caller, Kind: spawn(Link, MRef), whereis or url by Caller, awaiting Name's answer
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
-:- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
-:- dynamic(spawns_held/1).	% Spawns: those for thread '$node' while it starts, newest first
+:- dynamic(spawner/2).		% Which, Id: node, or sandbox(Tag), and the query of the thread spawning for other nodes there
+:- dynamic(spawns_held/2).	% Which, Spawns: those for its thread while it starts, newest first
 :- dynamic(spawned_by/2).	% Name, Id: a spawn for the restricted peer Name, its task Id, or pending(Ref) till it is made
 :- dynamic(all_watcher/1).	% Task: a monitor_nodes(true), told nodeup(Name) and nodedown(Name) for every connection
 :- dynamic(pg_local/3).		% Group, Pid, Card: a member on this node, written by '$pg' alone
@@ -1300,12 +1300,12 @@ allowed(sandboxed(R, S), T, C, T1) :-
 	sandboxed(T, R, S, C, T1).
 
 % A sandboxed peer's spawn: an entry point as for a restricted peer, and any other goal safe_goal/1 passes in the
-% sandbox's module, run there. Either way the actor runs under the sandbox's tag (in_sandbox/2), and so does each
-% it makes. Other terms are a restricted peer's.
+% sandbox's module, run there. Either way the actor runs under the sandbox's tag and limits (in_sandbox/4), and so
+% does each it makes. Other terms are a restricted peer's.
 
-sandboxed(spawn(Ref, From0, Goal, Opts), R, S, c(Name, Inc, _, _), spawn(Ref, From0, webnodes:in_sandbox(Tag, G), Opts)) :-
+sandboxed(spawn(Ref, From0, Goal, Opts), R, S, c(Name, Inc, _, _), spawn(Ref, From0, webnodes:in_sandbox(Tag, B, Mem, G), Opts)) :-
 	!,
-	S = s(_, Tag, _, _, _),
+	S = s(_, Tag, B, Mem, _),
 	within_rate(R),
 	ground(Ref),
 	peer_pid(From0, Name, _),
@@ -1317,10 +1317,12 @@ sandboxed(spawn(Ref, From0, Goal, Opts), R, S, c(Name, Inc, _, _), spawn(Ref, Fr
 sandboxed(T, R, _, C, T) :-
 	restricted(T, R, C).
 
-% An actor of a sandbox: the tag goes on before any of the peer's code runs, and no code can take it off.
+% An actor of a sandbox: the tag, its budget for each message it takes and its memory go on before any of the peer's
+% code runs, and no code can take them off. Past either limit the actor is ended.
 
-in_sandbox(Tag, G) :-
+in_sandbox(Tag, Budget, Memory, G) :-
 	'$task_sandbox'(Tag),
+	'$task_limits'(Budget, Memory),
 	call(G).
 
 restricted(send(To, _), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own).
@@ -2425,30 +2427,41 @@ spawn_reply(How, reply(Ref, D0), _@Name, Me) :-
 % Thread '$node', started by the first spawn from another node, holds the task actors spawned for other nodes and lasts
 % as long as the process. Each is spawned with node down's count for the peer as its reader had it, and if a node down
 % has run since, the spawn is undone and nothing answered, as the caller's node down tells it; its reply carries the
-% count too. While the thread starts, spawns are held for it, so nothing waits under the lock.
+% count too. While the thread starts, spawns are held for it, so nothing waits under the lock. A sandbox's spawns go to
+% a thread of its own, '$node_sandbox_I', started the same way, so an actor of its that never yields holds up only its
+% own sandbox (docs/web-actors.md, decision 3).
 
 spawn_on_node(M) :-
-	locked(spawner_for(M, S)),
+	spawn_thread(M, Which, Alias),
+	locked(spawner_for(Which, Alias, M, S)),
 	(S == held -> true ; task_send(S, M)).
 
-spawner_for(M, S) :-
-	(	spawner(S0), catch(thread_property('$node', status(running)), _, fail) -> S = S0
-	;	retract(spawns_held(Ms)) -> assertz(spawns_held([M|Ms])), S = held
-	;	thread_create(webnodes:spawner_main, _, [detached(true), alias('$node')]),
-		retractall(spawner(_)),
-		assertz(spawns_held([M])),
+spawn_thread(spawn(_, _, _, _, _, G, _), sandbox(Tag), Alias) :-
+	subsumes_term(webnodes:in_sandbox(_, _, _, _), G),		% binds nothing in another's goal, a variable's included
+	G = webnodes:in_sandbox(Tag, _, _, _),
+	integer(Tag),
+	!,
+	format(atom(Alias), "$node_sandbox_~d", [Tag]).
+spawn_thread(_, node, '$node').
+
+spawner_for(Which, Alias, M, S) :-
+	(	spawner(Which, S0), catch(thread_property(Alias, status(running)), _, fail) -> S = S0
+	;	retract(spawns_held(Which, Ms)) -> assertz(spawns_held(Which, [M|Ms])), S = held
+	;	thread_create(webnodes:spawner_main(Which), _, [detached(true), alias(Alias)]),
+		retractall(spawner(Which, _)),
+		assertz(spawns_held(Which, [M])),
 		S = held
 	).
 
-spawner_main :-
+spawner_main(Which) :-
 	task_self(Me),
-	locked(spawner_up(Me, Ms)),
+	locked(spawner_up(Which, Me, Ms)),
 	forall(member(M, Ms), spawn_one(M)),
 	spawner_loop.
 
-spawner_up(Me, Ms) :-
-	(retract(spawns_held(Ms0)) -> reverse(Ms0, Ms) ; Ms = []),
-	assertz(spawner(Me)).
+spawner_up(Which, Me, Ms) :-
+	(retract(spawns_held(Which, Ms0)) -> reverse(Ms0, Ms) ; Ms = []),
+	assertz(spawner(Which, Me)).
 
 spawner_loop :-
 	task_recv(M, []),

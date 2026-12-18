@@ -1729,6 +1729,67 @@ static bool bif_sys_task_sandbox_1(query *q)
 	return true;
 }
 
+// '$task_limits'(+Budget, +Memory): a sandboxed task's inferences for each message it takes and the memory it may
+// hold, in bytes, 0 for no limit, set once, as library(actors/webnodes) starts a sandbox's actor. All it makes take
+// them. Past either, the actor is ended, as the engine's goal trap says.
+
+static bool bif_sys_task_limits_2(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+
+	if (!q->sandbox || q->budget)
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,limits");
+
+	if (!is_smallint(p1) || (get_smallint(p1) < 1))
+		return throw_error(q, p1, p1_ctx, "domain_error", "budget");
+
+	if (!is_smallint(p2) || (get_smallint(p2) < 0))
+		return throw_error(q, p2, p2_ctx, "domain_error", "memory");
+
+	q->budget = (uint64_t)get_smallint(p1);
+	q->budget_at = q->total_goals + q->budget;
+
+	if (get_smallint(p2))
+		q->stack_limit = (uint64_t)get_smallint(p2);
+
+	q->goal_trap = goal_trap_armed(q);
+	return true;
+}
+
+// '$task_death_path': the actor's own catcher has caught what ends it, so a sandbox's limit, past, throws no more and
+// its death path runs. As the handler's first goal it marks the catcher, which sets this as it takes the ball, before
+// the handler's call is a goal the engine could throw at (begins_death_path() in bif_control.c).
+
+static bool bif_sys_task_death_path_0(query *q)
+{
+	q->death_path = true;
+	return true;
+}
+
+// '$task_limit_out'(-Why): the reason a sandbox's actor ends, once it has passed a limit: inference_limit_exceeded,
+// or resource_error(stack) for its memory. Fails before.
+
+static bool bif_sys_task_limit_out_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+
+	if (!q->limit_out)
+		return false;
+
+	if (q->limit_out == LIMIT_BUDGET) {
+		cell tmp;
+		make_atom(&tmp, new_atom(q->pl, "inference_limit_exceeded"));
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	cell *c = alloc_heap(q, 2);
+	CHECKED(c);
+	make_struct(c, new_atom(q->pl, "resource_error"), 1, 1);
+	make_atom(c+1, new_atom(q->pl, "stack"));
+	return unify(q, p1, p1_ctx, c, q->st.cur_ctx);
+}
+
 // '$task_sandboxed'(-Tag): the sandbox whose rules this task's acts follow; fails if it's in none, or once its death
 // path has begun, as sandbox_bars() lets that through.
 
@@ -2555,6 +2616,15 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 	return true;
 }
 
+// Taking a message renews a sandbox's budget, so a long-lived actor is bounded for each request (docs/web-actors.md,
+// decision 2). Not once it has run out: that ends the actor.
+
+static void renew_budget(query *q)
+{
+	if (q->budget && !q->limit_out)
+		q->budget_at = q->total_goals + q->budget;
+}
+
 // The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and drop the
 // receive's choice, which their once/1 left on top, else leave it to fail. Only this task takes from its mailbox.
 
@@ -2581,6 +2651,7 @@ static bool bif_sys_task_take_message_2(query *q)
 
 	unshare_cells(m->c, m->c->num_cells);
 	TPL_free(m);
+	renew_budget(q);
 
 	if (q->st.cp == (cp + 1))
 		drop_choice(q);
@@ -2637,6 +2708,7 @@ static bool bif_task_recv_1(query *q)
 			if (s) sched_unlock(s);
 			unshare_cells(m->c, m->c->num_cells);
 			TPL_free(m);
+			renew_budget(q);
 			drop_choice(q);
 			return true;
 		}
@@ -2861,6 +2933,7 @@ static bool do_task_recv(query *q, bool actor)
 				if (s) sched_unlock(s);
 				unshare_cells(m->c, m->c->num_cells);
 				TPL_free(m);
+				renew_budget(q);
 				drop_choice(q);
 				return true;
 			}
@@ -2942,6 +3015,9 @@ builtins g_tasks_bifs[] =
 	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
 	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
 	{"$task_sandboxed", 1, bif_sys_task_sandboxed_1, "-integer", false, false, BLAH},
+	{"$task_limits", 2, bif_sys_task_limits_2, "+integer,+integer", false, false, BLAH},
+	{"$task_limit_out", 1, bif_sys_task_limit_out_1, "-term", false, false, BLAH},
+	{"$task_death_path", 0, bif_sys_task_death_path_0, NULL, false, false, BLAH},
 	{"$actor_spawn_route", 2, bif_sys_actor_spawn_route_2, "+list,-atom", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},

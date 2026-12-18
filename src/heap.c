@@ -1445,6 +1445,7 @@ cell *alloc_queuen(query *q, unsigned qnum, const cell *c)
 		if (!ptr) return NULL;
 		b->queue = ptr;
 		b->q_size = n;
+		check_stack_limit(q);
 	}
 
 	cell *dst = b->queue + b->qp;

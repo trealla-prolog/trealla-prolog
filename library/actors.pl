@@ -308,18 +308,22 @@ actor_spawn(Goal, Pid, Opts) :-
 
 '$actor_task_body'(Goal) :-
 	task_self(Me),
-	'$call_cleanup'('$actor_run'(Goal, R), E, '$actor_caught'(Me, E, R)),
+	'$call_cleanup'('$actor_run'(Goal, R), E, ('$task_death_path', '$actor_caught'(Me, E, R))),
 	( R = exception(_) -> true ; '$actor_died'(Me, R) ).
 
 '$actor_run'(Goal, R) :-
 	'$sig_unblock'(0),
 	( Goal -> '$sig_unblock'(1), R = true ; '$sig_unblock'(1), R = false ).
 
-% A cancel is rethrown, as catch/3 would, so the task still ends.
+% A cancel is rethrown, as catch/3 would, so the task still ends, and so is the abort that ends a sandbox's actor past
+% its budget or memory, with the limit as its reason.
 
 '$actor_caught'(Me, E, R) :-
 	'$sig_unblock'(1),
-	(	'$actor_cancel_ball'(E)
+	(	'$task_limit_out'(Why)
+	->	'$actor_died'(Me, Why),
+		throw(E)
+	;	'$actor_cancel_ball'(E)
 	->	'$actor_died'(Me, cancelled),
 		throw(E)
 	;	R = exception(E),

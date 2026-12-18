@@ -398,9 +398,11 @@ static void free_slot_pages(slot_page *a)
 	}
 }
 
-// What the query has in use, against a thread's stack_limit(Bytes). It is
-// worked out only when an area takes a new page, which is rare, and the
-// engine throws on its next goal, where a throw is safe.
+// What the query has in use, against a thread's stack_limit(Bytes) or a
+// sandbox's memory: frames, choices, trail, slots, heap, and the solutions
+// findall/3 and its kind are collecting. It is worked out only when an area
+// takes a new page or a queue grows, which is rare, and the engine throws on
+// its next goal, where a throw is safe.
 
 void check_stack_limit(query *q)
 {
@@ -409,6 +411,10 @@ void check_stack_limit(query *q)
 
 	size_t slots = q->st.sp_page ? q->st.sp_page->base + (size_t)(q->st.sp - q->st.sp_page->slots) : 0;
 	size_t cells = q->heap_pages ? q->heap_pages->base + q->st.hp : 0;
+
+	for (unsigned i = 0; (i <= q->st.qnum) && (i < q->queues_alloc); i++)
+		cells += q->queues[i].queue ? q->queues[i].q_size : 0;
+
 	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
 		+ (size_t)q->st.tp * sizeof(trail) + slots * sizeof(slot) + cells * sizeof(cell);
 
@@ -4455,6 +4461,12 @@ static bool start_(query *q)
 		// limit reached, or a task cancelled. Each is cleared before its throw, so the handler
 		// runs unlimited; call_with_inference_limit/3 puts back the next
 		// limit out. One test per goal while none is armed.
+		//
+		// A sandbox's budget or memory passed ends its actor: limit_out stays, and each goal throws an abort, which
+		// catch/3 passes by, so neither a catch nor a cleanup keeps it going. Not inside a library's sig_atomic/1, which
+		// would be left half done, though a sandbox's or user's goal there is thrown at, as setup_call_cleanup/3 runs a
+		// setup so. The actor's own catcher stops the throws as it takes the ball (begins_death_path() in
+		// bif_control.c), so its death path runs.
 
 		if (q->goal_trap) {
 			const char *ball = NULL;
@@ -4465,7 +4477,11 @@ static bool start_(query *q)
 
 				if (q->stack_over) {
 					q->stack_over = false;
-					ball = "error(resource_error(stack),stack_limit)";
+
+					if (!q->budget)
+						ball = "error(resource_error(stack),stack_limit)";
+					else if (!q->limit_out)
+						q->limit_out = LIMIT_STACK;
 				} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
 					q->inference_limit = 0;
 					ball = "'$inference_limit_exceeded'";
@@ -4473,6 +4489,13 @@ static bool start_(query *q)
 					q->cancel_due = false;
 					ball = "error(unwind(abort),task_cancel/1)";
 				}
+
+				if (q->budget_at && (q->total_goals > q->budget_at) && !q->limit_out)
+					q->limit_out = LIMIT_BUDGET;
+
+				if (!ball && q->limit_out && !q->actor_down && !q->death_path
+					&& (!q->sig_block || (q->st.m == q->pl->user_m) || q->st.m->is_sandbox))
+					ball = "error('$abort'(sandbox_limit),sandbox)";
 
 				q->goal_trap = goal_trap_armed(q);
 			} else if (!q->yield_at)
@@ -5080,6 +5103,22 @@ query *query_create_threaded(module *m)
 	return t;
 }
 
+// A sandbox's limits hold in all its actors make: the budget afresh for a new actor or engine, what is left of it for
+// a query run inside this one's turn, and the memory limit as it is. Nothing for a query in no sandbox.
+
+void inherit_limits(query *subq, const query *q, bool fresh)
+{
+	if (!q->budget)
+		return;
+
+	uint64_t left = q->budget_at > q->total_goals ? q->budget_at - q->total_goals : 1;
+	subq->budget = q->budget;
+	subq->budget_at = subq->total_goals + (fresh ? q->budget : left);
+	subq->limit_out = fresh ? 0 : q->limit_out;
+	subq->stack_limit = q->stack_limit;
+	subq->goal_trap = goal_trap_armed(subq);
+}
+
 static query *create_subquery(query *q, cell *instr, bool is_task)
 {
 	query *subq = query_create_(q->st.m, is_task);
@@ -5089,6 +5128,7 @@ static query *create_subquery(query *q, cell *instr, bool is_task)
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
 	subq->sandbox = q->sandbox;				// a sandbox's tag holds in all it runs
+	inherit_limits(subq, q, false);
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
@@ -5131,6 +5171,7 @@ static query *create_subquery_rebased(query *q, cell *instr, pl_idx num_cells, u
 	subq->thread_ptr = q->thread_ptr;		// so a task joins the run queue of the thread that spawned it
 	subq->sig_block = q->sig_block;
 	subq->sandbox = q->sandbox;				// so a sandboxed actor's tasks and actors are its sandbox's too
+	inherit_limits(subq, q, is_task);
 	subq->st.fp = FIRST_STACK_FRAME;
 	subq->top = q->top;
 
@@ -5189,6 +5230,7 @@ query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
 	subq->sandbox = q->sandbox;
+	inherit_limits(subq, q, false);
 	subq->depth_limit = q->depth_limit;
 	subq->is_callback = true;
 	subq->st.fp = FIRST_STACK_FRAME;

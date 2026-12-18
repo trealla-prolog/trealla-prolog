@@ -51,5 +51,15 @@ sandbox_thread_option: tried(error(permission_error(spawn,option,thread(true)),a
 sandbox_max_spawns: spawns([ok,ok,resource_error(max_spawns),resource_error(max_spawns)])
 echo_after_sandbox: got
 actor_send_unsafe_elsewhere: permission_error(call,sandboxed,task_send/2)
+trusted_spawn_runs: while_looping
+entry_point_loop_ends: inference_limit_exceeded
+loop_ends: inference_limit_exceeded
+catch_all_loop_ends: inference_limit_exceeded
+cleanup_loop_ends: inference_limit_exceeded
+setup_loop_ends: inference_limit_exceeded
+long_list_ends: resource_error(stack)
+caught_long_list_ends: resource_error(stack)
+findall_list_ends: resource_error(stack)
+renewed_by_messages: true
 insecure: existence_error(node,'ws://10.255.255.1:3466/node')-insecure
 rate_limited: yes

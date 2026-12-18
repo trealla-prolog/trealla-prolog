@@ -1,0 +1,17 @@
+loop: inference_limit_exceeded
+builtins_loop: inference_limit_exceeded
+catch_all: inference_limit_exceeded
+cleanup_loop: inference_limit_exceeded
+cleanup_in_recovery: inference_limit_exceeded
+setup_loop: inference_limit_exceeded
+setup_loop_in_module: inference_limit_exceeded
+lambda_loop: inference_limit_exceeded
+findall_loop: inference_limit_exceeded
+own_limit_inside: inference_limit_exceeded
+not_renewed: inference_limit_exceeded
+renewed_by_messages: true
+long_list: resource_error(stack)
+long_list_caught: resource_error(stack)
+findall_list: resource_error(stack)
+findall_collecting: resource_error(stack)
+within_limits: true

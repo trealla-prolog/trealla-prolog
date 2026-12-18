@@ -31,6 +31,7 @@ main :-
 	groups(B, C),
 	sandboxed(D),
 	sandboxed_actors(D),
+	sandboxed_limits(B, D),
 	insecure,
 	rate(C),
 	halt.
@@ -272,6 +273,62 @@ pidless(tried(error(permission_error(A, T, P), C)), tried(error(permission_error
 	(integer(P) ; P = I@_, integer(I)),
 	!.
 pidless(M, M).
+
+% D's sandbox gives each actor 20,000,000 inferences for each message it takes and 10 MB, and runs on a thread of its
+% own. A loop ends, a catch-all, a cleanup or a setup loop too, as does a list too long, caught or not; work renewed by
+% each message goes on past the budget; and while a sandboxed actor loops, a spawn on D from B, which D trusts, runs.
+
+sandboxed_limits(B, D) :-
+	actor_self(Me),
+	via_trusted(B, D, Me, warm),
+	(actor_recv(trusted_ran(warm), [timeout(5)]) -> true ; true),
+	catch(actor_spawn(spin(Me), P, [node(D), monitor(Ref)]), E, true),
+	(	nonvar(E) -> T = spawn_refused(E)
+	;	actor_recv(spinning, [timeout(5)])
+	->	via_trusted(B, D, Me, timed),
+		(	actor_recv(trusted_ran(timed), [timeout(10)])
+		->	(actor_recv(down(Ref, P, _), [timeout(0)]) -> T = after_the_loop ; T = while_looping)
+		;	T = timeout
+		)
+	;	T = no_spin
+	),
+	say(trusted_spawn_runs, T),
+	(var(E), actor_recv(down(Ref, P, W1), [timeout(10)]) -> true ; W1 = timeout),
+	say(entry_point_loop_ends, W1),
+	run_on(D, (repeat, fail), W2),
+	say(loop_ends, W2),
+	run_on(D, catch((repeat, fail), _, (repeat, fail)), W3),
+	say(catch_all_loop_ends, W3),
+	run_on(D, setup_call_cleanup(true, (repeat, fail), (repeat, fail)), W4),
+	say(cleanup_loop_ends, W4),
+	run_on(D, setup_call_cleanup((repeat, fail), true, true), W5),
+	say(setup_loop_ends, W5),
+	run_on(D, (length(L, 2000000), L = [_|_]), W6),
+	say(long_list_ends, W6),
+	run_on(D, catch((length(L1, 2000000), L1 = [_|_]), _, true), W7),
+	say(caught_long_list_ends, W7),
+	run_on(D, (findall(X, between(1, 3000000, X), L2), L2 = [_|_]), W8),
+	say(findall_list_ends, W8),
+	chewed(D, 4000000, 3, W9),
+	say(renewed_by_messages, W9).
+
+% Goal run on D by an actor of B's, which tells Me as it runs: a trusted peer's spawn.
+
+via_trusted(B, D, Me, Tag) :-
+	actor_spawn(actor_spawn(actor_send(Me, trusted_ran(Tag)), _, [node(D)]), _, [node(B)]).
+
+% chew/2 on D, K steps for each of N messages, more than one budget in all: its exit reason.
+
+chewed(D, K, N, Why) :-
+	actor_self(Me),
+	catch(actor_spawn(chew(Me, K), P, [node(D), monitor(Ref)]), E, true),
+	(	nonvar(E) -> Why = spawn_refused(E)
+	;	actor_recv(chewing, [timeout(5)])
+	->	forall(between(1, N, _), actor_send(P, go)),
+		actor_send(P, stop),
+		(actor_recv(down(Ref, P, Why), [timeout(20)]) -> true ; Why = timeout)
+	;	Why = no_chew
+	).
 
 % Goal spawned on N and waited for: its exit reason, or the error its spawn raised.
 

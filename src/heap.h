@@ -70,13 +70,14 @@ uint64_t gc_least_trigger(const query *q);
 #define GC_UNDO_CELLS 4		// what an undo item and its allocation cost, in cells, for the collector's counts
 void gc_poisoned(query *q, const cell *c);
 
-// What start_() checks before a goal: a stack or inference limit, a cancel, or a collection, and a task's slice. Whatever
+// What start_() checks before a goal: a stack or inference limit, a sandbox's, a cancel, or a collection, and a task's slice. Whatever
 // sets q->goal_trap from scratch sets it from this, or a collection that is due waits for the next allocation. Arming
 // any of the rest sets it true, so TRAP_SLICE alone, which only counts goals, means nothing else is armed.
 #define TRAP_SLICE 2
 static inline uint8_t goal_trap_armed(const query *q)
 {
-	return (q->stack_over || q->inference_limit || q->cancel_due || g_gc_every || q->gc_due) | (q->yield_at ? TRAP_SLICE : 0);
+	return (q->stack_over || q->inference_limit || q->budget_at || q->limit_out || q->cancel_due || g_gc_every || q->gc_due)
+		| (q->yield_at ? TRAP_SLICE : 0);
 }
 
 void undo_item_value(query *q, const undo_item *u, void (*fn)(void *arg, cell *c), void *arg);

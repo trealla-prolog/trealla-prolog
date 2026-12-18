@@ -1191,6 +1191,17 @@ static bool bif_shift_1(query *q)
 	return return_to_reset(q, reset_cp, p1, p1_ctx);
 }
 
+// A handler that starts with '$task_death_path', as an actor's own catcher's does: what it caught ends the actor, so a
+// sandbox's limit, past, throws no more at it, from its call on.
+
+static bool begins_death_path(query *q, cell *h, pl_ctx h_ctx)
+{
+	if (is_compound(h) && (get_arity(h) == 2) && is_named(h, g_conjunction_s))
+		h = deref(q, FIRST_ARG(h), h_ctx);
+
+	return is_atom(h) && !strcmp(C_STR(q, h), "$task_death_path");
+}
+
 bool bif_sys_call_cleanup_3(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1220,6 +1231,10 @@ bool bif_sys_call_cleanup_3(query *q)
 		GET_NEXT_ARG(p2,any);
 		GET_NEXT_ARG(p3,callable);
 		q->retry = QUERY_OK;
+
+		if (q->limit_out && begins_death_path(q, p3, p3_ctx))
+			q->death_path = true;
+
 		cell tmp2;
 		make_instr(&tmp2, g_call_s, bif_iso_call_1, 1, 0);
 		cell *tmp = prepare_call(q, CALL_NOSKIP, &tmp2, p3_ctx, p3->num_cells+3);

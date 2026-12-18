@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 4 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 5 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -317,7 +317,7 @@ The proposal:
 
 ## The sandboxed level
 
-Designed on 2026-12-18, and built as far as step 4 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
+Designed on 2026-12-18, and built as far as step 5 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
 
 ### What was found
 
@@ -375,14 +375,14 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 - A module the node holds already, from a trusted peer or its own, is used as it is: `safe_goal/1` checks a spawn's goal through that module's clauses, wherever they came from.
 
 **Time.**
-- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal. Taking a message renews it, so a long-lived agent is bounded per request (decision 2). When it runs out the task is killed, not thrown at, so no `catch/3` keeps it going. It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
+- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal, but in a field of its own, so the goal's own `call_with_inference_limit/3` can't lift it. Taking a message renews it, so a long-lived agent is bounded per request (decision 2). When it runs out the actor is ended, so no `catch/3` or cleanup keeps it going (Order of work, 5). It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
 - A sandbox's actors run on a thread of their own, made at its first spawn, not on `'$node'`, so one that never yields holds up only its own sandbox (decision 3). Within a sandbox it holds up its siblings till its budget runs out. Slicing only the sandboxes' threads would end that, but `task_time_slice` is one flag for the process, so it needs a slice per thread in C: a later step, if wanted.
 
 **Memory.** Each actor of a sandbox runs under `memory(Bytes)` (decision 5):
-- It is the limit a thread takes from `thread_create/3`'s `stack_limit(Bytes)`, set on the actor's task, as each task is a query of its own. It is worked out only when an area takes a new page, so it costs nothing measurable.
+- It is the limit a thread takes from `thread_create/3`'s `stack_limit(Bytes)`, set on the actor's task, as each task is a query of its own. It is worked out only when an area takes a new page, from what the earlier pages hold, so it costs nothing measurable. What the newest page holds is seen only at the next, and as pages double, an actor can hold up to about twice it before it ends.
 - An actor over it is killed, as for the budget, with reason `resource_error(stack)`, the error the limit raises in a thread.
-- It counts the actor's frames, choicepoints, trail, variable slots and heap. It doesn't count facts asserted into the sandbox's module, messages waiting in mailboxes, or atoms. For those, sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container).
-- Checked on a thread on 2026-12-18: under 10 MB, `length(L, 2000000)` raised `resource_error(stack)`.
+- It counts the actor's frames, choicepoints, trail, variable slots and heap, and the solutions `findall/3` and its kind are collecting. It doesn't count facts asserted into the sandbox's module, messages waiting in mailboxes, or atoms. For those, sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container).
+- Checked on a thread on 2026-12-18: under 10 MB, `length(L, 2000000)` raised `resource_error(stack)`. `findall/3` of 3,000,000 didn't till step 5 (Order of work, 5).
 
 **When its peer goes.** A sandbox's actors keep running after its peer's connection goes, as a restricted peer's do and as in Erlang, and still count under `max_spawns` (decision 6). One spawned with `link(true)` is told `noconnection` and, unless it traps exits, ends with it.
 
@@ -453,7 +453,16 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
    - The sandbox's module imports `library(actors)`. Its predicates are passed by `sandbox:safe_primitive/1` and `safe_meta_predicate/1` clauses that hold only while webnodes checks a sandboxed spawn, so another use of `library(sandbox)` in the same process isn't widened.
    - Cost: the sandbox's test as a first branch of `actor_spawn/3` cost a spawn about 600 instructions, as any if-then-else branch costs as much, and skynet with a million actors on one thread 0.67% (101.76 to 102.50 billion instructions). So, on request, `'$actor_spawn_route'/2` in C now says in one call whether a spawn is a sandbox's, needs its options read (`node/1`, `thread/1` or a variable in them) or makes a plain task actor, and `actor_spawn/3` goes by it with a clause for each. That also skips the two branches a plain spawn failed through before: skynet runs 98.97 billion, 2.7% under the code before step 4 (means of five runs each). A send by Pid pays nothing more; a send by name and a link, monitor or call pay one branch.
    - `nodes_trust.sh` adds 16 checks, `task_sandbox.pl` 6 (28 in all). They caught eight faults, and the route's two (no `sandboxed`, no `options`): no check in Prolog, a name allowing link and exit, a send by name checked in C, any node taken as a peer, the declarations held always, any timer cancelled, no sandboxed spawn path, and the module without `library(actors)`. `make test`, `make misc`, and `make test` and `nodes_trust.sh` under ASan pass.
-5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile.
+5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile. Built on 2026-12-18:
+   - `in_sandbox/4` calls `'$task_limits'(Budget, Memory)` after the tag, before the peer's code. The budget is a goal count of its own on the query, apart from `call_with_inference_limit/3`'s, and the memory is the `stack_limit` a thread takes. All a sandboxed actor makes takes both, a new actor or engine with its budget afresh. Taking a message renews the budget, in each of the three places a receive takes one.
+   - Past either, the limit stays passed, and each goal throws `error('$abort'(sandbox_limit), sandbox)`, which `catch/3` passes by, as it does an abort caught once. A cleanup's or a recovery's goals are thrown at too, so neither keeps the actor going. Library code inside `sig_atomic/1` isn't, so it isn't left half done; a sandbox's or `user`'s goal is even there, as `setup_call_cleanup/3` runs its setup so.
+   - The actor's own catcher (`'$actor_task_body'`) starts its handler with `'$task_death_path'`, and `'$call_cleanup'` stops the throws as it takes the ball when a handler starts so, before the handler's `call/1` is a goal to throw at. The death path then runs, and gives the limit's reason from `'$task_limit_out'/1`.
+   - A sandbox's spawns go to a thread of their own, `'$node_sandbox_I'`, started by its first spawn as `'$node'` is; the spawner facts are kept by `node` or `sandbox(Tag)`.
+   - Found in building: a task actor's kill is thrown once, as `unwind(abort)`, so `catch(loop, _, loop)` outlives `actor_exit(P, kill)`. A task that never yields can't be killed from another thread at all, as a cancel is taken up only when it yields. Both stand for actors outside sandboxes; a sandbox's limits don't rely on them.
+   - Found in building: a thread's `stack_limit` didn't count the solutions `findall/3` and its kind collect, so `findall/3` of 3,000,000 passed a 10 MB limit in a thread, and one that never ends held the memory its budget allowed. They are counted now, for threads as well, and checked as the queue grows.
+   - Found in building, open: as decided, any message renews the budget, so an actor that sends itself messages, or two of a sandbox that send each other theirs, renew it for ever. Each is still bounded per message, and holds up only its own sandbox's thread.
+   - Found in building: a goal of builtins only, called unqualified from library code, runs in that library's module, so the rule above would spare it inside `sig_atomic/1`. Webnodes always runs a sandbox's goal qualified, by its module or `user`, so it is thrown at there.
+   - Tests: D's entry in `tests/misc/nodes_trust.sh`, with 20,000,000 inferences and 10 MB, B and D trusting each other for the spawn held up or not; and `tests/sundry/task_limits.pl`, 17 checks, each actor on a thread. Nine faults of ten caught: no renewal, a throw once only, no death-path mark, `user`'s goals spared inside `sig_atomic/1`, no thread per sandbox, queues not counted, memory thrown as a catchable error, no limits set on a node, no limit reason. The tenth, checking a new page after counting what took it, changed no line, so it was left out. skynet with a million actors on one thread: 99.30 billion instructions, against 99.62 before.
 6. Sent code through `safe_load/2`, and a module name on two entries' lists refused.
 7. The README's *Nodes* section, this document, and a review round.
 
