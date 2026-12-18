@@ -715,7 +715,7 @@ A send, link, monitor, spawn or `whereis` to a node with no connection does this
 
 1. Under the mutex, it joins the dial in progress, or starts a dial thread.
 2. It waits with `task_recv/2` for `'$node_dialed'(URL, R)`. A task parks while it waits, so the other tasks on its thread run. An inline `http_open_websocket/3` would block the thread through the connect and the handshake.
-3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held. `actor_call/4` dials first with its own timeout, if that is less, so a node that takes the connection and never answers gives `timeout_error` at the call's timeout, not `noconnection` after two dials of 10 s each (one for the monitor, one for the send). Found by the README's review, 2026-12-17; tested by `tests/misc/nodes_dial_timeout.pl`.
+3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. Since main's 7315aed4 (merged as b83f92c2), the time limit covers the TCP connect and a TLS handshake too, which now wait in C as reads do. A dial to an address that never answers, or to a server that never speaks TLS, ends at 10 s, and its thread ends with it. Before, both blocked in C for as long as the OS allowed (about 75 s for a connect on macOS), which held the dial thread though waiters failed at 10 s. `actor_call/4` dials first with its own timeout, if that is less, so a node that takes the connection and never answers gives `timeout_error` at the call's timeout, not `noconnection` after two dials of 10 s each (one for the monitor, one for the send). Found by the README's review, 2026-12-17; tested by `tests/misc/nodes_dial_timeout.pl`.
 
 If the dial fails:
 
@@ -927,7 +927,7 @@ Each step can be tested alone:
 
 1. The C values and the Pid rule in `actors.pl`, `gen_server.pl` and `gen_statem.pl`. A sundry test sets `'$node_name'/1` directly, with no network, and checks supervisors, `gen_server_stop/3` and `actor_call/3` with `Id@Self`. Check skynet.
 2. The dialect's writer and reader, and the handshake as predicates, tested in one process over a loopback WebSocket.
-3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only. Built; the TCP connect and a TLS handshake still have no time limit in C (First use).
+3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only. Built; the TCP connect and a TLS handshake have a time limit since main's 7315aed4 (First use).
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.

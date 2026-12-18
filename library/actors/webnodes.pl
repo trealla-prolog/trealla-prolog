@@ -302,9 +302,8 @@ accepted(Self, Goal, WS) :-
 	call(Goal, WS, Since, R).
 
 % dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no dialect offered, and runs the
-% connecting side of the handshake: ok(WS, Peer) or refused(Why). The upgrade and the handshake have ten seconds
-% together; the TCP connect and a TLS handshake block in C, where no time limit reaches, and one that ends past them
-% is refused(timeout), its socket closed by http_open/3. One that stopped at its challenge for another of this node's
+% connecting side of the handshake: ok(WS, Peer) or refused(Why). The connect, a TLS handshake, the upgrade and the
+% handshake have ten seconds together; one past them is refused(timeout), its socket closed by http_open/3. One that stopped at its challenge for another of this node's
 % dials to the same incarnation (dial_check/3) waits for that one to end, by twice the handshake's time, then uses
 % its connection if it's in and otherwise dials again, three dials in all at most, so the peer takes its count of
 % registrations afresh (register/10); it doesn't dial again if the node has stopped or restarted since.
