@@ -85,11 +85,28 @@ static int clock_gettime_monotonic(struct timespec *tv)
 	return 0;
 }
 
+// GetSystemTimePreciseAsFileTime() (Windows 8 on) if there is one: GetSystemTimeAsFileTime() moves only at each timer
+// tick, about 15.6 ms, so get_time/1 couldn't time anything closer than that.
+
+typedef VOID (WINAPI *filetime_fn)(LPFILETIME);
+
 static int clock_gettime_realtime(struct timespec *tv)
 {
+	static filetime_fn now_fn;
+	filetime_fn fn = __atomic_load_n(&now_fn, __ATOMIC_RELAXED);
+
+	if (!fn) {
+		fn = (filetime_fn)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetSystemTimePreciseAsFileTime");
+
+		if (!fn)
+			fn = GetSystemTimeAsFileTime;
+
+		__atomic_store_n(&now_fn, fn, __ATOMIC_RELAXED);
+	}
+
 	FILETIME ft;
 	ULARGE_INTEGER hnsTime;
-	GetSystemTimeAsFileTime(&ft);
+	fn(&ft);
 	hnsTime.LowPart = ft.dwLowDateTime;
 	hnsTime.HighPart = ft.dwHighDateTime;
 
