@@ -398,9 +398,11 @@ static void free_slot_pages(slot_page *a)
 	}
 }
 
-// What the query has in use, against a thread's stack_limit(Bytes). It is
-// worked out only when an area takes a new page, which is rare, and the
-// engine throws on its next goal, where a throw is safe.
+// What the query has in use, against a thread's stack_limit(Bytes): frames,
+// choices, trail, slots, heap, and the solutions findall/3 and its kind are
+// collecting. It is worked out only when an area takes a new page or a queue
+// grows, which is rare, and the engine throws on its next goal, where a throw
+// is safe.
 
 void check_stack_limit(query *q)
 {
@@ -409,6 +411,10 @@ void check_stack_limit(query *q)
 
 	size_t slots = q->st.sp_page ? q->st.sp_page->base + (size_t)(q->st.sp - q->st.sp_page->slots) : 0;
 	size_t cells = q->heap_pages ? q->heap_pages->base + q->st.hp : 0;
+
+	for (unsigned i = 0; (i <= q->st.qnum) && (i < q->queues_alloc); i++)
+		cells += q->queues[i].queue ? q->queues[i].q_size : 0;
+
 	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
 		+ (size_t)q->st.tp * sizeof(trail) + slots * sizeof(slot) + cells * sizeof(cell);
 
