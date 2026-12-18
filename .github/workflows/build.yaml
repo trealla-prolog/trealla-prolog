@@ -151,6 +151,8 @@
             diff tests/misc/nodes_dial_timeout.expected nodes_dial_timeout.out
             ./tpl -q -f tests/misc/nodes_pg_swap.pl -g halt > nodes_pg_swap.out
             diff tests/misc/nodes_pg_swap.expected nodes_pg_swap.out
+            bash tests/misc/nodes_wss.sh > nodes_wss.out
+            diff tests/misc/nodes_wss.expected nodes_wss.out
         - name: Tool loop and MCP
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out

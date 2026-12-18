@@ -30,7 +30,7 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 
 - **An agent is an actor.** It has private state, a mailbox and a goal of its own, and it acts on messages. That is the actor model with a different word.
 - **Agents fail all the time.** A language model times out or returns junk, a host goes away, a tool raises. Erlang's answer is to let the agent crash and have a supervisor restart it, so failure handling isn't written into every agent. Web Actors keeps that answer across machines.
-- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. A `wss://` run between two machines has passed (Testing). Proxies are untested.
+- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. A `wss://` run between two machines has passed (Testing). Through a reverse proxy, nginx has been tested on one machine, outside CI (Testing).
 - **Prolog is the reasoning, not just the glue.** A language model proposes and Prolog checks: a grammar, a constraint model or a planner accepts or rejects what the model wrote. `samples/gpt` already shows the pattern in small, since the grammar that wrote its training stories judges what the model writes.
 
 ### What an agent gets today
@@ -857,11 +857,23 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `tests/misc/nodes_dial_timeout.pl` and its `.expected`, on ports 3730-3732: `actor_call/4`'s timeout covers its dial.
 - `tests/misc/nodes_alias_dials.sh`, `tests/misc/nodes/alias_main.pl` and its `.expected`, on ports 3733-3736: two dials at once by two URLs of one peer, one held back by a proxy, leave one connection and no node down, and where the peer refuses the first, the second goes on.
 - `tests/misc/nodes_pg_swap.pl` and its `.expected`, on port 3468: a member changing its card 1000 times while another thread looks at the group, which it never finds empty.
+- `tests/misc/nodes_wss.sh`, `tests/misc/nodes/wss_main.pl` and its `.expected`, on ports 3451-3455, with `peer_wss/2` in `peer.pl`: the node layer over `wss://` (Testing).
+- `tests/misc/nodes_proxy.sh`, `tests/misc/nodes/proxy_main.pl` and its `.expected`, on ports 3456-3458, with `peer_behind/4` in `peer.pl`: nodes through nginx (Testing). Not in CI.
 - Closing the gaps: `library/llm.pl` for the tool loop; `library/mcp.pl`, new, embedded as `mcp`; `src/compile.c` and `src/bif_control.c`, so `call(M:G, A...)` keeps its extra arguments when G is unbound at compile time or `M:G` is nested, as a tool's goal is called; and the tests each item names, run by name in CI.
 
 ## Testing
 
-`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` only. A `wss://` run inside it, with tests/misc's certificate, isn't built yet: the `wss://` run below used copies of its files. It covers:
+`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` only; the `wss://` runs below used copies of its files. `tests/misc/nodes_wss.sh`, added on 2026-12-18, is a smaller run over `wss://` in CI, with tests/misc's certificate named by `SSL_CERT_FILE`: sends both ways and one of 60,000 bytes, calls both ways, a remote spawn, a node dialling A's TLS server trusting the certificate and one not trusting it (`certificate_verify_failed`), a wrong cookie, and the peer killed. With the dial's certificate check turned off, the untrusted dial gets through and the test fails.
+
+`tests/misc/nodes_proxy.sh`, added on 2026-12-18, puts nginx in front of B: B listens at `127.0.0.1:3456/node` and is named `ws://127.0.0.1:3457/b/node`, which nginx serves by passing `/b/node` on to `/node`, with the upgrade headers, `X-Forwarded-For` and a 4 s idle limit. It runs only where nginx is installed, so not in CI, and prints the expected lines elsewhere. It checks sends both ways and one of 60,000 bytes, calls both ways, and a remote spawn, all through nginx. It also checks:
+- 10 s with nothing to send, kept open by `tick(2)`;
+- a dial to B's own address, one of its URLs, which keeps the one connection;
+- a browser's upgrade through nginx, still refused 403 for its `Origin`;
+- nginx stopped, which is a node down, and started again, which the next send dials through.
+
+With `tick(30)` on both nodes, nginx closes the idle connection, and with nginx not started again, the redial times out; each fails the test.
+
+`nodes.sh` covers:
 
 - **Messages:** sends and `actor_call/3` both ways; `Name@Node` sends and `actor_whereis/2`; a cyclic message refused; a message over the peer's limit raised at the sender, with the connection kept; heavy traffic both ways for longer than `tick(2)`.
 - **Spawns:** a remote spawn with `link(true)` and with `monitor(Ref)`; a spawned actor that sends at once, whose reply arrives first; a spawned actor killed before its first act, whose reply still arrives first; a caller that dies during the spawn, whose child gets `abandoned`.
