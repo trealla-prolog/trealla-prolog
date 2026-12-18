@@ -1,4 +1,5 @@
 caught(resource_error(stack),true)
 uncaught(resource_error(stack))
 within(true)
+collected(resource_error(stack),true)
 type_error(integer,foo)
