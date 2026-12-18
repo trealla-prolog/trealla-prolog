@@ -1,0 +1,15 @@
+connected: ['ws://127.0.0.1:3457/b/node']
+pong: pid@'ws://127.0.0.1:3457/b/node'
+big_send: 60000
+call_b: got(hi)
+call_from_b: got(ping)
+spawn_pid: pid@'ws://127.0.0.1:3457/b/node'
+spawned_sends: got
+idle_10s: kept
+idle_then_pong: got
+direct_dial: connected
+nodes_after_direct: ['ws://127.0.0.1:3457/b/node']
+origin_via_proxy: 403
+proxy_stopped: nodedown
+proxy_restarted_pong: got
+nodes_after_restart: ['ws://127.0.0.1:3457/b/node']

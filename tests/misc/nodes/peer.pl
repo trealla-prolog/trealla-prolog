@@ -1,6 +1,7 @@
 % A peer node for tests/misc/nodes.sh and nodes_alias_dials.sh, at ws://127.0.0.1:Port/node with tick(2), or the
 % Tick given, a 100000-byte limit and any other node_start/1 options given: ctl answers node A's requests, sink counts
-% what it is sent, and srv answers calls.
+% what it is sent, and srv answers calls. peer_wss/2 is the same at wss://127.0.0.1:Port/node, for nodes_wss.sh, and
+% peer_behind/4 one listening at Port and Path but named by the URL a proxy in front of it serves, for nodes_proxy.sh.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -15,6 +16,17 @@ peer(Port, Cookie, Tick) :-
 peer(Port, Cookie, Tick, Opts) :-
 	format(atom(Name), "ws://127.0.0.1:~d/node", [Port]),
 	append([port(Port), name(Name), cookie(Cookie), tick(Tick), max_message_size(100000)], Opts, Start),
+	serve(Start).
+
+peer_wss(Port, Cookie) :-
+	format(atom(Name), "wss://127.0.0.1:~d/node", [Port]),
+	SSL = [certificate_file('tests/misc/tls_socket_cert.pem'), key_file('tests/misc/tls_socket_key.pem')],
+	serve([port(Port), name(Name), cookie(Cookie), tick(2), max_message_size(100000), ssl(SSL)]).
+
+peer_behind(Port, Path, Name, Tick) :-
+	serve([port(Port), path(Path), name(Name), cookie(secret), tick(Tick), max_message_size(100000)]).
+
+serve(Start) :-
 	node_start(Start),
 	actor_spawn(ctl, _, [name(ctl)]),
 	actor_spawn(sink(0), _, [name(sink)]),

@@ -82,6 +82,8 @@ char *realpath(const char *path, char resolved_path[PATH_MAX]);
 
 // Sentinel Value
 #define ERR_IDX (~(pl_idx)0)
+
+enum { LIMIT_BUDGET = 1, LIMIT_STACK = 2 };		// why a sandbox's actor is ended: query's limit_out
 #define IDX_MAX (ERR_IDX-1)
 #define CTX_NUL (ERR_IDX-1)
 
@@ -1292,6 +1294,11 @@ struct query_ {
 	bool actor_down;					// '$task_actor_down': an actor sending its death notices, no longer '$task_alive'
 	bool actor_task;					// '$task_create_actor': a library(actors) task actor, so '$task_actor' while alive
 	bool actor_facts;					// '$task_actor_facts': library(actors) may hold facts naming it
+	unsigned sandbox;					// '$task_sandbox': 0, or the sandbox whose actors alone it may send to, exit or kill
+	uint64_t budget;					// '$task_limits': a sandbox's inferences for each message taken, 0 for none
+	uint64_t budget_at;					// and the goal count at which they run out
+	uint8_t limit_out;					// LIMIT_BUDGET or LIMIT_STACK once a sandbox's limit is passed, which ends the actor
+	bool death_path;					// '$task_death_path': the actor's own catcher has begun its death path, unthrown at
 	bool kept_for_tasks;					// a task that ended with its own tasks still running, kept until the last ends
 	unsigned retries, rand_seed;
 	int autofail_n;
@@ -1544,6 +1551,7 @@ struct module_ {
 	bool run_init:1;
 	bool reading_file;					// its module/2 file is being read: filename is that file, not its name
 	bool bif_overrides;					// some predicate here is_bif_override, read unlocked by get_builtin_term()
+	bool is_sandbox;					// a sandbox's ('$sandbox_module'/1): database builtins here see its own predicates only
 };
 
 #define OP_NAMES_BITS 8192

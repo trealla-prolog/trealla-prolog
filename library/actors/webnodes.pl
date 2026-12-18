@@ -24,7 +24,7 @@ its writer and reader, the upgrade's checks and the handshake;
 node_start/1, node_stop/0, the registry, dials, a reader per connection,
 the writers on '$node_io', ticks and node down, with sends; links,
 monitors, exits and kills across nodes, and so actor_call/3; and remote
-spawns on thread '$node', actor_whereis/2 and links by Name@Node. From
+spawns on thread '$node' (a sandbox's on a thread of its own), actor_whereis/2 and links by Name@Node. From
 Closing the gaps: a key per peer and trust levels (1), process groups
 with nodeup notices and seeds (2), and code sent to other nodes by hash
 with node_code/1 and the spawn option code(Modules), in the dialect
@@ -34,8 +34,10 @@ node_start/1 takes cookie(C), every peer trusted under it, or
 peers([peer(Pattern, Cookie, Level), ...]), each peer's key and level by
 its name, the first whose Pattern matches; with cookie(C) too, that is
 any other peer's. Level is trusted or restricted(Opts), Opts names(Ns),
-entry_points(PIs), max_spawns(N) and max_rate(R) (allowed/3). With
-peers(...), plain ws:// is only for loopback and ws_hosts(Patterns).
+entry_points(PIs), max_spawns(N) and max_rate(R) (allowed/4), or
+sandboxed(Opts), those and budget(N), memory(Bytes) and modules(Names)
+(sandboxed/5). With peers(...), plain ws:// is only for loopback and
+ws_hosts(Patterns).
 
 A node's own side of a handshake is self(Name, Inc, Max, Keys, Own):
 its normalised name, its incarnation (incarnation/1), its
@@ -75,8 +77,8 @@ unless the peer closed it first.
 				% or that wait for this node's dial WS to end
 :- dynamic(pending/4).		% Ref, Name, Caller, Kind: spawn(Link, MRef), whereis or url by Caller, awaiting Name's answer
 :- dynamic(abandoned/4).	% Ref, Name, Caller, Kind: a pending request whose wait was cut short, its answer still to come
-:- dynamic(spawner/1).		% the id of the query of thread '$node', which spawns for other nodes
-:- dynamic(spawns_held/1).	% Spawns: those for thread '$node' while it starts, newest first
+:- dynamic(spawner/2).		% Which, Id: node, or sandbox(Tag), and the query of the thread spawning for other nodes there
+:- dynamic(spawns_held/2).	% Which, Spawns: those for its thread while it starts, newest first
 :- dynamic(spawned_by/2).	% Name, Id: a spawn for the restricted peer Name, its task Id, or pending(Ref) till it is made
 :- dynamic(all_watcher/1).	% Task: a monitor_nodes(true), told nodeup(Name) and nodedown(Name) for every connection
 :- dynamic(pg_local/3).		% Group, Pid, Card: a member on this node, written by '$pg' alone
@@ -302,9 +304,8 @@ accepted(Self, Goal, WS) :-
 	call(Goal, WS, Since, R).
 
 % dial(+URL, +Self, -Result): connects to URL, closes with 1002 if the far side agreed no dialect offered, and runs the
-% connecting side of the handshake: ok(WS, Peer) or refused(Why). The upgrade and the handshake have ten seconds
-% together; the TCP connect and a TLS handshake block in C, where no time limit reaches, and one that ends past them
-% is refused(timeout), its socket closed by http_open/3. One that stopped at its challenge for another of this node's
+% connecting side of the handshake: ok(WS, Peer) or refused(Why). The connect, a TLS handshake, the upgrade and the
+% handshake have ten seconds together; one past them is refused(timeout), its socket closed by http_open/3. One that stopped at its challenge for another of this node's
 % dials to the same incarnation (dial_check/3) waits for that one to end, by twice the handshake's time, then uses
 % its connection if it's in and otherwise dials again, three dials in all at most, so the peer takes its count of
 % registrations afresh (register/10); it doesn't dial again if the node has stopped or restarted since.
@@ -623,7 +624,7 @@ start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 start_options(Opts, Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 	(	memberchk(peers(Ps0), Opts) ->
 		must_be(list, Ps0),
-		maplist(peer_entry, Ps0, Ps)
+		peer_entries(Ps0, 1, Ps)
 	;	Ps = none
 	),
 	(	memberchk(cookie(Cookie), Opts) -> cookie_arg(Cookie), Default = cookie(Cookie)
@@ -688,15 +689,22 @@ cookie_arg(Cookie) :-
 % A node's keys: a cookie, every peer trusted under it, or keys(Peers, Default, WsHosts) from peers(Peers): each
 % peer(Pattern, Cookie, Level), the first whose Pattern matches a peer's name giving its key and level, then
 % Default, cookie(C) for any other peer, trusted, or none. Pattern is a node URL, normalised, or text with * for any
-% run of characters, matched against the normalised name. Level is trusted, or restricted(Opts) (allowed/3).
+% run of characters, matched against the normalised name. Level is trusted, restricted(Opts) (allowed/4), or
+% sandboxed(Opts), whose sandbox is named by the entry's place in the list, I.
 
-peer_entry(E, peer(P, Cookie, L)) :-
+peer_entries([], _, []).
+peer_entries([E|Es], I, [P|Ps]) :-
+	peer_entry(E, I, P),
+	I1 is I + 1,
+	peer_entries(Es, I1, Ps).
+
+peer_entry(E, I, peer(P, Cookie, L)) :-
 	(	nonvar(E), E = peer(Pattern, Cookie, Level) -> true
 	;	throw(error(type_error(peer, E), node_start/1))
 	),
 	url_pattern(Pattern, P),
 	cookie_arg(Cookie),
-	level(Level, L).
+	level(Level, I, L).
 
 url_pattern(Pattern, P) :-
 	(	\+ ground(Pattern) -> throw(error(instantiation_error, node_start/1))
@@ -720,24 +728,43 @@ glob_lower(Cs, G) :-
 
 % A restricted peer: names(Names) it may send to, monitor and look up, entry_points(PIs) it may spawn, Name/Arity
 % in user or M:Name/Arity, max_spawns(N) of its spawns alive at once, 16 by default, and max_rate(R), the terms per
-% second it may start, 100 by default.
+% second it may start, 100 by default. A sandboxed peer takes those and budget(N), the inferences an actor of its
+% may run on each message, 10,000,000 by default, memory(Bytes), what one may hold, 64 MB by default, and
+% modules(Names), the modules it may send, none by default. Its sandbox s(M, Tag, Budget, Memory, Modules) is the
+% module '$sandbox_I' and the tag I (sandboxed/5); library(sandbox) loads with the first.
 
-level(L, _) :- var(L), !, throw(error(instantiation_error, node_start/1)).
-level(trusted, trusted) :- !.
-level(restricted(Opts), restricted(r(Names, PIs, MaxSpawns, Rate))) :-
+level(L, _, _) :- var(L), !, throw(error(instantiation_error, node_start/1)).
+level(trusted, _, trusted) :- !.
+level(restricted(Opts), _, restricted(R)) :-
 	!,
+	limits(Opts, restricted_opt, restricted_option, R).
+level(sandboxed(Opts), I, sandboxed(R, s(M, I, Budget, Memory, Modules))) :-
+	!,
+	limits(Opts, sandboxed_opt, sandboxed_option, R),
+	(memberchk(budget(Budget), Opts) -> true ; Budget = 10000000),
+	(memberchk(memory(Memory), Opts) -> true ; Memory is 64*1024*1024),
+	(memberchk(modules(Modules), Opts) -> true ; Modules = []),
+	format(atom(M), "$sandbox_~d", [I]),
+	use_module(library(sandbox)).
+level(L, _, _) :- throw(error(domain_error(peer_level, L), node_start/1)).
+
+limits(Opts, Check, Domain, r(Names, PIs, MaxSpawns, Rate)) :-
 	must_be(list, Opts),
-	forall(member(O, Opts), (restricted_opt(O) -> true ; throw(error(domain_error(restricted_option, O), node_start/1)))),
+	forall(member(O, Opts), (call(Check, O) -> true ; throw(error(domain_error(Domain, O), node_start/1)))),
 	(memberchk(names(Names), Opts) -> true ; Names = []),
 	(memberchk(entry_points(PIs), Opts) -> true ; PIs = []),
 	(memberchk(max_spawns(MaxSpawns), Opts) -> true ; MaxSpawns = 16),
 	(memberchk(max_rate(Rate), Opts) -> true ; Rate = 100).
-level(L, _) :- throw(error(domain_error(peer_level, L), node_start/1)).
 
 restricted_opt(names(Ns)) :- is_list(Ns), maplist(atom, Ns).
 restricted_opt(entry_points(PIs)) :- is_list(PIs), maplist(entry_pi, PIs).
 restricted_opt(max_spawns(N)) :- integer(N), N >= 0.
 restricted_opt(max_rate(R)) :- number(R), R > 0.
+
+sandboxed_opt(O) :- restricted_opt(O), !.
+sandboxed_opt(budget(N)) :- integer(N), N > 0.
+sandboxed_opt(memory(B)) :- integer(B), B > 0.
+sandboxed_opt(modules(Ns)) :- is_list(Ns), maplist(atom, Ns).
 
 entry_pi(M:N/A) :- !, atom(M), atom(N), integer(A), A >= 0.
 entry_pi(N/A) :- atom(N), integer(A), A >= 0.
@@ -1217,8 +1244,8 @@ unacked(WS, Why) :-
 % of file, a read error or too long with nothing read end the connection: its own Tick seconds at first, and the
 % longer of that and the peer's tick once the peer's first tick(Ms) says what that is. C is c(Name, Inc, Own, D0): the
 % peer's name and incarnation, this node's own URLs, and node down's count for the peer as the connection came up.
-% Level is the peer's, trusted or restricted(R), and a term a restricted peer may not send is refused (allowed/3). The
-% dialect isn't checked: tpl-node.1 has no term that tpl-node.2 reads otherwise.
+% Level is the peer's, trusted, restricted(R) or sandboxed(R, S), and a term a restricted or sandboxed peer may not
+% send is refused (allowed/4). The dialect isn't checked: tpl-node.1 has no term that tpl-node.2 reads otherwise.
 
 reader(Name, Inc, D0, WS, W, Tick, Level) :-
 	(own(Own) -> true ; Own = []),
@@ -1241,9 +1268,9 @@ act(tick(Ms), _, _, WS, Tick, Wait, Wait1) :-
 	;	Wait1 = Wait
 	).
 act(T, C, Level, _, _, Wait, Wait) :-
-	(Level == trusted -> true ; catch(allowed(Level, T, C), error(_, _), fail)),
+	(Level == trusted -> T1 = T ; catch(allowed(Level, T, C, T1), error(_, _), fail)),
 	!,
-	act_on(T, C).
+	act_on(T1, C).
 act(_, _, _, _, _, Wait, Wait).
 
 act_on(send(To, Msg), c(Name, _, Own, _)) :- !, deliver(To, Msg, Own, Name).
@@ -1259,15 +1286,44 @@ level_of(Name, Level) :-
 	;	Level = trusted
 	).
 
-% allowed(+Level, +T, +C): what a restricted peer may send. A term it starts counts against its rate, past which it is
-% dropped. It may send to, monitor and look up the names on its list, and the actors it spawned; spawn its entry
-% points, with no options but link(true), monitor(Ref) and trap_exit(true), up to max_spawns at once; and answer,
-% unlink, and end the links and monitors this node made. A refused term is dropped, or answered as the far side
-% expects: noproc to a link or a monitor, permission_error to a spawn, a whereis or code. It may not exit, kill or send
-% code.
+% allowed(+Level, +T, +C, -T1): what a restricted or sandboxed peer may send, and T1, the term to act on. A term it
+% starts counts against its rate, past which it is dropped. A restricted peer may send to, monitor and look up the
+% names on its list, and the actors it spawned; spawn its entry points, with no options but link(true), monitor(Ref)
+% and trap_exit(true), up to max_spawns at once; and answer, unlink, and end the links and monitors this node made. A
+% refused term is dropped, or answered as the far side expects: noproc to a link or a monitor, permission_error to a
+% spawn, a whereis or code. It may not exit, kill or send code. A sandboxed peer may do the same, and spawn more
+% (sandboxed/5).
 
-allowed(restricted(R), T, C) :-
+allowed(restricted(R), T, C, T) :-
 	restricted(T, R, C).
+allowed(sandboxed(R, S), T, C, T1) :-
+	sandboxed(T, R, S, C, T1).
+
+% A sandboxed peer's spawn: an entry point as for a restricted peer, and any other goal safe_goal/1 passes in the
+% sandbox's module, run there. Either way the actor runs under the sandbox's tag and limits (in_sandbox/4), and so
+% does each it makes. Other terms are a restricted peer's.
+
+sandboxed(spawn(Ref, From0, Goal, Opts), R, S, c(Name, Inc, _, _), spawn(Ref, From0, webnodes:in_sandbox(Tag, B, Mem, G), Opts)) :-
+	!,
+	S = s(_, Tag, B, Mem, _),
+	within_rate(R),
+	ground(Ref),
+	peer_pid(From0, Name, _),
+	may_spawn(Goal, Opts, R, S, Name, Ref, G, Why),
+	(	Why == ok -> true
+	;	answer(Name, Inc, spawned(Ref), error(error(Why, actor_spawn/3))),
+		fail
+	).
+sandboxed(T, R, _, C, T) :-
+	restricted(T, R, C).
+
+% An actor of a sandbox: the tag, its budget for each message it takes and its memory go on before any of the peer's
+% code runs, and no code can take them off. Past either limit the actor is ended.
+
+in_sandbox(Tag, Budget, Memory, G) :-
+	'$task_sandbox'(Tag),
+	'$task_limits'(Budget, Memory),
+	call(G).
 
 restricted(send(To, _), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own).
 restricted(link(From0, To), R, c(Name, Inc, _, _)) :-
@@ -1296,7 +1352,7 @@ restricted(spawn(Ref, From0, Goal, Opts), R, c(Name, Inc, _, _)) :-
 	within_rate(R),
 	ground(Ref),
 	peer_pid(From0, Name, _),
-	may_spawn(Goal, Opts, R, Name, Ref, Why),
+	may_spawn(Goal, Opts, R, none, Name, Ref, _, Why),
 	(	Why == ok -> true
 	;	answer(Name, Inc, spawned(Ref), error(error(Why, actor_spawn/3))),
 		fail
@@ -1329,18 +1385,113 @@ may_reach(X@N, r(Names, _, _, _), Name, Own) :-
 	;	integer(X), spawned_by(Name, X)
 	).
 
-% A spawn from a restricted peer, ok or why not: an entry point, the options allowed, and room under max_spawns, a
-% place in which is held as pending(Ref) till node_spawn/7 has made it or node down for the peer, which a spawn still
-% queued then won't outlive, drops it.
+% A spawn from a restricted or sandboxed peer, ok or why not: the options allowed, an entry point or, from a sandboxed
+% peer, a goal safe_goal/1 passes in its sandbox's module (S, none for a restricted peer), and room under max_spawns,
+% a place in which is held as pending(Ref) till node_spawn/7 has made it or node down for the peer, which a spawn
+% still queued then won't outlive, drops it. G is what a sandboxed peer's actor runs: an entry point in user, as the
+% node's own code, and another goal in the sandbox's module.
 
-may_spawn(Goal, Opts, r(_, PIs, Max, _), Name, Ref, Why) :-
+may_spawn(Goal, Opts, r(_, PIs, Max, _), S, Name, Ref, G, Why) :-
 	(	\+ is_list(Opts) -> Why = domain_error(spawn_options, Opts)
 	;	member(O, Opts), \+ spawn_opt(O) -> Why = permission_error(spawn, option, O)
 	;	\+ goal_pi(Goal, _) -> Why = type_error(callable, Goal)
-	;	goal_pi(Goal, PI), \+ entry_point(PI, PIs) -> Why = permission_error(spawn, entry_point, PI)
-	;	locked(spawn_room(Name, Ref, Max)) -> Why = ok
-	;	Why = resource_error(max_spawns)
+	;	goal_pi(Goal, PI),
+		(	entry_point(PI, PIs) -> G = user:Goal, spawn_room(Name, Ref, Max, Why)
+		;	S == none -> Why = permission_error(spawn, entry_point, PI)
+		;	S = s(M, _, _, _, _),
+			safe_spawn(M, Goal, Safe),
+			(Safe == ok -> G = M:Goal, spawn_room(Name, Ref, Max, Why) ; Why = Safe)
+		)
 	).
+
+spawn_room(Name, Ref, Max, Why) :-
+	(locked(spawn_room(Name, Ref, Max)) -> Why = ok ; Why = resource_error(max_spawns)).
+
+% ok if Goal passes safe_goal/1 in the sandbox's module M, else the check's error. M is made at the first spawn, as a
+% sandbox's module, whose database builtins see only its own predicates: the check lets a goal retract and read
+% facts in its own module, and in another module that would reach user's. It imports library(actors), whose
+% predicates the check passes only while it runs here (sandbox_checking/0). The check is on a copy, so nothing it
+% binds reaches the goal.
+
+safe_spawn(M, Goal, Why) :-
+	locked(sandbox_module(M)),
+	copy_term(Goal, G),
+	setup_call_cleanup(
+		nb_setval('$webnodes_checking', true),
+		catch((sandbox:safe_goal(M:G) -> Why = ok ; Why = permission_error(call, sandboxed, Goal)), error(E, _), Why = E),
+		nb_setval('$webnodes_checking', false)).
+
+sandbox_module(M) :-
+	'$sandbox_module'(M),
+	(predicate_property(M:actor_send(_, _), imported_from(actors)) -> true ; M:use_module(library(actors))).
+
+sandbox_checking :-
+	nb_current('$webnodes_checking', true).
+
+% The actor predicates a sandboxed goal may call: library(actors) checks each target as it runs ('$actor_may'/3), and
+% a spawn's goal is checked as a goal. Declared only while a sandboxed spawn is checked, so no other use of
+% library(sandbox) in this process passes them.
+
+:- multifile(sandbox:safe_primitive/1).
+:- multifile(sandbox:safe_meta_predicate/1).
+
+sandbox:safe_primitive(actors:G) :-
+	webnodes:sandbox_checking,
+	webnodes:sandbox_actor_primitive(G).
+
+sandbox:safe_meta_predicate(actors:actor_spawn/A) :-
+	webnodes:sandbox_checking,
+	(A == 2 ; A == 3).
+
+sandbox_actor_primitive(actor_self(_)).
+sandbox_actor_primitive(actor_recv(_)).
+sandbox_actor_primitive(actor_recv(_, _)).
+sandbox_actor_primitive(actor_send(_, _)).
+sandbox_actor_primitive(actor_call(_, _, _)).
+sandbox_actor_primitive(actor_call(_, _, _, _)).
+sandbox_actor_primitive(actor_reply(_, _)).
+sandbox_actor_primitive(actor_send_after(_, _, _, _)).
+sandbox_actor_primitive(actor_cancel_timer(_)).
+sandbox_actor_primitive(actor_link(_)).
+sandbox_actor_primitive(actor_unlink(_)).
+sandbox_actor_primitive(actor_monitor(_, _)).
+sandbox_actor_primitive(actor_demonitor(_)).
+sandbox_actor_primitive(actor_demonitor(_, _)).
+sandbox_actor_primitive(actor_exit(_, _)).
+
+% For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list; a
+% connected peer of its entry; and a place under its peer's max_spawns for a spawn, held under Key and given to the
+% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2).
+
+sandbox_hook(name(Tag, N)) :-
+	sandbox_entry(Tag, r(Names, _, _, _)),
+	memberchk(N, Names).
+sandbox_hook(peer(Tag, Node)) :-
+	conn(Node, _, _, _, _, _),
+	level_of(Node, sandboxed(_, s(_, T, _, _, _))),
+	T == Tag.
+sandbox_hook(room(Tag, Me, Key)) :-
+	locked(sandbox_room(Tag, Me, Key)).
+sandbox_hook(made(Key, Me, Id)) :-
+	locked((
+		retractall(spawned_by(_, pending(Key))),
+		(spawned_by(Name, Me) -> assertz(spawned_by(Name, Id)) ; true)
+	)).
+sandbox_hook(release(Key)) :-
+	locked(retractall(spawned_by(_, pending(Key)))).
+
+sandbox_entry(Tag, R) :-
+	node(self(_, _, _, keys(Ps, _, _), _), _),
+	member(peer(_, _, sandboxed(R, s(_, T, _, _, _))), Ps),
+	T == Tag,
+	!.
+
+sandbox_room(Tag, Me, Key) :-
+	spawned_by(Name, Me),
+	!,
+	level_of(Name, sandboxed(r(_, _, Max, _), s(_, T, _, _, _))),
+	T == Tag,
+	spawn_room(Name, Key, Max).
 
 spawn_opt(O) :- var(O), !, fail.
 spawn_opt(link(true)).
@@ -1642,7 +1793,7 @@ pg_own(Id@N, Node) :-
 	integer(Id),
 	N == Node.
 
-% Each peer that takes part: a trusted one, or a restricted one whose list has '$pg'.
+% Each peer that takes part: a trusted one, or a restricted or sandboxed one whose list has '$pg'.
 
 pg_tell(M) :-
 	nodes(Ns),
@@ -1650,7 +1801,7 @@ pg_tell(M) :-
 
 pg_peer(N) :-
 	level_of(N, L),
-	(L == trusted -> true ; L = restricted(r(Names, _, _, _)), memberchk('$pg', Names)).
+	(L == trusted -> true ; arg(1, L, r(Names, _, _, _)), memberchk('$pg', Names)).
 
 % A node started with seeds(URLs) connects to each, asks its '$pg' for the nodes it is connected to, and connects to
 % those, so the cluster is a full mesh, as Erlang's is. A seed not reached is tried again, five times in all a second
@@ -1813,6 +1964,7 @@ accepted_conn(Tick, Ref, WS, Since, R) :-
 :- multifile(actors:'$actor_remote'/1).
 
 actors:'$actor_remote'(own(Node)) :- webnodes:this_node(Node).
+actors:'$actor_remote'(sandbox(Q)) :- webnodes:sandbox_hook(Q).
 actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg, infinite).
 actors:'$actor_remote'(send(P, Msg, Within)) :- webnodes:remote_send(P, Msg, Within).
 actors:'$actor_remote'(reach(_@Node, Within, R)) :- webnodes:connect(Node, Within, R0), (R0 = ok(_) -> R = ok ; R = R0).
@@ -2275,30 +2427,41 @@ spawn_reply(How, reply(Ref, D0), _@Name, Me) :-
 % Thread '$node', started by the first spawn from another node, holds the task actors spawned for other nodes and lasts
 % as long as the process. Each is spawned with node down's count for the peer as its reader had it, and if a node down
 % has run since, the spawn is undone and nothing answered, as the caller's node down tells it; its reply carries the
-% count too. While the thread starts, spawns are held for it, so nothing waits under the lock.
+% count too. While the thread starts, spawns are held for it, so nothing waits under the lock. A sandbox's spawns go to
+% a thread of its own, '$node_sandbox_I', started the same way, so an actor of its that never yields holds up only its
+% own sandbox (docs/web-actors.md, decision 3).
 
 spawn_on_node(M) :-
-	locked(spawner_for(M, S)),
+	spawn_thread(M, Which, Alias),
+	locked(spawner_for(Which, Alias, M, S)),
 	(S == held -> true ; task_send(S, M)).
 
-spawner_for(M, S) :-
-	(	spawner(S0), catch(thread_property('$node', status(running)), _, fail) -> S = S0
-	;	retract(spawns_held(Ms)) -> assertz(spawns_held([M|Ms])), S = held
-	;	thread_create(webnodes:spawner_main, _, [detached(true), alias('$node')]),
-		retractall(spawner(_)),
-		assertz(spawns_held([M])),
+spawn_thread(spawn(_, _, _, _, _, G, _), sandbox(Tag), Alias) :-
+	subsumes_term(webnodes:in_sandbox(_, _, _, _), G),		% binds nothing in another's goal, a variable's included
+	G = webnodes:in_sandbox(Tag, _, _, _),
+	integer(Tag),
+	!,
+	format(atom(Alias), "$node_sandbox_~d", [Tag]).
+spawn_thread(_, node, '$node').
+
+spawner_for(Which, Alias, M, S) :-
+	(	spawner(Which, S0), catch(thread_property(Alias, status(running)), _, fail) -> S = S0
+	;	retract(spawns_held(Which, Ms)) -> assertz(spawns_held(Which, [M|Ms])), S = held
+	;	thread_create(webnodes:spawner_main(Which), _, [detached(true), alias(Alias)]),
+		retractall(spawner(Which, _)),
+		assertz(spawns_held(Which, [M])),
 		S = held
 	).
 
-spawner_main :-
+spawner_main(Which) :-
 	task_self(Me),
-	locked(spawner_up(Me, Ms)),
+	locked(spawner_up(Which, Me, Ms)),
 	forall(member(M, Ms), spawn_one(M)),
 	spawner_loop.
 
-spawner_up(Me, Ms) :-
-	(retract(spawns_held(Ms0)) -> reverse(Ms0, Ms) ; Ms = []),
-	assertz(spawner(Me)).
+spawner_up(Which, Me, Ms) :-
+	(retract(spawns_held(Which, Ms0)) -> reverse(Ms0, Ms) ; Ms = []),
+	assertz(spawner(Which, Me)).
 
 spawner_loop :-
 	task_recv(M, []),
@@ -2312,7 +2475,7 @@ spawn_one(M) :-
 	).
 
 % A spawn with code(Hashes) whose node lacks some is answered need_code(Missing) and not made. One made for a restricted
-% peer is recorded in spawned_by/2 even if node down took its place first.
+% or sandboxed peer is recorded in spawned_by/2 even if node down took its place first.
 
 node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
 	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(code_missing(Hs, Missing), E0, true)
@@ -2325,7 +2488,7 @@ node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
 	),
 	locked((
 		retractall(spawned_by(Name, pending(Ref))),
-		(var(E), integer(Id), level_of(Name, restricted(_)) -> assertz(spawned_by(Name, Id)) ; true)
+		(var(E), integer(Id), level_of(Name, L), L \== trusted -> assertz(spawned_by(Name, Id)) ; true)
 	)),
 	(	var(E) -> true
 	;	E == undone -> true

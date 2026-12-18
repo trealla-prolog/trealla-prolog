@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, not built. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 5 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -30,7 +30,7 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 
 - **An agent is an actor.** It has private state, a mailbox and a goal of its own, and it acts on messages. That is the actor model with a different word.
 - **Agents fail all the time.** A language model times out or returns junk, a host goes away, a tool raises. Erlang's answer is to let the agent crash and have a supervisor restart it, so failure handling isn't written into every agent. Web Actors keeps that answer across machines.
-- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. A `wss://` run between two machines has passed (Testing). Proxies are untested.
+- **No broker in the middle.** Nodes connect to each other directly over WebSockets, so they can use the same ports, proxies and TLS as other web traffic. A `wss://` run between two machines has passed (Testing). Through a reverse proxy, nginx has been tested on one machine, outside CI (Testing).
 - **Prolog is the reasoning, not just the glue.** A language model proposes and Prolog checks: a grammar, a constraint model or a planner accepts or rejects what the model wrote. `samples/gpt` already shows the pattern in small, since the grammar that wrote its training stories judges what the model writes.
 
 ### What an agent gets today
@@ -56,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The sandboxed level is designed in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The sandboxed level is designed, and being built, in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -317,7 +317,7 @@ The proposal:
 
 ## The sandboxed level
 
-Designed on 2026-12-18 and not built. Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
+Designed on 2026-12-18, and built as far as step 5 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
 
 ### What was found
 
@@ -337,8 +337,9 @@ Probed on 2026-12-18 on `nodes` at de1d50cd, and on main where it says so.
 ### The proposal
 
 **The level.** `sandboxed(Opts)` takes `restricted(Opts)`'s options, with the same defaults, and:
-- `budget(N)`, the inferences an actor may run (decision 2);
-- `modules(Names)`, the modules the peer may send (decision 4).
+- `budget(N)`, the inferences an actor may run on each message it takes, 10,000,000 by default (decision 2);
+- `memory(Bytes)`, the memory an actor may hold, 64 MB by default (decision 5);
+- `modules(Names)`, the modules the peer may send, none by default (decision 4).
 
 Whatever a restricted peer may do, a sandboxed one may, and a term it may not send is answered or dropped as a restricted peer's is. Its plain `ws://` rule is the same.
 
@@ -349,19 +350,19 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 
 **A module per sandbox.**
 - Each `peer(Pattern, Key, sandboxed(Opts))` entry gets a module, named by its place in the list (`'$sandbox_1'` and so on), made at its first spawn.
-- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. Code the owner wants a sandbox to reach goes in an entry point or a library.
+- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. A flag in C makes the module's database builtins see its own predicates only, as otherwise they fall back to `user`'s (Order of work, 3). Code the owner wants a sandbox to reach goes in an entry point or a library.
 - One per entry, not per peer name: a pattern can match any number of names, a module can't be dropped, and a pattern's key is shared by its group anyway (Closing the gaps, 1). The peers of one entry share its facts.
 
 **The actors of a sandbox.**
 - Each actor a sandboxed peer spawns carries its sandbox's tag, set in C as the task is made, and so does each actor that one spawns. No code of its can drop the tag.
 - `library(actors/webnodes)` declares the actor predicates safe with `sandbox:safe_primitive/1` clauses, and each checks its target as it runs when the caller has a tag (decision 1):
   - by Pid, only actors of its own sandbox. The test is in C, in `task_send/2` and the exit and kill paths: two tags compared, so an actor with none pays one test;
-  - by name, only the names on the entry's `names(...)` list, checked on the name path, which looks the name up anyway;
-  - on another node, only its own peer's actors. A send through this node to a third would carry this node's trust there.
-- `actor_spawn/2,3` makes local task actors only, under the peer's `max_spawns` and a restricted peer's options: no `node(N)`, `name(N)` or `thread(true)`.
-- Allowed, to a target it may reach: `actor_send/2`, `actor_call/3,4`, `actor_reply/2`, `actor_send_after/4`, `actor_link/1`, `actor_monitor/2`, their undoing, and `actor_exit/2`. Allowed on itself: `actor_self/1` and `actor_recv/1,2`.
-- Refused: `actor_register/2`, `actor_property/2` of another actor, and the `node_*` and `pg_*` predicates. The check refuses the `task_*` and `thread_*` ones already.
-- A refusal raises `permission_error(access, actor, P)`, the form a refused `whereis` answers now.
+  - by name, only the names on the entry's `names(...)` list, and only to send, call or monitor, as for a restricted peer;
+  - on another node, only a connected peer of its own entry. A send through this node to a third would carry this node's trust there.
+- `actor_spawn/2,3` makes local task actors only, under the peer's `max_spawns`, with no options but `link(true)`, `monitor(Ref)` and `trap_exit(true)`: no `node(N)`, `name(N)` or `thread(true)`.
+- Allowed, to a target it may reach: `actor_send/2`, `actor_call/3,4`, `actor_reply/2`, `actor_send_after/4`, `actor_link/1`, `actor_monitor/2`, their undoing, and `actor_exit/2`. Allowed on itself: `actor_self/1`, `actor_recv/1,2` and `actor_cancel_timer/1`, which cancels only its own sandbox's timers.
+- Refused, as the check passes none of them: `actor_register/2`, `actor_unregister/1`, `actor_whereis/2`, `actor_alive/1`, `actor_property/2`, `actor_flag/2`, the supervisor predicates, and the `node_*` and `pg_*` predicates. The check refuses the `task_*` and `thread_*` ones already.
+- A refusal raises `permission_error(access, actor, P)`, the form a refused `whereis` answers now; a spawn's, `permission_error(spawn, option, O)` or `resource_error(max_spawns)`.
 - So, as for a restricted peer, a call from one of this node's own actors can't be answered: the reply goes by Pid to an actor with no tag.
 - `gen_server`, `gen_statem` and supervisors are left out of a first version. Each passes the check only if all it reaches does, and keeps facts of its own, so they would be tried one by one.
 
@@ -369,43 +370,54 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 - A sandboxed peer's texts load through `safe_load/2`, after the checks every text gets now: the hash, the module declaration and each term read.
 - `library(actors/webnodes)` makes the module and its exports from the checked first term, and gives `safe_load/2` the rest, as it refuses `:- module/2`.
 - A `sandbox:safe_directive/1` clause takes `:- node_code(M)` for the text's own module, and `:- use_module(Sibling)` for a module the same sandbox sent that has loaded.
-- Only the names on `modules(Names)` may be sent (decision 4).
+- Only the names on `modules(Names)` may be sent (decision 4). `node_start/1` refuses a name on two entries' lists: a sent module keeps its facts in itself, so two sandboxes would share them.
 - A text refused part way leaves its module broken, as a failed load does now, and a later spawn that needs it gets the error again.
 - A module the node holds already, from a trusted peer or its own, is used as it is: `safe_goal/1` checks a spawn's goal through that module's clauses, wherever they came from.
 
 **Time.**
-- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal. When it runs out the task is killed, not thrown at, so no `catch/3` keeps it going. It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
-- A sandbox's actors run on a thread of their own, made at its first spawn, not on `'$node'`, so one that never yields holds up only its own sandbox (decision 3).
+- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal, but in a field of its own, so the goal's own `call_with_inference_limit/3` can't lift it. Taking a message renews it, so a long-lived agent is bounded per request (decision 2). When it runs out the actor is ended, so no `catch/3` or cleanup keeps it going (Order of work, 5). It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
+- A sandbox's actors run on a thread of their own, made at its first spawn, not on `'$node'`, so one that never yields holds up only its own sandbox (decision 3). Within a sandbox it holds up its siblings till its budget runs out. Slicing only the sandboxes' threads would end that, but `task_time_slice` is one flag for the process, so it needs a slice per thread in C: a later step, if wanted.
 
-**Memory.** Nothing counts it per task (decision 5).
+**Memory.** Each actor of a sandbox runs under `memory(Bytes)` (decision 5):
+- It is the limit a thread takes from `thread_create/3`'s `stack_limit(Bytes)`, set on the actor's task, as each task is a query of its own. It is worked out only when an area takes a new page, from what the earlier pages hold, so it costs nothing measurable. What the newest page holds is seen only at the next, and as pages double, an actor can hold up to about twice it before it ends.
+- An actor over it is killed, as for the budget, with reason `resource_error(stack)`, the error the limit raises in a thread.
+- It counts the actor's frames, choicepoints, trail, variable slots and heap, and the solutions `findall/3` and its kind are collecting. It doesn't count facts asserted into the sandbox's module, messages waiting in mailboxes, or atoms. For those, sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container).
+- Checked on a thread on 2026-12-18: under 10 MB, `length(L, 2000000)` raised `resource_error(stack)`. `findall/3` of 3,000,000 didn't till step 5 (Order of work, 5).
 
-**When its peer goes.** Decision 6.
+**When its peer goes.** A sandbox's actors keep running after its peer's connection goes, as a restricted peer's do and as in Erlang, and still count under `max_spawns` (decision 6). One spawned with `link(true)` is told `noconnection` and, unless it traps exits, ends with it.
 
 ### Decisions
 
-Each keeps its options, and none is taken yet.
+All six were taken on 2026-12-18. Each keeps its options, with what was decided first.
 
 1. **Where the run-time checks go.**
+   - Decided: the tag in C.
    - Option, proposed: a tag on the task in C, compared in `task_send/2` and the exit and kill paths, with the name and remote paths checked in Prolog.
    - Option: all in Prolog, in `actors.pl`, asking a builtin for the caller's tag on each send, which every actor pays, sandboxed or not.
    - Option: rewrite the sandboxed goal and sent code so actor calls go to checked copies. A closure built at run time and given to `call/N` would still reach the real ones.
 2. **The budget.**
+   - Decided: per actor, renewed at each message, 10,000,000 inferences by default. Here that is 0.3 s of `loop :- loop` and 2.3 s of naive reverse, so a rough bound on time, but one that ends a loop.
    - Option, proposed: per actor, renewed each time it takes a message, so a long-lived agent is bounded per request. `task_recv/2` would renew it.
    - Option: per actor over its whole life, which ends a long-lived agent sooner or later.
    - Option: per sandbox, a rate of inferences a second across its actors, a token bucket as `max_rate` is.
    - Spawning afresh doesn't escape any of them for long: `max_spawns` bounds the actors alive and `max_rate` the spawns a second.
 3. **Fair time.**
+   - Decided: a thread per sandbox, with no slicing for a first version. Slicing only the sandboxes' threads is a later step, if wanted.
    - Option, proposed: a thread per sandbox, so a sandbox can starve only itself, with no change to how other tasks share time. It costs a thread for each entry in use.
    - Option: turn `task_time_slice` on whenever a sandboxed peer is configured; since c6d27d7c a slice is taken in goals that call no builtin too. That changes how every task on the node shares its thread: a get and then a set between tasks, unprotected, can lose updates.
    - Option: both.
 4. **Who may send which module.**
+   - Decided: `modules(Names)` per entry, none by default, and a name on two entries' lists refused.
    - Option, proposed: `modules(Names)` per entry.
    - Option: any name not yet held, as for a trusted peer. A sandboxed peer could then take a name first and block a trusted peer's module of that name till the node restarts.
    - Option: names prefixed per sandbox. That breaks code that names its own module, as Closing the gaps, 3 found for a module per version.
 5. **Memory.**
+   - Decided: the last option below, found while deciding, with OS limits for what it doesn't count; `memory(Bytes)`, 64 MB by default.
    - Option, proposed for a first version: nothing in tpl. Sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container), so running out ends only that process.
    - Option: a count of cells per task in C, checked where a heap grows, killing the task at a limit. New work, its cost unknown.
+   - Option: a thread's existing `stack_limit(Bytes)`, set on each sandboxed task, as each task is a query with that field. A few lines of C, checked only when an area takes a new page; it counts what the actor holds, not asserted facts, mailboxes or atoms.
 6. **When the peer goes.** A sandboxed peer's actors keep running after its connection goes, as a restricted peer's do, and still count under `max_spawns`.
+   - Decided: keep them. A `grace(Secs)` option, ending them after that long with no peer of the entry connected, can come later if orphans prove a problem.
    - Option: keep that, as in Erlang, where links and monitors tell those who care.
    - Option: end a sandbox's actors with `noconnection` once no peer of its entry is connected, as nothing else answers for them.
 
@@ -419,11 +431,39 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
 ### Order of work
 
 1. On main, the time limit fix. Done (b93a2b8c).
-2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged.
-3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module.
-4. The actor clauses and their run-time checks, by Pid, name and node.
-5. The budget and the thread per sandbox: `loop :- loop` and the catch-all loop both ended, and a trusted peer's spawns not held up meanwhile.
-6. Sent code through `safe_load/2`.
+2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged. Built on 2026-12-18:
+   - `unsigned sandbox` on the query. `'$task_sandbox'(?Tag)` reads it, or sets it once: a task can't leave its sandbox or join another. Webnodes will call it as a sandboxed spawn's first goal, before any of the peer's code runs. Every task, subquery and engine a tagged task makes takes its tag as it is made.
+   - `task_send/2`, the send-after timer and `task_cancel/1` refuse a tagged task's act on a task of another tag with `permission_error(access, actor, Pid)`. `actor_exit/2` asks `'$task_may_reach'/1` first, as its kill of a thread actor goes by `thread_cancel/1`. An untagged task pays one test.
+   - Found in building: a death path sends exits, kills and `down`s to linked and watching actors of any tag, the node's own among them. So a task past `'$task_actor_down'` isn't checked; by then only library code runs in it.
+   - Found in building, for step 4: a timer to a name marks itself down before it sends, so it skips the check. Sends by name get their check in Prolog there, which `actor_send_after/4` needs too.
+   - `tests/sundry/task_sandbox.pl`: 22 checks, all three faults (no check, no death-path exemption, no inheritance) caught. skynet with a million actors on one thread: 101.43 and 101.45 billion instructions before and after, 0.02%. `make test`, `make misc` and the actor tests under ASan pass.
+3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module. Built on 2026-12-18:
+   - `sandboxed(Opts)` takes a restricted peer's options and `budget(N)`, `memory(Bytes)` and `modules(Names)`, checked and kept for steps 5 and 6. `library(sandbox)` loads with the first sandboxed entry, as it adds 10 ms to a start.
+   - The module is `'$sandbox_I'` for the I-th entry of `peers(...)`, made at its first spawn, and the tag is I. `node_stop/0` doesn't drop a module, so a node started again in the same process with its entries in another order would give one sandbox another's facts.
+   - The check runs in the connection's reader, as a restricted peer's does, and gives the term to act on (`allowed/4`). An allowed spawn goes to `'$node'` as `in_sandbox(Tag, G)`, which sets the tag before G runs: an entry point as `user:Goal`, any other goal as `'$sandbox_I':Goal`. The check runs on a copy of the goal.
+   - Found in building: in a module without a predicate of its own, `retract/1`, `retractall/1`, `clause/2` and `abolish/1` fell back to `user`'s. A sandboxed `retractall(ledger(_))` emptied the node's own `ledger/1`, and `clause/2` read it, and `safe_goal/1` passes both, as acting on the goal's own module. In SWI, `retract/1` and `retractall/1` act on the module's own predicate only, but `clause/2` reads `user`'s too.
+   - Decided: a flag in C, set by `'$sandbox_module'/1`, so the database builtins in a sandbox's module see its own predicates only (`search_db_predicate()`, and `find_db_predicate()` ignoring a match cached on the term). A call there still falls back at run time, but the check refuses one to a predicate the module lacks. `current_predicate/1` and `predicate_property/2` don't see `user`'s from there either. SWI's rule for `retract/1` on main is a separate question, on the to-do list.
+   - `nodes_trust.sh` has a fourth node, D, on port 3469, sandboxing A. A safe goal runs, and its fact is in the sandbox and not in `user`; D's `ledger/1` is neither read by `clause/2` nor emptied by `retractall/1`; a fact of the same name goes in the sandbox only; `halt`, `wipe` and `user:wipe` are refused; and an entry point runs under tag 1. It caught five faults: the module unflagged, `find_db_predicate()` without its sandbox test, no `safe_goal/1`, the goal run outside the module, and no tag. `make test`, `make misc`, and `make test` under ASan pass.
+4. The actor clauses and their run-time checks, by Pid, name and node. Built on 2026-12-18:
+   - `'$actor_may'/3` in `actors.pl` checks a tagged caller's target before `actor_send/2` by name or node, `actor_call/3,4`, `actor_send_after/4`, `actor_link/1`, `actor_monitor/2` and `actor_exit/2`. `actor_send_after/4` is checked when it is set, as its timer to a name skips the check when it fires (step 2). `'$task_sandboxed'/1` gives the caller's tag, and fails for none and on a death path, as the C check does.
+   - The check asks `library(actors/webnodes)`, through `'$actor_remote'(sandbox(Q))`, whether a name is on the entry's list and whether a node is a connected peer of the entry. So `library(actors)` holds no list of its own, and with no node every name and node is refused.
+   - A send by name that passes goes by `'$task_send_named'/2`, which skips the C check by Pid, as the name's holder isn't in the sandbox. A call's own send and monitor go the same way once the call has passed.
+   - Found in building: a timer's Ref is a number, so `'$task_cancel_timer'/1` let a sandbox cancel the node's own timers. A timer now keeps its setter's tag, and a tagged task's cancel of another's fails, as for one that has fired.
+   - A sandboxed `actor_spawn/2,3` counts under its peer's `max_spawns`, the peer found through `spawned_by/2`, which now records each sandboxed actor's children too, so the peer may reach them by Pid as it may the actors it spawned. A place is held under a Ref while the actor is made and given back if making it fails. With no node running, as in `task_sandbox.pl`, nothing is counted.
+   - The sandbox's module imports `library(actors)`. Its predicates are passed by `sandbox:safe_primitive/1` and `safe_meta_predicate/1` clauses that hold only while webnodes checks a sandboxed spawn, so another use of `library(sandbox)` in the same process isn't widened.
+   - Cost: the sandbox's test as a first branch of `actor_spawn/3` cost a spawn about 600 instructions, as any if-then-else branch costs as much, and skynet with a million actors on one thread 0.67% (101.76 to 102.50 billion instructions). So, on request, `'$actor_spawn_route'/2` in C now says in one call whether a spawn is a sandbox's, needs its options read (`node/1`, `thread/1` or a variable in them) or makes a plain task actor, and `actor_spawn/3` goes by it with a clause for each. That also skips the two branches a plain spawn failed through before: skynet runs 98.97 billion, 2.7% under the code before step 4 (means of five runs each). A send by Pid pays nothing more; a send by name and a link, monitor or call pay one branch.
+   - `nodes_trust.sh` adds 16 checks, `task_sandbox.pl` 6 (28 in all). They caught eight faults, and the route's two (no `sandboxed`, no `options`): no check in Prolog, a name allowing link and exit, a send by name checked in C, any node taken as a peer, the declarations held always, any timer cancelled, no sandboxed spawn path, and the module without `library(actors)`. `make test`, `make misc`, and `make test` and `nodes_trust.sh` under ASan pass.
+5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile. Built on 2026-12-18:
+   - `in_sandbox/4` calls `'$task_limits'(Budget, Memory)` after the tag, before the peer's code. The budget is a goal count of its own on the query, apart from `call_with_inference_limit/3`'s, and the memory is the `stack_limit` a thread takes. All a sandboxed actor makes takes both, a new actor or engine with its budget afresh. Taking a message renews the budget, in each of the three places a receive takes one.
+   - Past either, the limit stays passed, and each goal throws `error('$abort'(sandbox_limit), sandbox)`, which `catch/3` passes by, as it does an abort caught once. A cleanup's or a recovery's goals are thrown at too, so neither keeps the actor going. Library code inside `sig_atomic/1` isn't, so it isn't left half done; a sandbox's or `user`'s goal is even there, as `setup_call_cleanup/3` runs its setup so.
+   - The actor's own catcher (`'$actor_task_body'`) starts its handler with `'$task_death_path'`, and `'$call_cleanup'` stops the throws as it takes the ball when a handler starts so, before the handler's `call/1` is a goal to throw at. The death path then runs, and gives the limit's reason from `'$task_limit_out'/1`.
+   - A sandbox's spawns go to a thread of their own, `'$node_sandbox_I'`, started by its first spawn as `'$node'` is; the spawner facts are kept by `node` or `sandbox(Tag)`.
+   - Found in building: a task actor's kill is thrown once, as `unwind(abort)`, so `catch(loop, _, loop)` outlives `actor_exit(P, kill)`. A task that never yields can't be killed from another thread at all, as a cancel is taken up only when it yields. Both stand for actors outside sandboxes; a sandbox's limits don't rely on them.
+   - Found in building: a thread's `stack_limit` didn't count the solutions `findall/3` and its kind collect, so `findall/3` of 3,000,000 passed a 10 MB limit in a thread, and one that never ends held the memory its budget allowed. They are counted now, for threads as well, and checked as the queue grows.
+   - Found in building, open: as decided, any message renews the budget, so an actor that sends itself messages, or two of a sandbox that send each other theirs, renew it for ever. Each is still bounded per message, and holds up only its own sandbox's thread.
+   - Found in building: a goal of builtins only, called unqualified from library code, runs in that library's module, so the rule above would spare it inside `sig_atomic/1`. Webnodes always runs a sandbox's goal qualified, by its module or `user`, so it is thrown at there.
+   - Tests: D's entry in `tests/misc/nodes_trust.sh`, with 20,000,000 inferences and 10 MB, B and D trusting each other for the spawn held up or not; and `tests/sundry/task_limits.pl`, 17 checks, each actor on a thread. Nine faults of ten caught: no renewal, a throw once only, no death-path mark, `user`'s goals spared inside `sig_atomic/1`, no thread per sandbox, queues not counted, memory thrown as a catchable error, no limits set on a node, no limit reason. The tenth, checking a new page after counting what took it, changed no line, so it was left out. skynet with a million actors on one thread: 99.30 billion instructions, against 99.62 before.
+6. Sent code through `safe_load/2`, and a module name on two entries' lists refused.
 7. The README's *Nodes* section, this document, and a review round.
 
 ## Design: Erlang-style nodes for library(actors)
@@ -715,7 +755,7 @@ A send, link, monitor, spawn or `whereis` to a node with no connection does this
 
 1. Under the mutex, it joins the dial in progress, or starts a dial thread.
 2. It waits with `task_recv/2` for `'$node_dialed'(URL, R)`. A task parks while it waits, so the other tasks on its thread run. An inline `http_open_websocket/3` would block the thread through the connect and the handshake.
-3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. As built in step 2, the time limit covers the upgrade and the handshake, but not the TCP connect or a TLS handshake: both block in C (`tpl_connect()`, OpenSSL), where no time limit reaches. Until a connect timeout in C, they can take as long as the OS allows (about 75 s for a connect on macOS). Waiters still fail at 10 s; only the dial thread is held. `actor_call/4` dials first with its own timeout, if that is less, so a node that takes the connection and never answers gives `timeout_error` at the call's timeout, not `noconnection` after two dials of 10 s each (one for the monitor, one for the send). Found by the README's review, 2026-12-17; tested by `tests/misc/nodes_dial_timeout.pl`.
+3. The dial has 10 s for the connect and the handshake together. A waiter that gives up takes itself off the list; if the dial has taken the list already, its answer is on the way, and it waits for that rather than leave it in its mailbox. Since main's 7315aed4 (merged as b83f92c2), the time limit covers the TCP connect and a TLS handshake too, which now wait in C as reads do. A dial to an address that never answers, or to a server that never speaks TLS, ends at 10 s, and its thread ends with it. Before, both blocked in C for as long as the OS allowed (about 75 s for a connect on macOS), which held the dial thread though waiters failed at 10 s. `actor_call/4` dials first with its own timeout, if that is less, so a node that takes the connection and never answers gives `timeout_error` at the call's timeout, not `noconnection` after two dials of 10 s each (one for the monitor, one for the send). Found by the README's review, 2026-12-17; tested by `tests/misc/nodes_dial_timeout.pl`.
 
 If the dial fails:
 
@@ -857,11 +897,23 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `tests/misc/nodes_dial_timeout.pl` and its `.expected`, on ports 3730-3732: `actor_call/4`'s timeout covers its dial.
 - `tests/misc/nodes_alias_dials.sh`, `tests/misc/nodes/alias_main.pl` and its `.expected`, on ports 3733-3736: two dials at once by two URLs of one peer, one held back by a proxy, leave one connection and no node down, and where the peer refuses the first, the second goes on.
 - `tests/misc/nodes_pg_swap.pl` and its `.expected`, on port 3468: a member changing its card 1000 times while another thread looks at the group, which it never finds empty.
+- `tests/misc/nodes_wss.sh`, `tests/misc/nodes/wss_main.pl` and its `.expected`, on ports 3451-3455, with `peer_wss/2` in `peer.pl`: the node layer over `wss://` (Testing).
+- `tests/misc/nodes_proxy.sh`, `tests/misc/nodes/proxy_main.pl` and its `.expected`, on ports 3456-3458, with `peer_behind/4` in `peer.pl`: nodes through nginx (Testing). Not in CI.
 - Closing the gaps: `library/llm.pl` for the tool loop; `library/mcp.pl`, new, embedded as `mcp`; `src/compile.c` and `src/bif_control.c`, so `call(M:G, A...)` keeps its extra arguments when G is unbound at compile time or `M:G` is nested, as a tool's goal is called; and the tests each item names, run by name in CI.
 
 ## Testing
 
-`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` only. A `wss://` run inside it, with tests/misc's certificate, isn't built yet: the `wss://` run below used copies of its files. It covers:
+`tests/misc/nodes.sh` starts a second tpl node in the background on localhost and drives it from the first. CI never runs `make misc`; it runs only three TLS tests by name (`.github/workflows/build.yaml:171`). So the node test is added there by name too, or it would run only on a developer's machine. It keeps its files in the current directory. In a build without threads it prints the expected lines unchanged, as the thread tests do. It runs over `ws://` only; the `wss://` runs below used copies of its files. `tests/misc/nodes_wss.sh`, added on 2026-12-18, is a smaller run over `wss://` in CI, with tests/misc's certificate named by `SSL_CERT_FILE`: sends both ways and one of 60,000 bytes, calls both ways, a remote spawn, a node dialling A's TLS server trusting the certificate and one not trusting it (`certificate_verify_failed`), a wrong cookie, and the peer killed. With the dial's certificate check turned off, the untrusted dial gets through and the test fails.
+
+`tests/misc/nodes_proxy.sh`, added on 2026-12-18, puts nginx in front of B: B listens at `127.0.0.1:3456/node` and is named `ws://127.0.0.1:3457/b/node`, which nginx serves by passing `/b/node` on to `/node`, with the upgrade headers, `X-Forwarded-For` and a 4 s idle limit. It runs only where nginx is installed, so not in CI, and prints the expected lines elsewhere. It checks sends both ways and one of 60,000 bytes, calls both ways, and a remote spawn, all through nginx. It also checks:
+- 10 s with nothing to send, kept open by `tick(2)`;
+- a dial to B's own address, one of its URLs, which keeps the one connection;
+- a browser's upgrade through nginx, still refused 403 for its `Origin`;
+- nginx stopped, which is a node down, and started again, which the next send dials through.
+
+With `tick(30)` on both nodes, nginx closes the idle connection, and with nginx not started again, the redial times out; each fails the test.
+
+`nodes.sh` covers:
 
 - **Messages:** sends and `actor_call/3` both ways; `Name@Node` sends and `actor_whereis/2`; a cyclic message refused; a message over the peer's limit raised at the sender, with the connection kept; heavy traffic both ways for longer than `tick(2)`.
 - **Spawns:** a remote spawn with `link(true)` and with `monitor(Ref)`; a spawned actor that sends at once, whose reply arrives first; a spawned actor killed before its first act, whose reply still arrives first; a caller that dies during the spawn, whose child gets `abandoned`.
@@ -927,7 +979,7 @@ Each step can be tested alone:
 
 1. The C values and the Pid rule in `actors.pl`, `gen_server.pl` and `gen_statem.pl`. A sundry test sets `'$node_name'/1` directly, with no network, and checks supervisors, `gen_server_stop/3` and `actor_call/3` with `Id@Self`. Check skynet.
 2. The dialect's writer and reader, and the handshake as predicates, tested in one process over a loopback WebSocket.
-3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only. Built; the TCP connect and a TLS handshake still have no time limit in C (First use).
+3. `node_start/1`, `node_stop/0`, the registry, dial, reader, the `'$node_io'` writers, ticks and node down, with sends only. Built; the TCP connect and a TLS handshake have a time limit since main's 7315aed4 (First use).
 4. Links, monitors, exits and kills across nodes, then `actor_call/3`. Built.
 5. Remote spawn, `whereis` and `Name@Node`. Built.
 6. The connection rule (restarts, dialling at once) and aliases. Built.
