@@ -12,6 +12,11 @@ kill_untagged: ok
 normal_exit_untagged: ok
 exit_other_sandbox: ok
 task_cancel_untagged: ok
+link_untagged: ok
+monitor_untagged: ok
+send_by_name: ok
+cancel_untagged_timer: ok
+cancel_own_timer: ok
 kill_own_child: ok
 own_child_down: ok
 checker_down_to_main: ok
@@ -20,3 +25,4 @@ plain_link_dies_with_it: ok
 call_to_sandbox_times_out: ok
 reply_to_main_refused: ok
 untagged_alive: ok
+untagged_timer_kept: ok

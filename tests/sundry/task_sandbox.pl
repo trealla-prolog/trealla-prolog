@@ -1,7 +1,8 @@
-% Sandbox tags on tasks, step 2 of docs/web-actors.md's sandboxed level: an actor put in a sandbox by
-% '$task_sandbox'/1 may send to, exit or kill only its own sandbox's actors, passes its tag on to all it makes, and
-% can't leave or change it. Its death path still tells linked and watching actors outside it, and actors outside may
-% send to it. A sandboxed actor can't send to main, so it records what it finds with bb_put/2.
+% Sandbox tags on tasks, steps 2 and 4 of docs/web-actors.md's sandboxed level: an actor put in a sandbox by
+% '$task_sandbox'/1 may send to, exit, kill, link to or monitor only its own sandbox's actors, passes its tag on to
+% all it makes, and can't leave or change it. With no node it reaches no name, and cancels only its own sandbox's
+% timers. Its death path still tells linked and watching actors outside it, and actors outside may send to it. A
+% sandboxed actor can't send to main, so it records what it finds with bb_put/2.
 
 :- use_module(library(actors)).
 :- use_module(library(lists)).
@@ -32,7 +33,7 @@ await(Key) :- (bb_get(Key, _) -> true ; \+ actor_recv('$never', [timeout(0.01)])
 checker :-
 	'$task_sandbox'(1),
 	ready(checker),
-	actor_recv(go(Main, U, T2)),
+	actor_recv(go(Main, U, T2, MainTimer)),
 	'$task_sandbox'(Tag), bb_put(tag_self, Tag),
 	try('$task_sandbox'(2), Join), bb_put(join_other, Join),
 	try('$task_sandbox'(1), Again), bb_put(set_same_again, Again),
@@ -48,6 +49,13 @@ checker :-
 	try(actor_exit(U, normal), E2), bb_put(normal_exit_untagged, E2),
 	try(actor_exit(T2, boom), E3), bb_put(exit_other_sandbox, E3),
 	try(task_cancel(U), E4), bb_put(task_cancel_untagged, E4),
+	try(actor_link(U), L1), bb_put(link_untagged, L1),
+	try(actor_monitor(U, _), M1), bb_put(monitor_untagged, M1),
+	try(actor_send(untagged_name, hi), N1), bb_put(send_by_name, N1),
+	(actor_cancel_timer(MainTimer) -> bb_put(cancel_untagged_timer, cancelled) ; bb_put(cancel_untagged_timer, refused)),
+	actor_self(Me0),
+	actor_send_after(60, Me0, never, Own),
+	(actor_cancel_timer(Own) -> bb_put(cancel_own_timer, cancelled) ; bb_put(cancel_own_timer, refused)),
 	actor_monitor(C, Ref),
 	try(actor_exit(C, kill), E5), bb_put(kill_own_child, E5),
 	(actor_recv(down(Ref, _, W), [timeout(5)]) -> bb_put(own_child_down, W) ; bb_put(own_child_down, none)),
@@ -77,7 +85,7 @@ linked(S, Main, Trap) :-
 
 main :-
 	actor_self(Main),
-	actor_spawn(waiter, U),
+	actor_spawn(waiter, U, [name(untagged_name)]),
 	actor_spawn(('$task_sandbox'(2), ready(t2), waiter), T2),
 	actor_spawn(checker, S, [monitor(Ref)]),
 	actor_spawn(server, Srv),
@@ -85,7 +93,8 @@ main :-
 	actor_spawn(linked(S, Main, trapping), _, [trap_exit(true)]),
 	actor_spawn(linked(S, Main, plain), K, [monitor(KRef)]),
 	await(trapping), await(plain),
-	actor_send(S, go(Main, U, T2)),
+	actor_send_after(60, Main, never, MainTimer),
+	actor_send(S, go(Main, U, T2, MainTimer)),
 	(actor_recv(down(Ref, _, R), [timeout(5)]) -> true ; R = none),
 	forall(
 		member(Key-Want, [
@@ -95,7 +104,9 @@ main :-
 			send_main-permission_error(access, actor, pid), send_after_untagged-permission_error(access, actor, pid),
 			kill_untagged-permission_error(access, actor, pid), normal_exit_untagged-permission_error(access, actor, pid),
 			exit_other_sandbox-permission_error(access, actor, pid), task_cancel_untagged-permission_error(access, actor, pid),
-			kill_own_child-ok, own_child_down-killed]),
+			link_untagged-permission_error(access, actor, pid), monitor_untagged-permission_error(access, actor, pid),
+			send_by_name-permission_error(access, actor, untagged_name), cancel_untagged_timer-refused,
+			cancel_own_timer-cancelled, kill_own_child-ok, own_child_down-killed]),
 		(bb_get(Key, Got) -> report(Key, Got, Want) ; report(Key, missing, Want))),
 	report(checker_down_to_main, R, checks_done),
 	(actor_recv(trapped(Why), [timeout(5)]) -> true ; Why = none),
@@ -108,4 +119,6 @@ main :-
 	(bb_get(reply_to_main, RR) -> true ; RR = missing),
 	report(reply_to_main_refused, RR, permission_error(access, actor, pid)),
 	actor_send(U, still_here),
-	report(untagged_alive, ok, ok).
+	report(untagged_alive, ok, ok),
+	(actor_cancel_timer(MainTimer) -> TK = ok ; TK = gone),
+	report(untagged_timer_kept, TK, ok).

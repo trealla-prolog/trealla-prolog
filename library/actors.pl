@@ -78,17 +78,58 @@ actor_send(P, Msg) :-
 	).
 
 '$actor_send'(P, Msg) :-
+	'$actor_may'(send, P, actor_send/2),
 	(	nonvar(P), P = X@Node
 	->	'$actor_node'(Node, Where, actor_send/2),
 		(	Where == self
 		->	'$actor_resolve_here'(X, P, Pid, actor_send/2),
-			catch(task_send(Pid, Msg), error(existence_error(task, _), _), true)
+			'$actor_send_id'(Pid, Msg)
 		;	'$actor_remote_target'(X, P, actor_send/2),
 			'$actor_remote'(send(P, Msg), Node, actor_send/2)
 		)
 	;	'$actor_resolve'(P, Pid, actor_send/2),
-		catch(task_send(Pid, Msg), error(existence_error(task, _), _), true)
+		'$actor_send_id'(Pid, Msg)
 	).
+
+% A send '$actor_may'/3 has let through: one by name may reach an actor of no sandbox from one in a sandbox.
+
+'$actor_send_id'(Pid, Msg) :-
+	catch('$task_send_named'(Pid, Msg), error(existence_error(task, _), _), true).
+
+% A sandboxed actor may act only on what its sandbox may reach, as library(actors/webnodes) says through
+% '$actor_remote'/1: by Pid, its own sandbox's actors; by name, the names on its list, to send, call or monitor; on
+% another node, a connected peer of its own sandbox. Else permission_error(access, actor, P). One in no sandbox, or on
+% its death path, isn't checked. By Pid, a send is checked in C too.
+
+'$actor_may'(Op, P, Ctx) :-
+	(	'$task_sandboxed'(Tag)
+	->	'$actor_target_kind'(P, K, Ctx),
+		(	'$actor_sandbox_may'(K, Tag, Op) -> true
+		;	throw(error(permission_error(access, actor, P), Ctx))
+		)
+	;	true
+	).
+
+'$actor_target_kind'(P, K, Ctx) :-
+	(	integer(P) -> K = pid(P)
+	;	var(P) -> throw(error(instantiation_error, Ctx))
+	;	atom(P) -> K = name(P)
+	;	P = X@Node
+	->	'$actor_node'(Node, Where, Ctx),
+		(	Where == other -> K = node(Node)
+		;	integer(X) -> K = pid(X)
+		;	atom(X) -> K = name(X)
+		;	var(X) -> throw(error(instantiation_error, Ctx))
+		;	throw(error(type_error(integer, P), Ctx))
+		)
+	;	throw(error(type_error(integer, P), Ctx))
+	).
+
+'$actor_sandbox_may'(pid(Id), _, _) :- catch('$task_may_reach'(Id), error(_, _), fail).
+'$actor_sandbox_may'(name(N), Tag, Op) :- memberchk(Op, [send, call, monitor]), '$actor_sandbox'(name(Tag, N)).
+'$actor_sandbox_may'(node(Node), Tag, _) :- '$actor_sandbox'(peer(Tag, Node)).
+
+'$actor_sandbox'(Q) :- catch('$actor_remote'(sandbox(Q)), error(_, _), fail).
 
 % What library(actors/webnodes) does for a Pid on another node: send(Pid, Msg).
 % With no clause for it, no other node can be reached.
@@ -123,12 +164,40 @@ actor_spawn(Goal, Pid) :- actor_spawn(Goal, Pid, []).
 
 actor_spawn(Goal, Pid, Opts) :-
 	must_be(list, Opts),
-	(	memberchk(node(N), Opts), '$actor_node'(N, other, actor_spawn/3)
+	(	'$task_sandboxed'(Tag)
+	->	'$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts)
+	;	memberchk(node(N), Opts), '$actor_node'(N, other, actor_spawn/3)
 	->	'$actor_spawn_node'(Goal, Pid, Opts, N)
 	;	memberchk(thread(true), Opts)
 	->	'$actor_spawn_thread'(Goal, Pid, Opts)
 	;	'$actor_spawn_task'(Goal, Pid, Opts)
 	).
+
+% A sandboxed actor's spawn: a task actor here, in its sandbox, with no options but link(true), monitor(Ref) and
+% trap_exit(true), counted under its peer's max_spawns, else resource_error(max_spawns). library(actors/webnodes)
+% holds a place for it under Key, and gives it to the new actor or back. With no node there is no peer to count it.
+
+'$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts) :-
+	(	member(O, Opts), \+ '$actor_sandbox_opt'(O)
+	->	throw(error(permission_error(spawn, option, O), actor_spawn/3))
+	;	true
+	),
+	(	\+ '$node_name'(_)
+	->	'$actor_spawn_task'(Goal, Pid, Opts)
+	;	task_self(Me),
+		'$actor_ref'(Key),
+		(	'$actor_sandbox'(room(Tag, Me, Key)) -> true
+		;	throw(error(resource_error(max_spawns), actor_spawn/3))
+		),
+		catch('$actor_spawn_task'(Goal, Pid, Opts), E, ('$actor_sandbox'(release(Key)), throw(E))),
+		( integer(Pid) -> Id = Pid ; Pid = Id@_ ),
+		'$actor_sandbox'(made(Key, Me, Id))
+	).
+
+'$actor_sandbox_opt'(O) :- var(O), !, fail.
+'$actor_sandbox_opt'(link(true)).
+'$actor_sandbox_opt'(monitor(_)).
+'$actor_sandbox_opt'(trap_exit(true)).
 
 :- meta_predicate(actor_spawn(0,-)).
 :- meta_predicate(actor_spawn(0,-,+)).
@@ -403,6 +472,7 @@ actor_spawn(Goal, Pid, Opts) :-
 % down there answers noproc as an exit signal, as Erlang's does.
 
 actor_link(P) :-
+	'$actor_may'(link, P, actor_link/1),
 	'$actor_target'(P, Pid, actor_link/1),
 	task_self(Me),
 	(	integer(Pid) -> '$actor_link_here'(Me, Pid)
@@ -466,6 +536,10 @@ actor_unlink(P) :-
 % which takes both, cannot leave the watch behind.
 
 actor_monitor(P, Ref) :-
+	'$actor_may'(monitor, P, actor_monitor/2),
+	'$actor_monitor_of'(P, Ref).
+
+'$actor_monitor_of'(P, Ref) :-
 	'$actor_target'(P, Pid, actor_monitor/2),
 	task_self(Me),
 	'$actor_ref'(Ref),
@@ -635,12 +709,12 @@ actor_flag(F, B) :-
 
 % kill gets through a trap and ends the actor as killed; anything else is
 % an exit signal as from a linked death. A sandboxed actor may exit only
-% its own sandbox's actors, a thread actor's kill included.
+% its own sandbox's actors, a thread actor's kill included, and its peer's.
 
 actor_exit(P, Reason) :-
+	'$actor_may'(exit, P, actor_exit/2),
 	'$actor_target'(P, Pid, actor_exit/2),
 	( var(Reason) -> throw(error(instantiation_error, actor_exit/2)) ; true ),
-	( integer(Pid) -> '$task_may_reach'(Pid) ; true ),
 	task_self(Me),
 	(	Reason == kill
 	->	'$actor_kill'(Pid, Me, killed)
@@ -659,6 +733,7 @@ actor_exit(P, Reason) :-
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
+	'$actor_may'(call, P, actor_call/4),
 	'$actor_target'(P, Id, actor_call/4),
 	'$actor_pid'(Id, Pid),
 	(	Timeout == infinite -> true
@@ -713,12 +788,12 @@ actor_call(P, Request, Reply, Timeout) :-
 		'$actor_ref'(Ref),
 		'$task_actor_facts'(Me),
 		'$actor_remote'(monitor(Me, Id, Ref, none), Node, actor_monitor/2)
-	;	actor_monitor(Id, Ref)
+	;	'$actor_monitor_of'(Id, Ref)
 	).
 
 '$actor_call_send'(Id, Msg) :-
 	(	Id = _@Node -> '$actor_remote'(send(Id, Msg, none), Node, actor_send/2)
-	;	actor_send(Id, Msg)
+	;	'$actor_send_id'(Id, Msg)
 	).
 
 actor_reply('$from'(Pid, Ref), Reply) :- actor_send(Pid, '$reply'(Ref, Reply)).
@@ -854,6 +929,7 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( Secs < 0 -> throw(error(domain_error(not_less_than_zero, Secs), actor_send_after/4)) ; true ),
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
+	'$actor_may'(send, P, actor_send_after/4),
 	'$actor_timer_to'(P, To),
 	(	To == remote, \+ acyclic_term(Msg)
 	->	throw(error(type_error(acyclic_term, Msg), actor_send_after/4))

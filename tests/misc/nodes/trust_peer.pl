@@ -2,7 +2,7 @@
 % by key k2 and restricts it: A may reach echo and counter, spawn worker/1 and lists:length/2, two at once, at 40 terms
 % a second. secret counts what reaches it, for echo to report. D, at port 3469, knows A by key k3 and sandboxes it: A
 % may reach echo, spawn worker/1 and report_tag/1, and any goal safe_goal/1 passes in '$sandbox_1', three at once.
-% ledger/1 and wipe/0 are D's own, for a sandboxed goal not to reach.
+% ledger/1, wipe/0 and vault, a name not on A's list, are D's own, for a sandboxed goal not to reach.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
@@ -29,6 +29,7 @@ peer(d) :-
 	node_start([port(3469), name('ws://127.0.0.1:3469/node'), tick(2),
 		peers([peer(A, k3, sandboxed([names([echo]), entry_points([worker/1, report_tag/1]), max_spawns(3)]))])]),
 	actor_spawn(echo, _, [name(echo)]),
+	actor_spawn(counter(0), _, [name(vault)]),
 	actor_recv(_).
 
 :- dynamic(ledger/1).
@@ -52,6 +53,9 @@ echo('$call'(From, Req)) :-
 echo(groups(From)) :-
 	pg_groups(Gs),
 	actor_send(From, groups(Gs)).
+echo(safe(From, G)) :-
+	catch((sandbox:safe_goal(G) -> R = safe ; R = failed), error(E, _), R = E),
+	actor_send(From, safe(R)).
 echo(facts(From, M, F/N)) :-
 	functor(H, F, N),
 	findall(H, catch(M:H, _, fail), Hs),

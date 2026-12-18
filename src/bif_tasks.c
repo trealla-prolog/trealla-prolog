@@ -270,6 +270,7 @@ struct msg_timer_ {
 	msg_timer *next;					// on the list of due ones sched_step() delivers
 	task_msg *m;
 	unsigned heap_idx;
+	unsigned sandbox;					// its setter's, so a sandboxed task cancels only its own sandbox's
 };
 
 enum {
@@ -1728,6 +1729,21 @@ static bool bif_sys_task_sandbox_1(query *q)
 	return true;
 }
 
+// '$task_sandboxed'(-Tag): the sandbox whose rules this task's acts follow; fails if it's in none, or once its death
+// path has begun, as sandbox_bars() lets that through.
+
+static bool bif_sys_task_sandboxed_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+
+	if (!q->sandbox || q->actor_down)
+		return false;
+
+	cell tmp;
+	make_int(&tmp, q->sandbox);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
 // '$task_may_reach'(+Pid): Pid is an actor this task may send to, exit or kill, as sandbox_bars() says; else
 // permission_error(access, actor, Pid). For actor_exit/2, whose kill of a thread actor goes by thread_cancel/1.
 
@@ -2330,13 +2346,13 @@ static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
 	return true;
 }
 
-static bool bif_task_send_2(query *q)
+static bool do_task_send(query *q, bool checked)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,nonvar);
 	uint64_t task_id = (uint64_t)get_smallint(p1);
 
-	if (sandbox_bars(q, task_id))
+	if (checked && sandbox_bars(q, task_id))
 		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
 
 	thread *owner = find_task_owner(q, task_id);
@@ -2367,6 +2383,19 @@ static bool bif_task_send_2(query *q)
 	}
 
 	return true;
+}
+
+static bool bif_task_send_2(query *q)
+{
+	return do_task_send(q, true);
+}
+
+// '$task_send_named'(+Id, +Msg): task_send/2 without the sandbox's check by Pid, for library(actors) once its own
+// check has let a send by name through: a sandbox may send to the names on its list, whose holders aren't in it.
+
+static bool bif_sys_task_send_named_2(query *q)
+{
+	return do_task_send(q, false);
 }
 
 // actor_send_after/4 to a Pid: Us microseconds from now on the monotonic
@@ -2412,6 +2441,7 @@ static bool bif_sys_task_send_after_4(query *q)
 	mt->target = is_smallint(p2) ? (uint64_t)get_smallint(p2) : 0;	// a bigint names no task: dropped when due, as a send is
 	mt->next = NULL;
 	mt->m = m;
+	mt->sandbox = q->sandbox;
 	sched_lock(s);
 
 	if (!s->mtimer_seqs)
@@ -2437,8 +2467,9 @@ static bool bif_sys_task_send_after_4(query *q)
 }
 
 // Stop a timer of '$task_send_after'/4 from any thread. Fails if it has
-// fired or been cancelled, or the ref is not one; one that succeeds stops
-// the message, as firing takes it off the heap under the same lock.
+// fired or been cancelled, or the ref is not one, or is another sandbox's;
+// one that succeeds stops the message, as firing takes it off the heap
+// under the same lock.
 
 static bool bif_sys_task_cancel_timer_1(query *q)
 {
@@ -2456,7 +2487,7 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 		&& sl_get(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK), &v)
 		? (msg_timer*)v : NULL;
 
-	if (mt && (mt->ref == ref)) {
+	if (mt && (mt->ref == ref) && (!q->sandbox || (mt->sandbox == q->sandbox))) {
 		mheap_remove(s, mt->heap_idx);
 		sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK));
 	} else
@@ -2844,6 +2875,7 @@ builtins g_tasks_bifs[] =
 {
 	{"task_self", 1, bif_task_self_1, "-integer", false, false, BLAH},
 	{"task_send", 2, bif_task_send_2, "+integer,+term", false, false, BLAH},
+	{"$task_send_named", 2, bif_sys_task_send_named_2, "+integer,+term", false, false, BLAH},
 	{"$task_send_after", 4, bif_sys_task_send_after_4, "+integer,+integer,+term,-integer", false, false, BLAH},
 	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
@@ -2856,6 +2888,7 @@ builtins g_tasks_bifs[] =
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
 	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
+	{"$task_sandboxed", 1, bif_sys_task_sandboxed_1, "-integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},

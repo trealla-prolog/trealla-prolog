@@ -30,6 +30,7 @@ main :-
 	calls(C),
 	groups(B, C),
 	sandboxed(D),
+	sandboxed_actors(D),
 	insecure,
 	rate(C),
 	halt.
@@ -200,6 +201,77 @@ sandboxed(D) :-
 	actor_self(Me),
 	actor_spawn(report_tag(Me), _, [node(D)]),
 	(actor_recv(tag(T), [timeout(5)]) -> say(entry_point_tag, T) ; say(entry_point_tag, timeout)).
+
+% D's sandbox uses the actor predicates, each checked as it runs. Its peer and the names on its list are reachable;
+% another name, a Pid of D's own and a node not its peer are not; no link or exit by name; a spawn is local, with a
+% restricted peer's options, under max_spawns, its sandboxed parent counted.
+
+sandboxed_actors(D) :-
+	actor_self(Me),
+	b(B),
+	actor_whereis(echo@D, EchoPid),
+	got(D, actor_send(Me, hi), hi, R1),
+	say(sandbox_to_peer, R1),
+	got(D, actor_send(echo, ping(Me, 7)), pong(_, 7), R2),
+	(R2 = pong(_, 7) -> say(sandbox_by_name, got) ; say(sandbox_by_name, R2)),
+	got(D, (actor_call(echo, hi, X), actor_send(Me, called(X))), called(_), R3),
+	say(sandbox_call_by_name, R3),
+	tried(D, actor_monitor(echo, _), R4),
+	say(sandbox_monitor_by_name, R4),
+	tried(D, actor_send(vault, x), R5),
+	say(sandbox_other_name, R5),
+	tried(D, actor_send(EchoPid, x), R6),
+	say(sandbox_node_pid, R6),
+	tried(D, actor_link(echo), R7),
+	say(sandbox_link_by_name, R7),
+	tried(D, actor_exit(echo, kill), R8),
+	say(sandbox_exit_by_name, R8),
+	tried(D, actor_send(echo@B, x), R9),
+	say(sandbox_other_node, R9),
+	got(D, actor_send_after(0.1, Me, timed, _), timed, R10),
+	say(sandbox_timer_to_peer, R10),
+	tried(D, actor_send_after(0.1, vault, x, _), R11),
+	say(sandbox_timer_other_name, R11),
+	got(D, actor_spawn((assertz(child_note(1)), actor_send(Me, child)), _), child, R12),
+	facts(D, '$sandbox_1', child_note/1, F12),
+	say(sandbox_spawn, R12-F12),
+	tried(D, actor_spawn(true, _, [thread(true)]), R13),
+	say(sandbox_thread_option, R13),
+	got(D, (findall(R, (between(1, 4, _), catch((actor_spawn(actor_recv(_), P), R = ok(P)), error(E, _), R = E)), Rs),
+		forall(lists:member(ok(P1), Rs), actor_send(P1, stop)),
+		findall(S, (lists:member(R0, Rs), (R0 = ok(_) -> S = ok ; S = R0)), Ss),
+		actor_send(Me, spawns(Ss))), spawns(_), R14),
+	say(sandbox_max_spawns, R14),
+	actor_send(echo@D, ping(Me, 8)),
+	recv(pong(_, 8), R15),
+	say(echo_after_sandbox, R15),
+	actor_send(echo@D, safe(Me, user:actor_send(x, y))),
+	(	actor_recv(safe(R16), [timeout(5)])
+	->	(R16 = permission_error(call, sandboxed, G16), callable(G16) -> functor(G16, N16, A16), R17 = permission_error(call, sandboxed, N16/A16) ; R17 = R16),
+		say(actor_send_unsafe_elsewhere, R17)
+	;	say(actor_send_unsafe_elsewhere, timeout)
+	).
+
+% Goal run in D's sandbox and waited out, so its place under max_spawns is free again: what it sent A matching
+% Pattern (got/4), or what it raised, ok if nothing, a Pid of D's as pid (tried/3).
+
+got(D, Goal, Pattern, R) :-
+	catch(
+		(	actor_spawn(Goal, P, [node(D), monitor(Ref)]),
+			(actor_recv(Pattern, [timeout(5)]) -> pidless(Pattern, R) ; R = timeout),
+			(actor_recv(down(Ref, P, _), [timeout(5)]) -> true ; true)
+		),
+		error(E, _),
+		R = spawn_refused(E)).
+
+tried(D, Goal, R) :-
+	actor_self(Me),
+	got(D, (catch(Goal, E, true), (var(E) -> W = ok ; W = E), actor_send(Me, tried(W))), tried(_), R).
+
+pidless(tried(error(permission_error(A, T, P), C)), tried(error(permission_error(A, T, pid), C))) :-
+	(integer(P) ; P = I@_, integer(I)),
+	!.
+pidless(M, M).
 
 % Goal spawned on N and waited for: its exit reason, or the error its spawn raised.
 

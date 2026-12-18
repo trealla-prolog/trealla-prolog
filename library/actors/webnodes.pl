@@ -1407,16 +1407,89 @@ spawn_room(Name, Ref, Max, Why) :-
 
 % ok if Goal passes safe_goal/1 in the sandbox's module M, else the check's error. M is made at the first spawn, as a
 % sandbox's module, whose database builtins see only its own predicates: the check lets a goal retract and read
-% facts in its own module, and in another module that would reach user's. The check is on a copy, so nothing it
+% facts in its own module, and in another module that would reach user's. It imports library(actors), whose
+% predicates the check passes only while it runs here (sandbox_checking/0). The check is on a copy, so nothing it
 % binds reaches the goal.
 
 safe_spawn(M, Goal, Why) :-
 	locked(sandbox_module(M)),
 	copy_term(Goal, G),
-	catch((sandbox:safe_goal(M:G) -> Why = ok ; Why = permission_error(call, sandboxed, Goal)), error(E, _), Why = E).
+	setup_call_cleanup(
+		nb_setval('$webnodes_checking', true),
+		catch((sandbox:safe_goal(M:G) -> Why = ok ; Why = permission_error(call, sandboxed, Goal)), error(E, _), Why = E),
+		nb_setval('$webnodes_checking', false)).
 
 sandbox_module(M) :-
-	'$sandbox_module'(M).
+	'$sandbox_module'(M),
+	(predicate_property(M:actor_send(_, _), imported_from(actors)) -> true ; M:use_module(library(actors))).
+
+sandbox_checking :-
+	nb_current('$webnodes_checking', true).
+
+% The actor predicates a sandboxed goal may call: library(actors) checks each target as it runs ('$actor_may'/3), and
+% a spawn's goal is checked as a goal. Declared only while a sandboxed spawn is checked, so no other use of
+% library(sandbox) in this process passes them.
+
+:- multifile(sandbox:safe_primitive/1).
+:- multifile(sandbox:safe_meta_predicate/1).
+
+sandbox:safe_primitive(actors:G) :-
+	webnodes:sandbox_checking,
+	webnodes:sandbox_actor_primitive(G).
+
+sandbox:safe_meta_predicate(actors:actor_spawn/A) :-
+	webnodes:sandbox_checking,
+	(A == 2 ; A == 3).
+
+sandbox_actor_primitive(actor_self(_)).
+sandbox_actor_primitive(actor_recv(_)).
+sandbox_actor_primitive(actor_recv(_, _)).
+sandbox_actor_primitive(actor_send(_, _)).
+sandbox_actor_primitive(actor_call(_, _, _)).
+sandbox_actor_primitive(actor_call(_, _, _, _)).
+sandbox_actor_primitive(actor_reply(_, _)).
+sandbox_actor_primitive(actor_send_after(_, _, _, _)).
+sandbox_actor_primitive(actor_cancel_timer(_)).
+sandbox_actor_primitive(actor_link(_)).
+sandbox_actor_primitive(actor_unlink(_)).
+sandbox_actor_primitive(actor_monitor(_, _)).
+sandbox_actor_primitive(actor_demonitor(_)).
+sandbox_actor_primitive(actor_demonitor(_, _)).
+sandbox_actor_primitive(actor_exit(_, _)).
+
+% For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list; a
+% connected peer of its entry; and a place under its peer's max_spawns for a spawn, held under Key and given to the
+% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2).
+
+sandbox_hook(name(Tag, N)) :-
+	sandbox_entry(Tag, r(Names, _, _, _)),
+	memberchk(N, Names).
+sandbox_hook(peer(Tag, Node)) :-
+	conn(Node, _, _, _, _, _),
+	level_of(Node, sandboxed(_, s(_, T, _, _, _))),
+	T == Tag.
+sandbox_hook(room(Tag, Me, Key)) :-
+	locked(sandbox_room(Tag, Me, Key)).
+sandbox_hook(made(Key, Me, Id)) :-
+	locked((
+		retractall(spawned_by(_, pending(Key))),
+		(spawned_by(Name, Me) -> assertz(spawned_by(Name, Id)) ; true)
+	)).
+sandbox_hook(release(Key)) :-
+	locked(retractall(spawned_by(_, pending(Key)))).
+
+sandbox_entry(Tag, R) :-
+	node(self(_, _, _, keys(Ps, _, _), _), _),
+	member(peer(_, _, sandboxed(R, s(_, T, _, _, _))), Ps),
+	T == Tag,
+	!.
+
+sandbox_room(Tag, Me, Key) :-
+	spawned_by(Name, Me),
+	!,
+	level_of(Name, sandboxed(r(_, _, Max, _), s(_, T, _, _, _))),
+	T == Tag,
+	spawn_room(Name, Key, Max).
 
 spawn_opt(O) :- var(O), !, fail.
 spawn_opt(link(true)).
@@ -1889,6 +1962,7 @@ accepted_conn(Tick, Ref, WS, Since, R) :-
 :- multifile(actors:'$actor_remote'/1).
 
 actors:'$actor_remote'(own(Node)) :- webnodes:this_node(Node).
+actors:'$actor_remote'(sandbox(Q)) :- webnodes:sandbox_hook(Q).
 actors:'$actor_remote'(send(P, Msg)) :- webnodes:remote_send(P, Msg, infinite).
 actors:'$actor_remote'(send(P, Msg, Within)) :- webnodes:remote_send(P, Msg, Within).
 actors:'$actor_remote'(reach(_@Node, Within, R)) :- webnodes:connect(Node, Within, R0), (R0 = ok(_) -> R = ok ; R = R0).
