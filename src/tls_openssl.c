@@ -229,7 +229,7 @@ static void add_root(void *arg, const unsigned char *der, size_t len)
 // A client gets its own context, so verification settings never leak into
 // the server's shared one, and the SSL keeps it alive until SSL_free().
 
-tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
+tls_conn *tls_connect_start(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
 {
 	*reason = NULL;
 
@@ -295,21 +295,34 @@ tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const ch
 		SSL_set_tlsext_host_name(ssl, hostname);
 
 	SSL_set_fd(ssl, (int)sock);
+	SSL_set_connect_state(ssl);
+	return (tls_conn*)ssl;
+}
 
-	if (SSL_connect(ssl) <= 0) {
-		long v = SSL_get_verify_result(ssl);
-		*reason = v != X509_V_OK ? "certificate_verify_failed" : "handshake_failed";
+const char *tls_connect_failed(tls_conn *c)
+{
+	long v = SSL_get_verify_result((SSL*)c);
+	const char *reason = v != X509_V_OK ? "certificate_verify_failed" : "handshake_failed";
 #if TLS_CHECKS_HOST
-		*reason = v == X509_V_ERR_HOSTNAME_MISMATCH ? "hostname_mismatch"
-			: v == X509_V_ERR_IP_ADDRESS_MISMATCH ? "ip_address_mismatch"
-			: *reason;
+	reason = v == X509_V_ERR_HOSTNAME_MISMATCH ? "hostname_mismatch"
+		: v == X509_V_ERR_IP_ADDRESS_MISMATCH ? "ip_address_mismatch"
+		: reason;
 #endif
-		SSL_free(ssl);
-		ERR_clear_error();
+	ERR_clear_error();
+	return reason;
+}
+
+tls_conn *tls_connect(intptr_t sock, const char *hostname, bool verify, const char *cafile, const char **reason)
+{
+	tls_conn *c = tls_connect_start(sock, hostname, verify, cafile, reason);
+
+	if (c && (tls_handshake(c) != 1)) {
+		*reason = tls_connect_failed(c);
+		tls_close(c);
 		return NULL;
 	}
 
-	return (tls_conn*)ssl;
+	return c;
 }
 
 int tls_read(tls_conn *c, void *dst, int len)

@@ -1,0 +1,7 @@
+handshake_timeout: ok
+handshake_time_limit: ok
+http_open_timeout: ok
+handshake_cancel: ok
+upgrade_time_limit: ok
+connect_timeout: ok
+connect_time_limit: ok

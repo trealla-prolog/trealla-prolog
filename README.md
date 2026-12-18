@@ -2490,6 +2490,9 @@ TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given
 it can't hold up the requests behind it. A failed TLS handshake, such as
 plain HTTP sent to HTTPS, drops that client and the server goes on, as
 it does half a second after running out of streams or file descriptors.
+On the client side *timeout(Secs)* bounds connecting and the TLS
+handshake too, raising *socket_error(etimedout, Addr)*, and a time limit,
+an interrupt or *thread_cancel/1* reaches a connect as it does a read.
 For a URL from an untrusted party, *address_filter(Filter)* makes
 *http_open/3* connect only to an address *call(Filter, Host, IP)*
 allows, at every hop, as *tcp_connect/3* does; *ip_class/2* in
