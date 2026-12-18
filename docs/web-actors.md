@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, not built. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, not built. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -337,8 +337,9 @@ Probed on 2026-12-18 on `nodes` at de1d50cd, and on main where it says so.
 ### The proposal
 
 **The level.** `sandboxed(Opts)` takes `restricted(Opts)`'s options, with the same defaults, and:
-- `budget(N)`, the inferences an actor may run (decision 2);
-- `modules(Names)`, the modules the peer may send (decision 4).
+- `budget(N)`, the inferences an actor may run on each message it takes, 10,000,000 by default (decision 2);
+- `memory(Bytes)`, the memory an actor may hold, 64 MB by default (decision 5);
+- `modules(Names)`, the modules the peer may send, none by default (decision 4).
 
 Whatever a restricted peer may do, a sandboxed one may, and a term it may not send is answered or dropped as a restricted peer's is. Its plain `ws://` rule is the same.
 
@@ -369,43 +370,54 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 - A sandboxed peer's texts load through `safe_load/2`, after the checks every text gets now: the hash, the module declaration and each term read.
 - `library(actors/webnodes)` makes the module and its exports from the checked first term, and gives `safe_load/2` the rest, as it refuses `:- module/2`.
 - A `sandbox:safe_directive/1` clause takes `:- node_code(M)` for the text's own module, and `:- use_module(Sibling)` for a module the same sandbox sent that has loaded.
-- Only the names on `modules(Names)` may be sent (decision 4).
+- Only the names on `modules(Names)` may be sent (decision 4). `node_start/1` refuses a name on two entries' lists: a sent module keeps its facts in itself, so two sandboxes would share them.
 - A text refused part way leaves its module broken, as a failed load does now, and a later spawn that needs it gets the error again.
 - A module the node holds already, from a trusted peer or its own, is used as it is: `safe_goal/1` checks a spawn's goal through that module's clauses, wherever they came from.
 
 **Time.**
-- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal. When it runs out the task is killed, not thrown at, so no `catch/3` keeps it going. It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
-- A sandbox's actors run on a thread of their own, made at its first spawn, not on `'$node'`, so one that never yields holds up only its own sandbox (decision 3).
+- Each actor of a sandbox runs under an inference budget kept in C, as `call_with_inference_limit/3`'s is, and checked at every goal. Taking a message renews it, so a long-lived agent is bounded per request (decision 2). When it runs out the task is killed, not thrown at, so no `catch/3` keeps it going. It ends with reason `inference_limit_exceeded`, the word `call_with_inference_limit/3` uses.
+- A sandbox's actors run on a thread of their own, made at its first spawn, not on `'$node'`, so one that never yields holds up only its own sandbox (decision 3). Within a sandbox it holds up its siblings till its budget runs out. Slicing only the sandboxes' threads would end that, but `task_time_slice` is one flag for the process, so it needs a slice per thread in C: a later step, if wanted.
 
-**Memory.** Nothing counts it per task (decision 5).
+**Memory.** Each actor of a sandbox runs under `memory(Bytes)` (decision 5):
+- It is the limit a thread takes from `thread_create/3`'s `stack_limit(Bytes)`, set on the actor's task, as each task is a query of its own. It is worked out only when an area takes a new page, so it costs nothing measurable.
+- An actor over it is killed, as for the budget, with reason `resource_error(stack)`, the error the limit raises in a thread.
+- It counts the actor's frames, choicepoints, trail, variable slots and heap. It doesn't count facts asserted into the sandbox's module, messages waiting in mailboxes, or atoms. For those, sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container).
+- Checked on a thread on 2026-12-18: under 10 MB, `length(L, 2000000)` raised `resource_error(stack)`.
 
-**When its peer goes.** Decision 6.
+**When its peer goes.** A sandbox's actors keep running after its peer's connection goes, as a restricted peer's do and as in Erlang, and still count under `max_spawns` (decision 6). One spawned with `link(true)` is told `noconnection` and, unless it traps exits, ends with it.
 
 ### Decisions
 
-Each keeps its options, and none is taken yet.
+All six were taken on 2026-12-18. Each keeps its options, with what was decided first.
 
 1. **Where the run-time checks go.**
+   - Decided: the tag in C.
    - Option, proposed: a tag on the task in C, compared in `task_send/2` and the exit and kill paths, with the name and remote paths checked in Prolog.
    - Option: all in Prolog, in `actors.pl`, asking a builtin for the caller's tag on each send, which every actor pays, sandboxed or not.
    - Option: rewrite the sandboxed goal and sent code so actor calls go to checked copies. A closure built at run time and given to `call/N` would still reach the real ones.
 2. **The budget.**
+   - Decided: per actor, renewed at each message, 10,000,000 inferences by default. Here that is 0.3 s of `loop :- loop` and 2.3 s of naive reverse, so a rough bound on time, but one that ends a loop.
    - Option, proposed: per actor, renewed each time it takes a message, so a long-lived agent is bounded per request. `task_recv/2` would renew it.
    - Option: per actor over its whole life, which ends a long-lived agent sooner or later.
    - Option: per sandbox, a rate of inferences a second across its actors, a token bucket as `max_rate` is.
    - Spawning afresh doesn't escape any of them for long: `max_spawns` bounds the actors alive and `max_rate` the spawns a second.
 3. **Fair time.**
+   - Decided: a thread per sandbox, with no slicing for a first version. Slicing only the sandboxes' threads is a later step, if wanted.
    - Option, proposed: a thread per sandbox, so a sandbox can starve only itself, with no change to how other tasks share time. It costs a thread for each entry in use.
    - Option: turn `task_time_slice` on whenever a sandboxed peer is configured; since c6d27d7c a slice is taken in goals that call no builtin too. That changes how every task on the node shares its thread: a get and then a set between tasks, unprotected, can lose updates.
    - Option: both.
 4. **Who may send which module.**
+   - Decided: `modules(Names)` per entry, none by default, and a name on two entries' lists refused.
    - Option, proposed: `modules(Names)` per entry.
    - Option: any name not yet held, as for a trusted peer. A sandboxed peer could then take a name first and block a trusted peer's module of that name till the node restarts.
    - Option: names prefixed per sandbox. That breaks code that names its own module, as Closing the gaps, 3 found for a module per version.
 5. **Memory.**
+   - Decided: the last option below, found while deciding, with OS limits for what it doesn't count; `memory(Bytes)`, 64 MB by default.
    - Option, proposed for a first version: nothing in tpl. Sandboxed peers go to a node of their own, in a process with OS limits (`ulimit`, a container), so running out ends only that process.
    - Option: a count of cells per task in C, checked where a heap grows, killing the task at a limit. New work, its cost unknown.
+   - Option: a thread's existing `stack_limit(Bytes)`, set on each sandboxed task, as each task is a query with that field. A few lines of C, checked only when an area takes a new page; it counts what the actor holds, not asserted facts, mailboxes or atoms.
 6. **When the peer goes.** A sandboxed peer's actors keep running after its connection goes, as a restricted peer's do, and still count under `max_spawns`.
+   - Decided: keep them. A `grace(Secs)` option, ending them after that long with no peer of the entry connected, can come later if orphans prove a problem.
    - Option: keep that, as in Erlang, where links and monitors tell those who care.
    - Option: end a sandbox's actors with `noconnection` once no peer of its entry is connected, as nothing else answers for them.
 
@@ -422,8 +434,8 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
 2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged.
 3. The level, the module per entry and the spawn check, in `nodes_trust.sh`: a safe goal spawned, an unsafe one refused, a `user` predicate out of reach, and an asserted fact landing in the sandbox's module.
 4. The actor clauses and their run-time checks, by Pid, name and node.
-5. The budget and the thread per sandbox: `loop :- loop` and the catch-all loop both ended, and a trusted peer's spawns not held up meanwhile.
-6. Sent code through `safe_load/2`.
+5. The budget, the memory limit and the thread per sandbox: `loop :- loop`, the catch-all loop and `length(L, 2000000)` all ended, and a trusted peer's spawns not held up meanwhile.
+6. Sent code through `safe_load/2`, and a module name on two entries' lists refused.
 7. The README's *Nodes* section, this document, and a review round.
 
 ## Design: Erlang-style nodes for library(actors)
