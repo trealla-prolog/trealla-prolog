@@ -79,7 +79,7 @@ actor_send(P, Msg) :-
 
 '$actor_send'(P, Msg) :-
 	'$actor_may'(send, P, actor_send/2),
-	'$actor_may_ask'(Msg, actor_send/2),
+	'$actor_may_ask'(P, Msg, actor_send/2),
 	(	nonvar(P), P = X@Node
 	->	'$actor_node'(Node, Where, actor_send/2),
 		(	Where == self
@@ -112,13 +112,39 @@ actor_send(P, Msg) :-
 	).
 
 % A supervisor's request from an actor of a sandbox, which reaches no supervisor by Pid but its sandbox's: one by name
-% is the node's, which would start any goal as the node's own code, or stop its children.
+% is the node's, which would start any goal as the node's own code, or stop its children. Nor, by name, a message the
+% holder would take for the library's own ('$actor_msg_kind'/2), as a reply to a call it waits on.
 
-'$actor_may_ask'(Msg, Ctx) :-
-	(	'$sup_request'(Msg),
-		'$task_sandboxed'(_)
-	->	throw(error(permission_error(send, supervisor_request, Msg), Ctx))
+'$actor_may_ask'(P, Msg, Ctx) :-
+	(	'$task_sandboxed'(_)
+	->	(	'$sup_request'(Msg) -> throw(error(permission_error(send, supervisor_request, Msg), Ctx))
+		;	'$actor_target_kind'(P, name(_), Ctx), \+ '$actor_own_msg'(Msg) -> throw(error(permission_error(send, message, Msg), Ctx))
+		;	true
+		)
 	;	true
+	).
+
+'$actor_own_msg'(Msg) :-
+	'$actor_msg_kind'(Msg, K),
+	(	K == plain -> true
+	;	K = call(P), actor_self(Me), task_self(Id), (P == Me ; P == Id)
+	).
+
+% What a message from a sender not trusted would pass for (library(actors/webnodes) asks for a peer's): plain; a call,
+% call(P), whose reply goes to P; an answer to a call or a monitor under Ref, answer(Ref), which only the callee's side
+% may give; or refused: a supervisor's request, an exit signal as a trapping actor takes it, or another '$' term of the
+% library's, as a node request's answer or a server's stop.
+
+'$actor_msg_kind'(Msg, K) :-
+	(	var(Msg) -> K = plain
+	;	'$sup_request'(Msg) -> K = refused
+	;	Msg = '$call'(F, _) -> ( var(F) -> K = plain ; F = '$from'(P, _) -> K = call(P) ; K = refused )
+	;	Msg = '$reply'(Ref, _) -> K = answer(Ref)
+	;	Msg = down(Ref, _, _), ( var(Ref) ; Ref = '$ref'(_, _) ) -> K = answer(Ref)
+	;	Msg = exit(P, _), ( var(P) ; integer(P) ; P = _@_ ) -> K = refused
+	;	Msg = '$gen_cast'(_) -> K = plain
+	;	functor(Msg, N, _), atom(N), sub_atom(N, 0, 1, _, '$') -> K = refused
+	;	K = plain
 	).
 
 '$sup_request'(Msg) :-
@@ -781,7 +807,7 @@ actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
 	'$actor_may'(call, P, actor_call/4),
-	'$actor_may_ask'('$call'(_, Request), actor_call/4),
+	'$actor_may_ask'(P, '$call'(_, Request), actor_call/4),
 	'$actor_target'(P, Id, actor_call/4),
 	'$actor_pid'(Id, Pid),
 	(	Timeout == infinite -> true
@@ -978,7 +1004,7 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
 	'$actor_may'(send, P, actor_send_after/4),
-	'$actor_may_ask'(Msg, actor_send_after/4),
+	'$actor_may_ask'(P, Msg, actor_send_after/4),
 	'$actor_timer_to'(P, To),
 	(	To == remote, \+ acyclic_term(Msg)
 	->	throw(error(type_error(acyclic_term, Msg), actor_send_after/4))

@@ -3914,7 +3914,14 @@ to R, 100 unless given, and a term past that is dropped unanswered, so a
 spawn or a lookup from it waits. It may not start a link, or send exits,
 kills or code. As it can send only to those names and actors, it can't
 answer a Pid this node hands it: its reply to an `actor_call/3,4` from
-this node is dropped, and the call times out.
+this node is dropped, and the call times out. Nor may it send what would
+pass for the library's own messages, which are dropped: a reply, or a
+`down/3` under a ref, but to an actor whose call or monitor is on one of
+its own actors; a call whose reply would go to an actor not its own;
+`exit(Pid, Why)`, as a trapping actor takes an exit signal; or any other
+term named with `$`, as `gen_server_stop/1`'s. An error it answers to a
+spawn, a lookup or code is raised on the caller only if `catch/3` can
+take it, so not an abort; any other answer is taken as none.
 
 A peer *sandboxed(Opts)* may do what a restricted one may, with the same
 options, and may also spawn any goal that `safe_goal/1` of
@@ -3937,8 +3944,11 @@ catches, past *budget(N)* inferences on any one message it takes,
 *memory(Bytes)*, 64 MB unless given, with reason
 `resource_error(stack)`. Each may reach by Pid only actors of its own
 sandbox, by name only the *names(Names)*, to send to, call or monitor,
-and on another node only a connected peer of its entry; anything else
-raises `permission_error(access, actor, P)`. Its own spawns make task
+but not `'$pg'`, which is on a list for the peer's own group actor, and
+on another node only a connected peer of its entry; anything else
+raises `permission_error(access, actor, P)`. By name it may not send
+what a restricted peer may not, which raises `permission_error(send,
+message, Msg)`. Its own spawns make task
 actors here, counted under the peer's *max_spawns(N)*, with a restricted
 peer's options only. The peer may send with a spawn's *code(Modules)*
 the modules *modules(Names)* lists, none unless given, and

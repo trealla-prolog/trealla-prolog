@@ -212,7 +212,7 @@ sup_request(Got) :-
 
 peer_sends(Got) :-
 	'$node_name'(Self), peer2(P2),
-	findall(M-R, (member(M, ['$call'(x, '$sup_start_child'(halt)), '$sup_stop', '$call'(x, '$sup_children'), hello]),
+	findall(M-R, (member(M, ['$call'('$from'(1@P2, r), '$sup_start_child'(halt)), '$sup_stop', '$call'('$from'(1@P2, r), '$sup_children'), hello]),
 		(webnodes:allowed(restricted(r([sup1], [], 2, 100)), send(sup1@Self, M), c(P2, inc, [Self], x), _) -> R = sent ; R = dropped)), Got).
 
 % A spawn's code(Hashes) is checked before '$webnodes' is taken: no more entries than modules(Names), each on it.
@@ -284,7 +284,7 @@ main :-
 	result(sliced, sliced(G4), G4, [ok, recorded, no_place]),
 	result(code_loading, code_loading(G5), G5, []-held),
 	result(sup_request, sup_request(G8), G8, [refused('$sup_start_child'(halt)), refused('$sup_stop'), ok]),
-	result(peer_sends, peer_sends(G9), G9, ['$call'(x, '$sup_start_child'(halt))-dropped, '$sup_stop'-dropped, '$call'(x, '$sup_children')-sent, hello-sent]),
+	result(peer_sends, peer_sends(G9), G9, ['$call'('$from'(1@'ws://peer2.test:1/node', r), '$sup_start_child'(halt))-dropped, '$sup_stop'-dropped, '$call'('$from'(1@'ws://peer2.test:1/node', r), '$sup_children')-sent, hello-sent]),
 	result(code_list, code_list(G7), G7, [domain_error(code_option, [m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]), permission_error(load, code, m2), domain_error(code_option, [m1-bad])]),
 	result(dup_ref, dup_ref(G6), G6, [ok, ok, resource_error(max_spawns)]-2-no_place),
 	result(timers, timers(G10), G10, [dropped, dropped]).
