@@ -36,8 +36,9 @@ its name, the first whose Pattern matches; with cookie(C) too, that is
 any other peer's. Level is trusted or restricted(Opts), Opts names(Ns),
 entry_points(PIs), max_spawns(N) and max_rate(R) (allowed/4), or
 sandboxed(Opts), those and budget(N), memory(Bytes) and modules(Names)
-(sandboxed/5). With peers(...), plain ws:// is only for loopback and
-ws_hosts(Patterns).
+(sandboxed/5), the modules it may send, loaded by safe_load/2, a name on
+one entry's list only. With peers(...), plain ws:// is only for loopback
+and ws_hosts(Patterns).
 
 A node's own side of a handshake is self(Name, Inc, Max, Keys, Own):
 its normalised name, its incarnation (incarnation/1), its
@@ -87,6 +88,7 @@ unless the peer closed it first.
 :- dynamic(code_text/4).	% Module, Hash, Text, From: a module that may be sent, its text as it loaded, From file(F) or peer(Name)
 :- dynamic(code_broken/2).	% Module, Error: a module whose text from a peer failed as it loaded, refused till the node restarts
 :- dynamic(loading_code/1).	% Module: while '$node' loads Module's text from a peer
+:- dynamic(sandbox_loading/2).	% Module, Names: while a sandbox's thread loads Module's text, its entry's modules(Names)
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
@@ -624,7 +626,8 @@ start_node(Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 start_options(Opts, Name, Max, Keys, Own, Port, Scheme, Path, Tick, SSL) :-
 	(	memberchk(peers(Ps0), Opts) ->
 		must_be(list, Ps0),
-		peer_entries(Ps0, 1, Ps)
+		peer_entries(Ps0, 1, Ps),
+		modules_unshared(Ps)
 	;	Ps = none
 	),
 	(	memberchk(cookie(Cookie), Opts) -> cookie_arg(Cookie), Default = cookie(Cookie)
@@ -691,6 +694,15 @@ cookie_arg(Cookie) :-
 % Default, cookie(C) for any other peer, trusted, or none. Pattern is a node URL, normalised, or text with * for any
 % run of characters, matched against the normalised name. Level is trusted, restricted(Opts) (allowed/4), or
 % sandboxed(Opts), whose sandbox is named by the entry's place in the list, I.
+
+% A module on two sandboxed entries' modules(Names) is refused, as a sent module keeps its facts in itself, so the
+% two sandboxes would share them.
+
+modules_unshared(Ps) :-
+	findall(I-M, (member(peer(_, _, sandboxed(_, s(_, I, _, _, Ms))), Ps), member(M, Ms)), IMs),
+	(	member(I1-M, IMs), member(I2-M, IMs), I1 \== I2 -> throw(error(permission_error(share, module, M), node_start/1))
+	;	true
+	).
 
 peer_entries([], _, []).
 peer_entries([E|Es], I, [P|Ps]) :-
@@ -1301,21 +1313,42 @@ allowed(sandboxed(R, S), T, C, T1) :-
 
 % A sandboxed peer's spawn: an entry point as for a restricted peer, and any other goal safe_goal/1 passes in the
 % sandbox's module, run there. Either way the actor runs under the sandbox's tag and limits (in_sandbox/4), and so
-% does each it makes. Other terms are a restricted peer's.
+% does each it makes. A spawn with code(Hashes) whose modules this node lacks is answered need_code(Missing) first,
+% so the goal is checked with them loaded; each must be on modules(Names). Its texts go to the sandbox's thread
+% (load_code/5). Other terms are a restricted peer's.
 
 sandboxed(spawn(Ref, From0, Goal, Opts), R, S, c(Name, Inc, _, _), spawn(Ref, From0, webnodes:in_sandbox(Tag, B, Mem, G), Opts)) :-
 	!,
-	S = s(_, Tag, B, Mem, _),
+	S = s(_, Tag, B, Mem, Mods),
 	within_rate(R),
 	ground(Ref),
 	peer_pid(From0, Name, _),
+	(	code_needed(Opts, Mods, N) -> answer(Name, Inc, spawned(Ref), N), fail
+	;	true
+	),
 	may_spawn(Goal, Opts, R, S, Name, Ref, G, Why),
 	(	Why == ok -> true
 	;	answer(Name, Inc, spawned(Ref), error(error(Why, actor_spawn/3))),
 		fail
 	).
+sandboxed(code(Ref, From0, Texts), R, _, _, code(Ref, From0, Texts)) :-
+	!,
+	within_rate(R).
 sandboxed(T, R, _, C, T) :-
 	restricted(T, R, C).
+
+% need_code(Missing) or the error for a sandboxed spawn with code(Hashes) whose modules this node lacks; fails if it
+% lacks none, or has no such option.
+
+code_needed(Opts, Mods, N) :-
+	is_list(Opts),
+	memberchk(code(Hs), Opts),
+	catch(code_missing(Hs, Missing), E, true),
+	(	nonvar(E) -> N = error(E)
+	;	Missing == [] -> fail
+	;	member(M-_, Missing), \+ memberchk(M, Mods) -> N = error(error(permission_error(load, code, M), actor_spawn/3))
+	;	N = need_code(Missing)
+	).
 
 % An actor of a sandbox: the tag, its budget for each message it takes and its memory go on before any of the peer's
 % code runs, and no code can take them off. Past either limit the actor is ended.
@@ -1393,7 +1426,7 @@ may_reach(X@N, r(Names, _, _, _), Name, Own) :-
 
 may_spawn(Goal, Opts, r(_, PIs, Max, _), S, Name, Ref, G, Why) :-
 	(	\+ is_list(Opts) -> Why = domain_error(spawn_options, Opts)
-	;	member(O, Opts), \+ spawn_opt(O) -> Why = permission_error(spawn, option, O)
+	;	member(O, Opts), \+ spawn_opt(O), \+ (S \== none, nonvar(O), O = code(_)) -> Why = permission_error(spawn, option, O)
 	;	\+ goal_pi(Goal, _) -> Why = type_error(callable, Goal)
 	;	goal_pi(Goal, PI),
 		(	entry_point(PI, PIs) -> G = user:Goal, spawn_room(Name, Ref, Max, Why)
@@ -1646,7 +1679,8 @@ control(url_reply(Ref, R), c(Name, _, _, _)) :-
 control(code(Ref, From0, Texts), c(Name, Inc, _, _)) :-
 	ground(Ref),
 	peer_pid(From0, Name, _),
-	spawn_on_node(load(Name, Inc, Ref, Texts)).
+	level_of(Name, L),
+	spawn_on_node(load(Name, Inc, Ref, Texts, L)).
 control(code_reply(Ref, R), c(Name, _, _, _)) :-
 	nonvar(R),
 	(	retract(pending(Ref, Name, Caller, code)) -> reply(Caller, Ref, R)
@@ -2252,7 +2286,7 @@ code_texts(Missing, Bundle, Texts) :-
 	),
 	findall(code(M, H, T), (member(code(M, H, T), Bundle), memberchk(M-H, Missing)), Texts).
 
-% On the far node, on thread '$node', so a load and the spawns after it go in order: Hashes, each M-H, as a spawn's
+% On the far node, on thread '$node' or a sandbox's, so a load and the spawns after it go in order: Hashes, each M-H, as a spawn's
 % code(Hashes) names them, and those this node lacks. A module held at another version, or one this node has of its
 % own, raises, as does one whose text failed: a node holds one version of a module till it restarts.
 
@@ -2270,33 +2304,34 @@ code_held(M, H) :-
 	;	fail
 	).
 
-% Texts from the trusted peer Name, each code(M, H, Text), loaded in order; ok or error(E) goes back. Each text's hash
-% and syntax are checked before it loads, with the operators it defines and imports, since a module can be neither
-% dropped nor loaded again once its text has loaded. A text loads into a module of its own, imported nowhere.
+% Texts from the peer Name at level L, trusted or sandboxed, each code(M, H, Text), loaded in order; ok or error(E)
+% goes back. Each text's hash and syntax are checked before it loads, with the operators it defines and imports,
+% since a module can be neither dropped nor loaded again once its text has loaded. A text loads into a module of its
+% own, imported nowhere; a sandboxed peer's only if its entry's modules(Names) has it, by safe_load/2.
 
-load_code(Name, Inc, Ref, Texts) :-
-	catch(load_texts(Texts, Name), E, true),
+load_code(Name, Inc, Ref, Texts, L) :-
+	catch(load_texts(Texts, Name, L), E, true),
 	(var(E) -> R = ok ; R = error(E)),
 	answer(Name, Inc, code_reply(Ref), R).
 
-load_texts(Texts, Name) :-
+load_texts(Texts, Name, L) :-
 	(	is_list(Texts) -> true
 	;	throw(error(type_error(list, Texts), actor_spawn/3))
 	),
-	forall(member(T, Texts), load_one(T, Name)).
+	forall(member(T, Texts), load_one(T, Name, L)).
 
-load_one(T, Name) :-
+load_one(T, Name, L) :-
 	(	nonvar(T), T = code(M, H, Text), atom(M), valid_hex(H, 40), atom(Text) -> true
 	;	nonvar(T), T = code(M, _, _), atom(M) -> throw(error(domain_error(node_code_text, M), actor_spawn/3))
 	;	throw(error(domain_error(node_code_text, code), actor_spawn/3))
 	),
 	(	code_held(M, H) -> true
-	;	code_hash(Text, H1),
+	;	may_load(L, M),
+		code_hash(Text, H1),
 		(H1 == H -> true ; throw(error(domain_error(node_code_hash, H), actor_spawn/3))),
-		check_text(M, Text),
+		check_text(M, Text, L),
 		assertz(loading_code(M)),
-		atom_string(Text, Str),
-		catch(load_text(Str, [module(user)]), E, true),
+		catch(load_as(L, M, Text), E, true),
 		retractall(loading_code(M)),
 		(	var(E) -> locked(assertz(code_text(M, H, Text, peer(Name))))
 		;	assertz(code_broken(M, E)),
@@ -2304,31 +2339,124 @@ load_one(T, Name) :-
 		)
 	).
 
-% The text's first term must be its module's declaration, and each term must read: in a scratch module per module
-% name, given the operators the text declares, exports and imports.
+may_load(trusted, _) :- !.
+may_load(sandboxed(_, s(_, _, _, _, Mods)), M) :- memberchk(M, Mods), !.
+may_load(_, M) :- throw(error(permission_error(load, code, M), actor_spawn/3)).
 
-check_text(M, Text) :-
+load_as(trusted, _, Text) :-
+	atom_string(Text, Str),
+	load_text(Str, [module(user)]).
+load_as(sandboxed(_, s(_, _, _, _, Mods)), M, Text) :-
+	setup_call_cleanup(open_string(Text, S), sandboxed_load(S, M, Mods), close(S)).
+
+% A sandboxed peer's text: its module, flagged as a sandbox's so its database builtins see only its own predicates,
+% and its exports, from the first term, checked, as safe_load/2 refuses module/2; then the rest by safe_load/2, its
+% clauses asserted, so exported ones are made dynamic first. Bodies pass safe_goal/1 with the actor predicates
+% declared, as for a spawn. Its directives were checked to run none of the peer's goals (sandboxed_directive/4).
+
+sandboxed_load(S, M, Mods) :-
+	atom_concat('$node_check_', M, C),
+	C:read_term(S, T, []),
+	T = (:- module(_, Es)),
+	'$sandbox_module'(M),
+	format(atom(D), ":- module(~q, ~q).~n", [M, Es]),
+	load_text(D, []),
+	forall(exported_pi(Es, PI), M:dynamic(PI)),
+	setup_call_cleanup(
+		(assertz(sandbox_loading(M, Mods)), nb_setval('$webnodes_checking', true)),
+		sandbox:safe_load(M, stream(S)),
+		(retractall(sandbox_loading(M, _)), nb_setval('$webnodes_checking', false))).
+
+exported_pi(Es, N/A) :-
+	member(E, Es),
+	(E = N/A -> true ; E = N//A0, A is A0 + 2).
+
+% The text's first term must be its module's declaration, and each term must read: in a scratch module per module
+% name, given the operators the text declares, exports and imports. A sandboxed peer's exports must be names and
+% operators, and its directives load nothing but libraries and its sandbox's held modules (check_directive/4).
+
+check_text(M, Text, L) :-
 	atom_concat('$node_check_', M, C),
 	(current_module(C) -> true ; '$create_module'(C)),
-	setup_call_cleanup(open_string(Text, S), check_terms(S, C, M, first), close(S)).
+	setup_call_cleanup(open_string(Text, S), check_terms(S, C, M, L, first), close(S)).
 
-check_terms(S, C, M, First) :-
+check_terms(S, C, M, L, First) :-
 	catch(C:read_term(S, T, []), error(E, _), throw(error(E, actor_spawn/3))),
 	(	T == end_of_file ->
 		(First == first -> throw(error(domain_error(module_text, M), actor_spawn/3)) ; true)
 	;	First == first ->
-		(	nonvar(T), T = (:- module(M1, Es)), M1 == M, is_list(Es) ->
+		(	nonvar(T), T = (:- module(M1, Es)), M1 == M, is_list(Es), exports_ok(L, Es) ->
 			forall((member(O, Es), nonvar(O), O = op(P, Ty, N)), catch(C:op(P, Ty, N), _, true))
 		;	throw(error(domain_error(module_text, M), actor_spawn/3))
 		),
-		check_terms(S, C, M, rest)
-	;	(nonvar(T), T = (:- D), nonvar(D) -> check_directive(D, C) ; true),
-		check_terms(S, C, M, rest)
+		check_terms(S, C, M, L, rest)
+	;	(nonvar(T), (T = (:- D) ; T = (?- D)) -> check_directive(L, D, C, M) ; true),
+		check_terms(S, C, M, L, rest)
 	).
 
-check_directive(op(P, T, N), C) :- !, catch(C:op(P, T, N), _, true).
-check_directive(D, C) :- loads(D, Spec), !, catch(C:use_module(Spec), _, true).
-check_directive(_, _).
+exports_ok(trusted, _) :- !.
+exports_ok(_, Es) :- forall(member(E, Es), export_ok(E)).
+
+export_ok(E) :- var(E), !, fail.
+export_ok(N/A) :- !, atom(N), integer(A), A >= 0.
+export_ok(N//A) :- !, atom(N), integer(A), A >= 0.
+export_ok(op(P, T, N)) :- integer(P), P >= 0, P =< 1200, atom(T), (atom(N) -> true ; is_list(N), maplist(atom, N)).
+
+check_directive(trusted, D, C, _) :-
+	!,
+	(	var(D) -> true
+	;	D = op(P, T, N) -> catch(C:op(P, T, N), _, true)
+	;	loads(D, Spec) -> catch(C:use_module(Spec), _, true)
+	;	true
+	).
+check_directive(sandboxed(_, s(_, _, _, _, Mods)), D, C, M) :-
+	(	sandboxed_directive(D, C, M, Mods) -> true
+	;	throw(error(permission_error(execute, sandboxed_directive, (:- D)), actor_spawn/3))
+	).
+
+% A sandboxed text's directive that runs none of the peer's goals, as nothing could bound them: declarations, op/3,
+% flags, which safe_load/2 checks, node_code/1 for its own module, and a library or a module on its entry's list held
+% here, loaded by use_module/1,2. Goals and initialization/1 are refused; an actor runs its own setting up.
+
+sandboxed_directive(D, _, _, _) :- var(D), !, fail.
+sandboxed_directive(M2:D, C, M, Mods) :- !, M2 == M, sandboxed_directive(D, C, M, Mods).
+sandboxed_directive(op(P, T, N), C, _, _) :- !, catch(C:op(P, T, N), _, true).
+sandboxed_directive(set_prolog_flag(_, _), _, _, _) :- !.
+sandboxed_directive(node_code(X), _, M, _) :- !, X == M.
+sandboxed_directive(D, C, _, Mods) :-
+	(D = use_module(Spec) ; D = use_module(Spec, _) ; D = ensure_loaded(Spec), nonvar(Spec), Spec = library(_)),
+	!,
+	(	nonvar(Spec), Spec = library(X) -> catch(sandbox:safe_path(X), _, fail)
+	;	sandbox_module_held(Spec, Mods)
+	),
+	catch(C:use_module(Spec), _, true).
+sandboxed_directive(D, _, _, _) :-
+	functor(D, F, 1),
+	memberchk(F, [dynamic, discontiguous, multifile, public, meta_predicate, table, thread_local]).
+
+sandbox_module_held(X, Mods) :-
+	atom(X),
+	memberchk(X, Mods),
+	code_text(X, _, _, _),
+	\+ code_broken(X, _).
+
+% For safe_load/2 of a sandboxed text: node_code/1 for its own module, and use_module/1,2 of another of its entry's
+% modules held here. Only while webnodes loads one, so no other use of library(sandbox) passes them.
+
+:- multifile(sandbox:safe_directive/1).
+
+sandbox:safe_directive(M:node_code(X)) :-
+	X == M,
+	webnodes:sandbox_loading(M, _).
+sandbox:safe_directive(M:use_module(X)) :-
+	webnodes:sandbox_loading(M, Mods),
+	X \== M,
+	webnodes:sandbox_module_held(X, Mods).
+sandbox:safe_directive(M:use_module(X, Is)) :-
+	is_list(Is),
+	webnodes:sandbox_loading(M, Mods),
+	X \== M,
+	webnodes:sandbox_module_held(X, Mods).
 
 % Whereis Name@Node: ok(Pid) or none.
 
@@ -2442,6 +2570,10 @@ spawn_thread(spawn(_, _, _, _, _, G, _), sandbox(Tag), Alias) :-
 	integer(Tag),
 	!,
 	format(atom(Alias), "$node_sandbox_~d", [Tag]).
+spawn_thread(load(_, _, _, _, sandboxed(_, s(_, Tag, _, _, _))), sandbox(Tag), Alias) :-
+	integer(Tag),
+	!,
+	format(atom(Alias), "$node_sandbox_~d", [Tag]).
 spawn_thread(_, node, '$node').
 
 spawner_for(Which, Alias, M, S) :-
@@ -2470,7 +2602,7 @@ spawner_loop :-
 
 spawn_one(M) :-
 	(	M = spawn(Name, Inc, D0, Ref, From, Goal, Opts) -> ignore(catch(node_spawn(Name, Inc, D0, Ref, From, Goal, Opts), _, true))
-	;	M = load(Name, Inc, Ref, Texts) -> ignore(catch(load_code(Name, Inc, Ref, Texts), _, true))
+	;	M = load(Name, Inc, Ref, Texts, L) -> ignore(catch(load_code(Name, Inc, Ref, Texts, L), _, true))
 	;	true
 	).
 

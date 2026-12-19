@@ -2,7 +2,7 @@
 % by key k2 and restricts it: A may reach echo and counter, spawn worker/1 and lists:length/2, two at once, at 40 terms
 % a second. secret counts what reaches it, for echo to report. D, at port 3469, knows A by key k3 and sandboxes it: A
 % may reach echo, spawn worker/1, report_tag/1, spin/1 and chew/2, and any goal safe_goal/1 passes in '$sandbox_1',
-% three at once, each with 20,000,000 inferences a message and 10 MB. ledger/1, wipe/0 and vault, a name not on A's
+% three at once, each with 20,000,000 inferences a message and 10 MB, and send boxed, boxhelp, boxbad and boxsets. ledger/1, wipe/0 and vault, a name not on A's
 % list, are D's own, for a sandboxed goal not to reach. B and D trust each other by key k4.
 
 :- use_module(library(actors/webnodes)).
@@ -31,7 +31,7 @@ peer(d) :-
 	a(A), b(B),
 	node_start([port(3469), name('ws://127.0.0.1:3469/node'), tick(2),
 		peers([peer(A, k3, sandboxed([names([echo]), entry_points([worker/1, report_tag/1, spin/1, chew/2]), max_spawns(3),
-			budget(20000000), memory(10000000)])), peer(B, k4, trusted)])]),
+			budget(20000000), memory(10000000), modules([boxed, boxhelp, boxbad, boxsets])])), peer(B, k4, trusted)])]),
 	actor_spawn(echo, _, [name(echo)]),
 	actor_spawn(counter(0), _, [name(vault)]),
 	actor_recv(_).

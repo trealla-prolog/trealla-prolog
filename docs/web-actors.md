@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 5 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 6 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -317,7 +317,7 @@ The proposal:
 
 ## The sandboxed level
 
-Designed on 2026-12-18, and built as far as step 5 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
+Designed on 2026-12-18, and built as far as step 6 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
 
 ### What was found
 
@@ -370,6 +370,8 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 - A sandboxed peer's texts load through `safe_load/2`, after the checks every text gets now: the hash, the module declaration and each term read.
 - `library(actors/webnodes)` makes the module and its exports from the checked first term, and gives `safe_load/2` the rest, as it refuses `:- module/2`.
 - A `sandbox:safe_directive/1` clause takes `:- node_code(M)` for the text's own module, and `:- use_module(Sibling)` for a module the same sandbox sent that has loaded.
+- A text's directives run none of its goals: declarations, `op/3`, flags, libraries, `node_code/1` and siblings only. A goal directive or `initialization/1` is refused, as it would run on the sandbox's thread outside its tag and limits (Order of work, 6). An actor does its own setting up.
+- The module is flagged as a sandbox's, as `'$sandbox_I'` is, so its `retract/1`, `clause/2` and the rest see its own predicates only.
 - Only the names on `modules(Names)` may be sent (decision 4). `node_start/1` refuses a name on two entries' lists: a sent module keeps its facts in itself, so two sandboxes would share them.
 - A text refused part way leaves its module broken, as a failed load does now, and a later spawn that needs it gets the error again.
 - A module the node holds already, from a trusted peer or its own, is used as it is: `safe_goal/1` checks a spawn's goal through that module's clauses, wherever they came from.
@@ -464,7 +466,13 @@ Each was a bug for any program with task actors, sandbox or not. The first two w
    - Found in building, open: as decided, any message renews the budget, so an actor that sends itself messages, or two of a sandbox that send each other theirs, renew it for ever. Each is still bounded per message, and holds up only its own sandbox's thread.
    - Found in building: a goal of builtins only, called unqualified from library code, runs in that library's module, so the rule above would spare it inside `sig_atomic/1`. Webnodes always runs a sandbox's goal qualified, by its module or `user`, so it is thrown at there.
    - Tests: D's entry in `tests/misc/nodes_trust.sh`, with 20,000,000 inferences and 10 MB, B and D trusting each other for the spawn held up or not; and `tests/sundry/task_limits.pl`, 17 checks, each actor on a thread. Nine faults of ten caught: no renewal, a throw once only, no death-path mark, `user`'s goals spared inside `sig_atomic/1`, no thread per sandbox, queues not counted, memory thrown as a catchable error, no limits set on a node, no limit reason. The tenth, checking a new page after counting what took it, changed no line, so it was left out. skynet with a million actors on one thread: 99.30 billion instructions, against 99.62 before.
-6. Sent code through `safe_load/2`, and a module name on two entries' lists refused.
+6. Sent code through `safe_load/2`, and a module name on two entries' lists refused. Built on 2026-12-19:
+   - A sandboxed peer's `code` term goes to its sandbox's thread, as its spawns do, and loads there by `safe_load/2` if its entry's `modules(Names)` has the module. A spawn with `code(Hashes)`, an option a sandboxed peer may now give, is answered `need_code(Missing)` before its goal is checked, so the check sees the modules loaded; a missing module not on the list is refused there, `permission_error(load, code, M)`, before any text is sent.
+   - `sandboxed_load/3` makes the module, flags it (`'$sandbox_module'/1`), declares its exports from the checked first term, makes the exported predicates dynamic, as `safe_load/2` asserts each clause, and gives it the rest of the text. The actor predicates are declared safe for the load, as for a spawn's check, so a body that sends passes.
+   - Decided in building: a sandboxed text's directives run none of its goals. `safe_load/2` runs a goal directive and `initialization/1` by `safe_call/1`, which would be on the sandbox's spawning thread, untagged and with no budget: `:- repeat, fail.` would hold it for good, and a goal that builds a long list would meet no limit. Running them as an actor of the sandbox would need a load to answer from a tagged task, which can't send to the node's. So they are refused, `permission_error(execute, sandboxed_directive, (:- D))`, and an actor sets itself up as it starts.
+   - Found in building: the check every text gets before it loads read a text's `use_module/1` targets into a scratch module, to learn their operators, before anything refused them, so a sandboxed text could have loaded any file the node can read. A sandboxed text's are checked first, a library by `safe_path/1` or a module of its list held here.
+   - `node_start/1` refuses a module on two sandboxed entries' lists with `permission_error(share, module, M)`.
+   - Tests: `tests/sundry/sandboxed_code.pl`, 21 checks through the loader with no network; and D in `tests/misc/nodes_trust.sh` takes `boxed` and `boxhelp` from A, runs them in its sandbox, their facts apart from D's and under its budget, and refuses `boxoff`, off its list, `boxbad`, whose clause calls `shell/1`, and `boxsets`, whose directive runs a goal. All ten faults tried were caught: a module on two lists, one off the list loaded, any directive passed, a `use_module/1` read before its check, the module unflagged, the actor predicates undeclared for the load, any export, no `need_code` before the goal's check, a sandboxed text loaded as a trusted peer's, and no hook for `node_code/1`.
 7. The README's *Nodes* section, this document, and a review round.
 
 ## Design: Erlang-style nodes for library(actors)

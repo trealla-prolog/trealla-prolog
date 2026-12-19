@@ -6,6 +6,10 @@
 :- use_module(library(actors)).
 :- use_module(library(sockets)).
 :- use_module(library(lists)).
+:- use_module('sandboxed/boxed', []).
+:- use_module('sandboxed/boxoff', []).
+:- use_module('sandboxed/boxbad', []).
+:- use_module('sandboxed/boxsets', []).
 
 a('ws://127.0.0.1:3465/node').
 b('ws://127.0.0.1:3466/node').
@@ -32,6 +36,7 @@ main :-
 	sandboxed(D),
 	sandboxed_actors(D),
 	sandboxed_limits(B, D),
+	sandboxed_code(D),
 	insecure,
 	rate(C),
 	halt.
@@ -311,6 +316,42 @@ sandboxed_limits(B, D) :-
 	say(findall_list_ends, W8),
 	chewed(D, 4000000, 3, W9),
 	say(renewed_by_messages, W9).
+
+% D takes code A sends from modules on its list: boxed and its dependency boxhelp load there by safe_load/2 and run
+% in the sandbox, their facts apart from D's and under its limits; a module off the list, one with a clause the check
+% refuses and one whose directive runs a goal are refused.
+
+sandboxed_code(D) :-
+	actor_self(Me),
+	sent(D, boxed:run(Me), boxed, ran(X), R1),
+	say(sent_code_runs, R1-X),
+	sent(D, boxed:wipe(Me), boxed, wiped, R2),
+	facts(D, user, ledger/1, Hs),
+	say(sent_code_wipes_own, R2-Hs),
+	sent(D, boxed:peek(Me), boxed, peeked(Y), R3),
+	say(sent_code_reads_own, R3-Y),
+	catch(actor_spawn(boxed:spin(Me), P, [node(D), code(boxed), monitor(Ref)]), E4, true),
+	(	nonvar(E4) -> W4 = E4
+	;	actor_recv(spinning, [timeout(5)]) -> (actor_recv(down(Ref, P, W4), [timeout(10)]) -> true ; W4 = timeout)
+	;	W4 = no_spin
+	),
+	say(sent_code_limited, W4),
+	sent(D, boxoff:go(Me), boxoff, went, R5),
+	say(off_the_list, R5),
+	sent(D, boxbad:go(Me), boxbad, never, R6),
+	say(unsafe_clause, R6),
+	sent(D, boxsets:go(Me), boxsets, count(_), R7),
+	say(goal_directive, R7).
+
+% Goal spawned on D with code(M): got, if Pattern then reaches Me, timeout, or the error the spawn raised, its
+% variables named.
+
+sent(D, Goal, M, Pattern, R) :-
+	catch(actor_spawn(Goal, _, [node(D), code(M)]), error(E, _), true),
+	(	nonvar(E) -> copy_term(E, R), numbervars(R, 0, _)
+	;	actor_recv(Pattern, [timeout(5)]) -> R = got
+	;	R = timeout
+	).
 
 % Goal run on D by an actor of B's, which tells Me as it runs: a trusted peer's spawn.
 
