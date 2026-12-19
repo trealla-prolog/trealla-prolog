@@ -1,0 +1,5 @@
+catch_loop: killed []
+catch_loop_b: killed []
+catch_cleanup: killed [cleaned]
+linked: exception(boom)
+plain_task: [error(unwind(abort),task_cancel/1)]

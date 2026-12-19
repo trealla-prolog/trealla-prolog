@@ -4487,7 +4487,11 @@ static bool start_(query *q)
 					ball = "'$inference_limit_exceeded'";
 				} else if (q->cancel_due && !q->sig_block) {
 					q->cancel_due = false;
-					ball = "error(unwind(abort),task_cancel/1)";
+
+					// An actor's is a kill, which catch/3 passes by, as a thread actor's thread_cancel/1 does, so a
+					// recovery that loops can't keep it going; cleanups and its death path take it as an abort's.
+
+					ball = q->actor_task ? "error('$abort'(abort),task_cancel/1)" : "error(unwind(abort),task_cancel/1)";
 				}
 
 				if (q->budget_at && (q->total_goals > q->budget_at) && !q->limit_out)
