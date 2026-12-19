@@ -3005,7 +3005,7 @@ static bool bif_mutex_lock_1(query *q)
 	// non-blocking) and a poll retry instead. The guard is recursive, so
 	// getting it can still mean another task of this thread holds it.
 
-	if (task) {
+	if (task == q) {
 		if (!try_lock(&t->guard))
 			return do_yield(q, MSG_TASK_POLL_MS);
 
@@ -3014,11 +3014,13 @@ static bool bif_mutex_lock_1(query *q)
 			return do_yield(q, MSG_TASK_POLL_MS);
 		}
 	} else {
+		// Not a task, so it can't yield: a root, or a callback or portray query under a task, whose lock is the task's.
+
 		acquire_lock(&t->guard);
 
 		// A suspended task of this thread holds it, and can only run once this query lets it: waiting would never end.
 
-		if (t->num_locks && !holds_lock(t, me, 0)) {
+		if (t->num_locks && !holds_lock(t, me, task_id)) {
 			release_lock(&t->guard);
 			return throw_error(q, p1, p1_ctx, "permission_error", "lock,mutex");
 		}

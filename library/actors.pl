@@ -86,13 +86,18 @@ actor_spawn(Goal, Pid, Opts) :-
 :- meta_predicate(actor_spawn(0,-,+)).
 
 % A task actor starts with signals held, so even a cancel before its first
-% goal waits until it is inside its catcher, and it has not run when this
-% returns, so nothing can die before the link or monitor is in.
+% goal waits until it is inside its catcher, and on no queue until
+% '$task_release', so it can't run, let alone die, before its name, link or
+% monitor is in, even while the spawner waits for '$actor_links'.
 
 '$actor_spawn_task'(Goal, Pid, Opts) :-
 	sig_atomic((
 		'$task_create_actor'('$actor_task_body'(Goal), Pid),
-		'$actor_spawn_opts'(Pid, Opts)
+		(	catch('$actor_spawn_opts'(Pid, Opts), E, ('$task_release'(Pid), throw(E)))
+		->	'$task_release'(Pid)
+		;	'$task_release'(Pid),
+			fail
+		)
 	)).
 
 % A thread actor sends its id and waits for '$actor_go', so the same holds.

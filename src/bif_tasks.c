@@ -275,7 +275,8 @@ struct msg_timer_ {
 enum {
 	SCHED_READY = 0,					// a calloc'd query starts out here
 	SCHED_TIMER,
-	SCHED_IO
+	SCHED_IO,
+	SCHED_HELD							// made by '$task_create_actor', on no queue till '$task_release'
 };
 
 struct scheduler_ {
@@ -705,6 +706,9 @@ static query *sched_ready_pop(scheduler *s)
 
 static void sched_unlink(scheduler *s, query *task)
 {
+	if (task->sched_where == SCHED_HELD)
+		return;
+
 	if (task->sched_where == SCHED_TIMER) {
 		heap_remove(s, task->heap_idx);
 		return;
@@ -743,7 +747,7 @@ void sched_promote(query *task)
 
 	sched_lock(s);
 
-	if (task->sched_where != SCHED_READY) {
+	if ((task->sched_where != SCHED_READY) && (task->sched_where != SCHED_HELD)) {
 		sched_unlink(s, task);
 		task->tmo_msecs = 0;
 		sched_ready_push(s, task);
@@ -1115,7 +1119,7 @@ static void count_subtask(query *q, int delta)
 		q->num_subtasks += delta;
 }
 
-static bool push_task(query *q, query *task)
+static bool push_task(query *q, query *task, bool held)
 {
 	scheduler *s = sched_get(q);
 
@@ -1130,7 +1134,12 @@ static bool push_task(query *q, query *task)
 	q->tasks = task;
 	count_subtask(q, 1);
 	sched_lock(s);
-	sched_ready_push(s, task);
+
+	if (held)
+		task->sched_where = SCHED_HELD;
+	else
+		sched_ready_push(s, task);
+
 	sched_unlock(s);
 	return true;
 }
@@ -1437,7 +1446,7 @@ static bool bif_task_call_n(query *q)
 	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
-	CHECKED(push_task(q, task));
+	CHECKED(push_task(q, task, false));
 	return true;
 }
 
@@ -1452,6 +1461,7 @@ static bool bif_task_call_n(query *q)
 //
 // Held, it starts with signals held, as in sig_atomic/1, until its goal calls '$sig_unblock'(0):
 // an actor enters its catch/3 first, so a cancel before its first goal still reaches the recovery.
+// An actor is also made on no queue, so it can't run, and end, before '$task_release' puts it there.
 
 static bool do_task_create(query *q, bool held, bool actor)
 {
@@ -1523,7 +1533,7 @@ static bool do_task_create(query *q, bool held, bool actor)
 	task->yielded = task->spawned = true;
 	if (held) task->sig_block = 1;
 	task->actor_task = actor;
-	CHECKED(push_task(q, task));
+	CHECKED(push_task(q, task, actor));
 
 	if (!register_task(task))
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
@@ -1539,7 +1549,8 @@ static bool bif_task_create_2(query *q)
 	return do_task_create(q, false, false);
 }
 
-// Held, and marked as a library(actors) task actor for '$task_actor'/1, which spares the library a fact per actor.
+// Held, made to wait for '$task_release', and marked as a library(actors) task actor for '$task_actor'/1, which
+// spares the library a fact per actor.
 
 static bool bif_sys_task_create_actor_2(query *q)
 {
@@ -1565,6 +1576,35 @@ static query *lock_task(query *q, uint64_t task_id, thread **owner)
 
 	*owner = t;
 	return (query*)v;
+}
+
+// Let a task '$task_create_actor' made run, once actor_spawn/3 has its link, name or monitor in.
+
+static bool bif_sys_task_release_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	thread *owner;
+	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+
+	if (!task)
+		return true;
+
+	scheduler *s = owner->sched;
+	bool held = false;
+
+	if (s) {
+		sched_lock(s);
+		held = task->sched_where == SCHED_HELD;
+		if (held) sched_ready_push(s, task);
+		sched_unlock(s);
+	}
+
+	release_lock(&owner->tasks_guard);
+
+	if (held)
+		sched_wake(owner);
+
+	return true;
 }
 
 // Whether a task id, on any thread, names a task not yet '$task_actor_down', on a thread that hasn't finished (one not
@@ -1845,7 +1885,7 @@ static bool bif_task_fork_0(query *q)
 	TPL_free(vars);
 	CHECKED(task);
 	task->yielded = true;
-	CHECKED(push_task(q, task));
+	CHECKED(push_task(q, task, false));
 	return false;
 }
 
@@ -2656,6 +2696,7 @@ builtins g_tasks_bifs[] =
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_cancel_signal", 0, bif_sys_task_cancel_signal_0, NULL, false, false, BLAH},
+	{"$task_release", 1, bif_sys_task_release_1, "+integer", false, false, BLAH},
 	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},

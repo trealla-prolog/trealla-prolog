@@ -1186,7 +1186,7 @@ struct query_ {
 	query *wait_next;					// link in a queue's msg_waiters
 	thread *waiting_on;					// ... and which queue that is
 	short wait_events;					// ... and what we are waiting for
-	uint8_t sched_where;				// which of the three we are queued on
+	uint8_t sched_where;				// which of the three we are queued on, or held off them all
 	unsigned sig_block;					// above 0: thread signals and time limits wait, as in a setup_call_cleanup/3 Setup
 	pl_idx *copy_names;					// a portray subquery's goal is a copy: what each of its variables is written as (_N)
 	unsigned num_copy_names;
