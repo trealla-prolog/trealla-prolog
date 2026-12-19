@@ -1558,6 +1558,8 @@ static bool is_check_directive(const cell *c)
 
 static pl_thread_local unsigned g_library_loads;		// library code being loaded on this thread
 
+bool module_library_loading(void) { return g_library_loads > 0; }
+
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 
 module *load_library(module *m, const library *lib)
@@ -4552,7 +4554,8 @@ static module *module_reuse(prolog *pl)
 	m->in_quad = m->quad_recorded = m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = m->wild_goal_expansion = m->run_init = m->reading_file = false;
-	m->is_sandbox = false;
+	m->is_sandbox = m->is_library = false;
+	m->sandbox_tag = 0;
 	return m;
 }
 

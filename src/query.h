@@ -81,6 +81,7 @@ int retry_choice(query *q);
 void assign_vars(parser *p, unsigned start, bool rebase);
 bool start(query *q);
 bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
+bool sandbox_db_barred(query *q, const predicate *pr);
 bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract);
 void call_attrs(query *q, cell *attrs);
 bool check_redo(query *q);

@@ -542,22 +542,60 @@ static bool bif_sys_create_module_1(query *q)
 	return true;
 }
 
-// '$sandbox_module'(+Name): the module a sandbox's goals run in, for library(actors/webnodes), made if it doesn't exist.
-// Its database builtins see its own predicates only, never user's, so retract/1 and clause/2 there can't reach the
-// node's facts. A module of a file or library can't be one.
+// '$sandbox_module'(+Name, +Tag): a module of sandbox Tag's, its goals' or a text its peer sent, for
+// library(actors/webnodes), made if it doesn't exist. Its database builtins see its own predicates only, never user's,
+// so retract/1 and clause/2 there can't reach the node's facts. A module of a file or library, or another sandbox's,
+// can't be one.
 
-static bool bif_sys_sandbox_module_1(query *q)
+static bool bif_sys_sandbox_module_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
+	GET_NEXT_ARG(p2,integer);
+
+	if (!is_smallint(p2) || (get_smallint(p2) < 1) || (get_smallint(p2) > UINT_MAX))
+		return throw_error(q, p2, p2_ctx, "domain_error", "sandbox");
+
+	unsigned tag = (unsigned)get_smallint(p2);
 	module *m = find_module(q->pl, C_STR(q, p1));
 
 	if (!m)
 		CHECKED(m = module_create(q->pl, C_STR(q, p1)));
 
-	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file)
+	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file
+		|| (m->is_sandbox && (m->sandbox_tag != tag)))
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,module");
 
+	m->sandbox_tag = tag;
 	m->is_sandbox = true;
+	return true;
+}
+
+// '$stateless_library'(+Name): Name was declared by a library's text, embedded or found as library(...), and has no
+// dynamic predicate but the expansion hooks and '$directive'/1 each module is made with, as a library would keep a
+// process's state in one. For library(actors/webnodes), whose sandboxes may reach such a module but not the node's own.
+
+static bool bif_sys_stateless_library_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	module *m = find_module(q->pl, C_STR(q, p1));
+
+	if (!m || !m->is_library)
+		return false;
+
+	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
+		if (!pr->is_dynamic || pr->is_abolished)
+			continue;
+
+		const char *name = C_STR(q, &pr->key);
+		unsigned arity = get_arity(&pr->key);
+
+		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
+			|| ((arity == 1) && !strcmp(name, "$directive")))
+			continue;
+
+		return false;
+	}
+
 	return true;
 }
 
@@ -704,6 +742,9 @@ static bool bif_iso_retractall_1(query *q)
 
 	if (pr && pr->is_thread_local)
 		pr = thread_local_shadow(pr);
+
+	if (sandbox_db_barred(q, pr))
+		return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");
 
 	if (!pr) {
 		bool found = false, evaluable = false;
@@ -1664,7 +1705,8 @@ builtins g_database_bifs[] =
 	{"thread_local", 1, bif_thread_local_1, "+term", false, false, BLAH},
 	{"$destroy_module", 1, bif_sys_destroy_module_1, "+atom", false, false, BLAH},
 	{"$create_module", 1, bif_sys_create_module_1, "+atom", false, false, BLAH},
-	{"$sandbox_module", 1, bif_sys_sandbox_module_1, "+atom", false, false, BLAH},
+	{"$sandbox_module", 2, bif_sys_sandbox_module_2, "+atom,+integer", false, false, BLAH},
+	{"$stateless_library", 1, bif_sys_stateless_library_1, "+atom", false, false, BLAH},
 	{"asserta", 1, bif_iso_asserta_1, "+term", true, false, BLAH},
 	{"assertz", 1, bif_iso_assertz_1, "+term", true, false, BLAH},
 	{"retract", 1, bif_iso_retract_1, "+term", true, false, BLAH},

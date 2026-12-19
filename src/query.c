@@ -3792,6 +3792,27 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	return pr ? thread_local_shadow(pr) : NULL;
 }
 
+// In a sandbox's task, its own code's database builtins find only predicates of that sandbox's modules, and a
+// library's only those of libraries and that sandbox: an explicit module, or a library's lookup falling through to
+// user, would reach the node's facts or another sandbox's. The node's own code, as an entry point, isn't held to it.
+
+bool sandbox_db_barred(query *q, const predicate *pr)
+{
+	if (!pr || !q->sandbox)
+		return false;
+
+	const module *cm = q->st.m, *pm = pr->m;
+	bool own = pm->is_sandbox && (pm->sandbox_tag == q->sandbox);
+
+	if (cm->is_sandbox)
+		return !own;
+
+	if (cm->is_library)
+		return !own && !pm->is_library;
+
+	return false;
+}
+
 // Match HEAD :- BODY.
 
 bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
@@ -3800,6 +3821,9 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		cell *c = deref(q, get_head(p1), p1_ctx);
 		pl_ctx c_ctx = q->latest_ctx;
 		predicate *pr = find_db_predicate(q, m, c, false);
+
+		if (sandbox_db_barred(q, pr))
+			return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
 
 		if (!pr) {
 			bool found = false, evaluable = false;
@@ -3901,6 +3925,13 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		cell *c = p1;
 		pl_ctx c_ctx = p1_ctx;
 		predicate *pr = find_db_predicate(q, m, c, (is_retract == DO_CLAUSE) || (is_retract == DO_CLAUSE_STATIC));
+
+		if (sandbox_db_barred(q, pr)) {
+			if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC))
+				return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
+
+			return throw_error(q, p1, p1_ctx, "permission_error", "access,private_procedure");
+		}
 
 		if (!pr) {
 			bool found = false, evaluable = false;

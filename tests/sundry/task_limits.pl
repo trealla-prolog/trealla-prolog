@@ -55,7 +55,7 @@ main :-
 	(	current_prolog_flag(threads, true)
 	->	actor_self(Me),
 		actor_spawn(host(Me), H, [thread(true)]),
-		'$sandbox_module'(sb1)
+		'$sandbox_module'(sb1, 1)
 	;	true
 	),
 	B = 1000000,

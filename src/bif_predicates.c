@@ -2812,6 +2812,12 @@ static bool bif_iso_current_predicate_1(query *q)
 
 		module *tmp_m = find_module(q->pl, C_STR(q, cm));
 		if(!tmp_m) return false;
+
+		// A sandbox's code sees only its own sandbox's modules, as for clause/2 (sandbox_db_barred())
+
+		if (q->sandbox && q->st.m->is_sandbox && (!tmp_m->is_sandbox || (tmp_m->sandbox_tag != q->sandbox)))
+			return false;
+
 		m = tmp_m;
 		p_pi = deref(q, p_pi+2, p_pi_ctx);
 		p_pi_ctx = q->latest_ctx;

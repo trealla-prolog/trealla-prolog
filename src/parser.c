@@ -1954,6 +1954,7 @@ static bool directive_term(parser *p, cell *c)
 		} else {
 			if (!tmp_m) tmp_m = module_create(p->pl, name);
 			if (tmp_m) tmp_m->from_file = true;
+			if (tmp_m) tmp_m->is_library = module_library_loading();
 
 			if (!tmp_m) {
 				if (!p->do_read_term)

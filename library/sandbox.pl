@@ -62,7 +62,12 @@
 	safe_meta/3,					% Goal, Context, Calls
 	safe_global_variable/1,			% Name
 	safe_directive/1,				% Module:Goal
-	safe_prolog_flag/2.				% Name, Value
+	safe_prolog_flag/2,				% Name, Value
+	refused_module/1.				% Module
+
+% refused_module(M), Trealla's own: the check may not enter M, its
+% predicates or its clauses, though the rest would pass, and refuses a
+% call into it with permission_error(call, sandboxed, M:G).
 
 % Not dynamic, as in SWI: an asserted clause could whitelist anything.
 
@@ -209,6 +214,7 @@ guard_existential(G, M, G1) :-
 
 safe_goal(Goal0) :-
 	qualified(Goal0, M:Goal),
+	module_allowed(M, Goal, []),
 	nb_setval(sandbox_root, M),
 	empty_assoc(Safe0),
 	catch(safe(Goal, M, [], Safe0, _), E, true),
@@ -278,7 +284,8 @@ safe_qualified(M, G, _, Parents, Safe0, Safe) :-
 			system_predicate(M, G)
 		)
 	->	Safe = Safe0
-	;	(	predicate_property(M:G, exported)
+	;	module_allowed(M, G, Parents),
+		(	predicate_property(M:G, exported)
 		;	predicate_property(M:G, public)
 		;	predicate_property(M:G, multifile)
 		;	system_predicate(M, G)
@@ -286,6 +293,12 @@ safe_qualified(M, G, _, Parents, Safe0, Safe) :-
 		)
 	->	safe(G, M, Parents, Safe0, Safe)
 	;	throw(error(permission_error(call, sandboxed, M:G), sandbox(M:G, Parents)))
+	).
+
+module_allowed(M, G, Parents) :-
+	(	refused_module(M)
+	->	throw(error(permission_error(call, sandboxed, M:G), sandbox(M:G, Parents)))
+	;	true
 	).
 safe(G, M, Parents, Safe, Safe) :-
 	catch(safe_primitive(G),
@@ -300,7 +313,8 @@ safe(G, M, Parents, Safe, Safe) :-
 			error(instantiation_error, _),
 			rethrow_instantiation_error([M2:G|Parents]))
 	;	M2 \== system,
-		predicate_property(M2:G, number_of_rules(0))
+		predicate_property(M2:G, number_of_rules(0)),
+		\+ refused_module(M2)
 	),
 	!.
 safe(G, M, Parents, Safe0, Safe) :-
@@ -425,6 +439,7 @@ safe_clauses(G, M, Parents, Safe0, Safe) :-
 	predicate_property(M:G, interpreted),
 	def_module(M:G, MD:QG),
 	!,
+	module_allowed(MD, QG, Parents),
 	findall(Body, '$clause'(MD:QG, Body), Bodies),
 	safe_bodies(Bodies, MD, Parents, Safe0, Safe).
 safe_clauses(G, M, [_|Parents], _, _) :-

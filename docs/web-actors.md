@@ -2,7 +2,7 @@
 
 Trealla Web Actors is a platform for distributed agents. Each agent is a Prolog actor that can run on any machine. Agents send, link, monitor and spawn each other under Erlang's rules, over WebSockets, and reason in Prolog.
 
-The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built as far as step 6 of its order of work. The design after that is the nodes layer, `library(actors/webnodes)`.
+The positioning and Closing the gaps below are drafts (2026-12-14), and nothing in them is posted. The sandboxed level after them is a design of 2026-12-18, its decisions taken the same day, built on 2026-12-18 and 19. The design after that is the nodes layer, `library(actors/webnodes)`.
 
 ## Positioning
 
@@ -56,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but the sandboxed level of 1 and, in 4, A2A, built and then moved to branch `a2a`. The sandboxed level is designed, and being built, in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but A2A, in 4, built and then moved to branch `a2a`. The sandboxed level of 1 came after them, designed and built in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -98,7 +98,7 @@ The README section is written (2026-12-17), so it reaches the site when nodes me
 
 ## Closing the gaps
 
-Proposed on 2026-12-14, and built the same day in the suggested order, but the sandboxed level of trust and A2A. Each item says what the build settled, then the proposal. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
+Proposed on 2026-12-14, and built the same day in the suggested order, but the sandboxed level of trust, built on 2026-12-18 and 19 (*The sandboxed level*), and A2A. Each item says what the build settled, then the proposal. Only code on other nodes (3) adds terms to the node wire. A review the same day found six faults and seven smaller points, all corrected here.
 
 Suggested order:
 
@@ -112,10 +112,10 @@ Step 7 is work, not design.
 
 ### 1. Trust: a key per peer, and levels
 
-**Built** 2026-12-14 except the sandboxed level, tested by `tests/misc/nodes_handshake.pl` and `tests/misc/nodes_trust.sh`. What the build settled:
+**Built** 2026-12-14, and the sandboxed level on 2026-12-18 and 19 (*The sandboxed level*), tested by `tests/misc/nodes_handshake.pl` and `tests/misc/nodes_trust.sh`. What the build settled:
 
 - `node_start/1` takes `peers([peer(Pattern, Cookie, Level), ...])`. Pattern is a node URL, normalised, or text with `*` for any run of characters, its scheme and host lower-cased as a name's are, matched against the normalised name. The first entry that matches gives the key and level. With `peers(...)`, `cookie(C)` is optional: given, it is the key of every other peer, trusted; left out, every other peer is refused.
-- Level is `trusted` or `restricted(Opts)`, with `names(Names)`, `entry_points(PIs)` (`Name/Arity` in `user`, or `M:Name/Arity`), `max_spawns(N)`, 16 by default, and `max_rate(R)`, 100 terms a second by default. The rate counts the terms a peer starts (sends, links, monitors, lookups, spawns, URL checks), not its answers. It is a token bucket per connection that holds one second's worth, and a term past it is dropped. A spawn still queued when its connection goes down gives its place under `max_spawns` back.
+- Level is `trusted`, `restricted(Opts)` or, later, `sandboxed(Opts)` (*The sandboxed level*), with `names(Names)`, `entry_points(PIs)` (`Name/Arity` in `user`, or `M:Name/Arity`), `max_spawns(N)`, 16 by default, and `max_rate(R)`, 100 terms a second by default. The rate counts the terms a peer starts (sends, links, monitors, lookups, spawns, URL checks), not its answers. It is a token bucket per connection that holds one second's worth, and a term past it is dropped. A spawn still queued when its connection goes down gives its place under `max_spawns` back.
 - Added to the proposal: a restricted peer may also send to and monitor the actors it spawned, so an entry point can be talked to. Those Pids are the only capabilities kept.
 - A spawn from a restricted peer may carry only `link(true)`, `monitor(Ref)` and `trap_exit(true)`. `name(N)` is refused, as it could take a name on the allow list, and so is `thread(true)`. A refused spawn raises `permission_error(spawn, entry_point, PI)`, `permission_error(spawn, option, O)` or `resource_error(max_spawns)` on the caller.
 - A refused `whereis` answers `permission_error(access, actor, Name)` in `whereis_reply`'s place for a Pid. That is the one new answer form, and an older tpl-node.1 node reads it as `none`. A refused link answers `noproc`, and a refused monitor `down` with `noproc`.
@@ -158,10 +158,10 @@ The proposal:
 - The cost: a restricted peer given a Pid in a reply can't send to it.
 - If that's needed, each connection could keep the Pids this node has sent the peer, as capabilities. That means walking every outgoing message.
 
-**`sandboxed`, later.**
+**`sandboxed`, built later.**
 - It is a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and ship code (3).
 - The check is conservative, so declared entry points come first.
-- Designed on 2026-12-18 in *The sandboxed level*, below, which found the check the small part of it.
+- Designed on 2026-12-18 and built by 2026-12-19 in *The sandboxed level*, below, which found the check the small part of it.
 
 ### 2. Discovery: process groups
 
@@ -204,13 +204,13 @@ The proposal:
 
 ### 3. Code on other nodes: sent once, by hash
 
-**Built** 2026-12-14 for trusted peers, as the sandboxed level isn't built, tested by `tests/misc/nodes_code.sh` and, for the dialect, `tests/misc/nodes_handshake.pl`. What the build settled:
+**Built** 2026-12-14 for trusted peers, and on 2026-12-19 for sandboxed ones (*The sandboxed level*, step 6), tested by `tests/misc/nodes_code.sh` and, for the dialect, `tests/misc/nodes_handshake.pl`. What the build settled:
 
 - `node_code(Module)` is a directive in Module's own file, after `use_module(library(actors/webnodes))`. It reads and hashes the file as it loads, and raises if the file doesn't declare Module. The hash is SHA-1 in hex, which every build has: it names a version among trusted peers, so it needn't resist collisions made on purpose.
 - `code(Modules)`, a module or a list, goes in a remote spawn's options. Each module they load that isn't a library goes too, dependencies first. A dependency must be `node_code/1`'s and loaded by its module's name (`use_module(helper)`), as the far node finds a module already loaded only by its name. Anything else raises `existence_error(node_code, Spec)` before anything is sent. Modules that load each other raise `domain_error(acyclic_node_code, M)`, as each would have to load first on the far node.
 - The spawn carries `code([M-Hash, ...])`. A node lacking some answers `need_code(Missing)`, and the caller sends their texts in one `code(Ref, From, Texts)`, answered by `code_reply(Ref, R)`, and spawns again. Text goes as one quoted atom, as `~k` writes a string as a list about eight times its size.
 - A goal that isn't qualified, or is qualified by user, and that a module sent exports, is sent qualified by that module, as the far node imports a module it is sent nowhere.
-- The far node loads on thread `'$node'`, so a load and the spawns after it go in order. Before loading it checks the hash, that the first term declares the module, and that every term reads with the operators the text declares, exports and imports. This takes the place of dropping a module after a failed load: tpl can neither drop a module loaded from text nor load it again.
+- The far node loads on thread `'$node'`, or a sandboxed peer's on its sandbox's thread, so a load and the spawns after it go in order. Before loading it checks the hash, that the first term declares the module, and that every term reads with the operators the text declares, exports and imports. This takes the place of dropping a module after a failed load: tpl can neither drop a module loaded from text nor load it again.
 - A node holds one version of a module till it restarts. Another version, or a module of its own that isn't `node_code/1`'s, raises `permission_error(modify, module, M)`, and one whose text failed as it loaded raises that failure again. A text from a peer may be sent on.
 - A restricted peer's spawn with code is refused as any option it may not give is, before any text goes, and a `code` term from it is answered `permission_error(load, code, M)`.
 - Both dialects are offered, and the first the dialling node offers is agreed: tpl-node.2 between two nodes of this build. A peer that speaks only tpl-node.1 can't take code, and the spawn raises `existence_error(dialect('tpl-node.2'), Node)`.
@@ -228,9 +228,9 @@ The proposal:
 
 **How it is loaded.**
 - From a trusted peer, the text is consulted into the module.
-- From a sandboxed peer, it goes through `safe_load(Module, string(Text))` (`library(sandbox)`), which refuses unsafe clauses and directives. That is Web Prolog's `src_text` approach with the sandbox it needs.
+- From a sandboxed peer, it goes through `safe_load/2` (`library(sandbox)`), which refuses unsafe clauses and directives, once its module is made from the text's checked first term (*The sandboxed level*). That is Web Prolog's `src_text` approach with the sandbox it needs.
 - From a restricted peer it is refused (1).
-- A hash counts as present only once its whole text has loaded. On a refusal or an error the module is dropped, as `safe_load/2` leaves what it loaded before a refusal.
+- A hash counts as present only once its whole text has loaded. On a refusal or an error the module is dropped, as `safe_load/2` leaves what it loaded before a refusal. As built, the module is kept broken instead and refused till the node restarts (*The sandboxed level*, Sent code).
 
 **One version per module.**
 - A node holds one version of a module. Text with a different hash is refused until that module is unloaded or the node restarts, so one sender's version can't overwrite another's while it's in use.
@@ -317,7 +317,7 @@ The proposal:
 
 ## The sandboxed level
 
-Designed on 2026-12-18, and built as far as step 6 of its order of work (below). Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
+Designed on 2026-12-18, and built on 2026-12-18 and 19 as its order of work (below) records. Closing the gaps, 1 sketched a third level for `peers(...)`: a restricted peer that may also spawn any goal `safe_goal/1` (`library(sandbox)`) passes, and send code (3). Checked against the code, the check is the small part. The rest is what a goal that passed may do as it runs: reach other actors, spend time and memory, and load code.
 
 ### What was found
 
@@ -334,7 +334,7 @@ Probed on 2026-12-18 on `nodes` at de1d50cd, and on main where it says so.
 - **Memory isn't counted.** `length(L, 2000000)` ran within a limit of 100 inferences.
 - **Remote spawns share one thread.** Task actors from other nodes run on `'$node'` (Remote spawn), so one that never yields holds up every later spawn, from every peer.
 
-### The proposal
+### The design
 
 **The level.** `sandboxed(Opts)` takes `restricted(Opts)`'s options, with the same defaults, and:
 - `budget(N)`, the inferences an actor may run on each message it takes, 10,000,000 by default (decision 2);
@@ -350,7 +350,7 @@ Whatever a restricted peer may do, a sandboxed one may, and a term it may not se
 
 **A module per sandbox.**
 - Each `peer(Pattern, Key, sandboxed(Opts))` entry gets a module, named by its place in the list (`'$sandbox_1'` and so on), made at its first spawn.
-- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. A flag in C makes the module's database builtins see its own predicates only, as otherwise they fall back to `user`'s (Order of work, 3). Code the owner wants a sandbox to reach goes in an entry point or a library.
+- So `assert/1` and `retract/1` act only on that module, and the check refuses calls into `user`. A flag in C makes the module's database builtins see its own predicates only, as otherwise they fall back to `user`'s (Order of work, 3). Code the owner wants a sandbox to reach goes in an entry point or a library. The check refuses a call into any other module, and into a library that keeps state in dynamic predicates, as `library(actors/webnodes)` does (Order of work, 7).
 - One per entry, not per peer name: a pattern can match any number of names, a module can't be dropped, and a pattern's key is shared by its group anyway (Closing the gaps, 1). The peers of one entry share its facts.
 
 **The actors of a sandbox.**
@@ -425,17 +425,18 @@ All six were taken on 2026-12-18. Each keeps its options, with what was decided 
 
 ### Fixed on main
 
-Each was a bug for any program with task actors, sandbox or not. The first two were fixed on main on 2026-12-18 and merged into `nodes` as a46be4e4; the third, found in step 5, on 2026-12-19, merged as feb03a96:
+Each was a bug for any program with task actors, sandbox or not. The first two were fixed on main on 2026-12-18 and merged into `nodes` as a46be4e4; the third, found in step 5, on 2026-12-19, merged as feb03a96; the fourth, found by the race check after step 6, the same day, merged as b0cca00d:
 
 - b93a2b8c: `call_with_time_limit/2` in a task actor is raised in the task that set it, not in whichever task runs when it is due. Tested by `tests/sundry/task_time_limit.pl`.
 - c6d27d7c: a sliced task is preempted at a user goal too, so a loop that calls no builtin gives way, as decision 3's second option needs. Tested by `tests/sundry/task_time_slice.pl` and `tests/slow/task_slice_fuzz.pl`.
 - f54d3d07: a task actor's kill passes `catch/3` by, as a thread actor's does, so a recovery that loops can't keep it going; and a cancel from another thread is taken at the task's next goal, so a task that never yields can be killed, sliced or not. Tested by `tests/sundry/actor_kill_uncaught.pl` and `tests/sundry/task_cancel_unsliced.pl`.
+- 06f91e09: a task actor is made off the run queue and put on it by `'$task_release'/1` once `actor_spawn/3` has its name, link or monitor in, so a spawner that waits for `'$actor_links'` held by another thread can't let the child run, and end, first: that raised `existence_error(actor, P)` for a child that had run, losing its exit reason, or left a name on a dead actor. With it, `mutex_lock/1` in a query under a task, a callback's or a portray goal's, took a contended mutex without holding it; it waits now, or is refused one a sibling task holds, as a thread's own query is. Tested by `tests/sundry/actor_spawn_contended.pl` and `tests/sundry/task_mutex_subquery.pl`.
 
 ### Order of work
 
 1. On main, the time limit fix. Done (b93a2b8c).
 2. The tag in C, with a sundry test: sends, exits and kills by Pid across tags refused, the tag passed to children, and skynet unchanged. Built on 2026-12-18:
-   - `unsigned sandbox` on the query. `'$task_sandbox'(?Tag)` reads it, or sets it once: a task can't leave its sandbox or join another. Webnodes will call it as a sandboxed spawn's first goal, before any of the peer's code runs. Every task, subquery and engine a tagged task makes takes its tag as it is made.
+   - `unsigned sandbox` on the query. `'$task_sandbox'(?Tag)` reads it, or sets it once: a task can't leave its sandbox or join another. Webnodes calls it as a sandboxed spawn's first goal (`in_sandbox/4`), before any of the peer's code runs. Every task, subquery and engine a tagged task makes takes its tag as it is made.
    - `task_send/2`, the send-after timer and `task_cancel/1` refuse a tagged task's act on a task of another tag with `permission_error(access, actor, Pid)`. `actor_exit/2` asks `'$task_may_reach'/1` first, as its kill of a thread actor goes by `thread_cancel/1`. An untagged task pays one test.
    - Found in building: a death path sends exits, kills and `down`s to linked and watching actors of any tag, the node's own among them. So a task past `'$task_actor_down'` isn't checked; by then only library code runs in it.
    - Found in building, for step 4: a timer to a name marks itself down before it sends, so it skips the check. Sends by name get their check in Prolog there, which `actor_send_after/4` needs too.
@@ -473,9 +474,14 @@ Each was a bug for any program with task actors, sandbox or not. The first two w
    - Found in building: the check every text gets before it loads read a text's `use_module/1` targets into a scratch module, to learn their operators, before anything refused them, so a sandboxed text could have loaded any file the node can read. A sandboxed text's are checked first, a library by `safe_path/1` or a module of its list held here.
    - `node_start/1` refuses a module on two sandboxed entries' lists with `permission_error(share, module, M)`.
    - Tests: `tests/sundry/sandboxed_code.pl`, 21 checks through the loader with no network; and D in `tests/misc/nodes_trust.sh` takes `boxed` and `boxhelp` from A, runs them in its sandbox, their facts apart from D's and under its budget, and refuses `boxoff`, off its list, `boxbad`, whose clause calls `shell/1`, and `boxsets`, whose directive runs a goal. All ten faults tried were caught: a module on two lists, one off the list loaded, any directive passed, a `use_module/1` read before its check, the module unflagged, the actor predicates undeclared for the load, any export, no `need_code` before the goal's check, a sandboxed text loaded as a trusted peer's, and no hook for `node_code/1`.
-   - Found on 2026-12-19, asked whether a spawn's answer can beat its record. A peer's own spawn can't: `node_spawn/7` runs on its thread's root, which no task interrupts, and records the actor before the actor's first act sends the answer. A sandboxed actor's spawn could. It made the child, then took the mutex to record it, and a task waits for a mutex held elsewhere by yielding, for 5 ms at least, so the child ran first: the peer's sends to it were dropped, its monitors answered `noproc`, and the child's own spawns refused under `max_spawns`. Another peer's traffic on the node was enough, 100 sends lost in 1000 over TCP. A `link(true)` yielded the same way, as would a time slice, if set; and the budget could run out between the place, the actor and its record, leaving a place held, or a child alive that nothing counted, at a budget the peer could aim for. Now the place, the actor and its record are one `sig_atomic/1` step, with the record put in before the lock and the options after it.
+   - Found on 2026-12-19, asked whether a spawn's answer can beat its record. A peer's own spawn can't: `node_spawn/7` runs on its thread's root, which no task interrupts, and records the actor before the actor's first act sends the answer. A sandboxed actor's spawn could. It made the child, then took the mutex to record it, and a task waits for a mutex held elsewhere by yielding, for 5 ms at least, so the child ran first: the peer's sends to it were dropped, its monitors answered `noproc`, and the child's own spawns refused under `max_spawns`. Another peer's traffic on the node was enough, 100 sends lost in 1000 over TCP. A `link(true)` yielded the same way, as would a time slice, if set; and the budget could run out between the place, the actor and its record, leaving a place held, or a child alive that nothing counted, at a budget the peer could aim for. Now the place, the actor and its record are one `sig_atomic/1` step, with the record put in before the lock; and since main's 06f91e09 (*Fixed on main*) a new task actor is off the run queue till its record and options are in.
    - Found with it. With time slices, a task stopped inside `locked/1` got its thread's root refused the mutex, so `node_spawn/7` lost its record; `locked/1` holds slices off its goal now. A reader's check of a spawn's `code(Hashes)` while the sandbox's thread loaded the module raised `permission_error(modify, module, M)`; a module still loading is lacking now, answered `need_code`, and a load is claimed and ended under the mutex. And a Ref a peer gave twice had one spawn give back both places, so up to twice `max_spawns` could live; a place given back is one place now. `tests/sundry/sandboxed_spawns.pl`, 6 checks with no network, caught 9 of the 10 faults tried; the tenth, the reader's check without the mutex, leaves a window too short to hit.
-7. The README's *Nodes* section, this document, and a review round.
+7. The README's *Nodes* section, this document, and a review round. Done on 2026-12-19:
+   - Found by the review: the check let a sandboxed goal call any exported predicate of a module held here whose clauses pass it, and that predicate acts on its own module's facts. A node's exported `withdraw/1` took a balance from 100 to 90; another sandbox's sent module had its facts wiped; `webnodes:nodes/1` and `pg_members/2` read the node's peers and groups; and `http_dispatch:http_handler/3` would have added a handler to the node's server, run untagged. So the design's "only through an entry point" and decision 4's reason for refusing a module on two lists didn't hold. A goal built as a sent module's code runs, checked then by `safe_call/1`, did the same.
+   - Fixed: `library(sandbox)` takes a hook of its own, `refused_module/1`, asked where its walk enters a module: a goal's root, a qualified call, an imported fact, and an imported predicate's clauses. With no clauses for it, as for any other user of the library, nothing changes. `library(actors/webnodes)` refuses every module but the sandbox's own, those on its entry's `modules(Names)`, `system`, and a library that keeps no dynamic predicate: `'$stateless_library'/1`, a module declared while library code loads, with none but the expansion hooks and `'$directive'/1` every module is made with. As a sandbox's goal or text is checked, the module and list come from the check; in a running actor, from its tag, recorded by `node_start/1` and kept past `node_stop/0`, and with no record, the sandbox's own module alone. So `library(actors)` passes only the predicates declared safe.
+   - Found by the same review on the gated build: `clause/2` given a head bound as the goal ran, as in `H = webnodes:node(A, _), clause(H, true)`, read any module's dynamic facts, every entry's key in `node/2` among them, as the check passes `clause/2` of a variable head. Fixed in C: a sandbox's module carries its tag (`'$sandbox_module'/2`), and in a sandbox's task, `clause/2`, `retract/1` and `retractall/1` find only predicates of its own modules when called from its code, and only those and libraries' when called from a library's (`sandbox_db_barred()`). `current_predicate/1` of another module fails there. The node's own code, as an entry point, isn't held to it.
+   - Found in building it: `may_spawn/8` lost the sandbox's module, so a goal that passed ran in `user`; `tests/misc/nodes_trust.sh` caught it, as the sandbox's `retractall(ledger(_))` took D's own facts.
+   - Tests: `tests/sundry/sandboxed_reach.pl`, 36 checks with no network. With the hook off, 14 of its first 28 fail, among them the balance; with the run-time lookup off, 4; with the C bar off, 3.
 
 ## Design: Erlang-style nodes for library(actors)
 
@@ -504,7 +510,7 @@ Probing and reading the code found these, each covered below:
 
 In a first version: nodes over `ws://` and `wss://`, with a shared cookie; sends, links, monitors, exit signals and calls across nodes; remote spawns; registered names on other nodes (`Name@Node`); and node down handled as in Erlang.
 
-Left out, as in the sketch: a global name registry, shipping code (Web Prolog's `src_text`), sandboxing remote goals (the cluster is trusted, as in Erlang), Erlang's wire format (ETF), a Web Prolog dialect, and browsers as nodes. Also left out: builds without threads (Cosmopolitan; `http_upgrade_to_websocket/3` serves one connection at a time there), WASI (no sockets) and bare metal (no websocket library).
+Left out, as in the sketch: a global name registry, shipping code (Web Prolog's `src_text`), sandboxing remote goals (the cluster is trusted, as in Erlang; both came later, in Closing the gaps, 3, and *The sandboxed level*), Erlang's wire format (ETF), a Web Prolog dialect, and browsers as nodes. Also left out: builds without threads (Cosmopolitan; `http_upgrade_to_websocket/3` serves one connection at a time there), WASI (no sockets) and bare metal (no websocket library).
 
 ## Interface
 
@@ -846,7 +852,7 @@ These are found by scanning `'$actor_link'(L, _@Node)`, `'$actor_monitor'(_@Node
 ## Settled from the sketch's "To settle"
 
 - **`@`**: probed and decided as in Pids.
-- **The atom table**: only functor names need be interned, so a peer's plain atoms should cost nothing, but each new functor name in its messages stays for good, unlike Erlang, where every atom does. It's a trusted cluster either way. Since 5ebd9110 (2026-12-13) an atom read at run time that the table doesn't have stays text, so a peer's plain atoms, the incarnations and nonces of each handshake among them, go when the term does; variable and functor names are still interned. An HTTP header name the table doesn't have comes as `header(Name, Value)`, in a request and in a reply, for the same reason.
+- **The atom table**: only functor names need be interned, so a peer's plain atoms should cost nothing, but each new functor name in its messages stays for good, unlike Erlang, where every atom does. It was a trusted cluster either way when written; restricted and sandboxed peers came later. Since 5ebd9110 (2026-12-13) an atom read at run time that the table doesn't have stays text, so a peer's plain atoms, the incarnations and nonces of each handshake among them, go when the term does; variable and functor names are still interned. An HTTP header name the table doesn't have comes as `header(Name, Value)`, in a request and in a reply, for the same reason.
 - **A node name on the command line**: not in a first version, as a first directive does it.
 - **`from(Pid)` and remote senders**: the C filter sees the reader as the sender, and a task id can't hold a remote Pid. A first version raises `domain_error(local_actor, Pid)` rather than wait for ever (Decisions, 5). Carrying the remote sender would need a new field in the C message.
 - **`max_message_size` between nodes**: a `node_start/1` option, 16 MB by default as the library has it, applying during the handshake too. Remember the 7× for strings. Each node tells the other its limit in the handshake, and the sender raises for a message too big, so 1009 and the node down it means come only from a peer that ignores this.
