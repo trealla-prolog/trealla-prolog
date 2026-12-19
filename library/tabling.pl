@@ -227,10 +227,13 @@ start_tabling_(active, T, Wrapper, _Worker) :-
 % On an exception escaping, tables created under this SCC are left
 % half-built and marked active; without a rollback a later call would
 % suspend on a table nobody is going to complete (and silently fail).
+% '$call_cleanup'/3 takes the rollback's ball as catch/3 would, and also
+% the abort that catch/3 passes by: an abort/0 a catch/3 inside has
+% recovered from, or a task actor's kill.
 
 start_tabling_(fresh, T, Wrapper, Worker) :-
 	'$tbl_push_scc'(T),
-	catch(( '$tbl_set_status'(T, active),
+	'$call_cleanup'(( '$tbl_set_status'(T, active),
 	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
 	           delim_(Cont, Ball0, T, Wrapper),
 	           !
@@ -267,7 +270,7 @@ run_scc_(false, T, Wrapper) :-
 % with_output_to/2, and a refused update to an incremental predicate a
 % table being computed has called: failing the branch would turn a
 % misuse into a wrong answer, as SWI does not. An unwind (abort/0,
-% task_cancel/1) goes on too, so the catch/3 above resets the tables.
+% task_cancel/1) goes on too, so the '$call_cleanup'/3 above resets the tables.
 
 delim(T, Wrapper, Worker) :-
 	catch(reset(Worker, Ball, Cont), E, worker_error(E)),
@@ -399,7 +402,7 @@ tnot_status_(fresh, T, G, Name) :-
 	atom_concat(Name, ' tabled', WrapName),
 	Worker =.. [WrapName|Args],
 	'$tbl_push_scc'(T),
-	catch(( '$tbl_set_status'(T, active),
+	'$call_cleanup'(( '$tbl_set_status'(T, active),
 	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
 	           delim_(Cont, Ball0, T, G),
 	           !

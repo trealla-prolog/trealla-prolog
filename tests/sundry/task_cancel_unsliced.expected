@@ -1,0 +1,6 @@
+loop: killed
+loop_b: killed
+catch_loop: killed
+tabling: killed
+tabling_again: [1,2,3]
+plain_task: done

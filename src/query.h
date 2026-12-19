@@ -202,6 +202,7 @@ void drop_choice(query *q);
 
 #if USE_THREADS
 bool do_signal(query *q, void *thread_ptr);
+bool send_thread_signal(thread *t, const cell *c);
 #endif
 
 int compare(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx);

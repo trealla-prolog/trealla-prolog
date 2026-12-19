@@ -1237,7 +1237,7 @@ struct query_ {
 	uint64_t inference_limit;				// call_with_inference_limit/3's, against total_goals; 0 for none
 	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
-	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort)
+	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort), or kills an actor
 	uint8_t goal_trap;						// inference_limit, stack_over, cancel_due or a slice armed: one test per goal while none is
 	bool gc_due;							// the global heap grew gc_trigger cells since the last collection: collect at a goal
 	bool gc_force;							// garbage_collect/0 asked: collect at the next goal, however small the region
@@ -1288,7 +1288,7 @@ struct query_ {
 	pl_atomic bool cancel_requested;
 	alarm_entry *alarms, *timedout_by;		// a task's own timers, and the one that fired: on its thread for its turn only
 	int timedout;
-	bool cancel_taken;					// its scheduler has armed cancel_due, which it does once
+	bool cancel_taken;					// its scheduler or '$task_cancel_signal' has armed cancel_due, which is done once
 	bool actor_down;					// '$task_actor_down': an actor sending its death notices, no longer '$task_alive'
 	bool actor_task;					// '$task_create_actor': a library(actors) task actor, so '$task_actor' while alive
 	bool actor_facts;					// '$task_actor_facts': library(actors) may hold facts naming it

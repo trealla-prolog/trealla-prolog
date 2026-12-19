@@ -1043,11 +1043,11 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 	task->tmo_msecs = 0;
 	task->waiting_io = false;
 
-	// The one place task_cancel/1's request actually takes effect:
-	// single-threaded here, relative to this task, so arming its
-	// trap is safe in a way writing the task's flags directly from
+	// Where task_cancel/1's request takes effect, but for a running task's
+	// '$task_cancel_signal': single-threaded here, relative to this task, so
+	// arming its trap is safe in a way writing the task's flags directly from
 	// whatever foreign thread called task_cancel/1 would not be.
-	// The trap throws unwind(abort) at its next goal, so its cleanups run, as abort/0's do.
+	// The trap throws unwind(abort), an actor's kill, at its next goal, so its cleanups run, as abort/0's do.
 
 	if (task->cancel_requested && !task->cancel_taken)
 		task->cancel_taken = task->cancel_due = task->goal_trap = true;
@@ -1889,6 +1889,18 @@ static bool bif_sys_set_future_1(query *q)
 	return true;
 }
 
+// '$task_cancel_signal': sent by a task_cancel/1 on another thread, run by whatever this thread runs at its next goal
+// outside sig_block. If that is the cancelled task, its cancel is armed here, on its own thread, as its scheduler
+// would: a task that never yields doesn't go back to its scheduler.
+
+static bool bif_sys_task_cancel_signal_0(query *q)
+{
+	if (q->is_task && q->cancel_requested && !q->cancel_taken)
+		q->cancel_taken = q->cancel_due = q->goal_trap = true;
+
+	return true;
+}
+
 // Cross-thread task cancellation, addressed by qid instead of the
 // future-id $cancel_future/1 uses (and restricted to the caller's own
 // children, via q->tasks - a qid found through the registry can belong
@@ -1898,8 +1910,8 @@ static bool bif_sys_set_future_1(query *q)
 // task's own owning thread, not this one. sched_promote() is the same
 // unconditionally-safe call task_send/2 already makes - a no-op if the task
 // is already ready or running, which just means the cancellation is
-// picked up next time it parks rather than instantly: there is no
-// preemption for a cooperative task, only the next checkpoint.
+// picked up next time it parks. A task on another thread may be running
+// and never park, so that thread is sent '$task_cancel_signal' too.
 
 static bool bif_task_cancel_1(query *q)
 {
@@ -1928,6 +1940,15 @@ static bool bif_task_cancel_1(query *q)
 	target->cancel_requested = true;
 	sched_promote(target);
 	release_lock(&owner->tasks_guard);
+
+#if USE_THREADS
+	if (owner != get_self_query(q)) {
+		cell tmp;
+		make_instr(&tmp, new_atom(q->pl, "$task_cancel_signal"), bif_sys_task_cancel_signal_0, 0, 0);
+		CHECKED(send_thread_signal(owner, &tmp));
+	}
+#endif
+
 	return true;
 }
 
@@ -2634,6 +2655,7 @@ builtins g_tasks_bifs[] =
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
+	{"$task_cancel_signal", 0, bif_sys_task_cancel_signal_0, NULL, false, false, BLAH},
 	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
