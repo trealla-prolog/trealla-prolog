@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "../allocator.h"
+#include "../tpl_features.h"
 
 const mp_result MP_OK = 0;      /* no error, all is well  */
 const mp_result MP_FALSE = 0;   /* boolean false          */
@@ -215,6 +216,7 @@ static mp_size multiply_threshold = 32;
    its callers check, where a stopped add or shift could leave a loop going. */
 #define MP_WORK_MIN 64
 
+#if TPL_FEATURE_NODES
 static pl_thread_local mp_work s_work_state;
 
 mp_work *mp_work_get(void) { return &s_work_state; }
@@ -243,6 +245,12 @@ static bool s_work_halted(mp_size size) {
 static bool s_work_failed(uint64_t units) {
   return (units >= MP_WORK_MIN) && s_work_state.aborted;
 }
+#else
+/* Without nodes no budget counts work, so none is stopped. */
+static bool s_work(uint64_t units) { (void)units; return true; }
+static bool s_work_halted(mp_size size) { (void)size; return false; }
+static bool s_work_failed(uint64_t units) { (void)units; return false; }
+#endif
 
 /* For a loop of linear steps, as gcd's: MP_MEMORY once stopped. */
 static mp_result s_work_step(uint64_t units) {

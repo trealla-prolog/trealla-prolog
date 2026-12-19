@@ -403,6 +403,7 @@ static void free_slot_pages(slot_page *a)
 
 static void out_of_memory(query *q)
 {
+#if TPL_FEATURE_NODES
 	if (q->account && alloc_account_over(q->account)) {
 		q->oom = false;
 
@@ -412,6 +413,7 @@ static void out_of_memory(query *q)
 		q->goal_trap = true;
 		return;
 	}
+#endif
 
 	q->oom = q->error = true;
 }
@@ -3892,6 +3894,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	return pr ? thread_local_shadow(pr) : NULL;
 }
 
+#if TPL_FEATURE_NODES
 // In a sandbox's task, its own code's database builtins find only predicates of that sandbox's modules, and a
 // library's only those of libraries and that sandbox: an explicit module, or a library's lookup falling through to
 // user, would reach the node's facts or another sandbox's. The node's own code, as an entry point, isn't held to it.
@@ -3912,6 +3915,7 @@ bool sandbox_db_barred(query *q, const predicate *pr)
 
 	return false;
 }
+#endif
 
 // Match HEAD :- BODY.
 
@@ -4510,6 +4514,7 @@ query *query_running(void)
 
 static bool start_(query *q);
 
+#if TPL_FEATURE_NODES
 // A budget pays for this much bigint work a goal: the digit operations of multiplying, about a nanosecond each.
 
 #define WORK_PER_GOAL 32
@@ -4554,6 +4559,9 @@ bool throw_budget(query *q)
 	q->did_throw = true;
 	return find_exception_handler_text(q, "error('$abort'(sandbox_limit),sandbox)");
 }
+#else
+static void charge_work(query *q) { (void)q; }
+#endif
 
 // A task's slice, or a WASI top-level query's, is up. A task is not preempted inside sig_atomic/1, a
 // setup_call_cleanup/3 Setup or a tabled evaluation.
@@ -4572,10 +4580,11 @@ static bool slice_up(query *q)
 bool start(query *q)
 {
 	query *save = g_running;
+	g_running = q;
+#if TPL_FEATURE_NODES
 	const unsigned account = alloc_account_entered();
 	mp_work *w = mp_work_get();
 	const mp_work work = *w;
-	g_running = q;
 	alloc_account_enter(q->account);
 	*w = (mp_work){0};
 
@@ -4585,6 +4594,9 @@ bool start(query *q)
 	bool ok = start_(q);
 	*w = work;
 	alloc_account_enter(account);
+#else
+	bool ok = start_(q);
+#endif
 	g_running = save;
 	return ok;
 }
@@ -4669,8 +4681,10 @@ static bool start_(query *q)
 				if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
 					gc_at_goal(q);
 
+#if TPL_FEATURE_NODES
 				if (q->account && !q->stack_over && !q->limit_out && alloc_account_over(q->account))
 					q->stack_over = true;
+#endif
 
 				if (q->stack_over) {
 					q->stack_over = false;
@@ -4691,11 +4705,13 @@ static bool start_(query *q)
 					ball = q->actor_task ? "error('$abort'(abort),task_cancel/1)" : "error(unwind(abort),task_cancel/1)";
 				}
 
+#if TPL_FEATURE_NODES
 				if (q->budget_at && (q->total_goals > q->budget_at) && !q->limit_out)
 					q->limit_out = LIMIT_BUDGET;
 
 				if (!ball && q->limit_out && !q->actor_down && !q->death_path && block_gives_way(q, false))
 					ball = "error('$abort'(sandbox_limit),sandbox)";
+#endif
 
 				q->goal_trap = goal_trap_armed(q);
 			} else if (!q->yield_at)
@@ -5305,6 +5321,7 @@ query *query_create_threaded(module *m)
 	return t;
 }
 
+#if TPL_FEATURE_NODES
 // A sandbox's limits hold in all its actors make: the budget afresh for a new actor or engine, what is left of it for
 // a query run inside this one's turn, and the memory limit as it is. Nothing for a query in no sandbox.
 
@@ -5330,6 +5347,7 @@ void inherit_limits(query *subq, const query *q, bool fresh)
 			subq->account = q->account;
 	}
 }
+#endif
 
 static query *create_subquery(query *q, cell *instr, bool is_task)
 {

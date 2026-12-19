@@ -510,6 +510,15 @@ These were bugs for any program, found while building nodes. d57a9976 was merged
      - On main too: the HTTP server read each request's head, and did each TLS handshake, in its accept loop, so four quiet connections kept a dial waiting 10 s, and a string formal, as in `error("$abort", _)`, passed `catch/3` as an abort. Halt also joined a thread that `thread_join/2` was joining, a crash under ASan once the server's acceptor became a thread. Fixed on main as 4e3e0591, 9342b8c5 and 0a4a7849 (*Fixed on main*).
      - Not a fault: a big message seemed to keep memory, 4.5 MB a read of a 100,000-element list, up to about 320 MB. It was macOS's allocator caching freed large blocks; with `MallocLargeCache=0` it stays flat.
      - Tests: `tests/sundry/nodes_untrusted.pl`, 5 checks with no network.
+   - Made ready for the merge on 2026-12-20. A local `actor_call/4` had grown 11% slower than main's, 6.4 us a call against 5.8, from the sandbox's two checks, the visible Pid and the monitor's second lookup. Now one `'$task_sandboxed'/1` guards both checks, the Pid an error names is made only for an error, and the call opens and closes its monitor by task id (`'$actor_call_open'/7`, `'$actor_call_close'/3`): 132 goals in the caller against main's 142, and 200,000 calls in 1.04 s against 1.10 s. Against main at 4e3e0591, in instructions, median of five: naive reverse and bigints the same, skynet 3% fewer on one thread and on four, spawns 3% fewer, ping-pong 10% fewer, and assert/retract 0.9% more, about 80 instructions a pair, from the check of a thread's memory account on each allocation (alloc_account_open()). The node and sandbox C is left out of builds without networking (C, Builds without nodes). AddressSanitizer and WASM builds pass `make test`, and the first `make misc` too.
+   - Known limits, recorded rather than built, as decided for the merge on 2026-12-20:
+     - `max_rate` bounds what a peer sends, not what its sandbox's actors send.
+     - The budget counts any builtin but bigint arithmetic and password hashing as one inference, however long it runs.
+     - No back-pressure (by reading, not probed): a direct send to a peer writes on the sender's thread with no time limit, and answers to it queue without bound in the writer's mailbox, so a peer that answers ticks but never reads could stall its senders, `'$pg'` included.
+     - A frame is parsed before the rate limit applies, and new functor names in it stay interned, about 77 bytes each.
+     - The 16 handshake slots are each held for the handshake's time by a client with no key, and the next dial gets a 503.
+     - A name with no key is refused before the HMAC is computed, so timing tells it from a bad MAC.
+     - `tick(Ms)` from a peer has no upper bound, so a peer can switch off its own liveness check.
 
 ## Design: Erlang-style nodes for library(actors)
 
@@ -638,6 +647,8 @@ Why C, measured over a loop of a million on this Mac:
 - `current_prolog_flag/2` costs about 150 ns.
 
 A visible Pid is made on every spawn.
+
+**Builds without nodes.** `TPL_FEATURE_NODES` in `src/tpl_features.h`, on where networking is, so off in freestanding builds, leaves out the node's name and the sandboxes' C: `'$task_sandbox'/1`, `'$task_limits'/2`, `'$sandbox_module'/2` and `'$stateless_library'/1` are absent, and the rest answer as for a process with no name and no sandbox: `'$node_name'/1` and `'$task_sandboxed'/1` fail, `'$task_may_reach'/1` succeeds and `'$actor_pid'/2` gives the task id, so `library(actors)` runs as before. That took what this branch adds to a freestanding image from about 18 KB to about 4.5 KB, estimated by compiling the freestanding sources for RV32 and the Pi 4, under the room CI's size checks leave (16 KB and 8.5 KB). Built with nodes off on a hosted build, `make test` fails only the seven node and sandbox tests.
 
 ## Wire
 
@@ -936,6 +947,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `library/http/thread_httpd.pl`: `started(Goal)`, given the bound port for `port(0)` too, and a connection that ends before any request closed quietly.
 - `src/bif_tasks.c`: the C above, about 40 lines.
 - `src/bif_predicates.c`: `'$byte_length'/2`.
+- `src/tpl_features.h`: `TPL_FEATURE_NODES` (C, Builds without nodes), with `#if`s in the files it touches.
 - `src/library.c` and `GNUmakefile`: embed `library/actors/webnodes.pl` (key `webnodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
 - `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run, in the Native job.
 - README: the Nodes section under Actors, its library-list entry and a features line. No `help/1` entries, so no reference-table rows. `site/src/remark-try-it.mjs` keeps `node_*` goals out of the playground, as tpl.wasm has no threads.

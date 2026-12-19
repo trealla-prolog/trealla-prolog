@@ -3966,7 +3966,10 @@ work and password hashing's iterations, but any other builtin as one
 inference however long it runs. The memory limit counts what an actor
 allocates, strings, bigints, facts and messages included, till they are
 freed, but not once it has ended what it left behind, and its timers end
-with it. So a peer trusted with nothing belongs on a node of its own, in
+with it. *max_rate(R)* counts what the peer sends, not what its sandbox's
+actors send. And a peer that stops reading its connection isn't cut
+off: a send to it waits on the socket, and answers to it queue without
+limit. So a peer trusted with nothing belongs on a node of its own, in
 a process with OS limits.
 
 `actor_spawn/3` with *node(URL)* starts the actor on that node, its

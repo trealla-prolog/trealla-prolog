@@ -1560,6 +1560,7 @@ static pl_thread_local unsigned g_library_loads;		// library code being loaded o
 
 bool module_library_loading(void) { return g_library_loads > 0; }
 
+#if TPL_FEATURE_NODES
 // A library's module with no dynamic predicate but the expansion hooks and '$directive'/1 every module is given.
 
 bool module_keeps_no_state(const module *m)
@@ -1583,6 +1584,7 @@ bool module_keeps_no_state(const module *m)
 
 	return true;
 }
+#endif
 
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 

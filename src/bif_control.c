@@ -1191,6 +1191,7 @@ static bool bif_shift_1(query *q)
 	return return_to_reset(q, reset_cp, p1, p1_ctx);
 }
 
+#if TPL_FEATURE_NODES
 // A handler that starts with '$task_death_path', as an actor's own catcher's does: what it caught ends the actor, so a
 // sandbox's limit, past, throws no more at it, from its call on.
 
@@ -1201,6 +1202,7 @@ static bool begins_death_path(query *q, cell *h, pl_ctx h_ctx)
 
 	return is_atom(h) && !strcmp(C_STR(q, h), "$task_death_path");
 }
+#endif
 
 bool bif_sys_call_cleanup_3(query *q)
 {
@@ -1232,6 +1234,7 @@ bool bif_sys_call_cleanup_3(query *q)
 		GET_NEXT_ARG(p3,callable);
 		q->retry = QUERY_OK;
 
+#if TPL_FEATURE_NODES
 		// A limit passed that no goal has thrown for yet, memory past the stack's or its account's, is past here too.
 
 		if (!q->limit_out && q->budget && (q->stack_over || (q->account && alloc_account_over(q->account))))
@@ -1239,6 +1242,7 @@ bool bif_sys_call_cleanup_3(query *q)
 
 		if (q->limit_out && begins_death_path(q, p3, p3_ctx))
 			q->death_path = true;
+#endif
 
 		cell tmp2;
 		make_instr(&tmp2, g_call_s, bif_iso_call_1, 1, 0);
@@ -1326,12 +1330,14 @@ static bool bif_sys_sig_block_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 
+#if TPL_FEATURE_NODES
 	if (!q->block_held) {
 		const module *m = module_by_id(q->pl, q->call_mid);
 
 		if (!m || ((m != q->pl->user_m) && !m->is_sandbox && (!q->sandbox || !module_keeps_no_state(m))))
 			q->block_held = q->sig_block + 1;
 	}
+#endif
 
 	cell tmp;
 	make_int(&tmp, q->sig_block);
@@ -1346,10 +1352,12 @@ static bool bif_sys_sig_unblock_1(query *q)
 	GET_FIRST_ARG(p1,integer);
 	unsigned b = get_smallint(p1);
 
+#if TPL_FEATURE_NODES
 	if (q->block_held > b)
 		q->block_held = 0;
 	else if ((b > q->sig_block) && !q->block_held)
 		q->block_held = q->sig_block + 1;
+#endif
 
 	q->sig_block = b;
 	return true;
@@ -2311,6 +2319,7 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 	// A sandbox's bigint work stopped (charge_work() in query.c): a kill pending is thrown as the engine throws it, and
 	// past its budget its limit, so a catch/3 can't take either for a memory error and go on.
 
+#if TPL_FEATURE_NODES
 	if (is_memory_error && q->budget && mp_work_get()->aborted) {
 		mp_work_get()->aborted = false;
 		q->did_throw = true;
@@ -2323,6 +2332,7 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 
 		return throw_budget(q);
 	}
+#endif
 
 	if (is_memory_error)
 		release_oom_reserve(q);

@@ -542,6 +542,7 @@ static bool bif_sys_create_module_1(query *q)
 	return true;
 }
 
+#if TPL_FEATURE_NODES
 // '$sandbox_module'(+Name, +Tag): a module of sandbox Tag's, its goals' or a text its peer sent, for
 // library(actors/webnodes), made if it doesn't exist. Its database builtins see its own predicates only, never user's,
 // so retract/1 and clause/2 there can't reach the node's facts. A module of a file or library, or another sandbox's,
@@ -580,6 +581,7 @@ static bool bif_sys_stateless_library_1(query *q)
 	const module *m = find_module(q->pl, C_STR(q, p1));
 	return m && module_keeps_no_state(m);
 }
+#endif
 
 // thread_local(+Spec), the directive and the predicate: Name/Arity, a list
 // or conjunction of them, or M:Spec. Each becomes dynamic, with the clauses
@@ -1687,8 +1689,10 @@ builtins g_database_bifs[] =
 	{"thread_local", 1, bif_thread_local_1, "+term", false, false, BLAH},
 	{"$destroy_module", 1, bif_sys_destroy_module_1, "+atom", false, false, BLAH},
 	{"$create_module", 1, bif_sys_create_module_1, "+atom", false, false, BLAH},
+#if TPL_FEATURE_NODES
 	{"$sandbox_module", 2, bif_sys_sandbox_module_2, "+atom,+integer", false, false, BLAH},
 	{"$stateless_library", 1, bif_sys_stateless_library_1, "+atom", false, false, BLAH},
+#endif
 	{"asserta", 1, bif_iso_asserta_1, "+term", true, false, BLAH},
 	{"assertz", 1, bif_iso_assertz_1, "+term", true, false, BLAH},
 	{"retract", 1, bif_iso_retract_1, "+term", true, false, BLAH},
