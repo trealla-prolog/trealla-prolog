@@ -1683,12 +1683,14 @@ static cell *ball_to_heap(query *q, const cell *img)
 // plain throw/1 (e.g. throw(bar)) has no such guarantee: peeking at
 // ball+1 without first confirming that shape reads whatever heap cell
 // happens to follow a 1-cell ball, which is how issue #1152 turned a
-// deeply nested throw into a bogus "$abort"/"unwind" match.
+// deeply nested throw into a bogus "$abort"/"unwind" match. Its formal must be an atom or compound too: a string's
+// text, as in error("$abort", _), is no sentinel's name.
 
 static bool is_sentinel_control(query *q, cell *ball, const char *name)
 {
 	return is_compound(ball) && (get_arity(ball) == 2)
 		&& !CMP_STRING_TO_CSTR(q, ball, "error")
+		&& is_callable(ball+1)
 		&& !strcmp(C_STR(q, ball+1), name);
 }
 

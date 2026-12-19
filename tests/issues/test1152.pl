@@ -11,6 +11,9 @@
 % spell out "$abort" often enough to reproduce.
 %
 % https://github.com/trealla-prolog/trealla-prolog/issues/1152
+%
+% Nor is error(String, _) a sentinel: the string's text "$abort" or "unwind" made it one, uncatchable, and a message
+% from another node could carry one.
 
 :- initialization(main).
 
@@ -21,4 +24,7 @@ main :-
 	(   catch(deep(5000, throw(bar)), Ball, true)
 	->  format("caught ~q~n", [Ball])
 	;   format("failed~n", [])
-	).
+	),
+	forall(member(B, [error("$abort", x), error("unwind", x)]),
+		(	catch(throw(B), error(F, _), true) -> format("caught \"~s\"~n", [F]) ; format("failed~n", [])
+		)).
