@@ -893,8 +893,9 @@ started(Me, Ref, _) :-
 	(Go == go -> nb_setval('$node_serving', true) ; throw('$node_stop')).
 
 % node_stop/0 stops listening and takes down every connection, each with node down's rules. Actors keep running and
-% keep their Pids, and the node's name stays, for a later node_start/1 to give again. http_stop_server/2 takes effect
-% at the next accept, so a connection to the node's own port wakes it.
+% keep their Pids, and the node's name stays, for a later node_start/1 to give again. http_stop_server/2 wakes the
+% server's loop through its queue; the connection to the node's own port, which woke it when it stopped only at its
+% next accept, is no longer needed.
 
 node_stop :-
 	locked(stop_registry(R)),
