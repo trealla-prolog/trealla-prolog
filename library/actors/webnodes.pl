@@ -1188,17 +1188,17 @@ connection_up(Name, Inc, Max, WS, Dialler, Since, Tick, U) :-
 % the peer, this one is registered (ok). Another with the same incarnation of the peer, dialled by the other node,
 % means both dialled at once with both handshakes past the challenge, as most stop there (below): both sides keep
 % the one dialled by the node whose name is greater in standard order, and close the other with duplicate and no
-% node down, so it is dropped here (duplicate(W)) or replaces the other (duplicate(Old)). Otherwise the peer
-% restarted, or gave the other up as after node_disconnect/1 with its close not yet read here, and the other goes
-% down with node down's rules (replaced). A dialler holding a connection to the incarnation it reaches, or a
-% handshake from it acked, stops at the challenge (confirm/4), as does one with another of its dials past the
-% challenge, to dial again for a fresh one once that one ends, unless that one's connection is in (dial/3); so one
-% that dialled has given the other up: if this node dialled the other, and registered it before its challenge to
-% this one (Since), the other is given up too, as in both dialling at once it was registered after. A URL dialled is
-% recorded as reaching the peer, in place of any it reached before; the waiters are a dial's own and the dials that
-% joined the handshake. Readers without the lock take no connection as node down: in a duplicate swap the new one
-% goes in before the old comes out, so there is always one; one that goes down comes out before its count is raised,
-% as before.
+% node down, so it is dropped here (duplicate(W)) or replaces the other (duplicate(Old)); a close read here first
+% waits for this one (swap_wait/3). Otherwise the peer restarted, or gave the other up as after node_disconnect/1
+% with its close not yet read here, and the other goes down with node down's rules (replaced). A dialler holding a
+% connection to the incarnation it reaches, or a handshake from it acked, stops at the challenge (confirm/4), as
+% does one with another of its dials past the challenge, to dial again for a fresh one once that one ends, unless
+% that one's connection is in (dial/3); so one that dialled has given the other up: if this node dialled the other,
+% and registered it before its challenge to this one (Since), the other is given up too, as in both dialling at once
+% it was registered after. A URL dialled is recorded as reaching the peer, in place of any it reached before; the
+% waiters are a dial's own and the dials that joined the handshake. Readers without the lock take no connection as
+% node down: in a duplicate swap the new one goes in before the old comes out, so there is always one; one that goes
+% down comes out before its count is raised, as before.
 
 register(Name, Inc, Max, WS, W, Dialler, Since, U, Reg, Ws) :-
 	(	\+ node(_, _) -> Reg = stopped
@@ -1703,11 +1703,39 @@ answer(Name, Inc, Make, R) :-
 % The reader closes without the close handshake, as a writer parked on a full socket holds the write turn. Node
 % down's rules run only if this connection was still the registered one.
 
-conn_ended(Name, WS, W, _Why) :-
+conn_ended(Name, WS, W, Why) :-
+	swap_wait(Name, WS, Why),
 	locked((retract(conn(Name, _, _, WS, _, _)) -> take_down(Name, D) ; D = none)),
 	catch(task_cancel(W), _, true),
 	notify_down(D),
 	catch(close(WS), _, true).
+
+% A duplicate close can beat this side's handshake of the connection the peer kept, which swaps this one out with no
+% node down as it registers (register/10): the reader waits for that handshake, as long as dial_again/7 waits.
+
+swap_wait(Name, WS, Why) :-
+	(	Why = closed(1000, Text), Text == "duplicate",
+		next_ref(Ref),
+		task_self(Me),
+		locked(swap_join(Name, WS, Me-Ref, WS2)) ->
+		handshake_seconds(Secs),
+		Wait is 2 * Secs,
+		(	task_recv('$node_dialed'(Ref, _), [timeout(Wait)]) -> true
+		;	locked(leave_joined(WS2, Me-Ref, Left)),
+			(Left == true -> true ; task_recv('$node_dialed'(Ref, _), []))
+		)
+	;	true
+	).
+
+swap_join(Name, WS, W, WS2) :-
+	conn(Name, Inc, _, WS, _, _),
+	(acked(Name, Inc, WS2) ; dial_past(Name, Inc, WS2)),
+	WS2 \== WS,
+	!,
+	assertz(joined(WS2, [W])).
+
+leave_joined(WS2, W, Left) :-
+	(retract(joined(WS2, [W])) -> Left = true ; Left = false).
 
 % Process groups...
 

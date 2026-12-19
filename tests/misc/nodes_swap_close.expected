@@ -1,0 +1,14 @@
+held_dial_downs: 0
+held_dial_connect: ok
+held_dial_after: []
+held_dial_kept: dialled_by_a
+held_dial_closed: [nodedown]
+other_close_downs: 1
+other_close_connect: ok
+other_close_after: [nodedown,nodeup]
+other_close_kept: dialled_by_a
+other_close_closed: [nodedown]
+refused_dial_connect: refused
+refused_dial_downs: 1
+refused_dial_after: [nodedown]
+refused_dial_prompt: yes
