@@ -304,6 +304,8 @@ The heap is trimmed back to the restored `hp` as today.
   frame or younger ones but itself. Then it moves (`move_attributed()`): its
   attributes go in a malloc'd copy, since `copy_term` can leave them on the
   frame's heap, the copy's references to the variable name the global slot,
+  the variables of older frames it names escape as any others do (left by
+  index, a tail call reusing such a frame changed what the attribute named),
   and the global slot is trailed with no attributes, as `put_atts/2` trails
   one, so the toplevel's residue scan still finds it and no hook takes it for
   a binding. Under a choicepoint, which a clause's is while its head is
@@ -325,7 +327,10 @@ The heap is trimmed back to the restored `hp` as today.
   dropped except while a hook is open (`q->hook_tp`).
   The variable a hook runs for does move: `'$undo_trail'/2` unbinds a
   frame's one in a fresh global slot, binding its own slot to that, and
-  `'$redo_trail'/1` binds the global one. The goals the hooks return, copied
+  `'$redo_trail'/1` binds the global one, moving or copying out what that
+  binding names in frames first (`bind_global()`): put back as it was, it
+  named the frame by index, and two attributed variables unified and
+  returned read whatever took the frame next. The goals the hooks return, copied
   out holding it, then pin nothing: a `dif(X, a), X = b` loop kept a frame a
   turn (1,000,018 at N=1,000,000, 1.9 GB), and now keeps 8 (430 MB). The
   attribute itself still names the frame slot, so the global slot goes with

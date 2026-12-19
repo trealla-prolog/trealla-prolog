@@ -403,6 +403,8 @@ typedef struct {
 	skiplist *seen;					// a bound frame variable -> the global slot its value went to, past the few
 	escape_item *todo;				// terms still to copy, and the global slot each goes in
 	unsigned n, cap;
+	cell **moved;					// attribute copies of variables moved out, still naming older frames
+	unsigned nmoved, cap_moved;
 	bool tail;						// copying out of the current frame for a tail call to reuse it
 	bool refused;					// and met an attributed variable of that frame, which cannot move
 } escape;
@@ -519,10 +521,12 @@ static bool attrs_can_move(query *q, const cell *attrs, pl_ctx ctx, unsigned n)
 // copy of their own, as put_atts/2 keeps them: they may be on the frame's heap, which goes with it. The copy names
 // the variable where it went, and the slot is trailed as put_atts/2 trails one, for the toplevel's residue scan.
 // Under a choicepoint, as a clause's while its head is matched, the move is trailed too, marked so no hook takes it
-// for a binding.
+// for a binding. Variables of older frames the copy names escape too, in escape_done(): a tail call reusing one of
+// those frames would otherwise change what the attributes name.
 
-static bool move_attributed(query *q, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g_ctx, unsigned *g_num)
+static bool move_attributed(escape *x, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g_ctx, unsigned *g_num)
 {
+	query *q = x->q;
 	const cell *attrs = c->val_attrs;
 	cell *l = TPL_malloc(sizeof(cell)*attrs->num_cells);
 
@@ -541,12 +545,29 @@ static bool move_attributed(query *q, cell *c, pl_ctx ctx, unsigned n, pl_ctx *g
 		return false;
 
 	cell *a = l;
+	bool older = false;
 
 	for (pl_idx i = 0; i < l->num_cells; i++, a++) {
 		if (is_var(a) && (a->val_ctx == ctx) && (a->var_num == n)) {
 			a->val_ctx = *g_ctx;
 			a->var_num = *g_num;
+		} else if (is_ref(a) && !is_permanent_ctx(a->val_ctx))
+			older = true;
+	}
+
+	if (older) {
+		if (x->nmoved == x->cap_moved) {
+			unsigned cap = x->cap_moved ? x->cap_moved * 2 : 8;
+			cell **moved = TPL_realloc(x->moved, sizeof(cell*) * cap);
+
+			if (!moved)
+				return false;
+
+			x->moved = moved;
+			x->cap_moved = cap;
 		}
+
+		x->moved[x->nmoved++] = l;
 	}
 
 	get_slot(q, GET_FRAME(*g_ctx), *g_num)->c.val_attrs = l;
@@ -590,7 +611,7 @@ static bool escape_var(escape *x, cell *dst, pl_ctx ctx, unsigned n)
 			pl_ctx g_ctx;
 			unsigned g_num;
 
-			if (!move_attributed(q, c, ctx, n, &g_ctx, &g_num))
+			if (!move_attributed(x, c, ctx, n, &g_ctx, &g_num))
 				return false;
 
 			make_ref(dst, g_num, g_ctx);
@@ -778,13 +799,30 @@ static cell *escape_block(escape *x, const cell *src, pl_ctx src_ctx)
 	return dst;
 }
 
-// Copy the terms escape_value() left to later into their global slots, and let the escape go.
+// Copy the terms escape_value() left to later into their global slots, move out what moved attributes name in older
+// frames, and let the escape go.
 
 static bool escape_done(escape *x, bool ok)
 {
 	query *q = x->q;
 
-	while (ok && x->n) {
+	while (ok && (x->n || x->nmoved)) {
+		if (x->nmoved) {
+			cell *a = x->moved[--x->nmoved];
+
+			for (pl_idx i = 0, num_cells = a->num_cells; ok && (i < num_cells); i++, a++) {
+				cell dst;
+
+				if (!is_ref(a) || is_permanent_ctx(a->val_ctx))
+					continue;
+
+				if ((ok = escape_var(x, &dst, a->val_ctx, a->var_num)))
+					*a = dst;
+			}
+
+			continue;
+		}
+
 		const escape_item w = x->todo[--x->n];
 		cell *blk = escape_block(x, w.src, w.src_ctx);
 
@@ -798,6 +836,7 @@ static bool escape_done(escape *x, bool ok)
 		sl_destroy(x->seen);
 
 	TPL_free(x->todo);
+	TPL_free(x->moved);
 	return ok;
 }
 
@@ -806,6 +845,42 @@ cell *globalize(query *q, cell *v, pl_ctx v_ctx)
 	escape x = {.q = q, .nfew = 0};
 	cell *root = escape_block(&x, v, v_ctx);
 	return escape_done(&x, root != NULL) ? root : NULL;
+}
+
+// Global slot g takes binding v, which a frame variable moved there for the hooks had: what it names in a frame is
+// moved or copied out first, as set_var() would for an older variable, or g would name that frame by index.
+
+bool bind_global(query *q, cell *g, const cell *v)
+{
+	if (is_ref(v) && !is_permanent_ctx(v->val_ctx)) {
+		escape x = {.q = q, .nfew = 0};
+		cell dst;
+		bool ok = escape_var(&x, &dst, v->val_ctx, v->var_num);
+
+		if (!escape_done(&x, ok))
+			return false;
+
+		*g = dst;
+		return true;
+	}
+
+	if (is_indirect(v)) {
+		cell *t = v->val_ptr;
+		const bool shared = !is_on_heap(q, t) && (is_permanent_ctx(v->val_ctx) || is_ground(t));
+
+		if (!shared) {
+			cell *blk = globalize(q, t, v->val_ctx);
+
+			if (!blk)
+				return false;
+
+			make_indirect(g, blk, KEPT_CTX);
+			return true;
+		}
+	}
+
+	*g = *v;
+	return true;
 }
 
 // A tail call is to reuse the current frame, and head unification left the new frame's slots referring into it, which
@@ -892,23 +967,24 @@ static bool set_var(query *q, const cell *c, pl_ctx c_ctx, cell *v, pl_ctx v_ctx
 	if (c_attrs)
 		q->run_hook = true;
 
-	// An attributed variable of a younger frame moves out where it can, as an escaping one does, not pinning it.
-
-	cell moved;
+	// An attributed variable of a younger frame moves out where it can, as an escaping one does, not pinning it. What
+	// its attributes name in older frames moves out once this binding is made, so this very variable names where it went.
 
 	if (is_var(v) && (v_ctx > c_ctx) && !is_permanent_ctx(v_ctx)) {
 		cell *vc = &get_slot(q, GET_FRAME(v_ctx), v->var_num)->c;
 
 		if (is_empty(vc) && vc->val_attrs && attrs_can_move(q, vc->val_attrs, v_ctx, v->var_num)) {
+			escape x = {.q = q, .nfew = 0};
 			pl_ctx g_ctx;
 			unsigned g_num;
 
-			if (!move_attributed(q, vc, v_ctx, v->var_num, &g_ctx, &g_num))
+			if (!move_attributed(&x, vc, v_ctx, v->var_num, &g_ctx, &g_num)) {
+				escape_done(&x, false);
 				return false;
+			}
 
-			make_ref(&moved, g_num, g_ctx);
-			v = &moved;
-			v_ctx = g_ctx;
+			make_ref(&e->c, g_num, g_ctx);
+			return escape_done(&x, true);
 		}
 	}
 
