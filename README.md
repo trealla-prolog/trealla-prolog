@@ -3946,9 +3946,13 @@ the modules *modules(Names)* lists, none unless given, and
 the flags the check allows, and load libraries and the modules on that
 list held here, but run no goal: a spawn needing a text with a goal
 directive or `initialization/1` raises `permission_error(execute,
-sandboxed_directive, (:- D))`. The memory limit doesn't count facts
-asserted, messages waiting or atoms, so a peer trusted with nothing
-belongs on a node of its own, in a process with OS limits.
+sandboxed_directive, (:- D))`. The budget counts bigint arithmetic's
+work and password hashing's iterations, but any other builtin as one
+inference however long it runs. The memory limit counts what an actor
+allocates, strings, bigints, facts and messages included, till they are
+freed, but not once it has ended what it left behind, and its timers end
+with it. So a peer trusted with nothing belongs on a node of its own, in
+a process with OS limits.
 
 `actor_spawn/3` with *node(URL)* starts the actor on that node, its
 goal's code already loaded there or sent with *code(Modules)*, a module

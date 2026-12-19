@@ -1190,6 +1190,8 @@ struct query_ {
 	short wait_events;					// ... and what we are waiting for
 	uint8_t sched_where;				// which of the three we are queued on, or held off them all
 	unsigned sig_block;					// above 0: thread signals and time limits wait, as in a setup_call_cleanup/3 Setup
+	unsigned block_held;				// above 0: one past the sig_block level of the outermost block that trusted code opened, see block_gives_way()
+	uint32_t call_mid;					// the module the latest predicate call was made in, which '$sig_block'/1 takes as its block's opener
 	pl_idx *copy_names;					// a portray subquery's goal is a copy: what each of its variables is written as (_N)
 	unsigned num_copy_names;
 
@@ -1238,6 +1240,8 @@ struct query_ {
 	uint64_t total_goals, total_backtracks, total_retries, total_matches, total_inferences;
 	uint64_t inference_limit;				// call_with_inference_limit/3's, against total_goals; 0 for none
 	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
+	unsigned account;						// a sandbox's task's allocator account, against stack_limit: what it holds, see alloc_account_open()
+	bool owns_account;						// opened it, so closes it: a subquery shares its query's
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
 	bool cancel_due;						// a task's cancel taken up: its next goal outside sig_block throws unwind(abort), or kills an actor
 	uint8_t goal_trap;						// inference_limit, stack_over, cancel_due or a slice armed: one test per goal while none is
@@ -1363,6 +1367,8 @@ struct query_ {
 	bool engine_done:1;					// an engine whose goal has no more answers
 	bool engine_busy:1;					// an engine running, so not one to destroy
 	bool is_task:1;
+	bool is_timer:1;				// '$task_create_timer': the task of actor_send_after/4's timer to a name or node
+	bool set_timers:1;				// a sandbox's task that has set a timer to a Pid
 	bool is_thread:1;
 	bool is_registered:1;			// lazily added to its thread's registry - see bif_task_self_1
 	bool json:1;

@@ -1114,7 +1114,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 		thread *self = signal_thread(q);
 
-		if (self && !q->sig_block && list_count(&self->signals))
+		if (self && block_gives_way(q, true) && list_count(&self->signals))
 			return retry_after_signal(q);
 
 		acquire_lock(&t->guard);

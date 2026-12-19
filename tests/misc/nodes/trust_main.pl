@@ -234,7 +234,7 @@ sandboxed_actors(D) :-
 	say(sandbox_exit_by_name, R8),
 	tried(D, actor_send(echo@B, x), R9),
 	say(sandbox_other_node, R9),
-	got(D, actor_send_after(0.1, Me, timed, _), timed, R10),
+	got(D, (actor_send_after(0.1, Me, timed, _), actor_recv(never, [timeout(2)])), timed, R10),
 	say(sandbox_timer_to_peer, R10),
 	tried(D, actor_send_after(0.1, vault, x, _), R11),
 	say(sandbox_timer_other_name, R11),

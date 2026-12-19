@@ -83,11 +83,12 @@ static int s_locked;
 // nothing reading it.
 
 // Six bits of the size word name the stripe, which is why there are 64
-// of them. Only where size_t is 64 bits: that leaves 2^58-1 as the
-// largest single allocation, which is not a limit anything can reach,
-// where 32 bits would leave 64MB, which is. A 32-bit target keeps the
-// single unstriped counter it always had - those are the freestanding
-// and embedded builds, single threaded, with nothing to contend.
+// of them, and sixteen above them the account (see alloc_account_open()).
+// Only where size_t is 64 bits: that leaves 2^42-1 (4TB) as the largest
+// single allocation, which is not a limit anything can reach, where 32 bits
+// would leave 64MB, which is. A 32-bit target keeps the single unstriped
+// counter it always had, and no accounts - those are the freestanding and
+// embedded builds, single threaded, with nothing to contend.
 
 #if USE_THREADS && (SIZE_MAX > 0xFFFFFFFFu)
 #define ALLOC_STRIPE_BITS 6
@@ -95,14 +96,26 @@ static int s_locked;
 #define ALLOC_STRIPE_BITS 0
 #endif
 
-#define ALLOC_STRIPES (1u << ALLOC_STRIPE_BITS)
-#define ALLOC_SIZE_BITS ((sizeof(size_t) * 8) - ALLOC_STRIPE_BITS)
+#if SIZE_MAX > 0xFFFFFFFFu
+#define ALLOC_ACCOUNT_BITS 16
+#else
+#define ALLOC_ACCOUNT_BITS 0
+#endif
 
-#if ALLOC_STRIPE_BITS
+#define ALLOC_STRIPES (1u << ALLOC_STRIPE_BITS)
+#define ALLOC_ACCOUNTS (1u << ALLOC_ACCOUNT_BITS)
+#define ALLOC_TAG_BITS (ALLOC_STRIPE_BITS + ALLOC_ACCOUNT_BITS)
+#define ALLOC_SIZE_BITS ((sizeof(size_t) * 8) - ALLOC_TAG_BITS)
+
+#if ALLOC_TAG_BITS
 #define ALLOC_MAX_SIZE ((((size_t)1) << ALLOC_SIZE_BITS) - 1)
-#define ALLOC_STRIPE_PAD 128				// two cache lines on Apple silicon
 #else
 #define ALLOC_MAX_SIZE SIZE_MAX
+#endif
+
+#if ALLOC_STRIPE_BITS
+#define ALLOC_STRIPE_PAD 128				// two cache lines on Apple silicon
+#else
 #define ALLOC_STRIPE_PAD (4 * sizeof(size_t))
 #endif
 
@@ -131,6 +144,15 @@ static void counter_sub(size_t *counter, size_t amount)
 	__atomic_sub_fetch(counter, amount, __ATOMIC_RELAXED);
 }
 
+// A thread's stripe and the account it has entered, together so one look at thread-local storage finds both.
+
+typedef struct {
+	unsigned stripe;			// 0 = not yet picked
+	unsigned account;
+} alloc_thread;
+
+static pl_thread_local alloc_thread t_alloc;
+
 // Handed out round-robin and remembered for the life of the thread, so
 // a thread's own allocations stay on one line. More threads than
 // stripes share, which costs contention and nothing else.
@@ -138,18 +160,123 @@ static void counter_sub(size_t *counter, size_t amount)
 #if USE_THREADS
 static unsigned s_next_stripe;
 
-static unsigned my_stripe(void)
+static unsigned my_stripe(alloc_thread *t)
 {
-	static pl_thread_local unsigned mine;			// 0 = not yet picked
+	if (!t->stripe)
+		t->stripe = (__atomic_fetch_add(&s_next_stripe, 1, __ATOMIC_RELAXED) % ALLOC_STRIPES) + 1;
 
-	if (!mine)
-		mine = (__atomic_fetch_add(&s_next_stripe, 1, __ATOMIC_RELAXED) % ALLOC_STRIPES) + 1;
-
-	return mine - 1;
+	return t->stripe - 1;
 }
 #else
-static unsigned my_stripe(void) { return 0; }
+static unsigned my_stripe(alloc_thread *t) { (void)t; return 0; }
 #endif
+
+// An account: what is charged to it and not yet freed, against a limit. A sandbox's task opens one for its memory, so
+// what it holds is known whatever holds it, strings and bigints included, and closes it when it ends. What it left
+// still counted, a string another actor keeps, say, stays with the account: whoever opens it next is measured from
+// there, so that, freed, it gives them no more than it was. The table is made on the first open.
+
+typedef struct {
+	size_t bytes;
+	size_t base;				// bytes when it was opened
+	size_t limit;
+	bool in_use, tripped;		// tripped: an allocation was refused, see account_admits()
+	char pad[64 - (3 * sizeof(size_t)) - (2 * sizeof(bool))];
+} alloc_account;
+
+static alloc_account *s_accounts;
+static unsigned s_next_account;
+
+static size_t account_used(const alloc_account *ac)
+{
+	size_t bytes = __atomic_load_n(&ac->bytes, __ATOMIC_RELAXED);
+	return bytes > ac->base ? bytes - ac->base : 0;
+}
+
+// A large allocation that would take an account past twice its limit is refused, which the engine reports as a
+// resource error. Small ones go on, so a refusal's error can be made and handled; the holder ends at its next goal.
+
+#define ALLOC_REFUSE_MIN 4096
+
+static bool account_admits(unsigned a, size_t size)
+{
+	alloc_account *ac = &s_accounts[a];
+
+	if (size < ALLOC_REFUSE_MIN)
+		return true;
+
+	size_t used = account_used(ac);
+
+	if ((used <= (2 * ac->limit)) && (size <= ((2 * ac->limit) - used)))
+		return true;
+
+	__atomic_store_n(&ac->tripped, true, __ATOMIC_RELAXED);
+	return false;
+}
+
+unsigned alloc_account_open(size_t limit)
+{
+#if ALLOC_ACCOUNT_BITS
+	if (!limit)
+		return 0;
+
+	alloc_account *table = __atomic_load_n(&s_accounts, __ATOMIC_ACQUIRE);
+
+	if (!table) {
+		alloc_account *t = calloc(ALLOC_ACCOUNTS, sizeof(alloc_account));
+		if (!t) return 0;
+		alloc_account *expected = NULL;
+
+		if (__atomic_compare_exchange_n(&s_accounts, &expected, t, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			table = t;
+		else {
+			free(t);
+			table = expected;
+		}
+	}
+
+	for (unsigned i = 0; i < ALLOC_ACCOUNTS; i++) {
+		unsigned a = (__atomic_fetch_add(&s_next_account, 1, __ATOMIC_RELAXED) % (ALLOC_ACCOUNTS - 1)) + 1;
+		alloc_account *ac = &table[a];
+		bool expected = false;
+
+		if (!__atomic_compare_exchange_n(&ac->in_use, &expected, true, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+			continue;
+
+		ac->base = __atomic_load_n(&ac->bytes, __ATOMIC_RELAXED);
+		ac->limit = limit;
+		__atomic_store_n(&ac->tripped, false, __ATOMIC_RELEASE);
+		return a;
+	}
+#else
+	(void)limit;
+#endif
+	return 0;
+}
+
+void alloc_account_close(unsigned a)
+{
+	if (a)
+		__atomic_store_n(&s_accounts[a].in_use, false, __ATOMIC_RELEASE);
+}
+
+unsigned alloc_account_entered(void)
+{
+	return t_alloc.account;
+}
+
+void alloc_account_enter(unsigned a)
+{
+	t_alloc.account = a;
+}
+
+// Past its limit, or an allocation refused.
+
+bool alloc_account_over(unsigned a)
+{
+	const alloc_account *ac = &s_accounts[a];
+	return __atomic_load_n(&ac->tripped, __ATOMIC_RELAXED) || (account_used(ac) > ac->limit);
+}
 
 static void update_peak(alloc_stripe *st, size_t current)
 {
@@ -162,22 +289,23 @@ static void update_peak(alloc_stripe *st, size_t current)
 
 static void count_failure(void)
 {
-	counter_add(&s_stripes[my_stripe()].failure_count, 1);
+	counter_add(&s_stripes[my_stripe(&t_alloc)].failure_count, 1);
 }
 
-static void header_set(allocation_header *header, size_t size, unsigned idx)
+static void header_set(allocation_header *header, size_t size, unsigned idx, unsigned account)
 {
-#if ALLOC_STRIPE_BITS
-	header->info.size = size | (((size_t)idx) << ALLOC_SIZE_BITS);
+#if ALLOC_TAG_BITS
+	header->info.size = size | (((size_t)idx) << ALLOC_SIZE_BITS) | (((size_t)account) << (ALLOC_SIZE_BITS + ALLOC_STRIPE_BITS));
 #else
 	(void)idx;
+	(void)account;
 	header->info.size = size;
 #endif
 }
 
 static size_t header_size(const allocation_header *header)
 {
-#if ALLOC_STRIPE_BITS
+#if ALLOC_TAG_BITS
 	return header->info.size & ALLOC_MAX_SIZE;
 #else
 	return header->info.size;
@@ -187,7 +315,17 @@ static size_t header_size(const allocation_header *header)
 static unsigned header_stripe(const allocation_header *header)
 {
 #if ALLOC_STRIPE_BITS
-	return (unsigned)(header->info.size >> ALLOC_SIZE_BITS);
+	return (unsigned)((header->info.size >> ALLOC_SIZE_BITS) & (ALLOC_STRIPES - 1));
+#else
+	(void)header;
+	return 0;
+#endif
+}
+
+static unsigned header_account(const allocation_header *header)
+{
+#if ALLOC_ACCOUNT_BITS
+	return (unsigned)(header->info.size >> (ALLOC_SIZE_BITS + ALLOC_STRIPE_BITS));
 #else
 	(void)header;
 	return 0;
@@ -270,7 +408,10 @@ void *tpl_malloc(size_t size)
 	if (!__atomic_load_n(&s_locked, __ATOMIC_RELAXED))
 		__atomic_store_n(&s_locked, 1, __ATOMIC_RELEASE);
 
-	if (!total_size(size, &total)) {
+	alloc_thread *t = &t_alloc;
+	const unsigned account = t->account;
+
+	if (!total_size(size, &total) || (account && !account_admits(account, size))) {
 		count_failure();
 		return NULL;
 	}
@@ -282,9 +423,13 @@ void *tpl_malloc(size_t size)
 		return NULL;
 	}
 
-	unsigned idx = my_stripe();
+	unsigned idx = my_stripe(t);
 	alloc_stripe *st = &s_stripes[idx];
-	header_set(header, size, idx);
+	header_set(header, size, idx, account);
+
+	if (account)
+		counter_add(&s_accounts[account].bytes, size);
+
 	size_t current = __atomic_add_fetch(&st->current_bytes, size, __ATOMIC_RELAXED);
 	counter_add(&st->allocation_count, 1);
 	update_peak(st, current);
@@ -327,6 +472,15 @@ void *tpl_realloc(void *ptr, size_t size)
 	allocation_header *old_header = (allocation_header*)ptr - 1;
 	size_t old_size = header_size(old_header);
 	unsigned idx = header_stripe(old_header);
+	const unsigned account = header_account(old_header);
+
+	// A block stays with its account, but grows past the limit only if that is not the one this thread is charging.
+
+	if (account && (size > old_size) && (account == t_alloc.account) && !account_admits(account, size - old_size)) {
+		count_failure();
+		return NULL;
+	}
+
 	allocation_header *header = s_allocator.realloc_fn(s_allocator.context,
 		old_header, total);
 
@@ -339,8 +493,13 @@ void *tpl_realloc(void *ptr, size_t size)
 	// block itself ends up and whichever thread is doing the resizing.
 
 	alloc_stripe *st = &s_stripes[idx];
-	header_set(header, size, idx);
+	header_set(header, size, idx, account);
 	size_t current;
+
+	if (account) {
+		counter_add(&s_accounts[account].bytes, size);
+		counter_sub(&s_accounts[account].bytes, old_size);
+	}
 
 	if (size >= old_size)
 		current = __atomic_add_fetch(&st->current_bytes, size - old_size, __ATOMIC_RELAXED);
@@ -358,7 +517,13 @@ void tpl_free(void *ptr)
 		return;
 
 	allocation_header *header = (allocation_header*)ptr - 1;
-	counter_sub(&s_stripes[header_stripe(header)].current_bytes, header_size(header));
+	const size_t size = header_size(header);
+	const unsigned account = header_account(header);
+
+	if (account)
+		counter_sub(&s_accounts[account].bytes, size);
+
+	counter_sub(&s_stripes[header_stripe(header)].current_bytes, size);
 	s_allocator.free_fn(s_allocator.context, header);
 }
 

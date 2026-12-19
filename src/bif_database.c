@@ -577,26 +577,8 @@ static bool bif_sys_sandbox_module_2(query *q)
 static bool bif_sys_stateless_library_1(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
-	module *m = find_module(q->pl, C_STR(q, p1));
-
-	if (!m || !m->is_library)
-		return false;
-
-	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
-		if (!pr->is_dynamic || pr->is_abolished)
-			continue;
-
-		const char *name = C_STR(q, &pr->key);
-		unsigned arity = get_arity(&pr->key);
-
-		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
-			|| ((arity == 1) && !strcmp(name, "$directive")))
-			continue;
-
-		return false;
-	}
-
-	return true;
+	const module *m = find_module(q->pl, C_STR(q, p1));
+	return m && module_keeps_no_state(m);
 }
 
 // thread_local(+Spec), the directive and the predicate: Name/Arity, a list

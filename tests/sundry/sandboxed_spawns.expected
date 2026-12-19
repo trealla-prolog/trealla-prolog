@@ -3,4 +3,8 @@ webnodes_held: [recorded,reachable,spawns]-recorded
 budget_sweep: [no_child-no_place,recorded-no_place]
 sliced: [ok,recorded,no_place]
 code_loading: []-held
+sup_request: [refused('$sup_start_child'(halt)),refused('$sup_stop'),ok]
+peer_sends: ['$call'(x,'$sup_start_child'(halt))-dropped,'$sup_stop'-dropped,'$call'(x,'$sup_children')-sent,hello-sent]
+code_list: [domain_error(code_option,[m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]),permission_error(load,code,m2),domain_error(code_option,[m1-bad])]
 dup_ref: [ok,ok,resource_error(max_spawns)]-2-no_place
+timers: [dropped,dropped]

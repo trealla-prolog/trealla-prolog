@@ -112,6 +112,7 @@ main :-
 	run(run_node_state, 1, webnodes:nodes(_), permission_error(call, sandboxed, webnodes:nodes(_))),
 	run(run_library, 1, lists:member(a, [a]), yes),
 	run(run_own_list, 1, runner:run(true, _), yes),
+	run(run_actor_predicate, 1, '$sandbox_1':actor_self(_), yes),
 	run(run_clause_node_fact, 1, (H1 = bank:bal(_), clause(H1, true)), permission_error(access, private_procedure, bal/1)),
 	run(run_clause_other_sandbox, 1, (H2 = box2:kept(_), clause(H2, true)), permission_error(access, private_procedure, kept/1)),
 	run(run_clause_own, 1, (H3 = '$sandbox_1':f(_), clause(H3, true)), yes),

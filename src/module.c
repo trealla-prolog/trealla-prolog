@@ -1560,6 +1560,30 @@ static pl_thread_local unsigned g_library_loads;		// library code being loaded o
 
 bool module_library_loading(void) { return g_library_loads > 0; }
 
+// A library's module with no dynamic predicate but the expansion hooks and '$directive'/1 every module is given.
+
+bool module_keeps_no_state(const module *m)
+{
+	if (!m->is_library)
+		return false;
+
+	for (predicate *pr = list_front((list*)&m->predicates); pr; pr = list_next(pr)) {
+		if (!pr->is_dynamic || pr->is_abolished)
+			continue;
+
+		const char *name = C_STR(m, &pr->key);
+		unsigned arity = get_arity(&pr->key);
+
+		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
+			|| ((arity == 1) && !strcmp(name, "$directive")))
+			continue;
+
+		return false;
+	}
+
+	return true;
+}
+
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 
 module *load_library(module *m, const library *lib)

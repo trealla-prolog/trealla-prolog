@@ -1308,8 +1308,9 @@ level_of(Name, Level) :-
 % names on its list, and the actors it spawned; spawn its entry points, with no options but link(true), monitor(Ref)
 % and trap_exit(true), up to max_spawns at once; and answer, unlink, and end the links and monitors this node made. A
 % refused term is dropped, or answered as the far side expects: noproc to a link or a monitor, permission_error to a
-% spawn, a whereis or code. It may not exit, kill or send code. A sandboxed peer may do the same, spawn more and send
-% the modules on its list (sandboxed/5).
+% spawn, a whereis or code. It may not exit, kill, send code or ask a supervisor to start or stop a child, which would
+% run any goal as this node's code. A sandboxed peer may do the same, spawn more and send the modules on its list
+% (sandboxed/5).
 
 allowed(restricted(R), T, C, T) :-
 	restricted(T, R, C).
@@ -1348,11 +1349,23 @@ sandboxed(T, R, _, C, T) :-
 code_needed(Opts, Mods, N) :-
 	is_list(Opts),
 	memberchk(code(Hs), Opts),
-	catch(locked(code_missing(Hs, Missing)), E, true),
+	catch((sandboxed_code_list(Hs, Mods), locked(code_missing(Hs, Missing))), E, true),
 	(	nonvar(E) -> N = error(E)
 	;	Missing == [] -> fail
-	;	member(M-_, Missing), \+ memberchk(M, Mods) -> N = error(error(permission_error(load, code, M), actor_spawn/3))
 	;	N = need_code(Missing)
+	).
+
+% A sandboxed spawn's code(Hashes), checked before the lock is taken for code_missing/2, so a long list can't hold
+% '$webnodes': no more entries than its entry's modules(Names), each well formed and on that list.
+
+sandboxed_code_list(Hs, Mods) :-
+	length(Mods, Max),
+	(	'$skip_list'(N, Hs, T), T == [], N =< Max -> true
+	;	throw(error(domain_error(code_option, Hs), actor_spawn/3))
+	),
+	code_shape(Hs),
+	(	member(M-_, Hs), \+ memberchk(M, Mods) -> throw(error(permission_error(load, code, M), actor_spawn/3))
+	;	true
 	).
 
 % An actor of a sandbox: the tag, its budget for each message it takes and its memory go on before any of the peer's
@@ -1363,7 +1376,7 @@ in_sandbox(Tag, Budget, Memory, G) :-
 	'$task_limits'(Budget, Memory),
 	call(G).
 
-restricted(send(To, _), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own).
+restricted(send(To, Msg), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own), \+ actors:'$sup_request'(Msg).
 restricted(link(From0, To), R, c(Name, Inc, _, _)) :-
 	!,
 	within_rate(R),
@@ -1449,8 +1462,8 @@ spawn_room(Name, Ref, Max, Why) :-
 % ok if Goal passes safe_goal/1 in the sandbox's module M, else the check's error. M is made at the first spawn, as a
 % sandbox's module, whose database builtins see only its own predicates: the check lets a goal retract and read
 % facts in its own module, and in another module that would reach user's. It imports library(actors), whose
-% predicates the check passes only while it runs here (sandbox_checking/0). The check is on a copy, so nothing it
-% binds reaches the goal, and enters only the modules a sandbox may reach (sandbox_reach/2).
+% predicates the check passes only here or in a sandbox's task (sandbox_checking/0). The check is on a copy, so
+% nothing it binds reaches the goal, and enters only the modules a sandbox may reach (sandbox_reach/2).
 
 safe_spawn(s(M, T, _, _, Mods), Goal, Why) :-
 	locked(sandbox_module(M, T)),
@@ -1465,7 +1478,9 @@ sandbox_module(M, T) :-
 	(predicate_property(M:actor_send(_, _), imported_from(actors)) -> true ; M:use_module(library(actors))).
 
 sandbox_checking :-
-	nb_current('$webnodes_checking', reach(_, _)).
+	(	nb_current('$webnodes_checking', reach(_, _)) -> true
+	;	'$task_sandbox'(Tag), Tag \== 0
+	).
 
 % A sandbox reaches its own module, the modules on its entry's modules(Names), system's builtins, and a library's
 % module that keeps no dynamic predicate: not the node's own modules, another sandbox's, or a library holding the
@@ -1502,8 +1517,8 @@ reachable(M, Own, Mods) :-
 	).
 
 % The actor predicates a sandboxed goal may call: library(actors) checks each target as it runs ('$actor_may'/3), and
-% a spawn's goal is checked as a goal. Declared only while a sandboxed spawn is checked, so no other use of
-% library(sandbox) in this process passes them.
+% a spawn's goal is checked as a goal. Declared only while a sandboxed spawn or text is checked, or a goal built at
+% run time in a sandbox's task, so no other use of library(sandbox) in this process passes them.
 
 :- multifile(sandbox:safe_primitive/1).
 :- multifile(sandbox:safe_meta_predicate/1).
@@ -2363,10 +2378,12 @@ code_texts(Missing, Bundle, Texts) :-
 % lacked, so a check on a reader answers need_code for it; checks take the lock, under which a load ends in one step.
 
 code_missing(Hs, Missing) :-
+	findall(M-H, (member(M-H, Hs), \+ code_held(M, H)), Missing).
+
+code_shape(Hs) :-
 	(	is_list(Hs), forall(member(X, Hs), (nonvar(X), X = M-H, atom(M), valid_hex(H, 40))) -> true
 	;	throw(error(domain_error(code_option, Hs), actor_spawn/3))
-	),
-	findall(M-H, (member(M-H, Hs), \+ code_held(M, H)), Missing).
+	).
 
 code_held(M, H) :-
 	(	code_text(M, H, _, _) -> true
@@ -2693,7 +2710,7 @@ spawn_one(M) :-
 % or sandboxed peer is recorded in spawned_by/2 even if node down took its place first.
 
 node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
-	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(locked(code_missing(Hs, Missing)), E0, true)
+	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch((code_shape(Hs), locked(code_missing(Hs, Missing))), E0, true)
 	;	Opts = Opts0, Missing = []
 	),
 	(	nonvar(E0) -> E = E0
