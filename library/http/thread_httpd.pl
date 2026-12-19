@@ -7,7 +7,12 @@ Goal(Request) for each request. Unlike SWI-Prolog's it serves one
 request at a time, unless a handler moves its request to a thread of
 its own with http_spawn/2, and it does not return until
 http_stop_server/2 is called, so it is usually the last thing a program
-does.
+does. With threads, each connection's TLS handshake and request line
+and headers are read on a thread of the connection's own, so a client
+that says nothing holds up no other, and the requests read are served
+in turn on the caller's thread. At most 16 connections from one address,
+and 256 in all, are held being read or waiting their turn; one more is
+closed unanswered.
 
 Options:
 
@@ -16,6 +21,8 @@ Options:
   * timeout(Secs): how long a TLS handshake may take, and reading a
     request wait for more input, 60 by default, or infinite. A connection
     slower than that is closed, so it can't hold up the requests behind it.
+    With threads, the handshake, request line and headers together may
+    take that long.
   * started(:Started): call(Started, Port) once the socket listens and
     before the first accept, Port being the bound port. If it fails or
     raises an error, the server closes and so does http_server/2. Started
@@ -98,6 +105,10 @@ http_stream_reply(Goal, Options) :-
 
 :- dynamic('$http_stop'/1).
 :- dynamic('$http_spawned'/2).
+:- dynamic('$http_queue'/2).
+:- dynamic('$http_held'/3).
+
+:- initialization(catch(mutex_create(_, [alias('$http_queues')]), _, true)).
 
 http_server(Goal, Options) :-
 	(memberchk(port(Port0), Options) -> any_port(Port0, Port) ; true),
@@ -114,7 +125,7 @@ http_server(Goal, Options) :-
 	(Port = _:PortNum -> true ; PortNum = Port),
 	print_message(informational, format("Started server at ~a://localhost:~w/", [Scheme, PortNum])),
 	retractall('$http_stop'(PortNum)),
-	setup_call_cleanup(true, (started(Goal, Options, PortNum), accept_loop(S, Goal, Scheme, PortNum, T, Max)), socket_server_close(S)).
+	setup_call_cleanup(true, (started(Goal, Options, PortNum), serve_on(S, Goal, Scheme, PortNum, T, Max)), catch(socket_server_close(S), _, true)).
 
 % Port 0 is left unbound, so socket_server_open/3 binds it to the port the system picks.
 
@@ -151,7 +162,147 @@ max_spawned_option(N) :-
 % The server on Port stops once the request in hand is done.
 
 http_stop_server(Port, _) :-
-	assertz('$http_stop'(Port)).
+	assertz('$http_stop'(Port)),
+	(	current_prolog_flag(threads, true) ->
+		with_mutex('$http_queues', forall('$http_queue'(Port, Q), catch(thread_send_message(Q, stop), _, true)))
+	;	true
+	).
+
+% With threads, the server's thread takes requests from a queue of its own, which an acceptor thread's readers fill
+% (acceptor/5); without, it accepts and reads each itself (accept_loop/6). Stopping takes the queue out of
+% '$http_queue'/2 first, so no reader adds to it after, and closes the connections left on it.
+
+serve_on(S, Goal, Scheme, Port, T, Max) :-
+	(	current_prolog_flag(threads, true) ->
+		message_queue_create(Q),
+		setup_call_cleanup(
+			start_acceptor(S, Q, Scheme, Port, T, A),
+			request_loop(Q, Goal, Port, Max),
+			stop_acceptor(S, Q, A))
+	;	accept_loop(S, Goal, Scheme, Port, T, Max)
+	).
+
+start_acceptor(S, Q, Scheme, Port, T, A) :-
+	with_mutex('$http_queues', assertz('$http_queue'(Port, Q))),
+	catch(thread_create(acceptor_(S, Q, Scheme, Port, T), A, []), E,
+		(with_mutex('$http_queues', retractall('$http_queue'(_, Q))), message_queue_destroy(Q), throw(E))).
+
+stop_acceptor(S, Q, A) :-
+	with_mutex('$http_queues', retractall('$http_queue'(_, Q))),
+	catch(socket_server_close(S), _, true),		% wakes the acceptor's accept
+	catch(thread_join(A, _), _, true),
+	drain(Q),
+	catch(message_queue_destroy(Q), _, true),
+	retractall('$http_held'(Q, _, _)).
+
+drain(Q) :-
+	(	thread_get_message(Q, M, [timeout(0)]) ->
+		(M = req(C, _) -> unhold(Q, C), catch(close(C), _, true) ; true),
+		drain(Q)
+	;	true
+	).
+
+% A connection's record goes before the connection is closed, so none given its stream after loses its own.
+
+unhold(Q, C) :-
+	ignore(retract('$http_held'(Q, _, C))).
+
+live(Q) :- '$http_queue'(_, Q).
+
+request_loop(Q, Goal, Port, Max) :-
+	(	retract('$http_stop'(Port)) ->
+		true
+	;	thread_get_message(Q, M),
+		(	M == stop -> retractall('$http_stop'(Port))
+		;	M = ended(E) -> throw(E)
+		;	M = req(C, Request) -> unhold(Q, C), serve_request(C, Request, Goal, Port, Max), request_loop(Q, Goal, Port, Max)
+		;	request_loop(Q, Goal, Port, Max)
+		)
+	).
+
+% The acceptor: each connection read on a thread of its own, if there is room, as accept_loop/6 has the errors. One
+% that ends the server goes to the queue, to be raised there, as does any other ball. '$http_held'/3 has the
+% connections being read or waiting their turn on the queue.
+
+acceptor_(S, Q, Scheme, Port, T) :-
+	catch(acceptor(S, Q, Scheme, Port, T), B, ended(Q, B)).
+
+ended(Q, B) :-
+	with_mutex('$http_queues', (live(Q) -> thread_send_message(Q, ended(B)) ; true)).
+
+acceptor(S, Q, Scheme, Port, T) :-
+	(	catch('$accept_tcp'(S, C), error(E, Ctx), true) ->
+		(	var(E) -> admit(C, Q, Scheme, Port, T), acceptor(S, Q, Scheme, Port, T)
+		;	\+ live(Q) -> true
+		;	(E = resource_error(_) ; E = socket_error(N, _), memberchk(N, [emfile, enfile, unknown])) ->
+			report(error(E, Ctx)),
+			sleep(0.5),
+			acceptor(S, Q, Scheme, Port, T)
+		;	ended(Q, error(E, Ctx))
+		)
+	;	acceptor(S, Q, Scheme, Port, T)
+	).
+
+admit(C, Q, Scheme, Port, T) :-
+	(catch('$peer_addr'(C, Addr, PP), _, fail) -> true ; Addr = '', PP = 0),
+	(	with_mutex('$http_queues', room(Q, Addr, C)) ->
+		(	catch(thread_create(reader(C, Addr:PP, Q, Scheme, Port, T), _, [detached(true)]), _, fail) -> true
+		;	unhold(Q, C),
+			catch(close(C), _, true)
+		)
+	;	catch(close(C), _, true)
+	).
+
+room(Q, Addr, C) :-
+	findall(A, '$http_held'(Q, A, _), As),
+	length(As, N),
+	N < 256,
+	include(==(Addr), As, Same),
+	length(Same, K),
+	K < 16,
+	assertz('$http_held'(Q, Addr, C)).
+
+% A reader: the handshake, request line and headers within the timeout as a whole, then the request to the queue,
+% or the connection closed.
+
+reader(C, Peer, Q, Scheme, Port, T) :-
+	setup_call_cleanup(
+		true,
+		(	catch(read_head(C, Peer, Scheme, Port, T, Out), E, (gone_or_report(E, C), Out = close)) -> true
+		;	Out = close
+		),
+		reader_done(C, Q, Out)).
+
+reader_done(C, Q, Out) :-
+	with_mutex('$http_queues', (
+		(	nonvar(Out), Out = req(R), live(Q) -> thread_send_message(Q, req(C, R)), Sent = true
+		;	unhold(Q, C), Sent = false
+		)
+	)),
+	(Sent == true -> true ; catch(close(C), _, true)).
+
+read_head(C, Peer, Scheme, Port, T, Out) :-
+	(	T == infinite -> true
+	;	set_stream(C, timeout(T)),
+		'$monotonic_time'(Now),
+		D is Now + T,
+		nb_setval('$http_head_deadline', D)
+	),
+	(	Scheme == https, \+ tls_accept(C, T) ->
+		Out = close
+	;	read_line(C, Line),
+		(	Line == end_of_file -> Out = close
+		;	read_request(Line, C, Peer, Scheme, Port, Request) ->
+			(T == infinite -> true ; set_stream(C, timeout(T))),
+			Out = req(Request)
+		;	send_reply(C, get, reply(400, [], "Bad Request\n")),
+			Out = close
+		)
+	).
+
+tls_accept(C, T) :-
+	(T == infinite -> Ms = 0 ; Ms is min(ceiling(T * 1000.0), 2147483647)),
+	'$accept_tls'(C, Ms).
 
 % The timeout bounds the TLS handshake, then each read of the request.
 % An accept that fails is a client whose handshake failed or timed out,
@@ -198,11 +349,22 @@ serve_(C, Peer, Goal, Scheme, Port, Max, Kept) :-
 	(	Line == end_of_file ->		% closed before a request: no one to answer
 		Kept = false
 	;	read_request(Line, C, Peer, Scheme, Port, Request) ->
-		memberchk(method(Method), Request),
-		run_goal(call(Goal, Request), Reply),
-		respond(Reply, C, Method, loop(Port, Max, Request), Kept)
+		serve_request_(C, Request, Goal, Port, Max, Kept)
 	;	send_reply(C, get, reply(400, [], "Bad Request\n")), Kept = false
 	).
+
+% A request a reader has read, served as serve/6 serves one, on the server's thread.
+
+serve_request(C, Request, Goal, Port, Max) :-
+	(	catch(serve_request_(C, Request, Goal, Port, Max, Kept), E, (gone_or_report(E, C), Kept = false)) -> true
+	;	Kept = false
+	),
+	(	Kept == true -> true ; catch(close(C), _, true) ).
+
+serve_request_(C, Request, Goal, Port, Max, Kept) :-
+	memberchk(method(Method), Request),
+	run_goal(call(Goal, Request), Reply),
+	respond(Reply, C, Method, loop(Port, Max, Request), Kept).
 
 % respond(+Reply, +C, +Method, +Where, -Kept): Where is loop(Port, Max, Request) in the server's loop, or
 % spawned on a request's own thread, where a further http_spawn/2 runs in place.
@@ -382,9 +544,16 @@ split(Cs, Sep, [Field|Fields]) :-
 	;	Field = Cs, Fields = []
 	).
 
-% getline/2 drops the line end, and gives an empty line as ''...
+% getline/2 drops the line end, and gives an empty line as ''. On a reader's thread each read waits only till the
+% head's deadline.
+
+head_timeout(S, D) :-
+	'$monotonic_time'(Now),
+	Left is D - Now,
+	(Left > 0 -> set_stream(S, timeout(Left)) ; throw(error(timeout_error(read, S), read_line/2))).
 
 read_line(S, Line) :-
+	(nb_current('$http_head_deadline', D) -> head_timeout(S, D) ; true),
 	(	getline(S, Line0) ->
 		(	Line0 == '' -> Line = []
 		;	append(Line, ['\r'], Line0) -> true

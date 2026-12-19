@@ -5,5 +5,8 @@ https: served behind a quiet connection
 https: served behind a quiet TLS client
 https: served behind a slow TLS client
 https: served after plain HTTP sent to it
+http: served at once behind 8 quiet connections
+https: served at once behind 8 quiet connections
+http: a 17th quiet connection from one address closed unanswered
 ws: open after 2 s quiet
 wss: open after 2 s quiet

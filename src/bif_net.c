@@ -359,7 +359,7 @@ static void drop_accepted(stream *str2)
 	str2->is_active = false;
 }
 
-static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1_ctx, unsigned handshake_ms)
+static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1_ctx, unsigned handshake_ms, bool handshake)
 {
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
@@ -462,7 +462,9 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	str2->fp_out = str2->fp_in;
 #endif
 
-	if (str->ssl) {
+	if (str->ssl && !handshake) {
+		str2->ssl = false;					// a plain socket till '$accept_tls'/2
+	} else if (str->ssl) {
 		// Closed as a plain socket, which frees what the stream holds: dropping the slot leaked it.
 		if (!tpl_accept_ssl(q, str2, handshake_ms)) {
 			str2->ssl = false;
@@ -495,7 +497,7 @@ static bool bif_sys_accept_2(query *q)
 {
 	GET_FIRST_ARG(pstr,stream);
 	GET_NEXT_ARG(p1,var);
-	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, 0);
+	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, 0, true);
 }
 
 // '$accept'(+S, -C, +Ms): Ms milliseconds, 0 for none, for a TLS handshake as a whole.
@@ -507,7 +509,42 @@ static bool bif_sys_accept_3(query *q)
 	GET_NEXT_ARG(p3,integer);
 	pl_int v = is_smallint(p3) ? get_smallint(p3) : 0;
 	unsigned ms = (v <= 0) ? 0 : (v > 0x7fffffff) ? 0x7fffffff : (unsigned)v;
-	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, ms);
+	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, ms, true);
+}
+
+// '$accept_tcp'(+S, -C): an accept that leaves a TLS server's handshake to '$accept_tls'/2, so a thread of the
+// connection's own can wait on a client that says nothing, and the accepting thread doesn't.
+
+static bool bif_sys_accept_tcp_2(query *q)
+{
+	GET_FIRST_ARG(pstr,stream);
+	GET_NEXT_ARG(p1,var);
+	return do_accept(q, pstr, pstr_ctx, p1, p1_ctx, 0, false);
+}
+
+// '$accept_tls'(+C, +Ms): the server's TLS handshake on a connection '$accept_tcp'/2 took, within Ms milliseconds as
+// a whole, 0 for none; fails, leaving C a plain socket to close, if the handshake fails or runs out of time.
+
+static bool bif_sys_accept_tls_2(query *q)
+{
+	GET_FIRST_ARG(pstr,stream);
+	GET_NEXT_ARG(p2,integer);
+	int n = get_stream(q, pstr);
+	stream *str = &q->pl->streams[n];
+
+	if (!TPL_FEATURE_TLS || !str->is_socket || str->ssl || str->udp)
+		return throw_error(q, pstr, pstr_ctx, "permission_error", "accept_tls,stream");
+
+	pl_int v = is_smallint(p2) ? get_smallint(p2) : 0;
+	unsigned ms = ((v <= 0) || (v > 0x7fffffff)) ? 0x7fffffff : (unsigned)v;	// the socket is non-blocking, so never 0
+	str->ssl = true;
+
+	if (!tpl_accept_ssl(q, str, ms)) {
+		str->ssl = false;
+		return false;
+	}
+
+	return true;
 }
 
 static bool bif_sys_client_5(query *q)
@@ -1169,6 +1206,8 @@ builtins g_net_bifs[] =
 	{"$server", 3, bif_sys_server_3, "+source_sink,--stream,+list", false, false, BLAH},
 	{"$accept", 2, bif_sys_accept_2, "+stream,--stream", false, false, BLAH},
 	{"$accept", 3, bif_sys_accept_3, "+stream,--stream,+integer", false, false, BLAH},
+	{"$accept_tcp", 2, bif_sys_accept_tcp_2, "+stream,--stream", false, false, BLAH},
+	{"$accept_tls", 2, bif_sys_accept_tls_2, "+stream,+integer", false, false, BLAH},
 	{"$client", 5, bif_sys_client_5, "+source_sink,-atom,-atom,--stream,+list", false, false, BLAH},
 	{"$server_tls", 2, bif_sys_server_tls_2, "+stream,-atom", false, false, BLAH},
 	{"$client_tls", 4, bif_sys_client_tls_4, "+stream,+atom,+atom,+source_sink", false, false, BLAH},

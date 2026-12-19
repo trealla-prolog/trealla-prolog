@@ -2493,7 +2493,10 @@ request at a time, unless a handler moves it to a thread of its own,
 and returns only when stopped. A connection whose
 TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given
 (or *infinite*), or which then sends nothing for as long, is closed, so
-it can't hold up the requests behind it. A failed TLS handshake, such as
+it can't hold up the requests behind it. With threads, each connection's
+handshake and request head are read on a thread of its own, within that
+time as a whole, so a quiet client holds up none; at most 16 connections
+from one address, and 256 in all, wait at once. A failed TLS handshake, such as
 plain HTTP sent to HTTPS, drops that client and the server goes on, as
 it does half a second after running out of streams or file descriptors.
 On the client side *timeout(Secs)* bounds connecting and the TLS
