@@ -423,10 +423,11 @@ All six were taken on 2026-12-18. Each keeps its options, with what was decided 
 
 ### Fixed on main
 
-Both were bugs for any program with task actors, sandbox or not. Both were fixed on main on 2026-12-18 and merged into `nodes` as a46be4e4:
+Each was a bug for any program with task actors, sandbox or not. The first two were fixed on main on 2026-12-18 and merged into `nodes` as a46be4e4; the third, found in step 5, on 2026-12-19, merged as feb03a96:
 
 - b93a2b8c: `call_with_time_limit/2` in a task actor is raised in the task that set it, not in whichever task runs when it is due. Tested by `tests/sundry/task_time_limit.pl`.
 - c6d27d7c: a sliced task is preempted at a user goal too, so a loop that calls no builtin gives way, as decision 3's second option needs. Tested by `tests/sundry/task_time_slice.pl` and `tests/slow/task_slice_fuzz.pl`.
+- f54d3d07: a task actor's kill passes `catch/3` by, as a thread actor's does, so a recovery that loops can't keep it going; and a cancel from another thread is taken at the task's next goal, so a task that never yields can be killed, sliced or not. Tested by `tests/sundry/actor_kill_uncaught.pl` and `tests/sundry/task_cancel_unsliced.pl`.
 
 ### Order of work
 
@@ -458,7 +459,7 @@ Both were bugs for any program with task actors, sandbox or not. Both were fixed
    - Past either, the limit stays passed, and each goal throws `error('$abort'(sandbox_limit), sandbox)`, which `catch/3` passes by, as it does an abort caught once. A cleanup's or a recovery's goals are thrown at too, so neither keeps the actor going. Library code inside `sig_atomic/1` isn't, so it isn't left half done; a sandbox's or `user`'s goal is even there, as `setup_call_cleanup/3` runs its setup so.
    - The actor's own catcher (`'$actor_task_body'`) starts its handler with `'$task_death_path'`, and `'$call_cleanup'` stops the throws as it takes the ball when a handler starts so, before the handler's `call/1` is a goal to throw at. The death path then runs, and gives the limit's reason from `'$task_limit_out'/1`.
    - A sandbox's spawns go to a thread of their own, `'$node_sandbox_I'`, started by its first spawn as `'$node'` is; the spawner facts are kept by `node` or `sandbox(Tag)`.
-   - Found in building: a task actor's kill is thrown once, as `unwind(abort)`, so `catch(loop, _, loop)` outlives `actor_exit(P, kill)`. A task that never yields can't be killed from another thread at all, as a cancel is taken up only when it yields. Both stand for actors outside sandboxes; a sandbox's limits don't rely on them.
+   - Found in building: a task actor's kill was thrown once, as `unwind(abort)`, so `catch(loop, _, loop)` outlived `actor_exit(P, kill)`; and a task that never yielded couldn't be killed from another thread at all, as a cancel was taken up only when it yielded. A sandbox's limits didn't rely on either. Both fixed on main as f54d3d07 (*Fixed on main*).
    - Found in building: a thread's `stack_limit` didn't count the solutions `findall/3` and its kind collect, so `findall/3` of 3,000,000 passed a 10 MB limit in a thread, and one that never ends held the memory its budget allowed. They are counted now, for threads as well, and checked as the queue grows.
    - Found in building, open: as decided, any message renews the budget, so an actor that sends itself messages, or two of a sandbox that send each other theirs, renew it for ever. Each is still bounded per message, and holds up only its own sandbox's thread.
    - Found in building: a goal of builtins only, called unqualified from library code, runs in that library's module, so the rule above would spare it inside `sig_atomic/1`. Webnodes always runs a sandbox's goal qualified, by its module or `user`, so it is thrown at there.
