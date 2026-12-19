@@ -661,14 +661,16 @@ an instantiation error for one.
 *stream(S)* or *terms(List)*. A clause must be for that module and not a
 system predicate or an expansion hook (*term_expansion/2*,
 *goal_expansion/2*), and has its body guarded. A directive may declare the
-module's own predicates dynamic, discontiguous, multifile and so on,
-declare an operator, which stays the module's own, set a flag
-*sandbox:safe_prolog_flag/2* allows, load a library by a relative path,
-or be a goal *safe_call/1* runs; *sandbox:safe_directive/1* allows more.
-*initialization/1* goals run once the rest is loaded, and then each clause
-body must pass *safe_goal/1* unless the options have *check(false)*. A
-refusal throws, leaving what was loaded so far, so load into a module of
-its own, as with *in_temporary_module/3*.
+module's own predicates dynamic, discontiguous, multifile, public,
+meta_predicate or thread_local, but not tabled, declare an operator, which
+stays the module's own, set a flag *sandbox:safe_prolog_flag/2* allows,
+load a library by a relative path, or be a goal *safe_call/1* runs;
+*sandbox:safe_directive/1* allows more. Grammar rules are translated, but
+no *term_expansion/2* hook runs on the source. *initialization/1* goals
+run once the rest is loaded, and then each clause body must pass
+*safe_goal/1* unless the options have *check(false)*. A refusal throws,
+leaving what was loaded so far, so load into a module of its own, as with
+*in_temporary_module/3*.
 
 As in *SWI-Prolog*, *predicate_property/2* also answers *defined*,
 *interpreted*, *number_of_clauses(N)* and *number_of_rules(N)*, and for

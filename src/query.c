@@ -398,12 +398,6 @@ static void free_slot_pages(slot_page *a)
 	}
 }
 
-// What the query has in use, against a thread's stack_limit(Bytes) or a
-// sandbox's memory: frames, choices, trail, slots, heap, the global store
-// terms escape to, and the solutions findall/3 and its kind are collecting.
-// It is worked out only when an area takes a new page or a queue grows, which
-// is rare, and the engine throws on its next goal, where a throw is safe.
-
 // An area failed to grow, so the query ends: unless a sandbox's account refused the memory, when the goal fails or
 // throws as its caller has it and the actor is past its limit (alloc_account_open()).
 
@@ -421,6 +415,12 @@ static void out_of_memory(query *q)
 
 	q->oom = q->error = true;
 }
+
+// What the query has in use, against a thread's stack_limit(Bytes) or a
+// sandbox's memory: frames, choices, trail, slots, heap, the global store
+// terms escape to, and the solutions findall/3 and its kind are collecting.
+// It is worked out only when an area takes a new page or a queue grows, which
+// is rare, and the engine throws on its next goal, where a throw is safe.
 
 void check_stack_limit(query *q)
 {
@@ -2074,6 +2074,7 @@ static void try_me(query *q, unsigned num_vars)
 	f->initial_slots = f->actual_slots = num_vars;
 	f->heap_pinned = f->holds_managed = false;
 	f->trails = 0;
+	q->try_tp = q->st.tp;
 	q->total_matches++;
 
 	for (unsigned i = 0; i < num_vars; i++) {
@@ -2160,6 +2161,102 @@ static void restart_run(query *q, frame *f)
 	f->slots = q->st.sp_page->slots;
 }
 
+// The entries from w naming the frame a last call reuses or the new one it ends, but for layouts: as in
+// drop_frame_entries(), those near the top move out and the rest die where they lie, the counts saying when all are
+// found. Moving all above w made a deep recursion quadratic, as each last call passed over what deeper calls left.
+// One naming the new frame's index from before try_me(), left by a frame that had the index, is dropped if passed but
+// not counted, as its count doesn't include it.
+
+static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new, pl_idx w)
+{
+	const pl_ctx c1 = q->st.cur_ctx, c2 = q->st.fp;
+
+	if (w >= q->st.tp)
+		return;
+
+	if (q->residue_depth || q->residue_sticky) {
+		for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+			const trail *tr = get_trail(q, r);
+
+			if (is_dead_trail(tr))
+				continue;
+
+			if (!is_frame_layout(tr) && ((tr->val_ctx == c1) || (tr->val_ctx == c2)))
+				continue;
+
+			if (w != r)
+				*get_trail(q, w) = *tr;
+
+			w++;
+		}
+
+		while (q->st.tp > w)
+			pop_trail(q);
+
+		return;
+	}
+
+	const bool unknown = (f_cur->trails == UINT16_MAX) || (f_new->trails == UINT16_MAX);
+	unsigned left = unknown ? UINT_MAX : (unsigned)f_cur->trails + f_new->trails;
+
+	if (!left)
+		return;
+
+	const pl_idx reach = 64 + 4 * ((pl_idx)f_cur->trails + f_new->trails);
+	const pl_idx top = (q->st.tp - w) > reach ? q->st.tp - reach : w;
+	pl_idx to = top;
+
+	for (pl_idx r = top, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if (is_dead_trail(tr))
+			continue;
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if (left && ((tr->val_ctx == c1) || (r >= q->try_tp)))
+				left--;
+
+			if (!is_frame_layout(tr))
+				continue;
+		}
+
+		if (to != r)
+			*get_trail(q, to) = *tr;
+
+		to++;
+	}
+
+	while (q->st.tp > to)
+		pop_trail(q);
+
+	for (pl_idx lo = w, hi = top; left && (lo < hi); ) {
+		pl_idx r = lo++;
+		trail *tr = get_trail(q, r);
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if ((tr->val_ctx == c1) || (r >= q->try_tp))
+				left--;
+
+			if (!is_frame_layout(tr))
+				kill_trail(tr);
+		}
+
+		if (!left || (lo == hi))
+			break;
+
+		r = --hi;
+		tr = get_trail(q, r);
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if ((tr->val_ctx == c1) || (r >= q->try_tp))
+				left--;
+
+			if (!is_frame_layout(tr))
+				kill_trail(tr);
+		}
+	}
+}
+
 // Note: TCO's clause might not be the caller clause, nor even the caller's
 // predicate... hence passing num_vars.
 
@@ -2220,24 +2317,7 @@ static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 	if (w < q->hook_tp)
 		w = q->hook_tp;
 
-	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
-		trail *tr = get_trail(q, r);
-
-		if (is_dead_trail(tr))
-			continue;
-
-		if (!is_frame_layout(tr) && ((tr->val_ctx == q->st.cur_ctx) || (tr->val_ctx == q->st.fp)))
-			continue;
-
-		if (w != r)
-			*get_trail(q, w) = *tr;
-
-		w++;
-	}
-
-	while (q->st.tp > w)
-		pop_trail(q);
-
+	drop_reused_entries(q, f_cur, f_new, w);
 	f_cur->tp = q->st.tp;
 	f_cur->trails = 0;
 	q->st.sp = f_cur->slots + f_cur->actual_slots;
