@@ -1,0 +1,6 @@
+links_held: [recorded,reachable,spawns]-recorded
+webnodes_held: [recorded,reachable,spawns]-recorded
+budget_sweep: [no_child-no_place,recorded-no_place]
+sliced: [ok,recorded,no_place]
+code_loading: []-held
+dup_ref: [ok,ok,resource_error(max_spawns)]-2-no_place

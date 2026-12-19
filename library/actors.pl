@@ -185,7 +185,9 @@ actor_spawn(Goal, Pid, Opts) :-
 
 % A sandboxed actor's spawn: a task actor here, in its sandbox, with no options but link(true), monitor(Ref) and
 % trap_exit(true), counted under its peer's max_spawns, else resource_error(max_spawns). library(actors/webnodes)
-% holds a place for it under Key, and gives it to the new actor or back. With no node there is no peer to count it.
+% holds a place for it under Key, and records the new actor before it can run, or gives the place back. With no node
+% there is no peer to count it. Signals and limits wait till all is done, so none can leave a place held or the new
+% actor unrecorded, and its options go on last, as a link can yield and let it run.
 
 '$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts) :-
 	(	member(O, Opts), \+ '$actor_sandbox_opt'(O)
@@ -196,13 +198,16 @@ actor_spawn(Goal, Pid, Opts) :-
 	->	'$actor_spawn_task'(Goal, Pid, Opts)
 	;	task_self(Me),
 		'$actor_ref'(Key),
-		(	'$actor_sandbox'(room(Tag, Me, Key)) -> true
-		;	throw(error(resource_error(max_spawns), actor_spawn/3))
-		),
-		catch('$actor_spawn_task'(Goal, Pid, Opts), E, ('$actor_sandbox'(release(Key)), throw(E))),
-		( integer(Pid) -> Id = Pid ; Pid = Id@_ ),
-		'$actor_sandbox'(made(Key, Me, Id))
+		sig_atomic('$actor_spawn_counted'(Tag, Me, Key, Goal, Pid, Opts))
 	).
+
+'$actor_spawn_counted'(Tag, Me, Key, Goal, Pid, Opts) :-
+	(	'$actor_sandbox'(room(Tag, Me, Key)) -> true
+	;	throw(error(resource_error(max_spawns), actor_spawn/3))
+	),
+	catch('$task_create_actor'('$actor_task_body'(Goal), Id, Pid), E, ('$actor_sandbox'(release(Key, Me)), throw(E))),
+	'$actor_sandbox'(made(Key, Me, Id)),
+	'$actor_spawn_opts'(Id, Opts).
 
 '$actor_sandbox_opt'(O) :- var(O), !, fail.
 '$actor_sandbox_opt'(link(true)).

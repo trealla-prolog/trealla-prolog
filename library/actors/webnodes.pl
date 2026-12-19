@@ -87,12 +87,15 @@ unless the peer closed it first.
 :- dynamic(pg_mon/2).		% Pid, Ref: '$pg''s monitor of a member on this node
 :- dynamic(code_text/4).	% Module, Hash, Text, From: a module that may be sent, its text as it loaded, From file(F) or peer(Name)
 :- dynamic(code_broken/2).	% Module, Error: a module whose text from a peer failed as it loaded, refused till the node restarts
-:- dynamic(loading_code/1).	% Module: while '$node' loads Module's text from a peer
+:- dynamic(loading_code/1).	% Module: while '$node' or a sandbox's thread loads Module's text from a peer
 :- dynamic(sandbox_loading/2).	% Module, Names: while a sandbox's thread loads Module's text, its entry's modules(Names)
 
 :- initialization(catch(mutex_create(_, [alias('$webnodes')]), _, true)).
 
-locked(G) :- with_mutex('$webnodes', G).
+% Signals and time slices wait till the goal is done, so no task is suspended holding the lock, which its thread's root
+% would then be refused (mutex_lock/1).
+
+locked(G) :- with_mutex('$webnodes', sig_atomic(G)).
 
 % Puts each of News in, then takes out the facts matching Old that were there before, so a reader without the lock
 % finds the old or the new, never neither: assertz puts News after them. One thread at a time writes Old's facts, so
@@ -1343,7 +1346,7 @@ sandboxed(T, R, _, C, T) :-
 code_needed(Opts, Mods, N) :-
 	is_list(Opts),
 	memberchk(code(Hs), Opts),
-	catch(code_missing(Hs, Missing), E, true),
+	catch(locked(code_missing(Hs, Missing)), E, true),
 	(	nonvar(E) -> N = error(E)
 	;	Missing == [] -> fail
 	;	member(M-_, Missing), \+ memberchk(M, Mods) -> N = error(error(permission_error(load, code, M), actor_spawn/3))
@@ -1494,7 +1497,9 @@ sandbox_actor_primitive(actor_exit(_, _)).
 
 % For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list; a
 % connected peer of its entry; and a place under its peer's max_spawns for a spawn, held under Key and given to the
-% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2).
+% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2). The new actor
+% is recorded before the lock, for which a task can yield and let it run, and its place given back after, so the
+% count is one high meanwhile, never low. A place given back is one, so a Ref or Key held twice takes two.
 
 sandbox_hook(name(Tag, N)) :-
 	sandbox_entry(Tag, r(Names, _, _, _)),
@@ -1506,12 +1511,13 @@ sandbox_hook(peer(Tag, Node)) :-
 sandbox_hook(room(Tag, Me, Key)) :-
 	locked(sandbox_room(Tag, Me, Key)).
 sandbox_hook(made(Key, Me, Id)) :-
-	locked((
-		retractall(spawned_by(_, pending(Key))),
-		(spawned_by(Name, Me) -> assertz(spawned_by(Name, Id)) ; true)
-	)).
-sandbox_hook(release(Key)) :-
-	locked(retractall(spawned_by(_, pending(Key)))).
+	(spawned_by(Name, Me) -> assertz(spawned_by(Name, Id)) ; true),
+	give_back(Key, Me).
+sandbox_hook(release(Key, Me)) :-
+	give_back(Key, Me).
+
+give_back(Key, Me) :-
+	(spawned_by(Name, Me) -> locked(ignore(retract(spawned_by(Name, pending(Key))))) ; true).
 
 sandbox_entry(Tag, R) :-
 	node(self(_, _, _, keys(Ps, _, _), _), _),
@@ -1633,7 +1639,7 @@ control(spawn(Ref, From0, Goal, Opts), c(Name, Inc, _, D0)) :-
 	peer_pid(From0, Name, From),
 	(	is_list(Opts), (memberchk(monitor(MRef), Opts) -> ground(MRef) ; true) ->
 		catch(spawn_on_node(spawn(Name, Inc, D0, Ref, From, Goal, Opts)), E,
-			(locked(retractall(spawned_by(Name, pending(Ref)))), answer(Name, Inc, spawned(Ref), error(E))))
+			(locked(ignore(retract(spawned_by(Name, pending(Ref))))), answer(Name, Inc, spawned(Ref), error(E))))
 	;	answer(Name, Inc, spawned(Ref), error(error(domain_error(spawn_options, Opts), actor_spawn/3)))
 	).
 control(spawned(Ref, R), c(Name, _, _, D0)) :-
@@ -2316,7 +2322,8 @@ code_texts(Missing, Bundle, Texts) :-
 
 % On the far node, on thread '$node' or a sandbox's, so a load and the spawns after it go in order: Hashes, each M-H, as a spawn's
 % code(Hashes) names them, and those this node lacks. A module held at another version, or one this node has of its
-% own, raises, as does one whose text failed: a node holds one version of a module till it restarts.
+% own, raises, as does one whose text failed: a node holds one version of a module till it restarts. One loading is
+% lacked, so a check on a reader answers need_code for it; checks take the lock, under which a load ends in one step.
 
 code_missing(Hs, Missing) :-
 	(	is_list(Hs), forall(member(X, Hs), (nonvar(X), X = M-H, atom(M), valid_hex(H, 40))) -> true
@@ -2328,6 +2335,7 @@ code_held(M, H) :-
 	(	code_text(M, H, _, _) -> true
 	;	code_broken(M, E) -> throw(E)
 	;	code_text(M, _, _, _) -> throw(error(permission_error(modify, module, M), actor_spawn/3))
+	;	loading_code(M) -> fail
 	;	current_module(M), current_predicate(M:_) -> throw(error(permission_error(modify, module, M), actor_spawn/3))
 	;	fail
 	).
@@ -2358,13 +2366,23 @@ load_one(T, Name, L) :-
 		code_hash(Text, H1),
 		(H1 == H -> true ; throw(error(domain_error(node_code_hash, H), actor_spawn/3))),
 		check_text(M, Text, L),
-		assertz(loading_code(M)),
-		catch(load_as(L, M, Text), E, true),
-		retractall(loading_code(M)),
-		(	var(E) -> locked(assertz(code_text(M, H, Text, peer(Name))))
-		;	assertz(code_broken(M, E)),
-			throw(E)
+		locked(load_claim(M, H, Held)),
+		(	Held == true -> true
+		;	catch(load_as(L, M, Text), E, true),
+			(	var(E) -> locked((assertz(code_text(M, H, Text, peer(Name))), retractall(loading_code(M))))
+			;	locked((assertz(code_broken(M, E)), retractall(loading_code(M)))),
+				throw(E)
+			)
 		)
+	).
+
+% M's load is this thread's, unless another's has loaded it since, or is loading it, which raises.
+
+load_claim(M, H, Held) :-
+	(	code_held(M, H) -> Held = true
+	;	loading_code(M) -> throw(error(permission_error(modify, module, M), actor_spawn/3))
+	;	assertz(loading_code(M)),
+		Held = false
 	).
 
 may_load(trusted, _) :- !.
@@ -2638,7 +2656,7 @@ spawn_one(M) :-
 % or sandboxed peer is recorded in spawned_by/2 even if node down took its place first.
 
 node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
-	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(code_missing(Hs, Missing), E0, true)
+	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch(locked(code_missing(Hs, Missing)), E0, true)
 	;	Opts = Opts0, Missing = []
 	),
 	(	nonvar(E0) -> E = E0
@@ -2647,7 +2665,7 @@ node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
 	;	E = undone
 	),
 	locked((
-		retractall(spawned_by(Name, pending(Ref))),
+		ignore(retract(spawned_by(Name, pending(Ref)))),
 		(var(E), integer(Id), level_of(Name, L), L \== trusted -> assertz(spawned_by(Name, Id)) ; true)
 	)),
 	(	var(E) -> true
