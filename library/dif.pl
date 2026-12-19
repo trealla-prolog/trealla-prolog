@@ -50,8 +50,8 @@ trial_apart(X, Y, Apart) :-
     '$sto_watch'(_, W),
     Apart = A.
 
-% Inspect a plain copy: \=/2 on the attributed terms sees this very
-% constraint. Acyclic constraints need no remove-and-repost cycle.
+% Inspect a plain copy: \=/2 on the attributed terms sees this very constraint. A pair that may still unify keeps its
+% goal, cyclic or not: reposting it with dif/2 woke every constraint its trial met to repost too, exponential in nesting.
 reinforce_goals([], []).
 reinforce_goals([(L \== R)|Goals0], [Goal|Goals]) :-
     Goal = (
@@ -61,13 +61,7 @@ reinforce_goals([(L \== R)|Goals0], [Goal|Goals]) :-
         (   Apart == true ->
             term_variables(L-R, Vars),
             dif:vars_remove_goal(Vars, L \== R)
-        ;   acyclic_term(LC),
-            acyclic_term(RC),
-            unify_with_occurs_check(LC, RC) ->
-            L \== R
-        ;   term_variables(L-R, Vars),
-            dif:vars_remove_goal(Vars, L \== R),
-            dif:dif(L, R)
+        ;   L \== R
         )
     ),
     reinforce_goals(Goals0, Goals).
