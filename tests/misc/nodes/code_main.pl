@@ -97,7 +97,7 @@ loader :-
 	say(syntax_error, E1),
 	(current_predicate(bad1:_) -> say(syntax_error_loaded, yes) ; say(syntax_error_loaded, no)),
 	code_hash_of(':- module(bad2, []).\n', H2),
-	catch(webnodes:load_texts([code(bad2, H2, ':- module(bad2, []).\nx.\n')], test), error(E2, _), true),
+	catch(webnodes:load_texts([code(bad2, H2, ':- module(bad2, []).\nx.\n')], test, trusted), error(E2, _), true),
 	(E2 = domain_error(node_code_hash, _) -> say(wrong_hash, domain_error(node_code_hash)) ; say(wrong_hash, E2)),
 	load(bad3, ':- module(other, []).\n', E3),
 	say(other_module, E3),
@@ -118,7 +118,7 @@ loader :-
 
 load(M, Text, E) :-
 	code_hash_of(Text, H),
-	catch((webnodes:load_texts([code(M, H, Text)], test), E = ok), error(E0, _), true),
+	catch((webnodes:load_texts([code(M, H, Text)], test, trusted), E = ok), error(E0, _), true),
 	(var(E) -> (E0 = syntax_error(_) -> E = syntax_error ; E = E0) ; true).
 
 code_hash_of(Text, H) :- webnodes:code_hash(Text, H).

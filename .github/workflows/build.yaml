@@ -151,6 +151,8 @@
             diff tests/misc/nodes_dial_timeout.expected nodes_dial_timeout.out
             ./tpl -q -f tests/misc/nodes_pg_swap.pl -g halt > nodes_pg_swap.out
             diff tests/misc/nodes_pg_swap.expected nodes_pg_swap.out
+            ./tpl -q -f tests/misc/nodes_swap_close.pl -g halt > nodes_swap_close.out
+            diff tests/misc/nodes_swap_close.expected nodes_swap_close.out
             bash tests/misc/nodes_wss.sh > nodes_wss.out
             diff tests/misc/nodes_wss.expected nodes_wss.out
         - name: Tool loop, MCP and A2A

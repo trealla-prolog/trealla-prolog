@@ -61,5 +61,12 @@ long_list_ends: resource_error(stack)
 caught_long_list_ends: resource_error(stack)
 findall_list_ends: resource_error(stack)
 renewed_by_messages: true
+sent_code_runs: got-(21===>done)
+sent_code_wipes_own: got-[ledger(1)]
+sent_code_reads_own: got-none
+sent_code_limited: inference_limit_exceeded
+off_the_list: permission_error(load,code,boxoff)
+unsafe_clause: permission_error(call,sandboxed,shell(A))
+goal_directive: permission_error(execute,sandboxed_directive,(:- assertz(count(0))))
 insecure: existence_error(node,'ws://10.255.255.1:3466/node')-insecure
 rate_limited: yes
