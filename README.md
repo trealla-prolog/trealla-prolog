@@ -661,14 +661,16 @@ an instantiation error for one.
 *stream(S)* or *terms(List)*. A clause must be for that module and not a
 system predicate or an expansion hook (*term_expansion/2*,
 *goal_expansion/2*), and has its body guarded. A directive may declare the
-module's own predicates dynamic, discontiguous, multifile and so on,
-declare an operator, which stays the module's own, set a flag
-*sandbox:safe_prolog_flag/2* allows, load a library by a relative path,
-or be a goal *safe_call/1* runs; *sandbox:safe_directive/1* allows more.
-*initialization/1* goals run once the rest is loaded, and then each clause
-body must pass *safe_goal/1* unless the options have *check(false)*. A
-refusal throws, leaving what was loaded so far, so load into a module of
-its own, as with *in_temporary_module/3*.
+module's own predicates dynamic, discontiguous, multifile, public,
+meta_predicate or thread_local, but not tabled, declare an operator, which
+stays the module's own, set a flag *sandbox:safe_prolog_flag/2* allows,
+load a library by a relative path, or be a goal *safe_call/1* runs;
+*sandbox:safe_directive/1* allows more. Grammar rules are translated, but
+no *term_expansion/2* hook runs on the source. *initialization/1* goals
+run once the rest is loaded, and then each clause body must pass
+*safe_goal/1* unless the options have *check(false)*. A refusal throws,
+leaving what was loaded so far, so load into a module of its own, as with
+*in_temporary_module/3*.
 
 As in *SWI-Prolog*, *predicate_property/2* also answers *defined*,
 *interpreted*, *number_of_clauses(N)* and *number_of_rules(N)*, and for
@@ -4009,6 +4011,46 @@ kills or code. As it can send only to those names and actors, it can't
 answer a Pid this node hands it: its reply to an `actor_call/3,4` from
 this node is dropped, and the call times out.
 
+A peer *sandboxed(Opts)* may do what a restricted one may, with the same
+options, and may also spawn any goal that `safe_goal/1` of
+`library(sandbox)` passes, refused with that check's error, such as
+`permission_error(call, sandboxed, halt)`. An unqualified goal runs in a
+module of its entry's own, `'$sandbox_I'` for the I-th entry of
+*peers(...)*, whose `assert/1`, `retract/1` and `clause/2` see only its
+own predicates, and one of a module the peer sent runs in that module,
+kept apart the same way. Neither may call into another module but those
+its entry may send, the builtins, and a library that keeps no dynamic
+predicate, called qualified, as `lists:member(X, L)`. A call into the
+node's own modules, another sandbox's, or a library holding the node's
+state, as `library(actors/webnodes)` and `library(http/http_dispatch)`
+do, raises `permission_error(call, sandboxed, M:G)`, when checked and
+when a goal built as the actor runs is called; so it reaches the node's
+code only through an entry point. Every actor of a sandbox, entry points
+included, runs on a thread of the entry's own and ends, whatever it
+catches, past *budget(N)* inferences on any one message it takes,
+10,000,000 unless given, with reason `inference_limit_exceeded`, or past
+*memory(Bytes)*, 64 MB unless given, with reason
+`resource_error(stack)`. Each may reach by Pid only actors of its own
+sandbox, by name only the *names(Names)*, to send to, call or monitor,
+and on another node only a connected peer of its entry; anything else
+raises `permission_error(access, actor, P)`. Its own spawns make task
+actors here, counted under the peer's *max_spawns(N)*, with a restricted
+peer's options only. The peer may send with a spawn's *code(Modules)*
+the modules *modules(Names)* lists, none unless given, and
+`node_start/1` refuses a name on two sandboxed entries' lists with
+`permission_error(share, module, M)`. A sent module loads through
+`safe_load/2`; its directives may declare predicates and operators, set
+the flags the check allows, and load libraries and the modules on that
+list held here, but run no goal: a spawn needing a text with a goal
+directive or `initialization/1` raises `permission_error(execute,
+sandboxed_directive, (:- D))`. The budget counts bigint arithmetic's
+work and password hashing's iterations, but any other builtin as one
+inference however long it runs. The memory limit counts what an actor
+allocates, strings, bigints, facts and messages included, till they are
+freed, but not once it has ended what it left behind, and its timers end
+with it. So a peer trusted with nothing belongs on a node of its own, in
+a process with OS limits.
+
 `actor_spawn/3` with *node(URL)* starts the actor on that node, its
 goal's code already loaded there or sent with *code(Modules)*, a module
 or a list. A module goes only if its file has the directive
@@ -4018,16 +4060,17 @@ the far node loads them before the spawn. Each of those must have its
 own `node_code/1` and be loaded by its module's name, as
 `use_module(helper)`, or the spawn raises `existence_error(node_code,
 Spec)` before anything is sent. A node takes code only from a peer it
-trusts, and holds one version of a module till its process restarts:
-another raises `permission_error(modify, module, M)`. A message larger
-than the far node's limit raises `resource_error(max_message_size)`, and
-a cyclic one `type_error(acyclic_term, T)`, before anything is sent. A
-node that can't be reached, or that refuses the handshake for a wrong
-key, a host not allowed plain `ws://` or a certificate not trusted,
-raises `existence_error(node, Node)` from `node_connect/1`, a remote
-spawn and a remote `actor_whereis/2`; the last two also raise it if the
-node goes down before it answers. Only `node_connect/1` says why, in its
-error's context, so use it to find out.
+trusts, or from a sandboxed peer the modules its list names. It holds
+one version of a module till its process restarts: another raises
+`permission_error(modify, module, M)`. A message larger than the far
+node's limit raises `resource_error(max_message_size)`, and a cyclic one
+`type_error(acyclic_term, T)`, before anything is sent. A node that
+can't be reached, or that refuses the handshake for a wrong key, a host
+not allowed plain `ws://` or a certificate not trusted, raises
+`existence_error(node, Node)` from `node_connect/1`, a remote spawn and
+a remote `actor_whereis/2`; the last two also raise it if the node goes
+down before it answers. Only `node_connect/1` says why, in its error's
+context, so use it to find out.
 
 Process groups are Erlang's `pg`. `pg_join(Group, Pid, Card)` puts an
 actor of this node in Group, any ground term, with a Card saying what it
@@ -4040,9 +4083,9 @@ eventually consistent: a node sends a peer all its members as their
 connection comes up, then each join and leave, and drops a node's
 members as it goes down. So a node sees only the members of nodes it is
 connected to: connect them first, with `node_connect/1`, any send, or
-*seeds(URLs)*. Members go to trusted peers, and to restricted peers
-whose *names(...)* list `'$pg'`; without it neither side sees the
-other's.
+*seeds(URLs)*. Members go to trusted peers, and to restricted or
+sandboxed peers whose *names(...)* list `'$pg'`; without it neither side
+sees the other's.
 
 `monitor_nodes(true)` sends the caller `nodeup(Node)` and
 `nodedown(Node)`, Node the peer's own name, for each connection that

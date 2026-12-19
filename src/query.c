@@ -398,11 +398,29 @@ static void free_slot_pages(slot_page *a)
 	}
 }
 
+// An area failed to grow, so the query ends: unless a sandbox's account refused the memory, when the goal fails or
+// throws as its caller has it and the actor is past its limit (alloc_account_open()).
+
+static void out_of_memory(query *q)
+{
+	if (q->account && alloc_account_over(q->account)) {
+		q->oom = false;
+
+		if (!q->limit_out)
+			q->limit_out = LIMIT_STACK;
+
+		q->goal_trap = true;
+		return;
+	}
+
+	q->oom = q->error = true;
+}
+
 // What the query has in use, against a thread's stack_limit(Bytes) or a
-// sandbox's memory: frames, choices, trail, slots, heap, and the solutions
-// findall/3 and its kind are collecting. It is worked out only when an area
-// takes a new page or a queue grows, which is rare, and the engine throws on
-// its next goal, where a throw is safe.
+// sandbox's memory: frames, choices, trail, slots, heap, the global store
+// terms escape to, and the solutions findall/3 and its kind are collecting.
+// It is worked out only when an area takes a new page or a queue grows, which
+// is rare, and the engine throws on its next goal, where a throw is safe.
 
 void check_stack_limit(query *q)
 {
@@ -411,12 +429,13 @@ void check_stack_limit(query *q)
 
 	size_t slots = q->st.sp_page ? q->st.sp_page->base + (size_t)(q->st.sp - q->st.sp_page->slots) : 0;
 	size_t cells = q->heap_pages ? q->heap_pages->base + q->st.hp : 0;
+	cells += q->gheap_pages ? q->gheap_pages->base + q->st.ghp : 0;
 
 	for (unsigned i = 0; (i <= q->st.qnum) && (i < q->queues_alloc); i++)
 		cells += q->queues[i].queue ? q->queues[i].q_size : 0;
 
 	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
-		+ (size_t)q->st.tp * sizeof(trail) + slots * sizeof(slot) + cells * sizeof(cell);
+		+ (size_t)q->st.tp * sizeof(trail) + (slots + q->st.g_used) * sizeof(slot) + cells * sizeof(cell);
 
 	if (used > q->stack_limit)
 		q->stack_over = q->goal_trap = true;
@@ -465,7 +484,7 @@ static bool check_choice(query *q)
 
 	a = TPL_calloc(1, sizeof(choice_page));
 	if (!a) {
-		q->oom = q->error = true;
+		out_of_memory(q);
 		return false;
 	}
 
@@ -474,7 +493,7 @@ static bool check_choice(query *q)
 
 	if (!a->entries) {
 		TPL_free(a);
-		q->oom = q->error = true;
+		out_of_memory(q);
 		return false;
 	}
 
@@ -502,7 +521,7 @@ bool check_frame(query *q, unsigned max_vars)
 			page_idx + 1, (page_idx + 1) * 2);
 
 		if (!pages) {
-			q->oom = q->error = true;
+			out_of_memory(q);
 			return false;
 		}
 
@@ -514,7 +533,7 @@ bool check_frame(query *q, unsigned max_vars)
 	if (!q->frame_pages[page_idx]) {
 		frame *frames = TPL_calloc(FRAME_PAGE_SIZE, sizeof(frame));
 		if (!frames) {
-			q->oom = q->error = true;
+			out_of_memory(q);
 			return false;
 		}
 
@@ -543,7 +562,7 @@ static bool next_slot_page(query *q, unsigned cnt)
 
 		if (!b) {
 			TPL_free(slots);
-			q->oom = q->error = true;
+			out_of_memory(q);
 			return false;
 		}
 
@@ -602,7 +621,7 @@ void add_vgen(query *q, const slot *e, uint32_t val)
 {
 	if (((q->vgens_used + 1) * 2) > q->vgens_size) {
 		if (!vgens_grow(q)) {
-			q->oom = q->error = true;
+			out_of_memory(q);
 			return;
 		}
 	}
@@ -621,7 +640,7 @@ void add_vgen(query *q, const slot *e, uint32_t val)
 bool check_slot(query *q, unsigned cnt)
 {
 	if (cnt > UINT32_MAX - 2) {
-		q->oom = q->error = true;
+		out_of_memory(q);
 		return false;
 	}
 
@@ -713,6 +732,7 @@ bool alloc_global(query *q, pl_ctx *ctx, unsigned *var_num)
 		f->initial_slots = f->actual_slots = size;
 		f->prev = CTX_NUL;
 		q->g_chunks[k] = chunk;
+		check_stack_limit(q);
 	}
 
 	memset(q->g_chunks[k] + off, 0, sizeof(slot));
@@ -752,7 +772,7 @@ bool check_trail(query *q)
 
 	a = TPL_calloc(1, sizeof(trail_page));
 	if (!a) {
-		q->oom = q->error = true;
+		out_of_memory(q);
 		return false;
 	}
 
@@ -761,7 +781,7 @@ bool check_trail(query *q)
 
 	if (!a->entries) {
 		TPL_free(a);
-		q->oom = q->error = true;
+		out_of_memory(q);
 		return false;
 	}
 
@@ -2054,6 +2074,7 @@ static void try_me(query *q, unsigned num_vars)
 	f->initial_slots = f->actual_slots = num_vars;
 	f->heap_pinned = f->holds_managed = false;
 	f->trails = 0;
+	q->try_tp = q->st.tp;
 	q->total_matches++;
 
 	for (unsigned i = 0; i < num_vars; i++) {
@@ -2140,6 +2161,102 @@ static void restart_run(query *q, frame *f)
 	f->slots = q->st.sp_page->slots;
 }
 
+// The entries from w naming the frame a last call reuses or the new one it ends, but for layouts: as in
+// drop_frame_entries(), those near the top move out and the rest die where they lie, the counts saying when all are
+// found. Moving all above w made a deep recursion quadratic, as each last call passed over what deeper calls left.
+// One naming the new frame's index from before try_me(), left by a frame that had the index, is dropped if passed but
+// not counted, as its count doesn't include it.
+
+static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new, pl_idx w)
+{
+	const pl_ctx c1 = q->st.cur_ctx, c2 = q->st.fp;
+
+	if (w >= q->st.tp)
+		return;
+
+	if (q->residue_depth || q->residue_sticky) {
+		for (pl_idx r = w, end = q->st.tp; r < end; r++) {
+			const trail *tr = get_trail(q, r);
+
+			if (is_dead_trail(tr))
+				continue;
+
+			if (!is_frame_layout(tr) && ((tr->val_ctx == c1) || (tr->val_ctx == c2)))
+				continue;
+
+			if (w != r)
+				*get_trail(q, w) = *tr;
+
+			w++;
+		}
+
+		while (q->st.tp > w)
+			pop_trail(q);
+
+		return;
+	}
+
+	const bool unknown = (f_cur->trails == UINT16_MAX) || (f_new->trails == UINT16_MAX);
+	unsigned left = unknown ? UINT_MAX : (unsigned)f_cur->trails + f_new->trails;
+
+	if (!left)
+		return;
+
+	const pl_idx reach = 64 + 4 * ((pl_idx)f_cur->trails + f_new->trails);
+	const pl_idx top = (q->st.tp - w) > reach ? q->st.tp - reach : w;
+	pl_idx to = top;
+
+	for (pl_idx r = top, end = q->st.tp; r < end; r++) {
+		const trail *tr = get_trail(q, r);
+
+		if (is_dead_trail(tr))
+			continue;
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if (left && ((tr->val_ctx == c1) || (r >= q->try_tp)))
+				left--;
+
+			if (!is_frame_layout(tr))
+				continue;
+		}
+
+		if (to != r)
+			*get_trail(q, to) = *tr;
+
+		to++;
+	}
+
+	while (q->st.tp > to)
+		pop_trail(q);
+
+	for (pl_idx lo = w, hi = top; left && (lo < hi); ) {
+		pl_idx r = lo++;
+		trail *tr = get_trail(q, r);
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if ((tr->val_ctx == c1) || (r >= q->try_tp))
+				left--;
+
+			if (!is_frame_layout(tr))
+				kill_trail(tr);
+		}
+
+		if (!left || (lo == hi))
+			break;
+
+		r = --hi;
+		tr = get_trail(q, r);
+
+		if ((tr->val_ctx == c1) || (tr->val_ctx == c2)) {
+			if ((tr->val_ctx == c1) || (r >= q->try_tp))
+				left--;
+
+			if (!is_frame_layout(tr))
+				kill_trail(tr);
+		}
+	}
+}
+
 // Note: TCO's clause might not be the caller clause, nor even the caller's
 // predicate... hence passing num_vars.
 
@@ -2200,24 +2317,7 @@ static void reuse_frame(query *q, unsigned num_vars, unsigned barriers)
 	if (w < q->hook_tp)
 		w = q->hook_tp;
 
-	for (pl_idx r = w, end = q->st.tp; r < end; r++) {
-		trail *tr = get_trail(q, r);
-
-		if (is_dead_trail(tr))
-			continue;
-
-		if (!is_frame_layout(tr) && ((tr->val_ctx == q->st.cur_ctx) || (tr->val_ctx == q->st.fp)))
-			continue;
-
-		if (w != r)
-			*get_trail(q, w) = *tr;
-
-		w++;
-	}
-
-	while (q->st.tp > w)
-		pop_trail(q);
-
+	drop_reused_entries(q, f_cur, f_new, w);
 	f_cur->tp = q->st.tp;
 	f_cur->trails = 0;
 	q->st.sp = f_cur->slots + f_cur->actual_slots;
@@ -2332,7 +2432,7 @@ static void commit_frame(query *q, bool head_has_vars)
 
 	clause *cl = &q->st.dbe->cl;
 	frame *f = GET_CURR_FRAME();
-	const uint32_t caller_mid = q->st.m->id;
+	const uint32_t caller_mid = q->call_mid = q->st.m->id;
 
 	bool is_det = !head_has_vars && cl->is_unique
 		&& !q->st.pr->is_var_in_head && !q->st.pr->is_var_in_first_arg
@@ -3792,6 +3892,27 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	return pr ? thread_local_shadow(pr) : NULL;
 }
 
+// In a sandbox's task, its own code's database builtins find only predicates of that sandbox's modules, and a
+// library's only those of libraries and that sandbox: an explicit module, or a library's lookup falling through to
+// user, would reach the node's facts or another sandbox's. The node's own code, as an entry point, isn't held to it.
+
+bool sandbox_db_barred(query *q, const predicate *pr)
+{
+	if (!pr || !q->sandbox)
+		return false;
+
+	const module *cm = q->st.m, *pm = pr->m;
+	bool own = pm->is_sandbox && (pm->sandbox_tag == q->sandbox);
+
+	if (cm->is_sandbox)
+		return !own;
+
+	if (cm->is_library)
+		return !own && !pm->is_library;
+
+	return false;
+}
+
 // Match HEAD :- BODY.
 
 bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
@@ -3800,6 +3921,9 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		cell *c = deref(q, get_head(p1), p1_ctx);
 		pl_ctx c_ctx = q->latest_ctx;
 		predicate *pr = find_db_predicate(q, m, c, false);
+
+		if (sandbox_db_barred(q, pr))
+			return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
 
 		if (!pr) {
 			bool found = false, evaluable = false;
@@ -3901,6 +4025,13 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		cell *c = p1;
 		pl_ctx c_ctx = p1_ctx;
 		predicate *pr = find_db_predicate(q, m, c, (is_retract == DO_CLAUSE) || (is_retract == DO_CLAUSE_STATIC));
+
+		if (sandbox_db_barred(q, pr)) {
+			if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC))
+				return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
+
+			return throw_error(q, p1, p1_ctx, "permission_error", "access,private_procedure");
+		}
 
 		if (!pr) {
 			bool found = false, evaluable = false;
@@ -4379,6 +4510,51 @@ query *query_running(void)
 
 static bool start_(query *q);
 
+// A budget pays for this much bigint work a goal: the digit operations of multiplying, about a nanosecond each.
+
+#define WORK_PER_GOAL 32
+
+// The bigint work since the last goal is paid for from the budget, and what is left caps the next goal's, as a
+// kill pending stops it: past either it fails, and throw_error() throws for the limit or the kill. Neither where
+// a block holds them off, nor on the death path, as the goal trap's aren't.
+
+static void charge_work(query *q)
+{
+	mp_work *w = mp_work_get();
+
+	if (w->done >= WORK_PER_GOAL) {
+		q->total_goals += w->done / WORK_PER_GOAL;
+		w->done %= WORK_PER_GOAL;
+	}
+
+	const uint64_t left = q->budget_at > q->total_goals ? q->budget_at - q->total_goals : 1;
+	w->cap = block_gives_way(q, false) && !q->death_path && !q->actor_down ? w->done + left * WORK_PER_GOAL : 0;
+	w->stop = block_gives_way(q, true) ? (const void*)&q->cancel_requested : NULL;
+	w->aborted = false;
+}
+
+// A builtin about to do work its one goal doesn't show, in a call that can't be stopped, pays for it from the budget
+// first: false where the budget can't, when throw_budget() ends the actor as the goal trap does.
+
+bool budget_pays(query *q, uint64_t goals)
+{
+	if (!q->budget)
+		return true;
+
+	q->total_goals += goals;
+	return !q->budget_at || (q->total_goals <= q->budget_at) || !block_gives_way(q, false) || q->death_path || q->actor_down;
+}
+
+bool throw_budget(query *q)
+{
+	if (!q->limit_out)
+		q->limit_out = LIMIT_BUDGET;
+
+	q->goal_trap = true;
+	q->did_throw = true;
+	return find_exception_handler_text(q, "error('$abort'(sandbox_limit),sandbox)");
+}
+
 // A task's slice, or a WASI top-level query's, is up. A task is not preempted inside sig_atomic/1, a
 // setup_call_cleanup/3 Setup or a tabled evaluation.
 
@@ -4390,11 +4566,25 @@ static bool slice_up(query *q)
 	return (monotonic_time_in_usec() / 1000) > q->yield_at;
 }
 
+// What a query allocates is charged to its account, if it has one, while it runs, and its bigint work to its budget:
+// one without a budget, run inside one with, isn't held to the other's.
+
 bool start(query *q)
 {
 	query *save = g_running;
+	const unsigned account = alloc_account_entered();
+	mp_work *w = mp_work_get();
+	const mp_work work = *w;
 	g_running = q;
+	alloc_account_enter(q->account);
+	*w = (mp_work){0};
+
+	if (q->budget)
+		charge_work(q);
+
 	bool ok = start_(q);
+	*w = work;
+	alloc_account_enter(account);
 	g_running = save;
 	return ok;
 }
@@ -4422,9 +4612,10 @@ static bool start_(query *q)
 #if USE_THREADS
 		// Not while a retry is pending: retry_choice() below would restore
 		// the choicepoint over the handler, and the signal, already taken
-		// off the queue, was lost. The next pass delivers it.
+		// off the queue, was lost. The next pass delivers it. Nor inside a
+		// block, but where a sandbox's gives way to a kill.
 
-		if (sig_t && list_count(&sig_t->signals) && !q->retry && !q->sig_block) {
+		if (sig_t && list_count(&sig_t->signals) && !q->retry && block_gives_way(q, true)) {
 			do_signal(q, sig_t);
 			proceed(q);
 		}
@@ -4472,8 +4663,14 @@ static bool start_(query *q)
 			const char *ball = NULL;
 
 			if (q->goal_trap != TRAP_SLICE) {
+				if (q->budget)
+					charge_work(q);
+
 				if (g_gc_every ? !(q->total_goals % g_gc_every) : q->gc_due)
 					gc_at_goal(q);
+
+				if (q->account && !q->stack_over && !q->limit_out && alloc_account_over(q->account))
+					q->stack_over = true;
 
 				if (q->stack_over) {
 					q->stack_over = false;
@@ -4485,7 +4682,7 @@ static bool start_(query *q)
 				} else if (q->inference_limit && (q->total_goals > q->inference_limit)) {
 					q->inference_limit = 0;
 					ball = "'$inference_limit_exceeded'";
-				} else if (q->cancel_due && !q->sig_block) {
+				} else if (q->cancel_due && block_gives_way(q, true)) {
 					q->cancel_due = false;
 
 					// An actor's is a kill, which catch/3 passes by, as a thread actor's thread_cancel/1 does, so a
@@ -4497,8 +4694,7 @@ static bool start_(query *q)
 				if (q->budget_at && (q->total_goals > q->budget_at) && !q->limit_out)
 					q->limit_out = LIMIT_BUDGET;
 
-				if (!ball && q->limit_out && !q->actor_down && !q->death_path
-					&& (!q->sig_block || (q->st.m == q->pl->user_m) || q->st.m->is_sandbox))
+				if (!ball && q->limit_out && !q->actor_down && !q->death_path && block_gives_way(q, false))
 					ball = "error('$abort'(sandbox_limit),sandbox)";
 
 				q->goal_trap = goal_trap_armed(q);
@@ -4961,7 +5157,9 @@ void query_destroy(query *q)
 
 	leave_live(q);
 	q->pl->q_cnt--;
+	const unsigned account = q->owns_account ? q->account : 0;
 	TPL_free(q);
+	alloc_account_close(account);
 }
 
 static query *query_create_(module *m, bool is_task)
@@ -5121,6 +5319,16 @@ void inherit_limits(query *subq, const query *q, bool fresh)
 	subq->limit_out = fresh ? 0 : q->limit_out;
 	subq->stack_limit = q->stack_limit;
 	subq->goal_trap = goal_trap_armed(subq);
+
+	// A task opens its own account; a subquery, or a task where none is free, charges its query's.
+
+	if (q->account) {
+		subq->account = subq->is_task ? alloc_account_open(q->stack_limit) : 0;
+		subq->owns_account = subq->account != 0;
+
+		if (!subq->account)
+			subq->account = q->account;
+	}
 }
 
 static query *create_subquery(query *q, cell *instr, bool is_task)
@@ -5131,6 +5339,7 @@ static query *create_subquery(query *q, cell *instr, bool is_task)
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
+	subq->block_held = q->block_held;
 	subq->sandbox = q->sandbox;				// a sandbox's tag holds in all it runs
 	inherit_limits(subq, q, false);
 	subq->st.fp = FIRST_STACK_FRAME;
@@ -5174,6 +5383,7 @@ static query *create_subquery_rebased(query *q, cell *instr, pl_idx num_cells, u
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;		// so a task joins the run queue of the thread that spawned it
 	subq->sig_block = q->sig_block;
+	subq->block_held = q->block_held;
 	subq->sandbox = q->sandbox;				// so a sandboxed actor's tasks and actors are its sandbox's too
 	inherit_limits(subq, q, is_task);
 	subq->st.fp = FIRST_STACK_FRAME;
@@ -5208,7 +5418,7 @@ query *query_create_task_rebased(query *q, cell *instr, unsigned num_vars)
 {
 	query *t = create_subquery_rebased(q, instr, instr->num_cells, num_vars, true);
 	if (!t) return NULL;
-	t->sig_block = 0;						// a task runs apart from its spawner
+	t->sig_block = t->block_held = 0;		// a task runs apart from its spawner
 	return t;
 }
 
@@ -5218,7 +5428,7 @@ query *query_create_task_code(query *q, cell *code, pl_idx num_cells, unsigned n
 {
 	query *t = create_subquery_rebased(q, code, num_cells, num_vars, true);
 	if (!t) return NULL;
-	t->sig_block = 0;
+	t->sig_block = t->block_held = 0;
 	return t;
 }
 
@@ -5233,6 +5443,7 @@ query *query_create_callback(query *q, module *m, cell *instr, unsigned num_vars
 	subq->out_of = q;
 	subq->thread_ptr = q->thread_ptr;
 	subq->sig_block = q->sig_block;
+	subq->block_held = q->block_held;
 	subq->sandbox = q->sandbox;
 	inherit_limits(subq, q, false);
 	subq->depth_limit = q->depth_limit;

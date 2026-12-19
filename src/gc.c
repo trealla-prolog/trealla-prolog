@@ -894,6 +894,20 @@ static void gc_move_slots(gc_state *m)
 	q->st.g_used = m->g_lo + m->live_slots;
 }
 
+// A live frame counts the entries above its tp naming it (add_trail()): one dropped here drops from its count too, or
+// a last call's reuse_frame() would scan on for it to the bottom.
+
+static void gc_uncount(query *q, const trail *tr, pl_idx r)
+{
+	if (is_dead_trail(tr) || !tr->val_ctx || is_global_ctx(tr->val_ctx) || (tr->val_ctx >= q->st.fp))
+		return;
+
+	frame *f = GET_FRAME(tr->val_ctx);
+
+	if ((r >= f->tp) && f->trails && (f->trails != UINT16_MAX))
+		f->trails--;
+}
+
 // Kept entries close up in order; a frame's saved position maps to the kept entries before it.
 
 static void gc_tidy_trail(gc_state *m)
@@ -902,8 +916,10 @@ static void gc_tidy_trail(gc_state *m)
 	pl_idx w = m->floor_tp;
 
 	for (pl_idx r = m->floor_tp; r < m->old_tp; r++) {
-		if (!bit_get(m->tkeep, r - m->floor_tp))
+		if (!bit_get(m->tkeep, r - m->floor_tp)) {
+			gc_uncount(q, get_trail(q, r), r);
 			continue;
+		}
 
 		if (w != r)
 			*get_trail(q, w) = *get_trail(q, r);

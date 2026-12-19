@@ -209,6 +209,46 @@ void mp_int_default_precision(mp_size size) {
 /* Minimum number of digits to invoke recursive multiply */
 static mp_size multiply_threshold = 32;
 
+/* Operations smaller than this many digit operations go uncounted, so that
+   small arithmetic never looks at mp_work. Work is counted and stopped only
+   in multiplying: a stopped product fails as one out of memory would, which
+   its callers check, where a stopped add or shift could leave a loop going. */
+#define MP_WORK_MIN 64
+
+static pl_thread_local mp_work s_work_state;
+
+mp_work *mp_work_get(void) { return &s_work_state; }
+
+/* Count units of work: false once past the cap or told to stop, when the
+   caller is to skip what it was to do. */
+static bool s_work(uint64_t units) {
+  if (units < MP_WORK_MIN) return true;
+  mp_work *w = &s_work_state;
+  if (w->aborted) return false;
+  w->done += units;
+  if ((w->cap && (w->done > w->cap)) ||
+      (w->stop && __atomic_load_n((const bool *)w->stop, __ATOMIC_RELAXED))) {
+    w->aborted = true;
+    return false;
+  }
+  return true;
+}
+
+/* A large recursive step stops early once the work has been stopped. */
+static bool s_work_halted(mp_size size) {
+  return (size >= MP_WORK_MIN) && s_work_state.aborted;
+}
+
+/* A large operation's result is not to be used: the work was stopped. */
+static bool s_work_failed(uint64_t units) {
+  return (units >= MP_WORK_MIN) && s_work_state.aborted;
+}
+
+/* For a loop of linear steps, as gcd's: MP_MEMORY once stopped. */
+static mp_result s_work_step(uint64_t units) {
+  return s_work(units) ? MP_OK : MP_MEMORY;
+}
+
 void mp_int_multiply_threshold(mp_size thresh) {
   assert(thresh >= sizeof(mp_word));
   multiply_threshold = thresh;
@@ -349,24 +389,28 @@ static mp_result s_tobin(mp_int z, unsigned char *buf, int *limpos, int pad);
 
 /* Multiply X by Y into Z, ignoring signs.  Requires that Z have enough storage
    preallocated to hold the result. */
-static inline void UMUL(mp_int X, mp_int Y, mp_int Z) {
+static inline bool UMUL(mp_int X, mp_int Y, mp_int Z) {
   mp_size ua_ = MP_USED(X);
   mp_size ub_ = MP_USED(Y);
   mp_size o_ = ua_ + ub_;
   ZERO(MP_DIGITS(Z), o_);
-  (void)s_kmul(MP_DIGITS(X), MP_DIGITS(Y), MP_DIGITS(Z), ua_, ub_);
+  bool ok = s_kmul(MP_DIGITS(X), MP_DIGITS(Y), MP_DIGITS(Z), ua_, ub_) &&
+            !s_work_failed((uint64_t)ua_ * ub_);
   Z->used = o_;
   CLAMP(Z);
+  return ok;
 }
 
 /* Square X into Z.  Requires that Z have enough storage to hold the result. */
-static inline void USQR(mp_int X, mp_int Z) {
+static inline bool USQR(mp_int X, mp_int Z) {
   mp_size ua_ = MP_USED(X);
   mp_size o_ = ua_ + ua_;
   ZERO(MP_DIGITS(Z), o_);
-  (void)s_ksqr(MP_DIGITS(X), MP_DIGITS(Z), ua_);
+  bool ok = s_ksqr(MP_DIGITS(X), MP_DIGITS(Z), ua_) &&
+            !s_work_failed((uint64_t)ua_ * ua_);
   Z->used = o_;
   CLAMP(Z);
+  return ok;
 }
 
 mp_result mp_int_init(mp_int z) {
@@ -701,7 +745,11 @@ mp_result mp_int_mul(mp_int a, mp_int b, mp_int c) {
   }
   ZERO(out, osize);
 
-  if (!s_kmul(MP_DIGITS(a), MP_DIGITS(b), out, ua, ub)) return MP_MEMORY;
+  if (!s_kmul(MP_DIGITS(a), MP_DIGITS(b), out, ua, ub) ||
+      s_work_failed((uint64_t)ua * ub)) {
+    if (out != MP_DIGITS(c)) s_free(out);
+    return MP_MEMORY;
+  }
 
   /* If we allocated a new buffer, get rid of whatever memory c was already
      using, and fix up its fields to reflect that.
@@ -760,7 +808,11 @@ mp_result mp_int_sqr(mp_int a, mp_int c) {
   }
   ZERO(out, osize);
 
-  s_ksqr(MP_DIGITS(a), out, MP_USED(a));
+  if (!s_ksqr(MP_DIGITS(a), out, MP_USED(a)) ||
+      s_work_failed((uint64_t)MP_USED(a) * MP_USED(a))) {
+    if (out != MP_DIGITS(c)) s_free(out);
+    return MP_MEMORY;
+  }
 
   /* Get rid of whatever memory c was already using, and fix up its fields to
      reflect the new digit array it's using
@@ -1191,6 +1243,7 @@ mp_result mp_int_gcd(mp_int a, mp_int b, mp_int c) {
   }
 
   for (;;) {
+    REQUIRE(s_work_step((uint64_t)MP_USED(TEMP(0)) + MP_USED(TEMP(1))));
     s_qdiv(TEMP(2), s_dp2k(TEMP(2)));
 
     if (CMPZ(TEMP(2)) > 0) {
@@ -1261,6 +1314,7 @@ mp_result mp_int_egcd(mp_int a, mp_int b, mp_int c, mp_int x, mp_int y) {
 
   for (;;) {
     while (mp_int_is_even(TEMP(4))) {
+      REQUIRE(s_work_step((uint64_t)MP_USED(TEMP(4)) + MP_USED(TEMP(0)) + MP_USED(TEMP(1))));
       s_qdiv(TEMP(4), 1);
 
       if (mp_int_is_odd(TEMP(0)) || mp_int_is_odd(TEMP(1))) {
@@ -1273,6 +1327,7 @@ mp_result mp_int_egcd(mp_int a, mp_int b, mp_int c, mp_int x, mp_int y) {
     }
 
     while (mp_int_is_even(TEMP(5))) {
+      REQUIRE(s_work_step((uint64_t)MP_USED(TEMP(5)) + MP_USED(TEMP(2)) + MP_USED(TEMP(3))));
       s_qdiv(TEMP(5), 1);
 
       if (mp_int_is_odd(TEMP(2)) || mp_int_is_odd(TEMP(3))) {
@@ -2050,6 +2105,7 @@ static mp_digit s_uadd(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
     SWAP(mp_size, size_a, size_b);
   }
 
+
   /* Add corresponding digits until the shorter number runs out */
   for (pos = 0; pos < size_b; ++pos, ++da, ++db, ++dc) {
     w = w + (mp_word)*da + (mp_word)*db;
@@ -2110,6 +2166,8 @@ static int s_kmul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
     SWAP(mp_digit *, da, db);
     SWAP(mp_size, size_a, size_b);
   }
+
+  if (s_work_halted(size_a)) return 1;
 
   /* Insure that the bottom is the larger half in an odd-length split; the code
      below relies on this being true.
@@ -2185,6 +2243,8 @@ static void s_umul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
   mp_size a, b;
   mp_word w;
 
+  if (!s_work((uint64_t)size_a * size_b)) return;
+
   for (a = 0; a < size_a; ++a, ++dc, ++da) {
     mp_digit *dct = dc;
     mp_digit *dbt = db;
@@ -2204,6 +2264,8 @@ static void s_umul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
 }
 
 static int s_ksqr(mp_digit *da, mp_digit *dc, mp_size size_a) {
+  if (s_work_halted(size_a)) return 1;
+
   if (multiply_threshold && size_a > multiply_threshold) {
     mp_size bot_size = (size_a + 1) / 2;
     mp_digit *a_top = da + bot_size;
@@ -2256,6 +2318,8 @@ static int s_ksqr(mp_digit *da, mp_digit *dc, mp_size size_a) {
 static void s_usqr(mp_digit *da, mp_digit *dc, mp_size size_a) {
   mp_size i, j;
   mp_word w;
+
+  if (!s_work((uint64_t)size_a * size_a / 2)) return;
 
   for (i = 0; i < size_a; ++i, dc += 2, ++da) {
     mp_digit *dct = dc, *dat = da;
@@ -2613,7 +2677,7 @@ static int s_reduce(mp_int x, mp_int m, mp_int mu, mp_int q1, mp_int q2) {
 
   /* Compute q2 = floor((floor(x / b^(k-1)) * mu) / b^(k+1)) */
   s_qdiv(q1, umb_m1);
-  UMUL(q1, mu, q2);
+  if (!UMUL(q1, mu, q2)) return 0;
   s_qdiv(q2, umb_p1);
 
   /* Set x = x mod b^(k+1) */
@@ -2623,7 +2687,7 @@ static int s_reduce(mp_int x, mp_int m, mp_int mu, mp_int q1, mp_int q2) {
      Compute x - q * m mod b^(k+1), replacing x.  This may be off
      by a factor of 2m, but no more than that.
    */
-  UMUL(q2, m, q1);
+  if (!UMUL(q2, m, q1)) return 0;
   s_qmod(q1, umb_p1);
   (void)mp_int_sub(x, q1, x); /* can't fail */
 
@@ -2668,14 +2732,14 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
     for (int i = MP_DIGIT_BIT; i > 0; --i, d >>= 1) {
       if (d & 1) {
         /* The use of a second temporary avoids allocation */
-        UMUL(c, a, TEMP(0));
+        if (!UMUL(c, a, TEMP(0))) REQUIRE(MP_MEMORY);
         if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
           REQUIRE(MP_MEMORY);
         }
         mp_int_copy(TEMP(0), c);
       }
 
-      USQR(a, TEMP(0));
+      if (!USQR(a, TEMP(0))) REQUIRE(MP_MEMORY);
       assert(MP_SIGN(TEMP(0)) == MP_ZPOS);
       if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
         REQUIRE(MP_MEMORY);
@@ -2691,7 +2755,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
   mp_digit d = *dbt;
   for (;;) {
     if (d & 1) {
-      UMUL(c, a, TEMP(0));
+      if (!UMUL(c, a, TEMP(0))) REQUIRE(MP_MEMORY);
       if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
         REQUIRE(MP_MEMORY);
       }
@@ -2701,7 +2765,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
     d >>= 1;
     if (!d) break;
 
-    USQR(a, TEMP(0));
+    if (!USQR(a, TEMP(0))) REQUIRE(MP_MEMORY);
     if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
       REQUIRE(MP_MEMORY);
     }

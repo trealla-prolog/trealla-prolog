@@ -1008,6 +1008,7 @@ cell *alloc_gheap(query *q, unsigned num_cells)
 		a->base = a->next ? a->next->base + a->next->idx : 0;
 		q->gheap_pages = a;
 		q->st.ghp = 0;
+		check_stack_limit(q);
 	}
 
 	cell *c = q->gheap_pages->cells + q->st.ghp;

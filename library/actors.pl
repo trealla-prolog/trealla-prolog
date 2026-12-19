@@ -79,6 +79,7 @@ actor_send(P, Msg) :-
 
 '$actor_send'(P, Msg) :-
 	'$actor_may'(send, P, actor_send/2),
+	'$actor_may_ask'(Msg, actor_send/2),
 	(	nonvar(P), P = X@Node
 	->	'$actor_node'(Node, Where, actor_send/2),
 		(	Where == self
@@ -108,6 +109,22 @@ actor_send(P, Msg) :-
 		;	throw(error(permission_error(access, actor, P), Ctx))
 		)
 	;	true
+	).
+
+% A supervisor's request from an actor of a sandbox, which reaches no supervisor by Pid but its sandbox's: one by name
+% is the node's, which would start any goal as the node's own code, or stop its children.
+
+'$actor_may_ask'(Msg, Ctx) :-
+	(	'$sup_request'(Msg),
+		'$task_sandboxed'(_)
+	->	throw(error(permission_error(send, supervisor_request, Msg), Ctx))
+	;	true
+	).
+
+'$sup_request'(Msg) :-
+	nonvar(Msg),
+	(	Msg == '$sup_stop' -> true
+	;	Msg = '$call'(_, R), nonvar(R), ( R = '$sup_start_child'(_) ; R = '$sup_terminate_child'(_) ) -> true
 	).
 
 '$actor_target_kind'(P, K, Ctx) :-
@@ -638,11 +655,13 @@ actor_demonitor(Ref, Opts) :-
 	).
 
 % Node down: the links and watches of local actors on actors of Node, as L-Pid and W-Ref-Pid, and the monitors of
-% Node's actors on local ones, taken in one step with the connection.
+% Node's actors on local ones, taken in one step with the connection. A watch's monitor fact goes in one sweep with the
+% rest of Node's, as one retractall/1 a watch cost 14 us each, holding the lock 0.6 s for 40,000.
 
 '$actor_node_facts'(Node, Links, Downs) :-
 	findall(L-(X@Node), retract('$actor_link'(L, X@Node)), Links),
-	findall(W-Ref-(X@Node), (retract('$actor_watch'(W, X@Node, Ref)), retractall('$actor_monitor'(X@Node, Ref, W))), Downs),
+	findall(W-Ref-(X@Node), retract('$actor_watch'(W, X@Node, Ref)), Downs),
+	retractall('$actor_monitor'(_@Node, _, _)),
 	retractall('$actor_monitor'(_, _, _@Node)).
 
 % Refs are '$ref'(Me, N) with N counted in Me's own global variables, which
@@ -762,6 +781,7 @@ actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
 	'$actor_may'(call, P, actor_call/4),
+	'$actor_may_ask'('$call'(_, Request), actor_call/4),
 	'$actor_target'(P, Id, actor_call/4),
 	'$actor_pid'(Id, Pid),
 	(	Timeout == infinite -> true
@@ -958,13 +978,14 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
 	'$actor_may'(send, P, actor_send_after/4),
+	'$actor_may_ask'(Msg, actor_send_after/4),
 	'$actor_timer_to'(P, To),
 	(	To == remote, \+ acyclic_term(Msg)
 	->	throw(error(type_error(acyclic_term, Msg), actor_send_after/4))
 	;	(To == name ; To == remote)
 	->	'$monotonic_time'(Now),
 		At is Now + Secs,
-		task_create('$actor_timer'(At, P, Msg), TRef)
+		'$task_create_timer'('$actor_timer'(At, P, Msg), TRef)
 	;	(	Secs >= 4611686018427 -> Us is 1 << 62		% past any deadline
 		;	integer(Secs) -> Us is Secs * 1000000
 		;	Us is ceiling(Secs * 1000000)

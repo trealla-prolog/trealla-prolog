@@ -271,6 +271,7 @@ struct msg_timer_ {
 	task_msg *m;
 	unsigned heap_idx;
 	unsigned sandbox;					// its setter's, so a sandboxed task cancels only its own sandbox's
+	uint64_t setter;					// a sandbox's setting task, whose end drops it
 };
 
 enum {
@@ -965,6 +966,52 @@ static void keep_for_tasks(query *task)
 	task->kept_for_tasks = true;
 }
 
+// A sandbox's actor's timers end with it, so what they hold isn't kept past the limit it held them to: its timers to a
+// Pid, and the tasks of its timers to a name or another node, which a cancel ends before they send.
+
+static void drop_sandbox_timers(scheduler *s, query *task)
+{
+	for (query *t = task->tasks; t; t = t->next) {
+		if (t->is_timer && !t->cancel_requested) {
+			t->cancel_requested = true;
+			sched_promote(t);
+		}
+	}
+
+	if (!task->set_timers)
+		return;
+
+	msg_timer *dropped = NULL;
+	unsigned n = 0;
+	sched_lock(s);
+
+	for (unsigned i = 0; i < s->mtimers_used; i++) {
+		msg_timer *mt = s->mtimers[i];
+
+		if (mt->setter == task->task_id) {
+			sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(mt->ref & TASK_ID_SEQ_MASK));
+			mt->next = dropped;
+			dropped = mt;
+		} else {
+			s->mtimers[n] = mt;
+			mt->heap_idx = n++;
+		}
+	}
+
+	s->mtimers_used = n;
+
+	for (unsigned i = n / 2; i-- > 0;)
+		mheap_down(s, i);
+
+	sched_unlock(s);
+
+	while (dropped) {
+		msg_timer *next = dropped->next;
+		free_msg_timer(dropped);
+		dropped = next;
+	}
+}
+
 // The last task of a kept one takes it too, and so on up while each is kept with nothing left.
 
 static void reap_task(query *task)
@@ -1063,6 +1110,9 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 		&& (task->error || !arm_leftover_cleanups(task))) {
 		raise_cleanup_ball(task);
 		ws_query_end(task);					// a WebSocket read or write it was parked in, abandoned
+
+		if (task->sandbox)
+			drop_sandbox_timers(s, task);
 
 		if (task->tasks)
 			keep_for_tasks(task);
@@ -1499,7 +1549,7 @@ static cell *make_actor_pid(query *q, cell *tmp, pl_int id)
 // an actor enters its catch/3 first, so a cancel before its first goal still reaches the recovery.
 // An actor is also made on no queue, so it can't run, and end, before '$task_release' puts it there.
 
-static bool do_task_create(query *q, bool held, bool actor)
+static bool do_task_create(query *q, bool held, bool actor, bool timer)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
@@ -1573,8 +1623,9 @@ static bool do_task_create(query *q, bool held, bool actor)
 	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
-	if (held) task->sig_block = 1;
+	if (held) task->sig_block = task->block_held = 1;
 	task->actor_task = actor;
+	task->is_timer = timer;
 	CHECKED(push_task(q, task, actor));
 
 	if (!register_task(task))
@@ -1598,7 +1649,14 @@ static bool do_task_create(query *q, bool held, bool actor)
 
 static bool bif_task_create_2(query *q)
 {
-	return do_task_create(q, false, false);
+	return do_task_create(q, false, false, false);
+}
+
+// task_create/2 for a timer's task, which ends with a sandbox's actor that set it (drop_sandbox_timers()).
+
+static bool bif_sys_task_create_timer_2(query *q)
+{
+	return do_task_create(q, false, false, true);
 }
 
 // Held, made to wait for '$task_release', and marked as a library(actors) task actor for '$task_actor'/1, which
@@ -1607,7 +1665,7 @@ static bool bif_task_create_2(query *q)
 
 static bool bif_sys_task_create_actor_3(query *q)
 {
-	return do_task_create(q, true, true);
+	return do_task_create(q, true, true, false);
 }
 
 static bool bif_sys_set_actors_spawned_0(query *q)
@@ -1790,8 +1848,12 @@ static bool bif_sys_task_limits_2(query *q)
 	q->budget = (uint64_t)get_smallint(p1);
 	q->budget_at = q->total_goals + q->budget;
 
-	if (get_smallint(p2))
+	if (get_smallint(p2)) {
 		q->stack_limit = (uint64_t)get_smallint(p2);
+		q->account = alloc_account_open(q->stack_limit);
+		q->owns_account = q->account != 0;
+		alloc_account_enter(q->account);
+	}
 
 	q->goal_trap = goal_trap_armed(q);
 	return true;
@@ -2617,6 +2679,8 @@ static bool bif_sys_task_send_after_4(query *q)
 	mt->next = NULL;
 	mt->m = m;
 	mt->sandbox = q->sandbox;
+	mt->setter = q->sandbox ? q->task_id : 0;
+	q->set_timers = q->set_timers || q->sandbox;
 	sched_lock(s);
 
 	if (!s->mtimer_seqs)
@@ -3070,6 +3134,7 @@ builtins g_tasks_bifs[] =
 	{"$task_call_ref", 2, bif_sys_task_call_ref_2, "+term,+atom", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
+	{"$task_create_timer", 2, bif_sys_task_create_timer_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_cancel_signal", 0, bif_sys_task_cancel_signal_0, NULL, false, false, BLAH},
 	{"$task_release", 1, bif_sys_task_release_1, "+integer", false, false, BLAH},

@@ -2812,6 +2812,12 @@ static bool bif_iso_current_predicate_1(query *q)
 
 		module *tmp_m = find_module(q->pl, C_STR(q, cm));
 		if(!tmp_m) return false;
+
+		// A sandbox's code sees only its own sandbox's modules, as for clause/2 (sandbox_db_barred())
+
+		if (q->sandbox && q->st.m->is_sandbox && (!tmp_m->is_sandbox || (tmp_m->sandbox_tag != q->sandbox)))
+			return false;
+
 		m = tmp_m;
 		p_pi = deref(q, p_pi+2, p_pi_ctx);
 		p_pi_ctx = q->latest_ctx;
@@ -6503,6 +6509,7 @@ static bool bif_crypto_data_hkdf_4(query *q)
 
 #define PBKDF2_LEN 64
 #define PBKDF2_MAX_ITERATIONS (1 << 24)
+#define PBKDF2_GOALS 6								// a budget's goals an iteration costs: about 200 ns
 
 static const char g_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -6598,6 +6605,9 @@ static bool password_hash(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 	} else if (!os_random_bytes(salt, saltlen))
 		return throw_error(q, p1, p1_ctx, "system_error", "random_source");
 
+	if (!budget_pays(q, ((uint64_t)1 << cost) * PBKDF2_GOALS))
+		return throw_budget(q);
+
 	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
@@ -6689,6 +6699,9 @@ static bool bif_crypto_password_hash_2(query *q)
 
 	char *pw;
 	sha_err e;
+
+	if (!budget_pays(q, iterations * PBKDF2_GOALS))
+		return throw_budget(q);
 
 	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);

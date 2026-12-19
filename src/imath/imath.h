@@ -107,6 +107,19 @@ void mp_int_default_precision(mp_size ndigits);
     Requires `ndigits >= sizeof(mp_word)`. */
 void mp_int_multiply_threshold(mp_size ndigits);
 
+/* Work done in large operations, in digit operations, against a cap, and a
+   flag to stop on (a bool, read atomically). Past either, what is under way
+   skips the rest and sets aborted: what it made is not to be used. Per
+   thread: the engine sets it for a computation that has a budget. */
+
+typedef struct {
+  uint64_t done, cap; /* cap 0: none */
+  const void *stop;
+  bool aborted;
+} mp_work;
+
+mp_work *mp_work_get(void);
+
 /** A sign indicating a (strictly) negative value. */
 extern const mp_sign MP_NEG;
 
