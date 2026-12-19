@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "allocator.h"
+#include "tpl_features.h"
 #include "trealla.h"
 
 // Which stripe an allocation was counted against is packed into the
@@ -88,7 +89,8 @@ static int s_locked;
 // single allocation, which is not a limit anything can reach, where 32 bits
 // would leave 64MB, which is. A 32-bit target keeps the single unstriped
 // counter it always had, and no accounts - those are the freestanding and
-// embedded builds, single threaded, with nothing to contend.
+// embedded builds, single threaded, with nothing to contend. A build without
+// nodes has no sandboxes, so no accounts either.
 
 #if USE_THREADS && (SIZE_MAX > 0xFFFFFFFFu)
 #define ALLOC_STRIPE_BITS 6
@@ -96,7 +98,7 @@ static int s_locked;
 #define ALLOC_STRIPE_BITS 0
 #endif
 
-#if SIZE_MAX > 0xFFFFFFFFu
+#if TPL_FEATURE_NODES && (SIZE_MAX > 0xFFFFFFFFu)
 #define ALLOC_ACCOUNT_BITS 16
 #else
 #define ALLOC_ACCOUNT_BITS 0
@@ -294,13 +296,15 @@ static void count_failure(void)
 
 static void header_set(allocation_header *header, size_t size, unsigned idx, unsigned account)
 {
-#if ALLOC_TAG_BITS
-	header->info.size = size | (((size_t)idx) << ALLOC_SIZE_BITS) | (((size_t)account) << (ALLOC_SIZE_BITS + ALLOC_STRIPE_BITS));
-#else
 	(void)idx;
 	(void)account;
-	header->info.size = size;
+#if ALLOC_STRIPE_BITS
+	size |= ((size_t)idx) << ALLOC_SIZE_BITS;
 #endif
+#if ALLOC_ACCOUNT_BITS
+	size |= ((size_t)account) << (ALLOC_SIZE_BITS + ALLOC_STRIPE_BITS);
+#endif
+	header->info.size = size;
 }
 
 static size_t header_size(const allocation_header *header)

@@ -81,7 +81,6 @@ int retry_choice(query *q);
 void assign_vars(parser *p, unsigned start, bool rebase);
 bool start(query *q);
 bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
-bool sandbox_db_barred(query *q, const predicate *pr);
 bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract);
 void call_attrs(query *q, cell *attrs);
 bool check_redo(query *q);
@@ -102,12 +101,27 @@ void check_stack_limit(query *q);
 
 static inline bool block_gives_way(const query *q, bool kill)
 {
+#if TPL_FEATURE_NODES
 	return !q->sig_block || ((!kill || q->sandbox) && !q->block_held);
+#else
+	(void)kill;
+	return !q->sig_block;
+#endif
 }
 
+// A sandbox's database barring, budget and limits; without nodes there are no sandboxes, so none bars or limits.
+
+#if TPL_FEATURE_NODES
+bool sandbox_db_barred(query *q, const predicate *pr);
 bool budget_pays(query *q, uint64_t goals);
 bool throw_budget(query *q);
 void inherit_limits(query *subq, const query *q, bool fresh);
+#else
+static inline bool sandbox_db_barred(query *q, const predicate *pr) { (void)q; (void)pr; return false; }
+static inline bool budget_pays(query *q, uint64_t goals) { (void)q; (void)goals; return true; }
+static inline bool throw_budget(query *q) { (void)q; return false; }
+static inline void inherit_limits(query *subq, const query *q, bool fresh) { (void)subq; (void)q; (void)fresh; }
+#endif
 cell *prepare_call(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);
 bool leads_to_frame_end(const cell *c, unsigned *barriers);
 cell *prepare_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, unsigned extras);

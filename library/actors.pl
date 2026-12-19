@@ -79,7 +79,7 @@ actor_send(P, Msg) :-
 
 '$actor_send'(P, Msg) :-
 	'$actor_may'(send, P, actor_send/2),
-	'$actor_may_ask'(Msg, actor_send/2),
+	'$actor_may_ask'(P, Msg, actor_send/2),
 	(	nonvar(P), P = X@Node
 	->	'$actor_node'(Node, Where, actor_send/2),
 		(	Where == self
@@ -112,13 +112,39 @@ actor_send(P, Msg) :-
 	).
 
 % A supervisor's request from an actor of a sandbox, which reaches no supervisor by Pid but its sandbox's: one by name
-% is the node's, which would start any goal as the node's own code, or stop its children.
+% is the node's, which would start any goal as the node's own code, or stop its children. Nor, by name, a message the
+% holder would take for the library's own ('$actor_msg_kind'/2), as a reply to a call it waits on.
 
-'$actor_may_ask'(Msg, Ctx) :-
-	(	'$sup_request'(Msg),
-		'$task_sandboxed'(_)
-	->	throw(error(permission_error(send, supervisor_request, Msg), Ctx))
+'$actor_may_ask'(P, Msg, Ctx) :-
+	(	'$task_sandboxed'(_)
+	->	(	'$sup_request'(Msg) -> throw(error(permission_error(send, supervisor_request, Msg), Ctx))
+		;	'$actor_target_kind'(P, name(_), Ctx), \+ '$actor_own_msg'(Msg) -> throw(error(permission_error(send, message, Msg), Ctx))
+		;	true
+		)
 	;	true
+	).
+
+'$actor_own_msg'(Msg) :-
+	'$actor_msg_kind'(Msg, K),
+	(	K == plain -> true
+	;	K = call(P), actor_self(Me), task_self(Id), (P == Me ; P == Id)
+	).
+
+% What a message from a sender not trusted would pass for (library(actors/webnodes) asks for a peer's): plain; a call,
+% call(P), whose reply goes to P; an answer to a call or a monitor under Ref, answer(Ref), which only the callee's side
+% may give; or refused: a supervisor's request, an exit signal as a trapping actor takes it, or another '$' term of the
+% library's, as a node request's answer or a server's stop.
+
+'$actor_msg_kind'(Msg, K) :-
+	(	var(Msg) -> K = plain
+	;	'$sup_request'(Msg) -> K = refused
+	;	Msg = '$call'(F, _) -> ( var(F) -> K = plain ; F = '$from'(P, _) -> K = call(P) ; K = refused )
+	;	Msg = '$reply'(Ref, _) -> K = answer(Ref)
+	;	Msg = down(Ref, _, _), ( var(Ref) ; Ref = '$ref'(_, _) ) -> K = answer(Ref)
+	;	Msg = exit(P, _), ( var(P) ; integer(P) ; P = _@_ ) -> K = refused
+	;	Msg = '$gen_cast'(_) -> K = plain
+	;	functor(Msg, N, _), atom(N), sub_atom(N, 0, 1, _, '$') -> K = refused
+	;	K = plain
 	).
 
 '$sup_request'(Msg) :-
@@ -587,21 +613,29 @@ actor_monitor(P, Ref) :-
 '$actor_monitor_of'(P, Ref) :-
 	'$actor_target'(P, Pid, actor_monitor/2),
 	task_self(Me),
-	'$actor_ref'(Ref),
-	'$task_actor_facts'(Me),
 	(	integer(Pid)
-	->	'$task_actor_facts'(Pid),
-		sig_atomic((assertz('$actor_watch'(Me, Pid, Ref)), assertz('$actor_monitor'(Pid, Ref, Me)))),
-		(	'$task_alive'(Pid)
-		->	true
-		;	retract('$actor_monitor'(Pid, Ref, Me))
-		->	retractall('$actor_watch'(Me, Pid, Ref)),
-			'$actor_pid'(Pid, P1),
-			actor_send(Me, down(Ref, P1, noproc))
-		;	retractall('$actor_watch'(Me, Pid, Ref))
-		)
+	->	'$actor_pid'(Me, MeP),
+		'$actor_monitor_id'(Pid, Me, MeP, Ref)
 	;	Pid = _@Node,
+		'$actor_ref'(Ref),
+		'$task_actor_facts'(Me),
 		'$actor_remote'(monitor(Me, Pid, Ref), Node, actor_monitor/2)
+	).
+
+% A monitor of a local actor by its task id, for Me, whose Pid is MeP.
+
+'$actor_monitor_id'(Pid, Me, MeP, Ref) :-
+	'$actor_ref'(MeP, Ref),
+	'$task_actor_facts'(Me),
+	'$task_actor_facts'(Pid),
+	sig_atomic((assertz('$actor_watch'(Me, Pid, Ref)), assertz('$actor_monitor'(Pid, Ref, Me)))),
+	(	'$task_alive'(Pid)
+	->	true
+	;	retract('$actor_monitor'(Pid, Ref, Me))
+	->	retractall('$actor_watch'(Me, Pid, Ref)),
+		'$actor_pid'(Pid, P1),
+		actor_send(Me, down(Ref, P1, noproc))
+	;	retractall('$actor_watch'(Me, Pid, Ref))
 	).
 
 actor_demonitor(Ref) :- actor_demonitor(Ref, []).
@@ -668,8 +702,9 @@ actor_demonitor(Ref, Opts) :-
 % are per task and per thread, so a fresh one needs no lock. Me is the Pid
 % as users see it, so a ref is unique across nodes.
 
-'$actor_ref'('$ref'(Me, N)) :-
-	actor_self(Me),
+'$actor_ref'(Ref) :- actor_self(Me), '$actor_ref'(Me, Ref).
+
+'$actor_ref'(Me, '$ref'(Me, N)) :-
 	( nb_current('$actor_ref_seq', N0) -> true ; N0 = 0 ),
 	N is N0 + 1,
 	nb_setval('$actor_ref_seq', N).
@@ -780,43 +815,47 @@ actor_exit(P, Reason) :-
 actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 
 actor_call(P, Request, Reply, Timeout) :-
-	'$actor_may'(call, P, actor_call/4),
-	'$actor_may_ask'('$call'(_, Request), actor_call/4),
+	(	'$task_sandboxed'(_)
+	->	'$actor_may'(call, P, actor_call/4),
+		'$actor_may_ask'(P, '$call'(_, Request), actor_call/4)
+	;	true
+	),
 	'$actor_target'(P, Id, actor_call/4),
-	'$actor_pid'(Id, Pid),
-	(	Timeout == infinite -> true
-	;	number(Timeout) -> true
+	(	Timeout == infinite -> Opts0 = []
+	;	number(Timeout) -> Opts0 = [timeout(Timeout)]
 	;	var(Timeout) -> throw(error(instantiation_error, actor_call/4))
 	;	throw(error(type_error(number, Timeout), actor_call/4))
 	),
-	(	Id = _@Node -> '$actor_reach'(Id, Node, Pid, Timeout, Left) ; Left = Timeout ),
-	(	Left == infinite -> Opts = [] ; Opts = [timeout(Left)] ),
-	'$actor_call_monitor'(Id, Ref),
-	actor_self(Me),
+	task_self(Self),
+	'$actor_pid'(Self, Me),
+	'$actor_call_open'(Id, Self, Me, Timeout, Opts0, Opts, Ref),
 	'$task_call_ref'(Ref, true),
 	catch('$actor_call_send'(Id, '$call'('$from'(Me, Ref), Request)), E0,
-		('$task_call_ref'(Ref, false), actor_demonitor(Ref, [flush]), throw(E0))),
+		('$task_call_ref'(Ref, false), '$actor_call_close'(Id, Self, Ref), throw(E0))),
 	(	catch(task_recv(M, [any(['$reply'(Ref, _), down(Ref, _, _)])|Opts]), E,
 			('$task_call_ref'(Ref, false), throw(E)))
 	->	'$task_call_ref'(Ref, false),
-		actor_demonitor(Ref, [flush]),
+		'$actor_call_close'(Id, Self, Ref),
 		(	M = '$reply'(_, R)
 		->	Reply = R
-		;	M = down(_, _, noproc)
-		->	throw(error(existence_error(actor, Pid), actor_call/4))
-		;	M = down(_, _, Why),
-			throw(error(actor_error(Pid, Why), actor_call/4))
+		;	'$actor_pid'(Id, Pid),
+			(	M = down(_, _, noproc)
+			->	throw(error(existence_error(actor, Pid), actor_call/4))
+			;	M = down(_, _, Why),
+				throw(error(actor_error(Pid, Why), actor_call/4))
+			)
 		)
 	;	'$task_call_ref'(Ref, false),
-		actor_demonitor(Ref, [flush]),
+		'$actor_call_close'(Id, Self, Ref),
 		ignore(task_recv('$reply'(Ref, _), [timeout(0)])),
+		'$actor_pid'(Id, Pid),
 		throw(error(timeout_error(actor_call, Pid), actor_call/4))
 	).
 
 % A dial that outlasts the timeout raises timeout_error, one refused noconnection; its time comes off the timeout.
 % A negative timeout is none, as task_recv/2 takes it.
 
-'$actor_reach'(Id, Node, Pid, Timeout, Left) :-
+'$actor_reach'(Id, Node, Timeout, Left) :-
 	( number(Timeout), Timeout >= 0 -> Within = Timeout ; Within = infinite ),
 	'$monotonic_time'(T0),
 	'$actor_remote'(reach(Id, Within, R), Node, actor_call/4),
@@ -824,24 +863,37 @@ actor_call(P, Request, Reply, Timeout) :-
 	->	(	Within == infinite -> Left = Timeout
 		;	'$monotonic_time'(T1), Left is max(0, Timeout - (T1 - T0))
 		)
-	;	R == timeout -> throw(error(timeout_error(actor_call, Pid), actor_call/4))
-	;	throw(error(actor_error(Pid, noconnection), actor_call/4))
+	;	R == timeout -> throw(error(timeout_error(actor_call, Id), actor_call/4))
+	;	throw(error(actor_error(Id, noconnection), actor_call/4))
 	).
 
-% After the reach, the monitor and the send use its connection: one gone since gives noconnection, with no dial.
+% The monitor a call waits under, for Self, whose Pid is Me. One on another node comes after the reach, and it and the
+% send use the reach's connection: one gone since gives noconnection, with no dial.
 
-'$actor_call_monitor'(Id, Ref) :-
-	(	Id = _@Node
-	->	task_self(Me),
-		'$actor_ref'(Ref),
-		'$task_actor_facts'(Me),
-		'$actor_remote'(monitor(Me, Id, Ref, none), Node, actor_monitor/2)
-	;	'$actor_monitor_of'(Id, Ref)
+'$actor_call_open'(Id, Self, Me, Timeout, Opts0, Opts, Ref) :-
+	(	integer(Id)
+	->	Opts = Opts0,
+		'$actor_monitor_id'(Id, Self, Me, Ref)
+	;	Id = _@Node,
+		'$actor_reach'(Id, Node, Timeout, Left),
+		( Left == infinite -> Opts = [] ; Opts = [timeout(Left)] ),
+		'$actor_ref'(Me, Ref),
+		'$task_actor_facts'(Self),
+		'$actor_remote'(monitor(Self, Id, Ref, none), Node, actor_monitor/2)
 	).
+
+% As actor_demonitor(Ref, [flush]), knowing the monitor's target.
+
+'$actor_call_close'(Id, Self, Ref) :-
+	(	integer(Id)
+	->	sig_atomic(( retract('$actor_watch'(Self, Id, Ref)) -> retractall('$actor_monitor'(Id, Ref, Self)) ; true ))
+	;	sig_atomic(forall(retract('$actor_watch'(Self, T, Ref)), '$actor_unwatched'(T, Ref, Self)))
+	),
+	ignore(task_recv(down(Ref, _, _), [timeout(0)])).
 
 '$actor_call_send'(Id, Msg) :-
-	(	Id = _@Node -> '$actor_remote'(send(Id, Msg, none), Node, actor_send/2)
-	;	'$actor_send_id'(Id, Msg)
+	(	integer(Id) -> catch('$task_send_named'(Id, Msg), error(existence_error(task, _), _), true)
+	;	Id = _@Node, '$actor_remote'(send(Id, Msg, none), Node, actor_send/2)
 	).
 
 actor_reply('$from'(Pid, Ref), Reply) :- actor_send(Pid, '$reply'(Ref, Reply)).
@@ -978,7 +1030,7 @@ actor_send_after(Secs, P, Msg, TRef) :-
 	( var(Msg) -> throw(error(instantiation_error, actor_send_after/4)) ; true ),
 	( var(TRef) -> true ; throw(error(uninstantiation_error(TRef), actor_send_after/4)) ),
 	'$actor_may'(send, P, actor_send_after/4),
-	'$actor_may_ask'(Msg, actor_send_after/4),
+	'$actor_may_ask'(P, Msg, actor_send_after/4),
 	'$actor_timer_to'(P, To),
 	(	To == remote, \+ acyclic_term(Msg)
 	->	throw(error(type_error(acyclic_term, Msg), actor_send_after/4))

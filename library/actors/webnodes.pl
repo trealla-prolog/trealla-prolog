@@ -893,8 +893,9 @@ started(Me, Ref, _) :-
 	(Go == go -> nb_setval('$node_serving', true) ; throw('$node_stop')).
 
 % node_stop/0 stops listening and takes down every connection, each with node down's rules. Actors keep running and
-% keep their Pids, and the node's name stays, for a later node_start/1 to give again. http_stop_server/2 takes effect
-% at the next accept, so a connection to the node's own port wakes it.
+% keep their Pids, and the node's name stays, for a later node_start/1 to give again. http_stop_server/2 wakes the
+% server's loop through its queue; the connection to the node's own port, which woke it when it stopped only at its
+% next accept, is no longer needed.
 
 node_stop :-
 	locked(stop_registry(R)),
@@ -1309,7 +1310,8 @@ level_of(Name, Level) :-
 % and trap_exit(true), up to max_spawns at once; and answer, unlink, and end the links and monitors this node made. A
 % refused term is dropped, or answered as the far side expects: noproc to a link or a monitor, permission_error to a
 % spawn, a whereis or code. It may not exit, kill, send code or ask a supervisor to start or stop a child, which would
-% run any goal as this node's code. A sandboxed peer may do the same, spawn more and send the modules on its list
+% run any goal as this node's code, nor send what would pass for the library's own messages (may_send/4), as a reply
+% to a call one of this node's actors waits on. A sandboxed peer may do the same, spawn more and send the modules on its list
 % (sandboxed/5).
 
 allowed(restricted(R), T, C, T) :-
@@ -1376,7 +1378,7 @@ in_sandbox(Tag, Budget, Memory, G) :-
 	'$task_limits'(Budget, Memory),
 	call(G).
 
-restricted(send(To, Msg), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own), \+ actors:'$sup_request'(Msg).
+restricted(send(To, Msg), R, c(Name, _, Own, _)) :- !, within_rate(R), may_reach(To, R, Name, Own), may_send(Msg, To, Name, Own).
 restricted(link(From0, To), R, c(Name, Inc, _, _)) :-
 	!,
 	within_rate(R),
@@ -1426,6 +1428,16 @@ answer_term(spawned(_, _)).
 answer_term(whereis_reply(_, _)).
 answer_term(url_reply(_, _)).
 answer_term(code_reply(_, _)).
+
+% A message a restricted or sandboxed peer may send ('$actor_msg_kind'/2): a call whose reply goes to its own actor,
+% and an answer only to an actor whose call or monitor is on one of the peer's actors under that Ref.
+
+may_send(Msg, To, Name, Own) :-
+	actors:'$actor_msg_kind'(Msg, K),
+	(	K == plain -> true
+	;	K = call(P) -> nonvar(P), P = Id@N, integer(Id), N == Name
+	;	K = answer(Ref) -> ground(Ref), here(To, Own, Pid), actors:'$actor_watch'(Pid, _@N, Ref), N == Name
+	).
 
 % A Pid this node holds that the restricted peer may reach: a registered name on its list, or an actor it spawned or, for
 % a sandboxed peer, one those spawned.
@@ -1547,13 +1559,15 @@ sandbox_actor_primitive(actor_demonitor(_)).
 sandbox_actor_primitive(actor_demonitor(_, _)).
 sandbox_actor_primitive(actor_exit(_, _)).
 
-% For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list; a
+% For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list but
+% '$pg', which is there for the peer's own group actor, and takes a local actor's messages as this node's; a
 % connected peer of its entry; and a place under its peer's max_spawns for a spawn, held under Key and given to the
 % new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2). The new actor,
 % held till then, is recorded before its place is given back, so the count is one high meanwhile, never low. A place
 % given back is one, so a Ref or Key held twice takes two.
 
 sandbox_hook(name(Tag, N)) :-
+	N \== '$pg',
 	sandbox_entry(Tag, r(Names, _, _, _)),
 	memberchk(N, Names).
 sandbox_hook(peer(Tag, Node)) :-
@@ -1648,9 +1662,9 @@ peer_pid(Id@_, Name, Id@Name) :-
 
 % Control terms, each from the peer's actor From on this node's To. A link or a monitor is recorded before To is
 % checked; if To has gone, a writer answers noproc (answer/4), as the reader never writes. A link_exit or a down is
-% applied only if its link or watch is still there. A reason from the peer must be bound, as actor_exit/2's is. A
-% spawn's goal is called as sent, so one that isn't callable dies as a local spawn's does; any spawn with a ground Ref
-% is answered.
+% applied only if its link or watch is still there. A reason from the peer must be bound, as actor_exit/2's is, and
+% an error it answers, which the caller raises, an error/2 catch/3 can take (peer_ball/1). A spawn's goal is called as
+% sent, so one that isn't callable dies as a local spawn's does; any spawn with a ground Ref is answered.
 
 control(link(From0, To), c(Name, Inc, Own, D0)) :-
 	peer_pid(From0, Name, From),
@@ -1662,17 +1676,17 @@ control(unlink(From0, To), c(Name, _, Own, _)) :-
 	here_id(To, Own, Pid),
 	retractall(actors:'$actor_link'(Pid, From)).
 control(link_exit(From0, To, R), c(Name, _, Own, _)) :-
-	nonvar(R),
+	peer_reason(R),
 	peer_pid(From0, Name, From),
 	here_id(To, Own, Pid),
 	actors:'$actor_link_exit'(Pid, From, R).
 control(exit(From0, To, R), c(Name, _, Own, _)) :-
-	nonvar(R),
+	peer_reason(R),
 	peer_pid(From0, Name, From),
 	here(To, Own, Pid),
 	actors:'$actor_signal'(Pid, From, R).
 control(kill(From0, To, R), c(Name, _, Own, _)) :-
-	nonvar(R),
+	peer_reason(R),
 	peer_pid(From0, Name, From),
 	here(To, Own, Pid),
 	actors:'$actor_kill'(Pid, From, R).
@@ -1684,7 +1698,7 @@ control(monitor(Ref, From0, To), c(Name, Inc, Own, D0)) :-
 control(demonitor(Ref, _), c(Name, _, _, _)) :-
 	retractall(actors:'$actor_monitor'(_, Ref, _@Name)).
 control(down(Ref, _, R), c(Name, _, _, _)) :-
-	nonvar(R),
+	peer_reason(R),
 	actors:'$actor_down'(Ref, _@Name, R).
 control(spawn(Ref, From0, Goal, Opts), c(Name, Inc, _, D0)) :-
 	ground(Ref),
@@ -1698,7 +1712,7 @@ control(spawned(Ref, R), c(Name, _, _, D0)) :-
 	nonvar(R),
 	(	retract(pending(Ref, Name, Caller, spawn(Link, MRef))) ->
 		(	R = ok(P0), peer_pid(P0, Name, Pid) -> spawn_done(Caller, Ref, Pid, Link, MRef, Name, D0)
-		;	R = error(E), nonvar(E) -> reply(Caller, Ref, error(E))
+		;	R = error(E), peer_ball(E) -> reply(Caller, Ref, error(E))
 		;	R = need_code(Ms), ground(Ms) -> reply(Caller, Ref, need_code(Ms))
 		;	reply(Caller, Ref, down)
 		)
@@ -1718,7 +1732,7 @@ control(whereis_reply(Ref, R0), c(Name, _, _, _)) :-
 	nonvar(R0),
 	(	retract(pending(Ref, Name, Caller, whereis)) ->
 		(	peer_pid(R0, Name, P) -> R = ok(P)
-		;	R0 = error(E), nonvar(E) -> R = error(E)
+		;	R0 = error(E), peer_ball(E) -> R = error(E)
 		;	R = none
 		),
 		reply(Caller, Ref, R)
@@ -1739,10 +1753,31 @@ control(code(Ref, From0, Texts), c(Name, Inc, _, _)) :-
 	peer_pid(From0, Name, _),
 	level_of(Name, L),
 	spawn_on_node(load(Name, Inc, Ref, Texts, L)).
-control(code_reply(Ref, R), c(Name, _, _, _)) :-
-	nonvar(R),
+control(code_reply(Ref, R0), c(Name, _, _, _)) :-
+	nonvar(R0),
+	(R0 == ok -> R = ok ; R0 = error(E), peer_ball(E) -> R = R0 ; R = down),
 	(	retract(pending(Ref, Name, Caller, code)) -> reply(Caller, Ref, R)
 	;	retract(abandoned(Ref, Name, _, code))
+	).
+
+% An error a peer's answer gives, for the caller to raise: error(F, C), but not the abort or unwind that catch/3 lets
+% by, which would end the caller whatever it catches. A reason is any bound term but exception(B) of such a ball, which
+% '$actor_started'/2 raises; no actor ends so, as its own catch/3 lets the ball by too.
+
+peer_ball(E) :-
+	nonvar(E),
+	E = error(F, _),
+	nonvar(F),
+	\+ control_ball(E).
+
+peer_reason(R) :-
+	nonvar(R),
+	\+ (R = exception(B), control_ball(B)).
+
+control_ball(B) :-
+	nonvar(B),
+	(	actors:'$actor_cancel_ball'(B) -> true
+	;	B = error(F, _), nonvar(F), functor(F, unwind, _)
 	).
 
 % A link or monitor for the peer's actor goes in, under the lock, only if node down hasn't run for the peer since this

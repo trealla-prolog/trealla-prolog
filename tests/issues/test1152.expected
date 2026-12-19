@@ -1,1 +1,3 @@
 caught bar
+caught "$abort"
+caught "unwind"

@@ -434,6 +434,13 @@ Each was a bug for any program with task actors, sandbox or not. The first two w
 - f54d3d07: a task actor's kill passes `catch/3` by, as a thread actor's does, so a recovery that loops can't keep it going; and a cancel from another thread is taken at the task's next goal, so a task that never yields can be killed, sliced or not. Tested by `tests/sundry/actor_kill_uncaught.pl` and `tests/sundry/task_cancel_unsliced.pl`.
 - 06f91e09: a task actor is made off the run queue and put on it by `'$task_release'/1` once `actor_spawn/3` has its name, link or monitor in, so a spawner that waits for `'$actor_links'` held by another thread can't let the child run, and end, first: that raised `existence_error(actor, P)` for a child that had run, losing its exit reason, or left a name on a dead actor. With it, `mutex_lock/1` in a query under a task, a callback's or a portray goal's, took a contended mutex without holding it; it waits now, or is refused one a sibling task holds, as a thread's own query is. Tested by `tests/sundry/actor_spawn_contended.pl` and `tests/sundry/task_mutex_subquery.pl`.
 
+These were bugs for any program, found while building nodes. d57a9976 was merged into `nodes` as 2eacf8be in step 7; the other three, found by the second review on 2026-12-19, as e55a274a:
+
+- d57a9976: `library(sandbox)` checks a goal's meta-called goals on one copy each, so a large goal costs linear time, where a 40 KB goal cost 1 GB, and `safe_load/2` loads its text with no expansion hooks or `table/1`. Tested by `tests/sundry/sandbox_check_deep.pl`, `tests/slow/sandbox_check_deep.pl` and `tests/sundry/sandbox_load.pl`.
+- 9342b8c5: `error(String, _)` is an ordinary error to `catch/3`. A string formal with the text `$abort` or `unwind` was taken for the system's own abort, which no `catch/3` takes, so a peer's answer could end the caller. Tested by `tests/issues/test1152.pl`.
+- 0a4a7849: a second `thread_join/2` on one thread raises `permission_error(join, thread, T)`, as in SWI, and halt leaves a thread being joined to its joiner. Halt joined it again, which ASan aborts on, once the HTTP server's acceptor was a thread. Tested by `tests/sundry/thread_join_twice.pl`.
+- 4e3e0591: with threads, `http_server/2` reads each connection's TLS handshake and request head on a thread of its own, within its timeout as a whole, so a quiet client holds up no other; requests are still served in turn on the server's thread. At most 16 connections from one address, and 256 in all, wait at once. Four quiet connections had kept a node's dial waiting 10 s. Tested by `tests/misc/http_server_timeout.pl`.
+
 ### Order of work
 
 1. On main, the time limit fix. Done (b93a2b8c).
@@ -493,9 +500,25 @@ Each was a bug for any program with task actors, sandbox or not. The first two w
      - Bigints and password hashes pay from the budget (above): `X is 3^30000000` ran 8 s past a budget of 1,000 with a kill unheeded.
      - A sandboxed actor's timers end with it, as they held what its limit no longer counted: its timers to a Pid, kept on its thread's scheduler, are dropped, and those to a name or another node, each a task, cancelled. 150 timers of a 100,000-element list held 320 MB after their setter ended; now the setter ends at its limit, and 38 MB is left after. An actor that wants a later message waits for it.
      - Node down takes a peer's monitor facts in one sweep, 1.5 us a watch rather than 14: 40,000 watches held `'$webnodes'` 0.6 s, now 0.06 s. It stays under the lock, in the same step as the downs count, which keeps a newer connection's facts apart.
-     - In `library(sandbox)`, so on main too: the check was quadratic in a goal's size, a 40 KB goal costing 1 GB on the reader; and a sent `:- table` directive and term-expansion hooks ran on a sandboxed text, changing the node's own tabled predicates. Fixed for main (*Fixed on main*).
+     - In `library(sandbox)`, so on main too: the check was quadratic in a goal's size, a 40 KB goal costing 1 GB on the reader; and a sent `:- table` directive and term-expansion hooks ran on a sandboxed text, changing the node's own tabled predicates. Fixed on main as d57a9976 (*Fixed on main*).
      - Tests: `tests/sundry/task_limits.pl` has 19 more lines (36 in all), `tests/sundry/sandboxed_spawns.pl` 4 more, `tests/sundry/sandboxed_reach.pl` 1 more, and `tests/slow/bigint_work_fuzz.pl` checks bigint results by identities, plain and under a budget. Each new check was seen to catch its fix undone.
      - Left: `max_rate` bounds what a peer sends, not what its sandbox's actors send; and the budget's builtins, above.
+   - Found by a second review, on 2026-12-19 at 6ba3e27f, each probed on two nodes over the wire, and fixed:
+     - A peer's error answer to a spawn, a lookup or code was raised on the caller as sent, and `error('$abort'(_), _)` passes `catch/3`, so a restricted peer ended the caller, the main query included. Such an answer is taken as none now (`peer_ball/1`), and a reason `exception(B)` of such a ball, which `'$actor_started'/2` raises, drops its term, as an unbound reason does.
+     - Refs are `'$ref'(Pid, N)`, N counted, so a restricted peer could answer a listed actor's `actor_call/3,4` to any other actor with a `'$reply'` of its own, as C lets a reply in while its ref is open, whoever sends it, or fail the call with a `down/3`. A sandboxed actor could do the same by name. `'$actor_msg_kind'/2` now sorts such a sender's message: a reply or a `down/3` under a ref goes only to an actor whose call or monitor is on one of the peer's actors under that ref, a call's reply only to the sender's own actor, and `exit(Pid, Why)` and any other `'$'` term, as a node request's answer or `'$gen_stop'/1`, are dropped for a peer and raise `permission_error(send, message, Msg)` for an actor.
+     - A sandbox whose list named `'$pg'` could send the group actor what only a peer's reader gives it, so make any Pid a member of any group, drop a peer's members, or have the node dial any URL. A sandbox's actors may no longer reach `'$pg'` by name.
+     - On main too: the HTTP server read each request's head, and did each TLS handshake, in its accept loop, so four quiet connections kept a dial waiting 10 s, and a string formal, as in `error("$abort", _)`, passed `catch/3` as an abort. Halt also joined a thread that `thread_join/2` was joining, a crash under ASan once the server's acceptor became a thread. Fixed on main as 4e3e0591, 9342b8c5 and 0a4a7849 (*Fixed on main*).
+     - Not a fault: a big message seemed to keep memory, 4.5 MB a read of a 100,000-element list, up to about 320 MB. It was macOS's allocator caching freed large blocks; with `MallocLargeCache=0` it stays flat.
+     - Tests: `tests/sundry/nodes_untrusted.pl`, 5 checks with no network.
+   - Made ready for the merge on 2026-12-20. A local `actor_call/4` had grown 11% slower than main's, 6.4 us a call against 5.8, from the sandbox's two checks, the visible Pid and the monitor's second lookup. Now one `'$task_sandboxed'/1` guards both checks, the Pid an error names is made only for an error, and the call opens and closes its monitor by task id (`'$actor_call_open'/7`, `'$actor_call_close'/3`): 132 goals in the caller against main's 142, and 200,000 calls in 1.04 s against 1.10 s. Against main at 4e3e0591, in instructions, median of five: naive reverse and bigints the same, skynet 3% fewer on one thread and on four, spawns 3% fewer, ping-pong 10% fewer, and assert/retract 0.9% more, about 80 instructions a pair, from the check of a thread's memory account on each allocation (alloc_account_open()). The node and sandbox C is left out of builds without networking (C, Builds without nodes). AddressSanitizer and WASM builds pass `make test`, and the first `make misc` too.
+   - Known limits, recorded rather than built, as decided for the merge on 2026-12-20:
+     - `max_rate` bounds what a peer sends, not what its sandbox's actors send.
+     - The budget counts any builtin but bigint arithmetic and password hashing as one inference, however long it runs.
+     - No back-pressure (by reading, not probed): a direct send to a peer writes on the sender's thread with no time limit, and answers to it queue without bound in the writer's mailbox, so a peer that answers ticks but never reads could stall its senders, `'$pg'` included.
+     - A frame is parsed before the rate limit applies, and new functor names in it stay interned, about 77 bytes each.
+     - The 16 handshake slots are each held for the handshake's time by a client with no key, and the next dial gets a 503.
+     - A name with no key is refused before the HMAC is computed, so timing tells it from a bad MAC.
+     - `tick(Ms)` from a peer has no upper bound, so a peer can switch off its own liveness check.
 
 ## Design: Erlang-style nodes for library(actors)
 
@@ -625,6 +648,8 @@ Why C, measured over a loop of a million on this Mac:
 
 A visible Pid is made on every spawn.
 
+**Builds without nodes.** `TPL_FEATURE_NODES` in `src/tpl_features.h`, on where networking is, so off in freestanding builds, leaves out the node's name and the sandboxes' C: `'$task_sandbox'/1`, `'$task_limits'/2`, `'$sandbox_module'/2` and `'$stateless_library'/1` are absent, and the rest answer as for a process with no name and no sandbox: `'$node_name'/1` and `'$task_sandboxed'/1` fail, `'$task_may_reach'/1` succeeds and `'$actor_pid'/2` gives the task id, so `library(actors)` runs as before. That took what this branch adds to a freestanding image from about 18 KB to about 4.5 KB, estimated by compiling the freestanding sources for RV32 and the Pi 4, under the room CI's size checks leave (16 KB and 8.5 KB). Built with nodes off on a hosted build, `make test` fails only the seven node and sandbox tests.
+
 ## Wire
 
 ### Upgrade
@@ -633,7 +658,7 @@ A visible Pid is made on every spawn.
 - It answers 400 before upgrading when the request offers no `tpl-node` dialect it has, tpl-node.2 or tpl-node.1 (Closing the gaps, 3), since `http_upgrade_to_websocket/3` upgrades with no subprotocol when nothing offered matches. Both read every `Sec-WebSocket-Protocol` header, as a client may split its offer over several. Probed: offering `web-prolog` upgraded with `subprotocol(null)` on both sides. The dialling node closes with 1002 if it gets `subprotocol(null)`.
 - `max_message_size` is fixed at `ws_open/3` and there's no way to change it after, so the node's limit holds during the handshake too.
 - So, built in step 2, the handshake refuses before parsing it any frame over 4096 bytes (`too_big`, by `'$byte_length'/2`) and any that isn't one handshake term over atoms and numbers (`bad_frame`): `challenge(`, `reply(` or `ack(`, then outside quoted atoms only lower case letters, digits, commas, spaces, `)` and a last `.`, and no backslash or `0'c` that could end a quote where the check doesn't see it end. A peer not yet authenticated then can't add a functor or variable name to the atom table, and its plain atoms stay text (see The atom table, below). Such a frame is still read in full, up to the node's limit, as Decision 4 keeps one limit.
-- The server reads each request within 5 s, not `http_server/2`'s default 60 s. It serves one request at a time, so a silent connection would hold up every other node's.
+- The server reads each request within 5 s, not `http_server/2`'s default 60 s. It still serves one request at a time, but since main's 4e3e0591 it reads each connection's TLS handshake and head on a thread of its own, so a silent connection holds up no other node's; the 5 s frees its place sooner among the 16 one address may hold.
 - Each upgraded connection gets a thread before it has proved anything, so at most 16 may be in their handshake at once, and the handler answers 503 to the next.
 
 ### Handshake
@@ -922,6 +947,7 @@ Web Prolog's wire format hasn't been read for this design, so how hard an adapte
 - `library/http/thread_httpd.pl`: `started(Goal)`, given the bound port for `port(0)` too, and a connection that ends before any request closed quietly.
 - `src/bif_tasks.c`: the C above, about 40 lines.
 - `src/bif_predicates.c`: `'$byte_length'/2`.
+- `src/tpl_features.h`: `TPL_FEATURE_NODES` (C, Builds without nodes), with `#if`s in the files it touches.
 - `src/library.c` and `GNUmakefile`: embed `library/actors/webnodes.pl` (key `webnodes`). Bare metal embeds only the libraries named in its `EMBED_LIBS`, so it stays out there, as `library(http/websocket)` does.
 - `.github/workflows/build.yaml`: run `tests/misc/nodes.sh` by name on Linux and macOS, as the TLS tests are run, in the Native job.
 - README: the Nodes section under Actors, its library-list entry and a features line. No `help/1` entries, so no reference-table rows. `site/src/remark-try-it.mjs` keeps `node_*` goals out of the playground, as tpl.wasm has no threads.

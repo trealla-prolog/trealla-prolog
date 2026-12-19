@@ -2498,7 +2498,10 @@ request at a time, unless a handler moves it to a thread of its own,
 and returns only when stopped. A connection whose
 TLS handshake takes longer than *timeout(Secs)*, 60 seconds unless given
 (or *infinite*), or which then sends nothing for as long, is closed, so
-it can't hold up the requests behind it. A failed TLS handshake, such as
+it can't hold up the requests behind it. With threads, each connection's
+handshake and request head are read on a thread of its own, within that
+time as a whole, so a quiet client holds up none; at most 16 connections
+from one address, and 256 in all, wait at once. A failed TLS handshake, such as
 plain HTTP sent to HTTPS, drops that client and the server goes on, as
 it does half a second after running out of streams or file descriptors.
 On the client side *timeout(Secs)* bounds connecting and the TLS
@@ -4009,7 +4012,14 @@ to R, 100 unless given, and a term past that is dropped unanswered, so a
 spawn or a lookup from it waits. It may not start a link, or send exits,
 kills or code. As it can send only to those names and actors, it can't
 answer a Pid this node hands it: its reply to an `actor_call/3,4` from
-this node is dropped, and the call times out.
+this node is dropped, and the call times out. Nor may it send what would
+pass for the library's own messages, which are dropped: a reply, or a
+`down/3` under a ref, but to an actor whose call or monitor is on one of
+its own actors; a call whose reply would go to an actor not its own;
+`exit(Pid, Why)`, as a trapping actor takes an exit signal; or any other
+term named with `$`, as `gen_server_stop/1`'s. An error it answers to a
+spawn, a lookup or code is raised on the caller only if `catch/3` can
+take it, so not an abort; any other answer is taken as none.
 
 A peer *sandboxed(Opts)* may do what a restricted one may, with the same
 options, and may also spawn any goal that `safe_goal/1` of
@@ -4032,8 +4042,11 @@ catches, past *budget(N)* inferences on any one message it takes,
 *memory(Bytes)*, 64 MB unless given, with reason
 `resource_error(stack)`. Each may reach by Pid only actors of its own
 sandbox, by name only the *names(Names)*, to send to, call or monitor,
-and on another node only a connected peer of its entry; anything else
-raises `permission_error(access, actor, P)`. Its own spawns make task
+but not `'$pg'`, which is on a list for the peer's own group actor, and
+on another node only a connected peer of its entry; anything else
+raises `permission_error(access, actor, P)`. By name it may not send
+what a restricted peer may not, which raises `permission_error(send,
+message, Msg)`. Its own spawns make task
 actors here, counted under the peer's *max_spawns(N)*, with a restricted
 peer's options only. The peer may send with a spawn's *code(Modules)*
 the modules *modules(Names)* lists, none unless given, and
@@ -4048,7 +4061,10 @@ work and password hashing's iterations, but any other builtin as one
 inference however long it runs. The memory limit counts what an actor
 allocates, strings, bigints, facts and messages included, till they are
 freed, but not once it has ended what it left behind, and its timers end
-with it. So a peer trusted with nothing belongs on a node of its own, in
+with it. *max_rate(R)* counts what the peer sends, not what its sandbox's
+actors send. And a peer that stops reading its connection isn't cut
+off: a send to it waits on the socket, and answers to it queue without
+limit. So a peer trusted with nothing belongs on a node of its own, in
 a process with OS limits.
 
 `actor_spawn/3` with *node(URL)* starts the actor on that node, its
