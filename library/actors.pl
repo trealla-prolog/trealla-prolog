@@ -187,7 +187,7 @@ actor_spawn(Goal, Pid, Opts) :-
 % trap_exit(true), counted under its peer's max_spawns, else resource_error(max_spawns). library(actors/webnodes)
 % holds a place for it under Key, and records the new actor before it can run, or gives the place back. With no node
 % there is no peer to count it. Signals and limits wait till all is done, so none can leave a place held or the new
-% actor unrecorded, and its options go on last, as a link can yield and let it run.
+% actor unrecorded.
 
 '$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts) :-
 	(	member(O, Opts), \+ '$actor_sandbox_opt'(O)
@@ -206,8 +206,7 @@ actor_spawn(Goal, Pid, Opts) :-
 	;	throw(error(resource_error(max_spawns), actor_spawn/3))
 	),
 	catch('$task_create_actor'('$actor_task_body'(Goal), Id, Pid), E, ('$actor_sandbox'(release(Key, Me)), throw(E))),
-	'$actor_sandbox'(made(Key, Me, Id)),
-	'$actor_spawn_opts'(Id, Opts).
+	'$actor_held'(Id, ('$actor_sandbox'(made(Key, Me, Id)), '$actor_spawn_opts'(Id, Opts))).
 
 '$actor_sandbox_opt'(O) :- var(O), !, fail.
 '$actor_sandbox_opt'(link(true)).
@@ -218,14 +217,24 @@ actor_spawn(Goal, Pid, Opts) :-
 :- meta_predicate(actor_spawn(0,-,+)).
 
 % A task actor starts with signals held, so even a cancel before its first
-% goal waits until it is inside its catcher, and it has not run when this
-% returns, so nothing can die before the link or monitor is in.
+% goal waits until it is inside its catcher, and on no queue until
+% '$task_release', so it can't run, let alone die, before its name, link or
+% monitor is in, even while the spawner waits for '$actor_links'.
 
 '$actor_spawn_task'(Goal, Pid, Opts) :-
 	sig_atomic((
 		'$task_create_actor'('$actor_task_body'(Goal), Id, Pid),
-		'$actor_spawn_opts'(Id, Opts)
+		'$actor_held'(Id, '$actor_spawn_opts'(Id, Opts))
 	)).
+
+% G for the actor Id, made held, which then may run whatever G does: one cancelled by G runs into its death path.
+
+'$actor_held'(Id, G) :-
+	(	catch(G, E, ('$task_release'(Id), throw(E)))
+	->	'$task_release'(Id)
+	;	'$task_release'(Id),
+		fail
+	).
 
 % A thread actor sends its id and waits for '$actor_go', so the same holds.
 
@@ -267,7 +276,7 @@ actor_spawn(Goal, Pid, Opts) :-
 		catch(task_send(Id, '$actor_go'), error(existence_error(_, _), _), true)
 	;	sig_atomic((
 			'$task_create_actor'('$actor_task_body'(G), Id, _),
-			'$actor_for_opts'(Id, Opts, From, Tag, Check)
+			'$actor_held'(Id, '$actor_for_opts'(Id, Opts, From, Tag, Check))
 		))
 	).
 

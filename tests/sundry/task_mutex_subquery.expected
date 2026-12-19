@@ -1,0 +1,6 @@
+portrayed
+other_thread: [holder_unlocks,in_portray]
+refused
+sibling: [permission_error(lock,mutex,m),sibling_unlocks]
+portrayed
+own: [in_portray,still_held]
