@@ -3532,9 +3532,11 @@ Create a stand-alone mutex...
 Where 'opts' can be *alias(+atom)*. Use of mutexes other than
 *with_mutex/2* should generally be avoided. A mutex is held by a task, or
 by a thread's own query, so the tasks of one thread exclude each other as
-threads do. A task that ends or is cancelled releases what it holds, and
-the thread's own query is refused a mutex a suspended task of that
-thread holds, as waiting for it there would never end.
+threads do. A task that ends or is cancelled releases what it holds. A
+query that can't yield, the thread's own or one a task runs inside it,
+as for portray/1 or a foreign callback, waits for a mutex as a thread
+does, and is refused one a suspended task of that thread holds, as
+waiting for it there would never end.
 
 For example...
 
@@ -3720,8 +3722,8 @@ actor that has ended succeeds and is dropped.
 	supervisor_children/2	# supervisor_children(+integer,-list)
 
 Spawn options are *link(true)*, *monitor(-Ref)*, *name(N)*,
-*thread(true)* and *trap_exit(true)*; `actor_recv/2` takes those of
-`task_recv/2`. A monitor
+*thread(true)* and *trap_exit(true)*, all in place before the actor
+first runs; `actor_recv/2` takes those of `task_recv/2`. A monitor
 is one-way: when the actor ends the watcher gets `down(Ref, Pid,
 Reason)`, at once with `noproc` if it already had, and
 `actor_demonitor(Ref, [flush])` also takes a delivered one out of the

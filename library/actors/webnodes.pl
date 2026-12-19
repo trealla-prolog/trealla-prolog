@@ -1497,9 +1497,9 @@ sandbox_actor_primitive(actor_exit(_, _)).
 
 % For library(actors)' checks of an actor of the sandbox tagged Tag ('$actor_may'/3): a name on its entry's list; a
 % connected peer of its entry; and a place under its peer's max_spawns for a spawn, held under Key and given to the
-% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2). The new actor
-% is recorded before the lock, for which a task can yield and let it run, and its place given back after, so the
-% count is one high meanwhile, never low. A place given back is one, so a Ref or Key held twice takes two.
+% new actor or back. Its peer is the one whose spawn, or whose spawn's spawn, made it (spawned_by/2). The new actor,
+% held till then, is recorded before its place is given back, so the count is one high meanwhile, never low. A place
+% given back is one, so a Ref or Key held twice takes two.
 
 sandbox_hook(name(Tag, N)) :-
 	sandbox_entry(Tag, r(Names, _, _, _)),
