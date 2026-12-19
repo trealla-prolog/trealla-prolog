@@ -3564,10 +3564,14 @@ runs the thread's tasks while it waits, as `task_wait/0` does, so one of
 them can be what answers, and a send from another thread wakes it at once.
 `task_create/2` hands back the new task's qid immediately, unlike
 `task_self/1`, which only the task itself can call. `task_cancel/1`
-works across threads; being cooperative, it lands at the task's next
-scheduling checkpoint, not mid-instruction. It lands as `unwind(abort)`,
-thrown at the task's next goal, so `setup_call_cleanup/3` cleanups and
-`catch/3` recoveries run as for `abort/0`, and the task then ends.
+works across threads. From the task's own thread it lands at the task's
+next scheduling checkpoint; from another it lands at the task's next goal
+too, so a task that never yields can still be cancelled. Either way it
+lands between goals, never in the middle of a builtin. It lands as
+`unwind(abort)`, thrown at the task's next goal, so
+`setup_call_cleanup/3` cleanups and `catch/3` recoveries run as for
+`abort/0`, and the task then ends. A task actor's cancel is a kill:
+`catch/3` passes it by, as it does a thread actor's, and only cleanups run.
 A task whose goal succeeds with choices left runs their cleanups first,
 as a thread does.
 
@@ -3627,7 +3631,8 @@ is one-way: when the actor ends the watcher gets `down(Ref, Pid,
 Reason)`, at once with `noproc` if it already had, and
 `actor_demonitor(Ref, [flush])` also takes a delivered one out of the
 mailbox. `actor_exit(Pid, kill)` ends an actor as `killed` whether it
-traps or not; any other reason is an exit signal as from a linked death.
+traps or not, and whatever its goal catches, though its cleanups run;
+any other reason is an exit signal as from a linked death.
 For `actor_call/3,4` the callee gets `'$call'(From, Request)` and answers
 with `actor_reply(From, Reply)`. The timeout is in seconds, or
 `infinite`, and 5 if not given. A call that times out raises

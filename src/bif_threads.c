@@ -1957,6 +1957,17 @@ bool do_signal(query *q, void *thread_ptr)
 	return true;
 }
 
+// A goal of C's own for thread t to run at its next goal outside sig_block, as thread_signal/2's are run.
+
+bool send_thread_signal(thread *t, const cell *c)
+{
+	if (!queue_to_chan(t, c, 0, true, false))
+		return false;
+
+	alert_thread(t);
+	return true;
+}
+
 static bool bif_thread_signal_2(query *q)
 {
 	THREAD_DEBUG DUMP_TERM("*** ", q->st.instr, q->st.cur_ctx, 1);
