@@ -1301,6 +1301,7 @@ struct query_ {
 	pl_idx tmphp;
 	pl_idx frame_pages_size;
 	pl_idx before_hook_tp;
+	pl_idx try_tp;							// the trail's top at try_me(): the new frame's entries lie above it
 	pl_idx heap_size, tmph_size;
 	pl_idx undo_lo_tp, undo_hi_tp;
 	pl_idx hook_tp, hook_prev_tp;		// entries below are an open post-unify hook's, read back by position; and the outer one's

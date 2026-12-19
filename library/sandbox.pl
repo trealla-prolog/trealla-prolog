@@ -470,17 +470,55 @@ def_module(M:G, M:QG) :-
 	meta_qualify(M:G, M, QG).
 
 % safe_list(+Called, +Module, +Parents, +Safe0, -Safe): goals called by a
-% meta-predicate, unqualified where in the caller's own module.
+% meta-predicate, unqualified where in the caller's own module. Each is
+% checked on a copy, so that one's check binds nothing in another. The
+% goals a control construct or a built-in meta-predicate calls aren't
+% copied with it, as each is copied in its turn: or a long conjunction,
+% or meta-calls nested deep, would be copied again for every goal in it.
 
 safe_list([], _, _, Safe, Safe).
 safe_list([H|T], M, Parents, Safe0, Safe) :-
 	(	H = M2:H2,
 		M == M2
-	->	copy_term(H2, H3)
-	;	copy_term(H, H3)
+	->	H1 = H2
+	;	H1 = H
 	),
+	check_copy(H1, M, H3),
 	safe(H3, M, Parents, Safe0, Safe1),
 	safe_list(T, M, Parents, Safe1, Safe).
+
+check_copy(G, _, G) :-
+	nonvar(G),
+	is_control(G),
+	!.
+check_copy(G, M, C) :-
+	compound(G),
+	system_predicate(M, G),
+	generic_goal(G, Spec),
+	safe_meta(Spec),
+	!,
+	G =.. [Name|Args],
+	Spec =.. [_|Specs],
+	hollow(Specs, Args, Holed, Vs, Goals),
+	Skeleton =.. [Name|Holed],
+	copy_term(Skeleton-Vs, C-Goals).
+check_copy(G, _, C) :-
+	copy_term(G, C).
+
+% hollow(+Specs, +Args, -Holed, -Vars, -Goals): Args with each goal
+% argument replaced by a fresh variable in Vars, the goal in Goals.
+
+hollow([], [], [], [], []).
+hollow([S|Ss], [A|As], [H|Hs], Vs, Gs) :-
+	(	calling_meta_spec(S)
+	->	H = V,
+		Vs = [V|Vs1],
+		Gs = [A|Gs1]
+	;	H = A,
+		Vs = Vs1,
+		Gs = Gs1
+	),
+	hollow(Ss, As, Hs, Vs1, Gs1).
 
 % meta_qualify(:G, +M, -QG): qualifies G's goal arguments with M.
 
@@ -1050,13 +1088,13 @@ safe_prolog_flag(unknown, _).
 % safe_load(+Module, +Source) and safe_load(+Module, +Source, +Options):
 % load untrusted source into Module, refusing what it may not do, which is
 % what SWI's load_files/2 does with sandboxed(true). Source is string(Text),
-% stream(S) or terms(List). Each term is read with Module's flags and
-% expanded, then:
+% stream(S) or terms(List). Each term is read with Module's flags, a
+% grammar rule translated but no term_expansion/2 hook run, then:
 %
 %	- a clause must be for Module and not a system predicate, and has
 %	  its body guarded as by safe_guard/2;
 %	- a directive is one of dynamic/discontiguous/multifile/public/
-%	  meta_predicate/table/thread_local for Module's own predicates, op/3,
+%	  meta_predicate/thread_local for Module's own predicates, op/3,
 %	  as Module's operators are its own unless it exports them,
 %	  set_prolog_flag/2 for a safe_prolog_flag/2, use_module/1,2 or
 %	  ensure_loaded/1 of a library by a relative path, one the
@@ -1105,10 +1143,21 @@ load_terms(In, M, Bodies, Inits) :-
 	next_term(In, M, T, In1),
 	(	T == end_of_file
 	->	Bodies = [], Inits = []
-	;	expand_term(T, X),
+	;	grammar_rule(T, X),
 		(	is_list(X) -> Xs = X ; Xs = [X] ),
 		load_expanded(Xs, M, Bodies, Bodies1, Inits, Inits1),
 		load_terms(In1, M, Bodies1, Inits1)
+	).
+
+% Only a grammar rule is rewritten: a term_expansion/2 hook is the
+% program's own code, which an untrusted text must not run, nor have it
+% rewrite the text's clauses.
+
+grammar_rule(T, X) :-
+	(	nonvar(T),
+		T = (_ --> _)
+	->	'$dcg_rule'(T, X)
+	;	X = T
 	).
 
 next_term(stream(S), M, T, stream(S)) :-
@@ -1210,7 +1259,6 @@ safe_pattr(discontiguous(_)).
 safe_pattr(multifile(_)).
 safe_pattr(public(_)).
 safe_pattr(meta_predicate(_)).
-safe_pattr(table(_)).
 safe_pattr(thread_local(_)).
 
 safe_pattr(Var, _, _) :-
@@ -1252,6 +1300,7 @@ refused_directive(ensure_loaded(_)).
 refused_directive(include(_)).
 refused_directive(consult(_)).
 refused_directive(load_files(_, _)).
+refused_directive(table(_)).	% library(tabling)'s term_expansion/2 does it, which a text doesn't run
 
 safe_path(X) :-
 	var(X),

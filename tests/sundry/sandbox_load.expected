@@ -22,6 +22,8 @@ permission_error(execute,sandboxed_directive,(:- use_module('/etc/passwd')))
 permission_error(execute,sandboxed_directive,(:- include(foo)))
 permission_error(execute,sandboxed_directive,(:- module(m,[])))
 ok([g/2])
+ok([marker/0])
+permission_error(execute,sandboxed_directive,(:- table(t/1)))
 syntax_error(mismatched_parens_or_brackets_or_braces)
 run_true_ok
 permission_error(call,sandboxed,shell(A))
