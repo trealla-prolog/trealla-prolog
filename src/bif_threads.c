@@ -1830,13 +1830,19 @@ static bool bif_thread_join_2(query *q)
 
 	// Claim the join under the guard, so the thread can't detach itself
 	// (say from its at_exit goal) while this waits: pthread_join() on a
-	// detached thread is undefined, and here it never returned.
+	// detached thread is undefined, and here it never returned. A second
+	// join, by another thread or by halt, is refused as in SWI.
 
 	acquire_lock(&t->guard);
 
 	if (t->is_detached) {
 		release_lock(&t->guard);
 		return throw_error(q, p1, p1_ctx, "domain_error", "not_joinable");
+	}
+
+	if (t->is_joining) {
+		release_lock(&t->guard);
+		return throw_error(q, p1, p1_ctx, "permission_error", "join,thread");
 	}
 
 	t->is_joining = true;
@@ -3292,7 +3298,8 @@ void thread_cancel_all(prolog *pl)
 	// thread_cancel/1, which asks the thread to exit by signal and
 	// leaves it to retire itself).
 	// Detached threads can't be joined, so they just get a bounded wait
-	// to self-retire.
+	// to self-retire, as does one that thread_join/2 is joining: a second
+	// pthread_join() is undefined, and ASan aborts on it.
 
 	for (;;) {
 		thread *found = NULL;
@@ -3303,18 +3310,26 @@ void thread_cancel_all(prolog *pl)
 			if (t == pl->main_thread)
 				continue;
 
-			if (is_threaded(t) && !t->is_detached) {
+			if (is_threaded(t) && !t->is_detached && !t->is_joining) {
 				found = t;
 				break;
 			}
 
-			if (t->is_detached && t->is_active)
+			if ((t->is_detached || t->is_joining) && t->is_active)
 				detached_pending = true;
 		}
 
 		prolog_unlock(pl);
 
 		if (found) {
+			acquire_lock(&found->guard);
+			bool claimed = !found->is_detached && !found->is_joining;
+			if (claimed) found->is_joining = true;
+			release_lock(&found->guard);
+
+			if (!claimed)
+				continue;
+
 			if (!cancel_and_join(found->id, deadline))
 				exit(pl->halt_code);
 
