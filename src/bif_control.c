@@ -1915,6 +1915,48 @@ static bool bif_iso_throw_1(query *q)
 	return ok;
 }
 
+// Whether instruction c lies in clause cl, as written or as compiled.
+
+static bool in_clause(const clause *cl, const cell *c)
+{
+	if (!c)
+		return false;
+
+	if ((c >= cl->cells) && (c < cl->cells + cl->cidx))
+		return true;
+
+	if (!cl->alt)
+		return false;
+
+	const cell *end = cl->alt;
+
+	while (!is_end(end))
+		end += end->num_cells;
+
+	return (c >= cl->alt) && (c < end);
+}
+
+// The static library predicate one of whose clauses holds instruction c. Only q->st.pr, the last predicate entered, is
+// tried, as clauses can be freed under a stale q->st.dbe but predicates live until their module goes.
+
+static const predicate *library_caller(query *q, const cell *c)
+{
+	const predicate *pr = q->st.pr;
+
+	if (!pr || pr->is_dynamic || (C_STR(q, &pr->key)[0] == '$'))
+		return NULL;
+
+	if (!pr->is_builtin && !(pr->head && pr->head->filename && !strncmp(pr->head->filename, "library/", 8)))
+		return NULL;
+
+	for (const rule *r = pr->head; r; r = r->next) {
+		if (in_clause(&r->cl, c))
+			return pr;
+	}
+
+	return NULL;
+}
+
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
 {
 	if (/*g_tpl_interrupt ||*/ q->halt || q->pl->halt)
@@ -1966,6 +2008,16 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	cell tmpc = {0}, *instr = q->st.instr ? q->st.instr : &tmpc;
 	if (!c) c = &tmpc;
 	if (!goal) goal = &tmpc;
+
+	// A '$' helper's error names the library predicate it was called from, length/2 for '$skip_max_list'/4, until that
+	// clause calls another predicate, which q->st.pr then names.
+
+	if (!is_end(goal) && !is_empty(goal) && (C_STR(q, goal)[0] == '$')) {
+		const predicate *pr = library_caller(q, q->st.instr);
+
+		if (pr)
+			goal = (cell*)&pr->key;
+	}
 
 	// A goal naming nothing took its name from atom index zero, printing dummy/0, re issue #801.
 

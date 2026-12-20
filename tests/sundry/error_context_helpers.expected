@@ -1,0 +1,13 @@
+length_domain: domain_error(not_less_than_zero,-1)-length/2
+length_type: type_error(integer,a)-length/2
+nth0: type_error(integer,a)-nth0/3
+nb_getval: existence_error(variable,error_context_helpers_nokey)-nb_getval/2
+b_getval: existence_error(variable,error_context_helpers_nokey)-b_getval/2
+nb_setval: instantiation_error-nb_setval/2
+b_setval: type_error(atom,f(x))-b_setval/2
+current_prolog_flag: type_error(atom,1)-current_prolog_flag/2
+halt: type_error(integer,a)-halt/1
+through_user: domain_error(not_less_than_zero,-1)-length/2
+user_calls_helper: type_error(integer,a)-'$skip_max_list'/4
+direct: type_error(integer,a)-'$skip_max_list'/4
+after_purge: true
