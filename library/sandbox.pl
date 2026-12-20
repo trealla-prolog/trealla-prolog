@@ -887,8 +887,10 @@ safe_meta(format(Output, Format, Args), Calls) :-
 safe_meta(set_prolog_flag(Flag, Value), []) :-
 	atom(Flag),
 	safe_prolog_flag(Flag, Value).
-safe_meta(freeze:freeze(_Var, Goal), [Goal]).
-safe_meta(when:when(_Cond, Goal), [Goal]).
+safe_meta(freeze:freeze(_Var, Goal), [Goal]) :-
+	\+ refused_module(freeze).
+safe_meta(when:when(_Cond, Goal), [Goal]) :-
+	\+ refused_module(when).
 safe_meta(_:Lambda, [Goal]) :-
 	lambda_goal(Lambda, Goal).
 safe_meta(sandbox:G, Ctx, Called) :-

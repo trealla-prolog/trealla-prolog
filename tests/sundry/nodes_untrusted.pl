@@ -1,7 +1,8 @@
 % What a peer or an actor not trusted may send that would pass for library(actors)' own messages, with no network: a
 % restricted peer's sends, a sandboxed actor's sends by name, and a peer's answers and reasons. A reply goes only to an
-% actor whose call is on one of the peer's actors, a call's reply only to the sender's own actor, no exit signal or
-% library term passes, '$pg' isn't a sandbox's to reach, and no answer raises an abort or unwind that catch/3 lets by.
+% actor whose call is on one of the peer's actors, a call's reply only to the sender's own actor, a call with no From,
+% which would end a server as it replied, is dropped, no exit signal or library term passes, '$pg' isn't a sandbox's to
+% reach, and no answer raises an abort or unwind that catch/3 lets by.
 % With no threads, as webnodes needs them, the lines are printed as they would be.
 
 :- use_module(library(actors/webnodes)).
@@ -52,7 +53,7 @@ peer_sends(Got) :-
 	sends([hello, '$call'('$from'(1@P2, r), ask), '$call'('$from'(1@O, r), ask), '$call'('$from'(5@Self, r), ask),
 		'$call'(x, ask), '$reply'('$ref'(S, 1), forged), '$reply'(_, forged), down('$ref'(S, 1), x, noproc), down(_, x, y),
 		down(a, b, c), exit(1@Self, kill), exit(7, kill), exit(_, kill), exit(user, bye), '$node_reply'(r(1, 1), ok(x)),
-		'$gen_stop'(normal), '$gen_cast'(hi), '$sup_stop'], Got).
+		'$gen_stop'(normal), '$gen_cast'(hi), '$sup_stop', '$call'(_, ask), '$call'('$from'(_, r), ask)], Got).
 
 % A reply to svc under a Ref whose watch is on one of peer2's actors, on another node's, or on none.
 
@@ -74,7 +75,8 @@ boxed(G, Got) :-
 boxed_sends(Got) :-
 	findall(R, (member(G, [actor_send(svc, hello), actor_send(svc, '$reply'('$ref'(1, 1), forged)), actor_send(svc, exit(1, kill)),
 			actor_send(svc, '$call'('$from'(7, r), ask)), (actor_self(Me), actor_send(svc, '$call'('$from'(Me, r), ask))),
-			actor_call(svc, ask, ok), actor_send(svc, '$gen_stop'(normal)), actor_send('$pg', x), actor_monitor('$pg', _)]),
+			actor_call(svc, ask, ok), actor_send(svc, '$gen_stop'(normal)), actor_send('$pg', x), actor_monitor('$pg', _),
+			actor_send(svc, '$call'(_, ask))]),
 		(boxed(G, R0), (R0 = permission_error(A, T, _) -> R = permission_error(A, T) ; R = R0))), Got).
 
 % An answer to a whereis, a spawn or code, as the caller is given it.
@@ -114,11 +116,11 @@ reasons(Got) :-
 main :-
 	(threads -> fake_node, actor_spawn(svc, _, [name(svc)]) ; true),
 	result(peer_sends, peer_sends(G1), G1, [sent, sent, dropped, dropped, dropped, dropped, dropped, dropped, dropped, sent,
-		dropped, dropped, dropped, sent, dropped, dropped, sent, dropped]),
+		dropped, dropped, dropped, sent, dropped, dropped, sent, dropped, dropped, dropped]),
 	result(peer_replies, peer_replies(G2), G2, [sent, sent, dropped, dropped]),
 	result(boxed_sends, boxed_sends(G3), G3, [ok, permission_error(send, message), permission_error(send, message),
 		permission_error(send, message), ok, ok, permission_error(send, message), permission_error(access, actor),
-		permission_error(access, actor)]),
+		permission_error(access, actor), permission_error(send, message)]),
 	result(answers, answers(G4), G4, [none, none, error(error(permission_error(access, actor, x), y)), down, down,
 		error(error(type_error(callable, 1), actor_spawn/3)), ok, down, down, error(error(syntax_error(x), y))]),
 	result(reasons, reasons(G5), G5, [dropped, dropped, got(exception(foo))]).

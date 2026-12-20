@@ -3921,7 +3921,8 @@ answer a Pid this node hands it: its reply to an `actor_call/3,4` from
 this node is dropped, and the call times out. Nor may it send what would
 pass for the library's own messages, which are dropped: a reply, or a
 `down/3` under a ref, but to an actor whose call or monitor is on one of
-its own actors; a call whose reply would go to an actor not its own;
+its own actors; a call whose reply would go to an actor not its own, or
+to none, which would end a server as it replied;
 `exit(Pid, Why)`, as a trapping actor takes an exit signal; or any other
 term named with `$`, as `gen_server_stop/1`'s. An error it answers to a
 spawn, a lookup or code is raised on the caller only if `catch/3` can
@@ -3939,7 +3940,9 @@ its entry may send, the builtins, and a library that keeps no dynamic
 predicate, called qualified, as `lists:member(X, L)`. A call into the
 node's own modules, another sandbox's, or a library holding the node's
 state, as `library(actors/webnodes)` and `library(http/http_dispatch)`
-do, raises `permission_error(call, sandboxed, M:G)`, when checked and
+do, or to `freeze/2` or `when/2`, whose goal would run wherever its
+variable is bound, the node's own code included, outside the limits
+below, raises `permission_error(call, sandboxed, M:G)`, when checked and
 when a goal built as the actor runs is called; so it reaches the node's
 code only through an entry point. Every actor of a sandbox, entry points
 included, runs on a thread of the entry's own and ends, whatever it

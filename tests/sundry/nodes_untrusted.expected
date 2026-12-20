@@ -1,5 +1,5 @@
-peer_sends: [sent,sent,dropped,dropped,dropped,dropped,dropped,dropped,dropped,sent,dropped,dropped,dropped,sent,dropped,dropped,sent,dropped]
+peer_sends: [sent,sent,dropped,dropped,dropped,dropped,dropped,dropped,dropped,sent,dropped,dropped,dropped,sent,dropped,dropped,sent,dropped,dropped,dropped]
 peer_replies: [sent,sent,dropped,dropped]
-boxed_sends: [ok,permission_error(send,message),permission_error(send,message),permission_error(send,message),ok,ok,permission_error(send,message),permission_error(access,actor),permission_error(access,actor)]
+boxed_sends: [ok,permission_error(send,message),permission_error(send,message),permission_error(send,message),ok,ok,permission_error(send,message),permission_error(access,actor),permission_error(access,actor),permission_error(send,message)]
 answers: [none,none,error(error(permission_error(access,actor,x),y)),down,down,error(error(type_error(callable,1),actor_spawn/3)),ok,down,down,error(error(syntax_error(x),y))]
 reasons: [dropped,dropped,got(exception(foo))]

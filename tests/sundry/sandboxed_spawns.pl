@@ -2,13 +2,15 @@
 % a sandboxed actor's child is recorded before it can run, whatever lock its parent waits for; a budget that runs out
 % inside the spawn leaves no place held and no child unrecorded; a time slice can't leave '$webnodes' held by a task
 % that its thread's root then needs; a check on a reader while a module loads answers need_code; a Ref given twice
-% takes two places; and an actor's timers end with it. With no threads, as webnodes needs them, the lines are printed
-% as they would be.
+% takes two places; an actor's timers end with it; and a Pid variable that refuses the new actor's Pid fails the spawn
+% once it is done, not inside it, where the child would stay held and its place taken. With no threads, as webnodes
+% needs them, the lines are printed as they would be.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
 :- use_module(library(sandbox)).
 :- use_module(library(lists)).
+:- use_module(library(dif)).
 :- initialization(main).
 
 :- dynamic(saw/2).
@@ -276,6 +278,26 @@ timers(Got) :-
 	),
 	clean.
 
+% A spawn into a variable that dif/2 holds apart from the Pids to come: the binding is refused.
+
+picky :-
+	actor_self(Me@N),
+	findall(I@N, (between(1, 64, K), I is Me + K), Ps),
+	maplist(dif(P), Ps),
+	(actor_spawn(user:counted, P) -> R = spawned ; R = refused),
+	assertz(saw(picky, R)).
+
+refused_pid(Got) :-
+	retractall(kid(_)),
+	sandboxed(10000000, user:picky, _),
+	wait_saw(picky),
+	saw(picky, R),
+	\+ task_recv(never, [timeout(0.05)]),
+	(kid(_) -> C = child_ran ; C = no_child),
+	(webnodes:spawned_by(_, pending(_)) -> Pl = place_held ; Pl = no_place),
+	Got = [R, C, Pl],
+	clean.
+
 main :-
 	(threads -> fake_node ; true),
 	result(links_held, links_held(G1), G1, [recorded, reachable, spawns]-recorded),
@@ -287,4 +309,5 @@ main :-
 	result(peer_sends, peer_sends(G9), G9, ['$call'('$from'(1@'ws://peer2.test:1/node', r), '$sup_start_child'(halt))-dropped, '$sup_stop'-dropped, '$call'('$from'(1@'ws://peer2.test:1/node', r), '$sup_children')-sent, hello-sent]),
 	result(code_list, code_list(G7), G7, [domain_error(code_option, [m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, m1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]), permission_error(load, code, m2), domain_error(code_option, [m1-bad])]),
 	result(dup_ref, dup_ref(G6), G6, [ok, ok, resource_error(max_spawns)]-2-no_place),
-	result(timers, timers(G10), G10, [dropped, dropped]).
+	result(timers, timers(G10), G10, [dropped, dropped]),
+	result(refused_pid, refused_pid(G11), G11, [refused, child_ran, no_place]).

@@ -1498,7 +1498,9 @@ sandbox_checking :-
 % module that keeps no dynamic predicate: not the node's own modules, another sandbox's, or a library holding the
 % node's state, such as this one's nodes and groups or library(http/http_dispatch)'s handlers. Checked while a
 % sandbox's goal or text is, and when a sandboxed actor's safe_call/1 checks a goal built as it runs, by its tag, even
-% in its death path; with no record for the tag, its own module alone.
+% in its death path; with no record for the tag, its own module alone. Nor does it reach library(freeze) or
+% library(when), whatever its entry lists: a goal either holds would run when a variable is bound, which the node's
+% own code may do inside a block that holds off the sandbox's limits and a kill.
 
 :- multifile(sandbox:refused_module/1).
 
@@ -1523,10 +1525,14 @@ sandbox_of(keys(Ps, _, _), T, M, Mods) :-
 reachable(M, Own, Mods) :-
 	(	M == Own -> true
 	;	M == system -> true
+	;	wakes_goals(M) -> fail
 	;	memberchk(M, Mods) -> true
 	;	M \== sandbox,
 		'$stateless_library'(M)
 	).
+
+wakes_goals(freeze).
+wakes_goals(when).
 
 % The actor predicates a sandboxed goal may call: library(actors) checks each target as it runs ('$actor_may'/3), and
 % a spawn's goal is checked as a goal. Declared only while a sandboxed spawn or text is checked, or a goal built at

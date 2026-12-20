@@ -1,13 +1,18 @@
 % What a sandbox's goals and sent code may reach, docs/web-actors.md's sandboxed level: its own module, its entry's
 % modules(Names), system's builtins and a library keeping no dynamic predicate; not the node's modules, another
-% sandbox's, or a library holding the node's state. Checked at a spawn, as a text loads, and when a running actor's
-% safe_call/1 checks a goal it built. With no threads, as webnodes needs them, the lines are printed as they would be.
+% sandbox's, or a library holding the node's state; nor freeze/2 or when/2, even on its list, whose goal a binding in
+% the node's own code would run outside the sandbox's limits. Checked at a spawn, as a text loads, and when a running
+% actor's safe_call/1 checks a goal it built. With no threads, as webnodes needs them, the lines are printed as they
+% would be.
 
 :- use_module(library(actors/webnodes)).
 :- use_module(library(actors)).
 :- use_module(library(sandbox)).
 :- use_module(library(lists)).
 :- use_module(library(http/http_dispatch)).
+:- use_module(library(freeze)).
+:- use_module(library(when)).
+:- use_module(library(dif)).
 :- initialization(main).
 
 threads :- current_prolog_flag(threads, true).
@@ -18,7 +23,7 @@ runner(":- module(runner, [run/2]).\nrun(G, R) :- catch((call(G) -> R = yes ; R 
 
 box2(":- module(box2, [forget/0]).\n:- dynamic(kept/1).\nkept(1).\nforget :- retractall(kept(_)).\n").
 
-s(1, s('$sandbox_1', 1, 1000000, 10000000, [runner, t1, t2, t3])).
+s(1, s('$sandbox_1', 1, 1000000, 10000000, [runner, t1, t2, t3, t4, freeze, when])).
 s(2, s('$sandbox_2', 2, 1000000, 10000000, [box2])).
 
 level(I, sandboxed(r([], [], 16, 100), S)) :- s(I, S).
@@ -103,12 +108,17 @@ main :-
 	spawn(own_facts, assertz(f(1)), ok),
 	spawn(own_list, runner:run(true, _), ok),
 	spawn(actor_predicate, actor_self(_), ok),
+	spawn(frozen_goal, freeze:freeze(_, true), permission_error(call, sandboxed, freeze:freeze(_, true))),
+	spawn(when_goal, when:when(nonvar(_), true), permission_error(call, sandboxed, when:when(nonvar(_), true))),
+	spawn(dif_goal, dif:dif(_, a), ok),
 	holds(spawn_runs_in_sandbox, spawned(assertz(g(1)), '$sandbox_1':assertz(g(1))), yes),
 	holds(spawn_refused, spawned(bank:withdraw(1), permission_error(call, sandboxed, bank:withdraw(1))), yes),
 	text(text_node_module, t1, ":- module(t1, [x/0]).\nx :- bank:withdraw(1).\n", permission_error(call, sandboxed, bank:withdraw(1))),
 	text(text_node_state, t2, ":- module(t2, [x/1]).\nx(N) :- webnodes:nodes(N).\n", permission_error(call, sandboxed, webnodes:nodes(_))),
 	text(text_library, t3, ":- module(t3, [x/1]).\n:- use_module(library(lists)).\nx(L) :- append(L, [], L).\n", ok),
+	text(text_freeze, t4, ":- module(t4, [x/1]).\n:- use_module(library(freeze)).\nx(V) :- freeze(V, true).\n", permission_error(call, sandboxed, freeze:freeze(_, t4:_))),
 	run(run_node_module, 1, bank:withdraw(10), permission_error(call, sandboxed, bank:withdraw(10))),
+	run(run_freeze, 1, freeze:freeze(_, true), permission_error(call, sandboxed, freeze:freeze(_, true))),
 	run(run_node_state, 1, webnodes:nodes(_), permission_error(call, sandboxed, webnodes:nodes(_))),
 	run(run_library, 1, lists:member(a, [a]), yes),
 	run(run_own_list, 1, runner:run(true, _), yes),
@@ -123,6 +133,7 @@ main :-
 	holds(balance_kept, bank:balance(100), yes),
 	holds(other_facts_kept, box2:kept(1), yes),
 	holds(unsandboxed_check, sandbox:safe_goal(bank:withdraw(1)), yes),
+	holds(unsandboxed_freeze, sandbox:safe_goal(freeze:freeze(_, true)), yes),
 	holds(stateless_library, '$stateless_library'(lists), yes),
 	holds(stateful_library, '$stateless_library'(webnodes), no),
 	holds(node_module_not_library, '$stateless_library'(bank), no).
