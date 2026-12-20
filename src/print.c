@@ -2080,8 +2080,8 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		cell *rhs = c + 1;
 		cell *save_rhs = rhs;
 		pl_ctx rhs_ctx = c_ctx;
-		const char *rhs_src = C_STR(q, rhs);
 		rhs = deref_if(q, running, rhs, &rhs_ctx);
+		const char *rhs_src = C_STR(q, rhs);	// taken after deref, or a bound variable's own name is read
 		unsigned rhs_pri = is_atom_operand(rhs) || is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
 		bool is_op_rhs = rhs_pri;
 
@@ -2096,7 +2096,8 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		if (uni_isalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
 		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
 		bool rhs_quoted = is_atom_operand(rhs) && (q->quoted > 0) && needs_quoting(q->st.m, rhs_src, C_STRLEN(q, rhs));	// -'' as ''-a
-		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs) && !rhs_quoted) space = true;
+		bool rhs_solo = is_iso_list(rhs) || (is_named(rhs, g_braces_s) && (get_arity(rhs) <= 1)) || (!get_arity(rhs) && (is_named(rhs, g_nil_s) || is_named(rhs, g_cut_s)));	// -[], -[a], -{a}, -!
+		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs) && !rhs_quoted && !rhs_solo) space = true;
 
 		bool parens = false;
 		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
@@ -2114,7 +2115,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
 
 		if (is_atom_operand(rhs) && !parens && !rhs_quoted) {
-			if (!uni_isalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
+			if (!uni_isalnum(peek_char_utf8(rhs_src)) && !rhs_solo)
 				space = 1;
 		}
 

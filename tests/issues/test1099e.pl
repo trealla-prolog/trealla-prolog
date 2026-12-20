@@ -125,8 +125,8 @@
 ?- setup_call_cleanup(op(1105,xfy,'|'), (read(G_0), G_0), op(1105,xfy,'|')).
    inputs("/**/ writeq((a-->b,c|d))."), peeks("\n"), outputs("a-->b,c|d"), G_0 = writeq((a-->b,c|d)).
 
-% s#182..s#192: prefix minus; where the page writes -[-], -{} and -{a}
-% it counts - [-], - {} and - {a} as good too
+% s#182..s#192: prefix minus; the page writes -[-], -{} and -{a} and
+% counts - [-], - {} and - {a} as good too
 
 ?- read(G_0), G_0.
    inputs("writeq(-(-1))."), peeks("\n"), outputs("- -1"), G_0 = writeq(-(-1)).
@@ -138,7 +138,7 @@
    inputs("writeq(-(-))."), peeks("\n"), outputs("- (-)"), G_0 = writeq(-(-)).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-[-])."), peeks("\n"), outputs("- [-]"), G_0 = writeq(-[-]).
+   inputs("writeq(-[-])."), peeks("\n"), outputs("-[-]"), G_0 = writeq(-[-]).
 
 ?- read(G_0), G_0.
    inputs("X/* /*/=7."), peeks("\n"), G_0 = (7 = 7).
@@ -150,10 +150,10 @@
    inputs("writeq(-p(c))."), peeks("\n"), outputs("-p(c)"), G_0 = writeq(-p(c)).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-{})."), peeks("\n"), outputs("- {}"), G_0 = writeq(-{}).
+   inputs("writeq(-{})."), peeks("\n"), outputs("-{}"), G_0 = writeq(-{}).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-{a})."), peeks("\n"), outputs("- {a}"), G_0 = writeq(-{a}).
+   inputs("writeq(-{a})."), peeks("\n"), outputs("-{a}"), G_0 = writeq(-{a}).
 
 ?- read(G_0), G_0.
    inputs("writeq(-(-a))."), peeks("\n"), outputs("- -a"), G_0 = writeq(-(-a)).
