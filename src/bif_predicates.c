@@ -7472,11 +7472,12 @@ static bool bif_hex_chars_2(query *q)
 
 	if (mp_int_to_int(&v2, &val) == MP_RANGE) {
 		tmp.tag = TAG_INT;
+		tmp.num_cells = 1;
 		tmp.val_bigint = TPL_malloc(sizeof(bigint));
 		CHECKED(tmp.val_bigint);
 		tmp.val_bigint->refcnt = 1;
 		mp_int_init_copy(&tmp.val_bigint->ival, &v2);
-		tmp.flags |= FLAG_INT_BIG | FLAG_MANAGED | FLAG_INT_BIG;
+		tmp.flags |= FLAG_INT_BIG | FLAG_MANAGED;
 	} else {
 		make_uint(&tmp, (unsigned long long)val);
 	}
@@ -7535,6 +7536,7 @@ static bool bif_octal_chars_2(query *q)
 
 	if (mp_int_to_int(&v2, &val) == MP_RANGE) {
 		tmp.tag = TAG_INT;
+		tmp.num_cells = 1;
 		tmp.val_bigint = TPL_malloc(sizeof(bigint));
 		CHECKED(tmp.val_bigint);
 		tmp.val_bigint->refcnt = 1;
@@ -9341,6 +9343,7 @@ static bool make_int_from_mpz(cell *tmp, mpz_t *v)
 
 	if (mp_int_to_int(v, &val) == MP_RANGE) {
 		tmp->tag = TAG_INT;
+		tmp->num_cells = 1;
 		tmp->val_bigint = TPL_malloc(sizeof(bigint));
 
 		if (!tmp->val_bigint)
