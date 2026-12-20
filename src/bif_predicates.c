@@ -7572,15 +7572,33 @@ static bool bif_uuid_1(query *q)
 	return ok;
 }
 
+// A packed string joins as its text, as a string does in SWI, not written out as the list it also is.
+
+static char *concat_text(query *q, cell *c, pl_ctx c_ctx, size_t *n)
+{
+	if (!is_string(c))
+		return print_term_to_strbufn(q, c, c_ctx, 1, n);
+
+	*n = C_STRLEN(q, c);
+	char *dst = TPL_malloc(*n + 1);
+
+	if (dst) {
+		memcpy(dst, C_STR(q, c), *n);
+		dst[*n] = '\0';
+	}
+
+	return dst;
+}
+
 static bool bif_atomic_concat_3(query *q)
 {
 	GET_FIRST_ARG(p1,atomic);
 	GET_NEXT_ARG(p2,atomic);
 	GET_NEXT_ARG(p3,atom_or_var);
 	size_t n1, n2;		// by length: either may hold a NUL
-	char *src1 = print_term_to_strbufn(q, p1, p1_ctx, 1, &n1);
+	char *src1 = concat_text(q, p1, p1_ctx, &n1);
 	CHECKED(src1);
-	char *src2 = print_term_to_strbufn(q, p2, p2_ctx, 1, &n2);
+	char *src2 = concat_text(q, p2, p2_ctx, &n2);
 	CHECKED(src2, TPL_free(src1));
 	SB(pr);
 	SB_strcatn(pr, src1, n1);
@@ -7683,7 +7701,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 		// By length throughout: an element or the separator may hold a NUL.
 		size_t n;
 		q->parens = true;
-		char *dst = print_term_to_strbufn(q, h, q->latest_ctx, 1, &n);
+		char *dst = concat_text(q, h, q->latest_ctx, &n);
 		q->parens = false;
 		CHECKED(dst, SB_free(pr));
 		SB_strcatn(pr, dst, n);
@@ -7695,7 +7713,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 
 		if (is_list(p1)) {
 			q->parens = true;
-			dst = print_term_to_strbufn(q, p2, p2_ctx, 1, &n);
+			dst = concat_text(q, p2, p2_ctx, &n);
 			q->parens = false;
 			CHECKED(dst, SB_free(pr));
 			SB_strcatn(pr, dst, n);
