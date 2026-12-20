@@ -338,6 +338,13 @@ The heap is trimmed back to the restored `hp` as today.
   was tried: its own attribute then keeps the global slot as long as the
   undo item holding that attribute, the query, and a `when/2` loop grew
   from 473 MB to 720 MB.
+  A value `get_atts/2` (or `put_atts(V, -foo(X))`) gives out of the
+  attribute block goes with its variable's context, not the empty slot's
+  leftover one, usually 0 and so taken for permanent: an escape shared the
+  block's term as it was, and once the frame went, the variables it names
+  by index read the next call's slots. A cut moving the frame down copies
+  such a value out of its slots too (`names_by_index()`), as the move
+  leaves it naming the frame's old place.
 - **Residue scans.** `'$list_attributed'/2` reads trail entries by frame
   index, so `add_trail()` keeps pinning while `q->residue_used` is set.
 - **Tabling's own pin** in `src/bif_tabling.c`.

@@ -917,8 +917,25 @@ bool globalize_tail_call(query *q, unsigned num_vars)
 	return escape_done(&x, ok) && !x.refused;
 }
 
+// An attribute value get_atts/2 gave out, off the heap and paired with its variable's frame: it names variables by index,
+// where a clause term names them by slot. Either kind has only one kind of variable, so the first one tells.
+
+static bool names_by_index(const cell *t)
+{
+	if (is_ground(t))
+		return false;
+
+	for (pl_idx i = 0, n = t->num_cells; i < n; i++, t++) {
+		if (is_var(t))
+			return is_ref(t);
+	}
+
+	return false;
+}
+
 // A cut is to move the current frame down over frames lo and up, which its call ended (collapse_cut_frame()): copy out
-// what its slots refer to in them, or on the heap built since lo began, which can name them by index or be wound back.
+// what its slots refer to in them, or on the heap built since lo began, which can name them by index or be wound back,
+// and attribute values naming variables by index, which the move would leave naming the frame's old place.
 
 bool globalize_collapse(query *q, pl_ctx lo)
 {
@@ -936,7 +953,8 @@ bool globalize_collapse(query *q, pl_ctx lo)
 
 			if ((ok = escape_var(&x, &dst, c->val_ctx, c->var_num)))
 				*c = dst;
-		} else if (is_indirect(c) && (below || is_heap_since(q, f_lo, c->val_ptr))) {
+		} else if (is_indirect(c)
+			&& (below || is_heap_since(q, f_lo, c->val_ptr) || ((c->val_ctx == cur) && names_by_index(c->val_ptr)))) {
 			cell *blk = escape_block(&x, c->val_ptr, c->val_ctx);
 
 			if (blk)

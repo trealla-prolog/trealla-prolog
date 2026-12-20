@@ -13,7 +13,7 @@
 
 :- attribute foo/1, bar/1, baz/1.
 
-programs(150).
+programs(400).
 
 % A variable bound to another gives it the attributes it lacks.
 
@@ -118,7 +118,7 @@ body(S0, D, Ops, S, Cs0, Cs) :- random_between(2, 7, N), ops(N, S0, D, Ops, S, C
 
 ops(0, S, _, [], S, Cs, Cs) :- !.
 ops(N, S0, D, Ops, S, Cs0, Cs) :-
-	random_between(0, 9, K),
+	random_between(0, 10, K),
 	(	op(K, S0, D, Op, S1, Cs0, Cs1)
 	->	Ops = [Op|Ops1]
 	;	S1 = S0, Cs1 = Cs0, Ops = Ops1
@@ -168,6 +168,14 @@ op(8, S0, D, call(I, Args, O), S, Cs0, Cs) :-
 	bind_root(S2, O, S).
 op(9, S, _, churn(K), S, Cs, Cs) :-
 	random_between(1, 3, K).
+op(10, S0, _, get(V, A, W), S, Cs, Cs) :-
+	unbound(S0, Us),
+	findall(U, (member(U, Us), atts_of(S0, U, [_|_])), Has),
+	pick(V, Has),
+	atts_of(S0, V, As),
+	pick(A, As),
+	new_id(S0, W, S1),
+	bind_root(S1, W, S).
 
 % A callee of up to three of the scope's variables: heads 1..NA, locals after, 0 its output. What it does to them the
 % caller doesn't follow, so they are bound from then on.
@@ -189,7 +197,7 @@ callee(S0, D, I, Args, S, Cs0, Cs) :-
 	place_out(Shape, OT, Ops0, Ops1),
 	tail(Inner1, D1, Ops1, Ops, Inner, Cs1, Cs2),
 	random_between(0, 5, Mode),
-	junk(Mode, Inner0, Junk, Cs2),
+	junk(Mode, Inner0, Ops, Junk, Cs2),
 	Inner = s(Next, _, _, _, _),
 	length(Cs2, Len),
 	I is Len + 1,
@@ -237,9 +245,9 @@ tail(S0, D, Ops0, Ops, S, Cs0, Cs) :-
 	;	Ops = Ops0, S = S0, Cs = Cs0
 	).
 
-% A first clause that does some of it and fails.
+% A first clause that does some of it and fails, or where a cut goes.
 
-junk(1, Inner0, junk(Next, Ops), Cs) :-
+junk(1, Inner0, _, junk(Next, Ops), Cs) :-
 	!,
 	Inner0 = s(N0, Ids0, Par0, At0, Bd0),
 	Next is N0 + 3,
@@ -249,7 +257,11 @@ junk(1, Inner0, junk(Next, Ops), Cs) :-
 	findall(L-L, member(L, New), Locals),
 	append(Par0, Locals, Par),
 	body(s(Next, Ids, Par, At0, Bd0), 3, Ops, _, Cs, _).
-junk(_, _, none, _).
+junk(3, _, Ops, cut(K), _) :-
+	!,
+	length(Ops, N),
+	random_between(0, N, K).
+junk(_, _, _, none, _).
 
 program(P, prog(Next, Ops, Cs, Tail)) :-
 	set_random(seed(P)),
@@ -287,6 +299,7 @@ goal(Env, _, unify(V, W), X = Y) :- var_of(Env, V, X), var_of(Env, W, Y).
 goal(Env, _, bind(V, A), X = A) :- var_of(Env, V, X).
 goal(_, _, churn(K), churn(K, _)).
 goal(_, _, true, true).
+goal(Env, _, get(V, A, W), get_atts(X, AT)) :- var_of(Env, V, X), var_of(Env, W, Y), AT =.. [A, Y].
 goal(Env, _, out(T), O = X) :- var_of(Env, 0, O), term(Env, T, X).
 goal(Env, called(P), call(I, Args, Out), G) :-
 	pname(P, I, Name),
@@ -308,9 +321,15 @@ goal(Env, inline(Cs), call(I, Args, Out), G) :-
 	;	Mode =:= 2
 	->	G = (Body ; fail)
 	;	Mode =:= 3
-	->	G = (Body -> true ; fail)
+	->	Junk = cut(K),
+		split_at(K, Ops, Pre, Post),
+		goals(Pre, CEnv, inline(Cs), G1),
+		goals(Post, CEnv, inline(Cs), G2),
+		G = (G1 -> G2 ; fail)
 	;	G = Body
 	).
+
+split_at(K, Ops, Pre, Post) :- length(Pre, K), append(Pre, Post, Ops).
 
 callee_env(Next, NA, Xs, O, Env) :-
 	env(Next, Env),
@@ -332,7 +351,11 @@ callee_clauses(P, callee(I, NA, Next, Mode, Junk, Ops), Cls) :-
 	;	Mode =:= 2
 	->	Cls = [(H :- B), (H :- fail)]
 	;	Mode =:= 3
-	->	Cls = [(H :- B, !), (H :- fail)]
+	->	Junk = cut(K),
+		split_at(K, Ops, Pre, Post),
+		goals(Pre, Env, called(P), B1),
+		goals(Post, Env, called(P), B2),
+		Cls = [(H :- B1, !, B2), (H :- fail)]
 	;	Cls = [(H :- B)]
 	).
 

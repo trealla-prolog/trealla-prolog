@@ -37,7 +37,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx, bool is_minus)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = q->latest_ctx;
+	pl_ctx c_ctx = p1_ctx;					// as get_atts/2 pairs a value it gives out
 
 	if (!c->val_attrs && is_minus)
 		return true;
@@ -160,7 +160,7 @@ static bool bif_get_atts_2(query *q)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = q->latest_ctx;
+	pl_ctx c_ctx = p1_ctx;					// not the empty slot's leftover, which an escape takes for permanent
 	bool is_minus = !is_var(p2) && is_named(p2, g_minus_s) && (get_arity(p2) == 1);
 
 	if (!c->val_attrs)
