@@ -383,6 +383,8 @@ list_tasks :-
 	listed(3449, "{}", [], all),
 	listed(3449, "{\"pageSize\":2}", [], page_1),
 	listed(3449, "{\"pageSize\":2,\"pageToken\":\"2\"}", [], page_2),
+	listed(3449, "{\"pageSize\":2,\"pageToken\":\"21\"}", [], last_page),
+	listed(3449, "{\"pageToken\":\"100000000000000000000000\"}", [], huge_token),
 	listed(3449, "{\"status\":\"TASK_STATE_CANCELED\"}", [], canceled),
 	listed(3449, "{\"status\":5}", [], canceled_by_number),
 	listed(3449, "{\"status\":\"TASK_STATE_UNSPECIFIED\",\"pageSize\":1}", [], unspecified),

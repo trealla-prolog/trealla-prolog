@@ -1764,8 +1764,9 @@ request(list(Caller, Ctx, State, After, Off, Size, Arts), _, _, S, S, tasks(Tota
 	keysort(Ps, Asc),
 	reverse(Asc, Desc),
 	length(Desc, Total),
-	length(Skip, Off),
-	(append(Skip, Rest, Desc) -> true ; Rest = []),
+	(	Off >= Total -> Rest = []	% a client's token may be any size, so no list that long is made
+	;	length(Skip, Off), append(Skip, Rest, Desc)
+	),
 	(length(Page, Size), append(Page, _, Rest) -> true ; Page = Rest),
 	findall(Snap, (member(_-T, Page), snap(T, Snap0), list_snap(Arts, Snap0, Snap)), Snaps).
 request(cancel(Caller, TId), From, Now, S0, S, Reply) :-

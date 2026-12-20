@@ -79,6 +79,8 @@ cancel_asking: CANCELED "-", history 2, artifacts none
 all: 22 of 22, page 50, next "": [CANCELED,CANCELED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,FAILED,REJECTED,FAILED,FAILED,COMPLETED,COMPLETED,COMPLETED,COMPLETED,COMPLETED]
 page_1: 2 of 22, page 2, next "2": [CANCELED,CANCELED]
 page_2: 2 of 22, page 2, next "4": [COMPLETED,COMPLETED]
+last_page: 1 of 22, page 2, next "": [COMPLETED]
+huge_token: 0 of 22, page 50, next "": []
 canceled: 2 of 2, page 50, next "": [CANCELED,CANCELED]
 canceled_by_number: 2 of 2, page 50, next "": [CANCELED,CANCELED]
 unspecified: 1 of 22, page 1, next "1": [CANCELED]
