@@ -4138,7 +4138,9 @@ Z = 3.
 ```
 
 Across machines, start the first node under an address the second can
-dial, and call `adder@` that URL. See
+dial, and call `adder@` that URL. `samples/nodes` runs a planner, a
+writer and a checker as three nodes on one machine, with a supervisor,
+a node killed and code sent to another: `tpl -q samples/nodes/demo.pl`. See
 [docs/web-actors.md](docs/web-actors.md) for the design: the wire, the
 handshake, trust, groups and code on other nodes.
 

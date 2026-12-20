@@ -84,7 +84,7 @@ Three nodes on one machine, all Prolog:
 
 A supervisor restarts the writer when it crashes on bad output. Killing the writer's node shows `noconnection` arrive and the work move elsewhere.
 
-It needs a language model server, so it would be a sample, not a CI test.
+Built on 2026-12-21 as `samples/nodes`, run by `tpl -q demo.pl` there. It needs nothing installed, as decided: with no `LLM_BASE_URL` the writer drafts offline, with a drafter in Prolog that makes a small model's mistakes (days off by one, too long, no prefix, more than one line). The writer's node is killed with signal 9 after three notices, and with no writer left the planner spawns one on the checker's node with `code(writer)`, so the work moves to a node that had never loaded the code. Offline, a run takes about 10 s and repeats exactly. The model path was checked against a scripted stand-in server, not a real model. It isn't a CI test.
 
 ### Where this ends up
 
@@ -94,7 +94,7 @@ Options:
 - a site page;
 - a Show and tell discussion with the demo.
 
-The README section is written (2026-12-17), so it reaches the site when nodes merges to main, as `util/split_readme.py` splits README into the site's pages. A Show and tell post waits for the demo and is posted only when asked.
+The README section is written (2026-12-17), so it reaches the site when nodes merges to main, as `util/split_readme.py` splits README into the site's pages. A Show and tell post can now use the demo; it is posted only when asked.
 
 ## Closing the gaps
 
