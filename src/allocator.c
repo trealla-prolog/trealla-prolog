@@ -418,7 +418,7 @@ void *tpl_malloc(size_t size)
 		__atomic_store_n(&s_locked, 1, __ATOMIC_RELEASE);
 
 	alloc_thread *t = &t_alloc;
-	const unsigned account = t->account;
+	const unsigned account = ALLOC_ACCOUNT_BITS ? t->account : 0;		// none to read where none is kept
 
 	if (!total_size(size, &total) || (account && !account_admits(account, size))) {
 		count_failure();
