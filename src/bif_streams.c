@@ -2755,7 +2755,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			if (q->tabs[i].cnt != 1)
 				continue;
 
-			if (varnames && (q->tabs[i].is_anon))
+			if (q->tabs[i].is_anon)
 				continue;
 
 			cnt++;
@@ -2770,7 +2770,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 				if (q->tabs[i].cnt != 1)
 					continue;
 
-				if (varnames && (q->tabs[i].is_anon))
+				if (q->tabs[i].is_anon)
 					continue;
 
 				make_atom(tmp+idx, g_dot_s);
