@@ -56,8 +56,8 @@
 ?- setup_call_cleanup(true, (read(G_0), G_0, read(G_1), G_1), (op(0,fy,p), op(0,yfx,p))).
    inputs("op(7,fy,p),op(9,yfx,p).\nwrite_canonical(1 p p p 2)."), peeks("\n"), outputs("p(1,p(p(2)))"), G_0 = (op(7,fy,p),op(9,yfx,p)), G_1 = write_canonical(p(1,p(p(2)))).
 
-% s#165..s#169, s#194: . and | as atoms and operators; where the page
-% writes '.'+'.' it counts '.' + '.' as good too
+% s#165..s#169, s#194: . and | as atoms and operators; the page writes
+% '.'+'.' and counts '.' + '.' as good too
 
 ?- read(G_0), G_0.
    inputs("atom('.''-''.')."), peeks("\n"), G_0 = atom('.''-''.').
@@ -75,7 +75,7 @@
    inputs("/**/ writeq(.(.))."), peeks("\n"), outputs("('.')'.'"), G_0 = writeq('.'('.')).
 
 ?- read(G_0), G_0.
-   inputs("op(0,xfy,.),writeq((.)+(.))."), peeks("\n"), outputs("'.' + '.'"), G_0 = (op(0,xfy,'.'),writeq('.'+'.')).
+   inputs("op(0,xfy,.),writeq((.)+(.))."), peeks("\n"), outputs("'.'+'.'"), G_0 = (op(0,xfy,'.'),writeq('.'+'.')).
 
 % s#170, s#171: double_quotes
 
@@ -125,8 +125,8 @@
 ?- setup_call_cleanup(op(1105,xfy,'|'), (read(G_0), G_0), op(1105,xfy,'|')).
    inputs("/**/ writeq((a-->b,c|d))."), peeks("\n"), outputs("a-->b,c|d"), G_0 = writeq((a-->b,c|d)).
 
-% s#182..s#192: prefix minus; where the page writes -[-], -{} and -{a}
-% it counts - [-], - {} and - {a} as good too
+% s#182..s#192: prefix minus; the page writes -[-], -{} and -{a} and
+% counts - [-], - {} and - {a} as good too
 
 ?- read(G_0), G_0.
    inputs("writeq(-(-1))."), peeks("\n"), outputs("- -1"), G_0 = writeq(-(-1)).
@@ -138,7 +138,7 @@
    inputs("writeq(-(-))."), peeks("\n"), outputs("- (-)"), G_0 = writeq(-(-)).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-[-])."), peeks("\n"), outputs("- [-]"), G_0 = writeq(-[-]).
+   inputs("writeq(-[-])."), peeks("\n"), outputs("-[-]"), G_0 = writeq(-[-]).
 
 ?- read(G_0), G_0.
    inputs("X/* /*/=7."), peeks("\n"), G_0 = (7 = 7).
@@ -150,10 +150,10 @@
    inputs("writeq(-p(c))."), peeks("\n"), outputs("-p(c)"), G_0 = writeq(-p(c)).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-{})."), peeks("\n"), outputs("- {}"), G_0 = writeq(-{}).
+   inputs("writeq(-{})."), peeks("\n"), outputs("-{}"), G_0 = writeq(-{}).
 
 ?- read(G_0), G_0.
-   inputs("writeq(-{a})."), peeks("\n"), outputs("- {a}"), G_0 = writeq(-{a}).
+   inputs("writeq(-{a})."), peeks("\n"), outputs("-{a}"), G_0 = writeq(-{a}).
 
 ?- read(G_0), G_0.
    inputs("writeq(-(-a))."), peeks("\n"), outputs("- -a"), G_0 = writeq(-(-a)).

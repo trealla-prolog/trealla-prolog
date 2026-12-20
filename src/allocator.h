@@ -23,6 +23,7 @@ char *tpl_strdup(const char *src);
 // Account 0 is none; where the header has no room for one (32-bit), none is ever opened.
 
 unsigned alloc_account_open(size_t limit);
+bool alloc_accounts_kept(void);
 void alloc_account_close(unsigned a);
 unsigned alloc_account_entered(void);
 void alloc_account_enter(unsigned a);

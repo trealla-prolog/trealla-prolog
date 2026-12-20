@@ -1,0 +1,10 @@
+nil: -[]
+list: -[a]
+curly: -{}
+braces: -{a}
+cut: -!
+direct: [-[],-[a],-{},-{a},-!,\+[],\+!,- -[],f(-[])]
+quoted_var: -'_Z'
+long_var: -abcdefghijkl
+symbol: [- @@,- $$,- (-),- (1)]
+symbol_var: - @@

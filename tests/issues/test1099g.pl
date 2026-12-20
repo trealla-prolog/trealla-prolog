@@ -32,7 +32,7 @@
 % s#257..s#264
 
 ?- read(G_0), G_0.
-   inputs("writeq([+{a},+[]])."), peeks("\n"), outputs("[+ {a},+ []]"), G_0 = writeq([+{a},+[]]).
+   inputs("writeq([+{a},+[]])."), peeks("\n"), outputs("[+{a},+[]]"), G_0 = writeq([+{a},+[]]).
 
 ?- setup_call_cleanup(op(100,xfy,'.'), (read(G_0), G_0, read(G_1), G_1), op(0,xfy,'.')).
    inputs("/**/ writeq(ok).%\n1 = X."), peeks("\n"), outputs("ok"), G_0 = writeq(ok), G_1 = (1 = 1).

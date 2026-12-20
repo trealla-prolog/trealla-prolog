@@ -322,17 +322,11 @@ bool bif_sleep_1(query *q)
 		errno = 0;
 		msleep(left < 10000 ? (int)((left + 999) / 1000) : 10);
 
-		if (errno == EINTR) {
-#if USE_THREADS
-			// Woken by thread_signal/2: loop round to run it as above,
-			// rather than retrying the goal, which would sleep it all again.
+		// Woken by a signal: a thread_signal/2's SIGUSR2 can land after the poll above has run what it was sent for,
+		// so only a cancel ends the sleep here. A signal, time limit or Ctrl-C is taken going round, as above.
 
-			if (t && list_count(&t->signals) && !cancel_pending(q))
-				continue;
-#endif
-
+		if ((errno == EINTR) && cancel_pending(q))
 			return throw_timeout(q);
-		}
 	}
 
 	return true;
@@ -398,6 +392,26 @@ static bool bif_cpu_time_1(query *q)
 	return unify (q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// The outputs unified in turn, each looked up afresh: in date_time(Y, Y, ...) binding the first binds the second.
+
+static bool unify_int_outputs(query *q, const pl_int *vals, unsigned n)
+{
+	for (unsigned i = 0; i < n; i++) {
+		cell *p = get_first_arg(q);
+
+		for (unsigned j = 0; j < i; j++)
+			p = get_next_arg(q);
+
+		cell tmp;
+		make_int(&tmp, vals[i]);
+
+		if (!unify(q, p, q->latest_ctx, &tmp, q->st.cur_ctx))
+			return false;
+	}
+
+	return true;
+}
+
 static bool bif_date_time_7(query *q)
 {
 	GET_FIRST_ARG(p1,var);
@@ -413,22 +427,8 @@ static bool bif_date_time_7(query *q)
 	time_t secs = cur_time.tv_sec;
 	struct tm tm = {0};
 	localtime_r(&secs, &tm);
-	cell tmp;
-	make_int(&tmp, tm.tm_year+1900);
-	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_mon+1);
-	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_mday);
-	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_hour);
-	unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_min);
-	unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_sec);
-	unify(q, p6, p6_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, cur_time.tv_usec/1000);
-	unify(q, p7, p7_ctx, &tmp, q->st.cur_ctx);
-	return true;
+	const pl_int vals[] = {tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, cur_time.tv_usec/1000};
+	return unify_int_outputs(q, vals, 7);
 }
 
 static bool bif_date_time_6(query *q)
@@ -442,20 +442,8 @@ static bool bif_date_time_6(query *q)
 	struct tm tm = {0};
 	time_t now = time(NULL);
 	localtime_r(&now, &tm);
-	cell tmp;
-	make_int(&tmp, tm.tm_year+1900);
-	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_mon+1);
-	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_mday);
-	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_hour);
-	unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_min);
-	unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, tm.tm_sec);
-	unify(q, p6, p6_ctx, &tmp, q->st.cur_ctx);
-	return true;
+	const pl_int vals[] = {tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec};
+	return unify_int_outputs(q, vals, 6);
 }
 
 
@@ -778,12 +766,14 @@ static bool bif_get_unbuffered_code_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -873,12 +863,14 @@ static bool bif_get_unbuffered_char_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 

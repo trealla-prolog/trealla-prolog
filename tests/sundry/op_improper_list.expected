@@ -1,0 +1,9 @@
+atom_tail-type_error(list,[zq1|zq2])
+compound_tail-type_error(list,[zq3|f(x)])
+open_tail-instantiation_error
+var_element-instantiation_error
+number_element-type_error(atom,1)
+none_made-[]
+proper-yes
+single-yes
+made-[zq7,zq8,zq9]

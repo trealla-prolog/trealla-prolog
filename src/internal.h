@@ -151,9 +151,9 @@ enum { LIMIT_BUDGET = 1, LIMIT_STACK = 2 };		// why a sandbox's actor is ended: 
 #define is_void(c) ((c)->flags & FLAG_VAR_VOID)
 #define is_first_occurrence(c) ((c)->flags & FLAG_VAR_FIRST)
 #define is_global(c) ((c)->flags & FLAG_VAR_GLOBAL)
-#define is_ground(c) ((c)->flags & FLAG_INTERNED_GROUND)
+#define is_ground(c) (is_interned(c) && ((c)->flags & FLAG_INTERNED_GROUND))	// the bit is FLAG_VAR_TEMPORARY on a variable
 #define is_ref(c) (is_var(c) && ((c)->flags & FLAG_VAR_REF))
-#define is_op(c) ((c)->flags & 0xE000) ? true : false
+#define is_op(c) (((c)->flags & 0xE000) ? true : false)
 #define is_callable(c) (is_interned(c) || (is_cstring(c) && !is_string(c)))
 #define is_compound(c) (is_interned(c) && get_arity(c))
 #define is_structure(c) (is_compound(c) || is_string(c))
@@ -1170,6 +1170,8 @@ struct query_ {
 	pl_idx esc_depth, esc_frames_cap;
 	page *spare_page;					// a page trim_heap() let go, for alloc_heap() to take again
 	bool spare_taken;					// alloc_heap() took the spare since the last check_pressure()
+	page *spare_gpage;					// the same for trim_gheap() and alloc_gheap()
+	bool spare_gtaken;
 	trail_page *trail_pages, *trail_current;
 	trail *trail_next;
 	choice_page *choice_pages, *choice_current;
