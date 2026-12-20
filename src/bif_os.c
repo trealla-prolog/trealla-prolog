@@ -322,17 +322,11 @@ bool bif_sleep_1(query *q)
 		errno = 0;
 		msleep(left < 10000 ? (int)((left + 999) / 1000) : 10);
 
-		if (errno == EINTR) {
-#if USE_THREADS
-			// Woken by thread_signal/2: loop round to run it as above,
-			// rather than retrying the goal, which would sleep it all again.
+		// Woken by a signal: a thread_signal/2's SIGUSR2 can land after the poll above has run what it was sent for,
+		// so only a cancel ends the sleep here. A signal, time limit or Ctrl-C is taken going round, as above.
 
-			if (t && list_count(&t->signals) && !cancel_pending(q))
-				continue;
-#endif
-
+		if ((errno == EINTR) && cancel_pending(q))
 			return throw_timeout(q);
-		}
 	}
 
 	return true;
