@@ -187,18 +187,27 @@ static bool bif_engine_next_2(query *q)
 
 	str->engine->engine_busy = true;
 
+	// Its timers, messages and signals are the asker's thread's while it runs, and its own timers apply only then.
+
+	str->engine->thread_ptr = q->thread_ptr;
+	enter_alarms(str->engine);
+	bool more = true;
+
 	if (str->first_time) {
 		str->first_time = false;
 
 		// engine_create() already gave frame 0 its variables: pass their count, not a fixed cap, or execute() re-lays frame 0 wrongly.
 		execute(str->engine, str->engine->st.instr, get_frame(str->engine, 0)->actual_slots);
-	} else if (!query_redo(str->engine)) {
-		str->engine->engine_busy = false;
+	} else
+		more = query_redo(str->engine);
+
+	leave_alarms(str->engine);
+	str->engine->engine_busy = false;
+
+	if (!more) {
 		str->engine->engine_done = true;
 		return false;
 	}
-
-	str->engine->engine_busy = false;
 
 	// An error the goal didn't catch belongs to the caller: rethrow it from the ball as the engine printed it.
 
@@ -340,7 +349,10 @@ void engine_discard(query *q, int n)
 
 	e->engine_done = e->engine_busy = true;
 	e->depth_limit = q->depth_limit;
+	e->thread_ptr = q->thread_ptr;
+	enter_alarms(e);
 	start(e);
+	leave_alarms(e);
 	e->engine_busy = false;
 	TPL_free(e->engine_ball);
 	e->engine_ball = NULL;

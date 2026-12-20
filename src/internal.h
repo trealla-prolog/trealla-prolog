@@ -1286,7 +1286,7 @@ struct query_ {
 	unsigned call_refs_n, call_refs_cap;
 	uint64_t cur_task_qid;
 	pl_atomic bool cancel_requested;
-	alarm_entry *alarms, *timedout_by;		// a task's own timers, and the one that fired: on its thread for its turn only
+	alarm_entry *alarms, *timedout_by;		// a task's or an engine's own timers, and the one that fired: on its thread while it runs
 	int timedout;
 	bool cancel_taken;					// its scheduler or '$task_cancel_signal' has armed cancel_due, which is done once
 	bool actor_down;					// '$task_actor_down': an actor sending its death notices, no longer '$task_alive'

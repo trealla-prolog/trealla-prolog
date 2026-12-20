@@ -4723,6 +4723,9 @@ static bool start_(query *q)
 		}
 	}
 
+	if (q->error || q->abort)
+		drop_alarms(q);
+
 	if (q->halt)
 		q->error = false;
 	else if (q->do_dump_vars && !q->abort && q->status && !q->error)
