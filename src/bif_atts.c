@@ -37,7 +37,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx, bool is_minus)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = q->latest_ctx;
+	pl_ctx c_ctx = p1_ctx;					// as get_atts/2 pairs a value it gives out
 
 	if (!c->val_attrs && is_minus)
 		return true;
@@ -160,7 +160,7 @@ static bool bif_get_atts_2(query *q)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = q->latest_ctx;
+	pl_ctx c_ctx = p1_ctx;					// not the empty slot's leftover, which an escape takes for permanent
 	bool is_minus = !is_var(p2) && is_named(p2, g_minus_s) && (get_arity(p2) == 1);
 
 	if (!c->val_attrs)
@@ -521,14 +521,20 @@ static bool bif_sys_redo_trail_1(query * q)
 		pl_ctx e_ctx = is_ref(moved) ? moved->val_ctx : tr->val_ctx;
 		frame *f = GET_FRAME(e_ctx);
 		slot *e = get_slot(q, f, is_ref(moved) ? moved->var_num : tr->var_num);
-		e->c = save->e[j].c;
-		if (is_managed(&e->c)) note_managed_slot(q, f, e_ctx);
+		cell v = save->e[j].c;
 
 		// Close the bracket '$undo_trail'/2 opened: the binding is back,
 		// so the occurs marks it set have done their job (issue #1127).
 
-		cell *c = deref(q, &e->c, e->c.val_ctx);
+		cell *c = deref(q, &v, v.val_ctx);
 		mark_occurs(tr->var_num, tr->val_ctx, c, q->latest_ctx, false);
+
+		if (is_ref(moved))
+			CHECKED(bind_global(q, &e->c, &v));
+		else
+			e->c = v;
+
+		if (is_managed(&e->c)) note_managed_slot(q, f, e_ctx);
 	}
 
 	q->hook_tp = save->prev_hook_tp;

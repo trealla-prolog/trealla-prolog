@@ -34,6 +34,21 @@ void free_alarms(alarm_entry *e)
 	(void)e;
 }
 
+void drop_alarms(query *q)
+{
+	(void)q;
+}
+
+void enter_alarms(query *e)
+{
+	(void)e;
+}
+
+void leave_alarms(query *e)
+{
+	(void)e;
+}
+
 // The default for the optional platform service declared in platform.h. A
 // port that cannot idle has nothing to do but spin, and spinning is what the
 // caller's loop already does, so the default is empty rather than clever.

@@ -466,6 +466,7 @@ static bool bif_date_time_6(query *q)
 
 struct alarm_entry_ {
 	alarm_entry *next;
+	const query *owner;						// the query that set it, compared only
 	uint64_t deadline;
 	bool fired;
 };
@@ -522,6 +523,94 @@ void free_alarms(alarm_entry *e)
 		alarm_entry *next = e->next;
 		TPL_free(e);
 		e = next;
+	}
+}
+
+// A query ending without unwinding, out of memory or by '$abort', ran no catch/3 handler to cancel its timers: drop
+// them, and a timeout one of them raised, before they fire in the thread's next query.
+
+void drop_alarms(query *q)
+{
+	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
+	alarm_entry **slot = &self->alarms;
+
+	while (*slot) {
+		alarm_entry *e = *slot;
+
+		if (e->owner != q) {
+			slot = &e->next;
+			continue;
+		}
+
+		*slot = e->next;
+
+		if (self->timedout_by == e) {
+			self->timedout = 0;
+			self->timedout_by = NULL;
+		}
+
+		TPL_free(e);
+	}
+}
+
+// An engine's timers are on the thread running it only while it runs, ahead of the asker's, which go on applying, so
+// one it set fires in it rather than in its caller, as in SWI. A timeout one raised waits with it in between.
+
+void enter_alarms(query *e)
+{
+	thread *self = e->thread_ptr ? e->thread_ptr : e->pl->main_thread;
+
+	if (e->alarms) {
+		alarm_entry *tail = e->alarms;
+
+		while (tail->next)
+			tail = tail->next;
+
+		tail->next = self->alarms;
+		self->alarms = e->alarms;
+		e->alarms = NULL;
+	}
+
+	if (!e->timedout_by)
+		return;
+
+	if (!self->timedout) {
+		self->timedout = e->timedout;
+		self->timedout_by = e->timedout_by;
+	} else
+		e->timedout_by->fired = false;		// the asker's goes first: this one fires again at the next look
+
+	e->timedout = 0;
+	e->timedout_by = NULL;
+}
+
+void leave_alarms(query *e)
+{
+	thread *self = e->thread_ptr ? e->thread_ptr : e->pl->main_thread;
+	alarm_entry **slot = &self->alarms, **tail = &e->alarms;
+
+	while (*tail)
+		tail = &(*tail)->next;
+
+	while (*slot) {
+		alarm_entry *a = *slot;
+
+		if (a->owner != e) {
+			slot = &a->next;
+			continue;
+		}
+
+		*slot = a->next;
+		a->next = NULL;
+		*tail = a;
+		tail = &a->next;
+	}
+
+	if (self->timedout_by && (self->timedout_by->owner == e)) {
+		e->timedout = self->timedout;
+		e->timedout_by = self->timedout_by;
+		self->timedout = 0;
+		self->timedout_by = NULL;
 	}
 }
 
@@ -588,6 +677,7 @@ static bool bif_sys_alarm_2(query *q)
 	alarm_entry *e = TPL_calloc(1, sizeof(alarm_entry));
 	CHECKED(e);
 	e->deadline = monotonic_time_in_usec() + ((uint64_t)time_ms * 1000);
+	e->owner = q;
 	e->next = self->alarms;
 	self->alarms = e;
 
