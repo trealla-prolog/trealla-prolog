@@ -153,7 +153,7 @@ enum { LIMIT_BUDGET = 1, LIMIT_STACK = 2 };		// why a sandbox's actor is ended: 
 #define is_global(c) ((c)->flags & FLAG_VAR_GLOBAL)
 #define is_ground(c) (is_interned(c) && ((c)->flags & FLAG_INTERNED_GROUND))	// the bit is FLAG_VAR_TEMPORARY on a variable
 #define is_ref(c) (is_var(c) && ((c)->flags & FLAG_VAR_REF))
-#define is_op(c) ((c)->flags & 0xE000) ? true : false
+#define is_op(c) (((c)->flags & 0xE000) ? true : false)
 #define is_callable(c) (is_interned(c) || (is_cstring(c) && !is_string(c)))
 #define is_compound(c) (is_interned(c) && get_arity(c))
 #define is_structure(c) (is_compound(c) || is_string(c))

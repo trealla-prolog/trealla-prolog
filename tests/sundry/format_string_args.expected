@@ -1,0 +1,16 @@
+ab
+whole-yes
+xab
+tail-yes
+'a|b|c'
+directives-yes
+'a     b'
+column-yes
+too_many-domain_error(empty_list,[b])
+too_many_tail-domain_error(empty_list,[a,b])
+too_few-domain_error(non_empty_list,[])
+as_list-domain_error(empty_list,[b])
+ab
+codes-yes
+aaa
+codes_count-yes

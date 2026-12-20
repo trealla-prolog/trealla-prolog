@@ -2214,6 +2214,7 @@ static bool bif_iso_read_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -2234,6 +2235,7 @@ static bool bif_iso_read_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -2397,6 +2399,15 @@ static bool unify_read_positions(query *q, stream *str, cell *p2, pl_ctx p2_ctx)
 
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
+	// Reading again after end_of_file, as get_char/2 and the rest already check.
+
+	if (!src && str->at_end_of_file && (str->eof_action == eof_action_error)) {
+		cell tmp;
+		make_int(&tmp, (int)(str - q->pl->streams));
+		tmp.flags |= FLAG_INT_STREAM;
+		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
+	}
+
 	stream_hold_str(q, str);
 
 	if (!str->p) {
@@ -2744,7 +2755,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			if (q->tabs[i].cnt != 1)
 				continue;
 
-			if (varnames && (q->tabs[i].is_anon))
+			if (q->tabs[i].is_anon)
 				continue;
 
 			cnt++;
@@ -2759,7 +2770,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 				if (q->tabs[i].cnt != 1)
 					continue;
 
-				if (varnames && (q->tabs[i].is_anon))
+				if (q->tabs[i].is_anon)
 					continue;
 
 				make_atom(tmp+idx, g_dot_s);
@@ -2855,6 +2866,7 @@ static bool bif_iso_read_term_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -2876,6 +2888,7 @@ static bool bif_iso_read_term_3(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -2891,6 +2904,7 @@ static bool bif_iso_write_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -2913,6 +2927,7 @@ static bool bif_iso_write_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -2931,6 +2946,7 @@ static bool bif_iso_writeq_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -2955,6 +2971,7 @@ static bool bif_iso_writeq_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -2975,6 +2992,7 @@ static bool bif_iso_write_canonical_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -2995,6 +3013,7 @@ static bool bif_iso_write_canonical_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3316,6 +3335,7 @@ static bool bif_iso_write_term_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3373,6 +3393,7 @@ static bool bif_iso_write_term_3(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3427,6 +3448,7 @@ static bool bif_iso_put_char_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3455,6 +3477,7 @@ static bool bif_iso_put_char_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3481,6 +3504,7 @@ static bool bif_iso_put_code_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3513,6 +3537,7 @@ static bool bif_iso_put_code_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
@@ -3541,6 +3566,7 @@ static bool bif_iso_put_byte_1(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,text_stream");
 	}
 
@@ -3682,12 +3708,14 @@ static bool bif_iso_get_char_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -3759,12 +3787,14 @@ static bool bif_iso_get_char_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -3838,12 +3868,14 @@ static bool bif_iso_get_code_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -3918,12 +3950,14 @@ static bool bif_iso_get_code_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -3987,12 +4021,14 @@ static bool bif_iso_get_byte_1(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4055,12 +4091,14 @@ static bool bif_iso_get_byte_2(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4150,12 +4188,14 @@ static bool bif_unget_char_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4175,6 +4215,7 @@ static bool bif_unget_char_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -4201,6 +4242,7 @@ static bool bif_unget_code_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -4232,6 +4274,7 @@ static bool bif_unget_code_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
@@ -4253,6 +4296,7 @@ static bool bif_unget_byte_1(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
@@ -4278,6 +4322,7 @@ static bool bif_unget_byte_2(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
@@ -4299,12 +4344,14 @@ static bool bif_iso_peek_char_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4355,12 +4402,14 @@ static bool bif_iso_peek_char_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4413,12 +4462,14 @@ static bool bif_iso_peek_code_1(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4473,12 +4524,14 @@ static bool bif_iso_peek_code_2(query *q)
 	if (str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4523,12 +4576,14 @@ static bool bif_iso_peek_byte_1(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 
@@ -4578,12 +4633,14 @@ static bool bif_iso_peek_byte_2(query *q)
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,text_stream");
 	}
 
 	if (str->at_end_of_file && (str->eof_action == eof_action_error)) {
 		cell tmp;
 		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
 	}
 

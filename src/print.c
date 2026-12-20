@@ -2095,7 +2095,8 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		int ch = peek_char_utf8(src);
 		if (uni_isalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
 		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
-		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs)) space = true;
+		bool rhs_quoted = is_atom_operand(rhs) && (q->quoted > 0) && needs_quoting(q->st.m, rhs_src, C_STRLEN(q, rhs));	// -'' as ''-a
+		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs) && !rhs_quoted) space = true;
 
 		bool parens = false;
 		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
@@ -2112,7 +2113,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 		bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
 
-		if (is_atom_operand(rhs) && !parens) {
+		if (is_atom_operand(rhs) && !parens && !rhs_quoted) {
 			if (!uni_isalnum(peek_char_utf8(rhs_src)) && strcmp(rhs_src, "[]") && strcmp(rhs_src, "{}"))
 				space = 1;
 		}
@@ -2218,7 +2219,9 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 
 	bool space = false;
 
-	if (is_atom_operand(lhs) && !lhs_parens) {
+	// A quoted atom's closing quote already ends it, so '' - ab and '_Z' = X need no space: ''-ab, '_Z'=X.
+
+	if (is_atom_operand(lhs) && !lhs_parens && !((q->quoted > 0) && needs_quoting(q->st.m, lhs_src, C_STRLEN(q, lhs)))) {
 		if (!uni_isalpha(peek_char_utf8(lhs_src)) && !uni_isdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
 			&& strcmp(src, ",") && strcmp(src, ";")
 			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}")
