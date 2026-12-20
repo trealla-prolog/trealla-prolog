@@ -1,0 +1,14 @@
+x-end_of_file
+read2-permission_error(input,past_end_of_stream,stream_term)
+end_of_file
+read_term3-permission_error(input,past_end_of_stream,stream_term)
+read1-permission_error(input,past_end_of_stream,stream_term)
+read_term2-permission_error(input,past_end_of_stream,stream_term)
+end_of_file-end_of_file
+eof_code-yes
+end_of_file
+get_char_past-permission_error(input,past_end_of_stream,stream_term)
+binary_get_char-permission_error(input,binary_stream,stream_term)
+text_get_byte-permission_error(input,text_stream,stream_term)
+binary_write-permission_error(output,binary_stream,stream_term)
+text_put_byte-permission_error(output,text_stream,stream_term)

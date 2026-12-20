@@ -2399,6 +2399,15 @@ static bool unify_read_positions(query *q, stream *str, cell *p2, pl_ctx p2_ctx)
 
 bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, char *src)
 {
+	// Reading again after end_of_file, as get_char/2 and the rest already check.
+
+	if (!src && str->at_end_of_file && (str->eof_action == eof_action_error)) {
+		cell tmp;
+		make_int(&tmp, (int)(str - q->pl->streams));
+		tmp.flags |= FLAG_INT_STREAM;
+		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,past_end_of_stream");
+	}
+
 	stream_hold_str(q, str);
 
 	if (!str->p) {
