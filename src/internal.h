@@ -149,7 +149,7 @@ char *realpath(const char *path, char resolved_path[PATH_MAX]);
 #define is_void(c) ((c)->flags & FLAG_VAR_VOID)
 #define is_first_occurrence(c) ((c)->flags & FLAG_VAR_FIRST)
 #define is_global(c) ((c)->flags & FLAG_VAR_GLOBAL)
-#define is_ground(c) ((c)->flags & FLAG_INTERNED_GROUND)
+#define is_ground(c) (is_interned(c) && ((c)->flags & FLAG_INTERNED_GROUND))	// the bit is FLAG_VAR_TEMPORARY on a variable
 #define is_ref(c) (is_var(c) && ((c)->flags & FLAG_VAR_REF))
 #define is_op(c) ((c)->flags & 0xE000) ? true : false
 #define is_callable(c) (is_interned(c) || (is_cstring(c) && !is_string(c)))
