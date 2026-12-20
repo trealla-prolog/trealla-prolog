@@ -1,0 +1,8 @@
+with_arg: existence_error(format_character,z)
+no_arg: existence_error(format_character,z)
+colon: existence_error(format_character,:)
+non_ascii: existence_error(format_character,é)
+codes: existence_error(format_character,z)
+after_text: existence_error(format_character,z)
+trailing: domain_error(non_empty_list,[])
+known: 'xy12c          r'

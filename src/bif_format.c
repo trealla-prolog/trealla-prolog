@@ -526,6 +526,15 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			continue;
 		}
 
+		// An unknown directive is named itself, before an argument is taken for it: ~z, not the a after it, nor no argument
+		if ((ch > 0) && ((ch > 127) || !strchr("sceEgGfIdDrRpkqwaWi", ch))) {
+			TPL_free(tmpbuf);
+			char name[MAX_BYTES_PER_CODEPOINT+1];
+			cell tmp;
+			make_cstringn(&tmp, name, put_char_utf8(name, ch));
+			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "format_character");
+		}
+
 		if (!p2 || !is_list(p2)) {
 			TPL_free(tmpbuf);
 			return throw_error(q, make_nil(), q->st.cur_ctx, "domain_error", "non_empty_list");
