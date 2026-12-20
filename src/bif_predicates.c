@@ -8177,6 +8177,13 @@ static bool bif_sys_evaluable_property_2(query *q)
 	return false;
 }
 
+// The ISO character classes char_type/2 builds on, as Scryer has them
+
+static bool is_graphic_ch(int ch) { return ch && (ch < 128) && strchr("#$&*+-./:<=>?@^~", ch); }
+static bool is_solo_ch(int ch) { return ch && (ch < 128) && strchr("!(),;[]{}|%", ch); }
+static bool is_meta_ch(int ch) { return ch && (ch < 128) && strchr("\\'\"`", ch); }
+static bool is_alnum_ch(int ch) { return (ch == '_') || uni_isalnum(ch); }
+
 static bool bif_char_type_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom_or_integer);
@@ -8187,23 +8194,32 @@ static bool bif_char_type_2(query *q)
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
 
 	if (is_atom(p1)) {
-		if (strlen_utf8(C_STR(q, p1)) != 1)
+		if (C_STRLEN_UTF8(p1) != 1)
 			return false;
 
 		ch = peek_char_utf8(C_STR(q, p1));
 	} else
 		ch = get_smallint(p1);
 
+	// alpha and alnum take _ as ISO's alpha char does; alphabetic and alphanumeric do not
 	if (!CMP_STRING_TO_CSTR(q, p2, "alpha"))
-		return uni_isalpha(ch);
+		return (ch == '_') || uni_isalpha(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphabetic"))
 		return uni_isalpha(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alnum"))
-		return uni_isalnum(ch);
+		return is_alnum_ch(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "alphanumeric"))
 		return uni_isalnum(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "prolog"))
-		return uni_isalnum(ch) || iswgraph(ch);
+		return is_graphic_ch(ch) || is_alnum_ch(ch) || is_solo_ch(ch) || is_space_utf8(ch) || is_meta_ch(ch);
+	else if (!CMP_STRING_TO_CSTR(q, p2, "binary_digit"))
+		return (ch == '0') || (ch == '1');
+	else if (!CMP_STRING_TO_CSTR(q, p2, "control"))
+		return ((ch >= 0) && (ch < 32)) || ((ch >= 127) && (ch < 160));
+	else if (!CMP_STRING_TO_CSTR(q, p2, "symbolic_control"))
+		return ch && (ch < 128) && strchr("abfnrtv0", ch);
+	else if (!CMP_STRING_TO_CSTR(q, p2, "symbolic_hexadecimal"))
+		return ch == 'x';
 	// The digit types are ASCII, as in Scryer, and numeric takes any decimal digit (١ too), not what the C library says
 	else if (!CMP_STRING_TO_CSTR(q, p2, "hexadecimal_digit"))
 		return is_ascii_digit(ch) || ((ch >= 'a') && (ch <= 'f')) || ((ch >= 'A') && (ch <= 'F'));
@@ -8240,19 +8256,9 @@ static bool bif_char_type_2(query *q)
 		unshare_cell(&tmp);
 		return ok;
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "graphic"))
-		return (ch == '#') || (ch == '$') || (ch == '&')
-		|| (ch == '*') || (ch == '+') || (ch == '-')
-		|| (ch == '.') || (ch == '/') || (ch == ':')
-		|| (ch == '<') || (ch == '=') || (ch == '>')
-		|| (ch == '?') || (ch == '@') || (ch == '^')
-		|| (ch == '~');
+		return is_graphic_ch(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "graphic_token"))
-		return (ch == '#') || (ch == '$') || (ch == '&')
-		|| (ch == '*') || (ch == '+') || (ch == '-')
-		|| (ch == '.') || (ch == '/') || (ch == ':')
-		|| (ch == '<') || (ch == '=') || (ch == '>')
-		|| (ch == '?') || (ch == '@') || (ch == '^')
-		|| (ch == '~');
+		return (ch == '\\') || is_graphic_ch(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "ascii_graphic"))
 		return iswgraph(ch) && (ch < 128);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "ascii"))
@@ -8268,13 +8274,9 @@ static bool bif_char_type_2(query *q)
 	else if (!CMP_STRING_TO_CSTR(q, p2, "sign"))
 		return (ch == '-') || (ch == '+');
 	else if (!CMP_STRING_TO_CSTR(q, p2, "meta"))
-		return (ch == '\'') || (ch == '"') || (ch == '`') || (ch == '\\');
+		return is_meta_ch(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "solo"))
-		return (ch == '|') || (ch == '!') || (ch == '%')
-			|| (ch == '[') || (ch == ']')
-			|| (ch == '{') || (ch == '}')
-			|| (ch == '(') || (ch == ')')
-			;
+		return is_solo_ch(ch);
 
 	return false;
 }
