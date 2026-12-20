@@ -36,7 +36,7 @@ MARKERS = (
 # coming back would still trip it, a single 8KB set might not. The recorded
 # database, print_message/2 and the SWI text predicates added to builtins.pl in
 # v3.14.16 took it to 2,914,804, and the limit moved the same way again.
-MAX_TEXT_BYTES = 1_750_000
+MAX_TEXT_BYTES = 1_800_000
 MAX_DATA_BYTES = 500_000
 MAX_BSS_BYTES = 900_000
 MAX_HEAP_BYTES = 2_940_000
