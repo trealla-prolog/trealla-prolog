@@ -1858,7 +1858,9 @@ static bool bif_thread_join_2(query *q)
 	// exception/1 for an uncaught ball, exited/1 for thread_exit/1,
 	// otherwise the plain true or false the goal ended with. A heap
 	// allocation adds a page and moves no cells, so the imported ball
-	// is still there to copy.
+	// is still there to copy. A status that doesn't match fails, as in SWI, once the thread is gone.
+
+	bool ok;
 
 	if (t->is_exception && t->ball) {
 		// Import the detached ball into this query first: a plain copy keeps its variables numbered against the dead thread's frames.
@@ -1870,20 +1872,20 @@ static bool bif_thread_join_2(query *q)
 		dup_cells(tmp+1, ball, ball->num_cells);
 		GET_FIRST_ARG(p1,nonvar);
 		GET_NEXT_ARG(p2,any);
-		unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+		ok = unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 	} else if (t->exit_code) {
 		const frame *f = GET_CURR_FRAME();
 		cell *tmp = import_term_to_heap(q, t->exit_code, q->st.cur_ctx);
 		CHECKED(tmp);
 		GET_FIRST_ARG(p1,nonvar);
 		GET_NEXT_ARG(p2,any);
-		unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+		ok = unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 	} else {
 		GET_FIRST_ARG(p1,nonvar);
 		GET_NEXT_ARG(p2,any);
 		cell tmp;
 		make_atom(&tmp, t->is_failed ? g_false_s : g_true_s);
-		unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+		ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
 	acquire_lock(&t->guard);
@@ -1928,7 +1930,7 @@ static bool bif_thread_join_2(query *q)
 	release_lock(&t->guard);
 	retire_thread(q->pl, t);
 	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
-	return true;
+	return ok;
 }
 
 bool do_signal(query *q, void *thread_ptr)

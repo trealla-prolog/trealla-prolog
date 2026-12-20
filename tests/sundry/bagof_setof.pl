@@ -1,6 +1,7 @@
 % bagof/3 and setof/3 with and without free variables, and a loop of them that must keep only a few frames per call.
 
 :- initialization(main).
+:- use_module(library(freeze)).
 
 p(1, a).
 p(2, b).
@@ -42,6 +43,11 @@ main :-
 	show(partial_list, bagof(X13, member(X13, [a,b]), [H13|T13]), H13-T13),
 	show(var_goal, bagof(_, _, _), none),
 	show(not_list, bagof(X14, member(X14, [a]), foo), none),
+	% Binding the witness wakes a hook: a cut after it in the last group dropped the hook's choices (SWI, Scryer: 3 4 3).
+	findall(x, (freeze(W15, member(_, [1,2,3])), bagof(K15, member(W15-K15, [a-1]), _)), A15), length(A15, N15),
+	findall(x, (freeze(W16, member(_, [1,2])), setof(K16, member(W16-K16, [a-1,b-2,a-3]), _)), A16), length(A16, N16),
+	findall(x, (freeze(W17, member(_, [1,2,3])), setof(K17, member(W17-K17, [b-1]), _)), A17), length(A17, N17),
+	write(hook_choices(N15, N16, N17)), nl,
 	loop(10000),
 	statistics(max_frames, F),
 	(	F < 50000 -> write(frames(ok)) ; write(frames(F)) ), nl.

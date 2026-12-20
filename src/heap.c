@@ -887,28 +887,52 @@ void drop_spare_page(query *q)
 	q->spare_page = NULL;
 }
 
+void drop_spare_gpage(query *q)
+{
+	if (q->spare_gpage) free_page(q->spare_gpage);
+	q->spare_gpage = NULL;
+}
+
+// A page of at least n cells, the spare if it is that big: pages double, so a loop that trims each new one would
+// otherwise zero a page as big as the heap per pass. A spare's idx counts the cells it used, zeroed here.
+
+static page *take_page(page **spare, bool *taken, unsigned n)
+{
+	page *a = *spare;
+	*spare = NULL;
+
+	if (a && (a->page_size >= n)) {
+		memset(a->cells, 0, sizeof(cell)*a->idx);
+		*taken = true;
+		return a;
+	}
+
+	if (a) free_page(a);
+	a = TPL_calloc(1, sizeof(page));
+	if (!a) return NULL;
+	a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
+	if (!a->cells) { TPL_free(a); return NULL; }
+	return a;
+}
+
+// The oldest page a trim let go, its cells unshared, is the size asked for next unless a big request made it bigger.
+
+static void keep_page(page **spare, page *keep, size_t next_size)
+{
+	if (keep->page_size <= next_size) {
+		if (*spare) free_page(*spare);
+		*spare = keep;
+	} else
+		free_page(keep);
+}
+
 cell *alloc_heap(query *q, unsigned num_cells)
 {
 	size_t page_size = q->heap_pages ? q->heap_pages->page_size*2 : q->heap_size;
 
 	if (!q->heap_pages || ((q->st.hp + num_cells) >= q->heap_pages->page_size))  {
-		unsigned n = MAX_OF(page_size, num_cells);
-		page *a = q->spare_page;
-		q->spare_page = NULL;
-
-		// Pages double, so a loop that trims each new one would otherwise zero a page as big as the heap per pass
-
-		if (a && (a->page_size >= n)) {
-			memset(a->cells, 0, sizeof(cell)*a->idx);
-			q->spare_taken = true;
-		} else {
-			if (a) free_page(a);
-			a = TPL_calloc(1, sizeof(page));
-			if (!a) return NULL;
-			a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
-			if (!a->cells) { TPL_free(a); return NULL; }
-		}
-
+		page *a = take_page(&q->spare_page, &q->spare_taken, MAX_OF(page_size, num_cells));
+		if (!a) return NULL;
 		a->next = q->heap_pages;
 		a->idx = 0;
 		a->num = q->st.hp_num++;
@@ -950,18 +974,8 @@ void trim_heap(query *q)
 		keep = save;
 	}
 
-	// The oldest page let go is the size alloc_heap() asks for next, unless a big request made it bigger.
-	// Its idx stays as the count of cells used, unshared above, for alloc_heap() to zero when it takes it.
-
-	if (keep) {
-		size_t next_size = q->heap_pages ? q->heap_pages->page_size*2 : q->heap_size;
-
-		if (keep->page_size <= next_size) {
-			drop_spare_page(q);
-			q->spare_page = keep;
-		} else
-			free_page(keep);
-	}
+	if (keep)
+		keep_page(&q->spare_page, keep, q->heap_pages ? q->heap_pages->page_size*2 : q->heap_size);
 
 	if (!q->heap_pages)
 		return;
@@ -998,12 +1012,10 @@ cell *alloc_gheap(query *q, unsigned num_cells)
 	size_t page_size = q->gheap_pages ? q->gheap_pages->page_size*2 : q->heap_size;
 
 	if (!q->gheap_pages || ((q->st.ghp + num_cells) >= q->gheap_pages->page_size)) {
-		page *a = TPL_calloc(1, sizeof(page));
+		page *a = take_page(&q->spare_gpage, &q->spare_gtaken, MAX_OF(page_size, num_cells));
 		if (!a) return NULL;
 		a->next = q->gheap_pages;
-		unsigned n = MAX_OF(page_size, num_cells);
-		a->cells = TPL_calloc(a->page_size=n, sizeof(cell));
-		if (!a->cells) { TPL_free(a); return NULL; }
+		a->idx = 0;
 		a->num = q->st.ghp_num++;
 		a->base = a->next ? a->next->base + a->next->idx : 0;
 		q->gheap_pages = a;
@@ -1025,6 +1037,8 @@ cell *alloc_gheap(query *q, unsigned num_cells)
 
 void trim_gheap(query *q)
 {
+	page *keep = NULL;
+
 	for (page *a = q->gheap_pages; a;) {
 		if (a->num < q->st.ghp_num)
 			break;
@@ -1036,9 +1050,13 @@ void trim_gheap(query *q)
 
 		page *save = a;
 		q->gheap_pages = a = a->next;
-		TPL_free(save->cells);
-		TPL_free(save);
+
+		if (keep) free_page(keep);
+		keep = save;
 	}
+
+	if (keep)
+		keep_page(&q->spare_gpage, keep, q->gheap_pages ? q->gheap_pages->page_size*2 : q->heap_size);
 
 	if (!q->gheap_pages)
 		return;
