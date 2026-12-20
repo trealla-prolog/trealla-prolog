@@ -725,9 +725,10 @@ sys_same_vars_([K-_|L], V) :-
 sys_same_vars_([], _).
 
 % sys_enum_runs_(+Pairs, +Term, -List)
+% The last run is decided before K = W, which can wake a hook whose choices a cut after it would drop.
 sys_enum_runs_([K-[+V]|L], W, Q) :-
 	sys_key_run_(L, K, R, H),
-	(K = W, Q = [V|R], (H = [], !; true); sys_enum_runs_(H, W, Q)).
+	(H == [] -> K = W, Q = [V|R]; K = W, Q = [V|R]; sys_enum_runs_(H, W, Q)).
 
 % sys_key_run_(+Pairs, +Term, -List, -Pairs)
 sys_key_run_([K-[+V]|L], J, [V|R], H) :- K == J, !,

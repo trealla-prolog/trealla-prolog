@@ -15,4 +15,5 @@ bound_goal: [1,2,3]
 partial_list: a-[b]
 var_goal: instantiation_error
 not_list: type_error(list,foo)
+hook_choices(3,4,3)
 frames(ok)
