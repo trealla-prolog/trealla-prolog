@@ -2761,15 +2761,14 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 	// FLOAT
 
 	if (is_float(c)) {
-		if (c->val_float == 0.0)
-			c->val_float = fabs(c->val_float);
-
+		// -0.0 prints as 0.0, but the term keeps its sign for copysign/2 and ~e
+		double f = c->val_float == 0.0 ? 0.0 : c->val_float;
 		char tmpbuf[256];
 
-		if (!q->json && !isnan(c->val_float) && !isinf(c->val_float))
-			reformat_float(tmpbuf, sizeof(tmpbuf), c->val_float, q->pl->float_concise);
+		if (!q->json && !isnan(f) && !isinf(f))
+			reformat_float(tmpbuf, sizeof(tmpbuf), f, q->pl->float_concise);
 		else
-			snprintf(tmpbuf, sizeof(tmpbuf), "%.*g", 17, get_float(c));
+			snprintf(tmpbuf, sizeof(tmpbuf), "%.*g", 17, f);
 
 		emit(q, tmpbuf);
 		q->last_thing = WAS_OTHER;

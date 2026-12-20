@@ -1040,7 +1040,8 @@ Lists, sets and data structures:
 	             rb_visit/2, list_to_rbtree/2 ...
 	ugraphs      unweighted graphs as Vertex-Neighbours lists: vertices_edges_to_ugraph/3,
 	             add_edges/3, reachable/3, top_sort/2, transitive_closure/2 ...
-	aggregate    aggregate_all/3 and aggregate/3 for count, sum, max, min, bag, set
+	aggregate    aggregate_all/3,4 and aggregate/3,4 as in SWI-Prolog: count, sum, max, min,
+	             max/min with a witness, bag, set and compound templates; foldall/4, foreach/2
 	gensym       gensym/2 and reset_gensym/1, unique atoms by counter
 
 Constraints and coroutining:
