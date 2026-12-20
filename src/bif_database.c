@@ -235,20 +235,34 @@ static bool bif_clause_3(query *q)
 
 			if (q->did_throw) return true;	// q->st.dbe and body are unset when unifying the head threw
 
+			// The reference and the body are looked up afresh: matching the head can bind them, as in clause(f(R), true, R).
 			cell tmp;
 			make_clause_ref(q->st.dbe, &tmp);
-			unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
+			cell *r = deref(q, p3, p3_ctx);
+			pl_ctx r_ctx = q->latest_ctx;
+			const bool ref_ok = unify(q, r, r_ctx, &tmp, q->st.cur_ctx);
 			unshare_cell(&tmp);
+
+			if (q->did_throw) return true;
+
+			if (!ref_ok) {
+				q->retry = QUERY_RETRY;
+				q->total_backtracks++;
+				retry_choice(q);
+				continue;
+			}
 		}
 
 		bool ok;
+		cell *b = deref(q, p2, p2_ctx);
+		pl_ctx b_ctx = q->latest_ctx;
 
 		if (body)
-			ok = unify(q, p2, p2_ctx, body, q->st.cur_ctx);
+			ok = unify(q, b, b_ctx, body, q->st.cur_ctx);
 		else {
 			cell tmp;
 			make_instr(&tmp, g_true_s, bif_iso_true_0, 0, 0);
-			ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+			ok = unify(q, b, b_ctx, &tmp, q->st.cur_ctx);
 		}
 
 		if (q->did_throw) return true;
@@ -293,12 +307,16 @@ static bool do_clause_2(query *q, enum clause_type type)
 		if (q->did_throw) return true;
 		bool ok;
 
+		// Looked up afresh: matching the head can bind it, as in clause(f(B), B).
+		cell *b = deref(q, p2, p2_ctx);
+		pl_ctx b_ctx = q->latest_ctx;
+
 		if (body) {
-			ok = unify(q, p2, p2_ctx, body, q->st.cur_ctx);
+			ok = unify(q, b, b_ctx, body, q->st.cur_ctx);
 		} else {
 			cell tmp;
 			make_instr(&tmp, g_true_s, bif_iso_true_0, 0, 0);
-			ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+			ok = unify(q, b, b_ctx, &tmp, q->st.cur_ctx);
 		}
 
 		if (q->did_throw) return true;

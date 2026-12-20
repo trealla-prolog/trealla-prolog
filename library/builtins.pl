@@ -1267,7 +1267,7 @@ thread_create(Goal, Id) :-
 	thread_create(Goal, Id, []).
 
 thread_join(Id) :-
-	thread_join(Id, []).
+	thread_join(Id, _).
 
 thread_send_message(Term) :-
 	thread_self(Id),
