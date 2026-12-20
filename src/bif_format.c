@@ -61,6 +61,8 @@ typedef struct {
 	const char *srcbuf;
 	const char *src;
 	size_t srclen;
+	cell h_tmp[2], t_tmp[2];	// a packed string's characters taken out, used in turn
+	unsigned h_next;
 }
  list_reader_t;
 
@@ -103,6 +105,16 @@ static cell *get_next_cell(query *q, list_reader_t *fmt, bool *is_var, pl_ctx *c
 			*is_var = true;
 
 		return NULL;
+	}
+
+	// A packed string has no cells to step through: its characters come out into two of the reader's cells in turn, as ~*c's head and the error's rest outlive the next.
+
+	if (is_string(fmt->p)) {
+		cell *head = list_head(fmt->p, &fmt->h_tmp[fmt->h_next]);
+		fmt->h_next ^= 1;
+		fmt->p = list_tail(fmt->p, &fmt->t_tmp[fmt->p == &fmt->t_tmp[0]]);
+		*ctx = fmt->p_ctx;
+		return head;
 	}
 
 	cell *head = fmt->p + 1;
