@@ -132,13 +132,14 @@ actor_send(P, Msg) :-
 
 % What a message from a sender not trusted would pass for (library(actors/webnodes) asks for a peer's): plain; a call,
 % call(P), whose reply goes to P; an answer to a call or a monitor under Ref, answer(Ref), which only the callee's side
-% may give; or refused: a supervisor's request, an exit signal as a trapping actor takes it, or another '$' term of the
-% library's, as a node request's answer or a server's stop.
+% may give; or refused: a supervisor's request, a call with no From to reply to, which would end the server that
+% answers it, an exit signal as a trapping actor takes it, or another '$' term of the library's, as a node request's
+% answer or a server's stop.
 
 '$actor_msg_kind'(Msg, K) :-
 	(	var(Msg) -> K = plain
 	;	'$sup_request'(Msg) -> K = refused
-	;	Msg = '$call'(F, _) -> ( var(F) -> K = plain ; F = '$from'(P, _) -> K = call(P) ; K = refused )
+	;	Msg = '$call'(F, _) -> ( nonvar(F), F = '$from'(P, _) -> K = call(P) ; K = refused )
 	;	Msg = '$reply'(Ref, _) -> K = answer(Ref)
 	;	Msg = down(Ref, _, _), ( var(Ref) ; Ref = '$ref'(_, _) ) -> K = answer(Ref)
 	;	Msg = exit(P, _), ( var(P) ; integer(P) ; P = _@_ ) -> K = refused
@@ -230,19 +231,20 @@ actor_spawn(Goal, Pid, Opts) :-
 % trap_exit(true), counted under its peer's max_spawns, else resource_error(max_spawns). library(actors/webnodes)
 % holds a place for it under Key, and records the new actor before it can run, or gives the place back. With no node
 % there is no peer to count it. Signals and limits wait till all is done, so none can leave a place held or the new
-% actor unrecorded.
+% actor unrecorded. Pid and a monitor's Ref are bound after that: bound inside, a variable whose constraint refused
+% the binding, as dif/2's may, would leave the actor made but held for ever, and its place taken.
 
 '$actor_spawn_sandboxed'(Tag, Goal, Pid, Opts) :-
-	(	member(O, Opts), \+ '$actor_sandbox_opt'(O)
-	->	throw(error(permission_error(spawn, option, O), actor_spawn/3))
-	;	true
-	),
+	( var(Pid) -> true ; throw(error(type_error(var, Pid), actor_spawn/3)) ),
+	'$actor_sandbox_opts'(Opts, Opts1),
 	(	\+ '$node_name'(_)
-	->	'$actor_spawn_task'(Goal, Pid, Opts)
+	->	'$actor_spawn_task'(Goal, Pid1, Opts1)
 	;	task_self(Me),
 		'$actor_ref'(Key),
-		sig_atomic('$actor_spawn_counted'(Tag, Me, Key, Goal, Pid, Opts))
-	).
+		sig_atomic('$actor_spawn_counted'(Tag, Me, Key, Goal, Pid1, Opts1))
+	),
+	Pid = Pid1,
+	Opts = Opts1.
 
 '$actor_spawn_counted'(Tag, Me, Key, Goal, Pid, Opts) :-
 	(	'$actor_sandbox'(room(Tag, Me, Key)) -> true
@@ -251,10 +253,15 @@ actor_spawn(Goal, Pid, Opts) :-
 	catch('$task_create_actor'('$actor_task_body'(Goal), Id, Pid), E, ('$actor_sandbox'(release(Key, Me)), throw(E))),
 	'$actor_held'(Id, ('$actor_sandbox'(made(Key, Me, Id)), '$actor_spawn_opts'(Id, Opts))).
 
-'$actor_sandbox_opt'(O) :- var(O), !, fail.
-'$actor_sandbox_opt'(link(true)).
-'$actor_sandbox_opt'(monitor(_)).
-'$actor_sandbox_opt'(trap_exit(true)).
+% A sandboxed spawn's options as the spawn takes them: as given, but a monitor's Ref a new variable.
+
+'$actor_sandbox_opts'([], []).
+'$actor_sandbox_opts'([O|Os], [O1|Os1]) :-
+	(	nonvar(O), O = monitor(_) -> O1 = monitor(_)
+	;	( O == link(true) ; O == trap_exit(true) ) -> O1 = O
+	;	throw(error(permission_error(spawn, option, O), actor_spawn/3))
+	),
+	'$actor_sandbox_opts'(Os, Os1).
 
 :- meta_predicate(actor_spawn(0,-)).
 :- meta_predicate(actor_spawn(0,-,+)).
@@ -817,7 +824,8 @@ actor_call(Pid, Request, Reply) :- actor_call(Pid, Request, Reply, 5).
 actor_call(P, Request, Reply, Timeout) :-
 	(	'$task_sandboxed'(_)
 	->	'$actor_may'(call, P, actor_call/4),
-		'$actor_may_ask'(P, '$call'(_, Request), actor_call/4)
+		task_self(Asker),
+		'$actor_may_ask'(P, '$call'('$from'(Asker, _), Request), actor_call/4)
 	;	true
 	),
 	'$actor_target'(P, Id, actor_call/4),
