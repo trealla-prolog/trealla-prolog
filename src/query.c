@@ -437,7 +437,10 @@ void check_pressure(query *q)
 	if (!q->spare_taken)
 		drop_spare_page(q);
 
-	q->spare_taken = false;
+	if (!q->spare_gtaken)
+		drop_spare_gpage(q);
+
+	q->spare_taken = q->spare_gtaken = false;
 #endif
 }
 
@@ -4920,6 +4923,7 @@ void query_destroy(query *q)
 	}
 
 	drop_spare_page(q);
+	drop_spare_gpage(q);
 
 	release_slots(q);
 

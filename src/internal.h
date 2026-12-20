@@ -1168,6 +1168,8 @@ struct query_ {
 	pl_idx esc_depth, esc_frames_cap;
 	page *spare_page;					// a page trim_heap() let go, for alloc_heap() to take again
 	bool spare_taken;					// alloc_heap() took the spare since the last check_pressure()
+	page *spare_gpage;					// the same for trim_gheap() and alloc_gheap()
+	bool spare_gtaken;
 	trail_page *trail_pages, *trail_current;
 	trail *trail_next;
 	choice_page *choice_pages, *choice_current;
