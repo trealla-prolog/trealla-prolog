@@ -2049,9 +2049,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	if (!strcmp(C_STR(q, instr), "$call_check"))
 		strcpy(functor, "call");
 
-	bool is_builtin = false, evaluable = false;
-	get_builtin_term(q->st.m, c, &is_builtin, &evaluable);
-	bool is_op = search_op(q->st.m, C_STR(q, c), NULL, true) > 0;
+	bool is_builtin = false, evaluable = false, is_op = false;
+
+	// Only an atom, compound or string culprit has a name: a number's or variable's val_off is not an atom offset
+
+	if (is_interned(c) || is_cstring(c)) {
+		get_builtin_term(q->st.m, c, &is_builtin, &evaluable);
+		is_op = search_op(q->st.m, C_STR(q, c), NULL, true) > 0;
+	}
 
 	// A clause a static predicate won't take or give up names it as Name/Arity, as ISO, Scryer and GNU do; a culprit
 	// that already is one is kept.
