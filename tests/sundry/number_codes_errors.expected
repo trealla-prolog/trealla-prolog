@@ -1,0 +1,16 @@
+type_error(integer,' ')
+type_error(integer,'1')
+type_error(integer,a)
+type_error(integer,a)
+type_error(integer,a)
+instantiation_error
+representation_error(character_code)
+yes(number_codes(1,[32,49]))
+1
+syntax_error(illegal_character)
+syntax_error(illegal_character)
+99999999999999999999
+syntax_error(illegal_character)
+no
+no
+syntax_error(illegal_character)

@@ -865,8 +865,10 @@ static bool bif_iso_number_chars_2(query *q)
 			head = deref(q, head, p2_ctx);
 			int ch = peek_char_utf8(C_STR(q, head));
 
-			if (!ch)
+			if (!ch) {
+				SB_free(pr);
 				return throw_error(q, head, q->latest_ctx, "syntax_error", "illegal_character");
+			}
 
 			if (!SB_try_putchar(pr, ch)) {
 				SB_free(pr);
@@ -1421,7 +1423,6 @@ static bool bif_iso_number_codes_2(query *q)
 
 	// Verify the list
 
-	int cnt = 0;
 	bool any_vars = false;
 
 	if (!is_var(p2)) {
@@ -1436,9 +1437,6 @@ static bool bif_iso_number_codes_2(query *q)
 			if (is_var(head))
 				any_vars = true;
 
-			if (!cnt && !is_integer(head) && is_var(p1))
-				return throw_error(q, head, q->latest_ctx, "syntax_error", "integer");
-
 			if (!is_integer(head) && is_var(p1))
 				return throw_error(q, head, q->latest_ctx, "type_error", "integer");
 
@@ -1448,7 +1446,6 @@ static bool bif_iso_number_codes_2(query *q)
 			cell *tail = PROLOG_LIST_TAIL(p2);
 			p2 = deref(q, tail, p2_ctx);
 			p2_ctx = q->latest_ctx;
-			cnt++;
 		}
 
 		if (!is_nil(p2) && !is_var(p2))
@@ -1484,6 +1481,13 @@ static bool bif_iso_number_codes_2(query *q)
 			if ((val < 0) || (val > MAX_CODEPOINT)) {
 				SB_free(pr);
 				return throw_error(q, head, q->latest_ctx, "representation_error", "character_code");
+			}
+
+			// NUL would end the text early, and alone left the parser's last number to be returned
+
+			if (!val) {
+				SB_free(pr);
+				return throw_error(q, head, q->latest_ctx, "syntax_error", "illegal_character");
 			}
 
 			if (!SB_try_putchar(pr, val)) {
