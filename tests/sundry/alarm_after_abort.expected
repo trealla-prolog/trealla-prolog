@@ -1,0 +1,9 @@
+% Execution aborted
+after
+   true.
+% Execution aborted
+nested
+   true.
+   error(time_limit_exceeded(timed_out,sleep(1)),sleep/1).
+timed_out_before
+   true.

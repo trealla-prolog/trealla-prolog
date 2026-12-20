@@ -1237,12 +1237,13 @@ static uint64_t gc_region_cells(const query *q)
 	for (const page *a = q->gheap_pages; a && ((a->num + 1) >= floor_num); a = a->next)
 		n += a->idx - ((((a->num + 1) == floor_num) && (floor_hp <= a->idx)) ? floor_hp : 0);
 
-	// And the newest undo list, whose cells a collection there can free.
+	// And the newest undo list, whose cells a collection there can free, at their size: an attribute grown in a loop
+	// leaves big ones, which counted as items only never made a collection due.
 
 	list *undo = q->st.cp ? GET_CURR_CHOICE()->undo : (list*)&q->undo;
 
-	if (undo)
-		n += (uint64_t)list_count(undo) * GC_UNDO_CELLS;
+	for (const undo_item *u = undo ? list_front(undo) : NULL; u; u = list_next((void*)u))
+		n += GC_UNDO_CELLS + (u->is_cells ? u->c->num_cells : 0);
 
 	return n;
 }
