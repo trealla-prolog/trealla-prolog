@@ -1,0 +1,14 @@
+r37: domain_error(radix,37)
+upper37: domain_error(radix,37)
+r1: domain_error(radix,1)
+r0: domain_error(radix,0)
+in_text: domain_error(radix,37)
+star37: domain_error(radix,37)
+star1: domain_error(radix,1)
+star_expr: domain_error(radix,37)
+star_big: domain_error(radix,1180591620717411303424)
+past_int: domain_error(radix,99999999999)
+past_64_bits: representation_error(max_integer)
+r2: '101'
+r36: 'Z'
+default: '10'

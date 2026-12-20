@@ -293,7 +293,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 	while (is_more_data(q, &fmt1)) {
 		int argval = 0, noargval = 1, argval_specified = 0;
-		bool count_overflow = false;
+		bool count_overflow = false, count_huge = false;
+		pl_int count_value = 0;				// a literal count in full, for a radix error, unless count_huge
 		const char *line_start = strrchr(tmpbuf, '\n');
 		line_start = line_start ? line_start + 1 : tmpbuf;
 		int pos = strlen_utf8(line_start) + 1;
@@ -361,6 +362,11 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 			argval_specified = 1;
 			ch = get_next_char(q, &fmt1);
+
+			if (((ch == 'r') || (ch == 'R')) && (count_overflow || (argval < 2) || (argval > 36))) {
+				TPL_free(tmpbuf);
+				return throw_error(q, c, q->st.cur_ctx, "domain_error", "radix");
+			}
 		} else if (ch == '`') {
 			ch = get_next_char(q, &fmt1);
 			argval = ch;
@@ -378,6 +384,11 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 					argval += ch - '0';
 				}
 
+				if (count_value > ((INT64_MAX - (ch - '0')) / 10))
+					count_huge = true;
+				else
+					count_value = (count_value * 10) + (ch - '0');
+
 				ch = get_next_char(q, &fmt1);
 				continue;
 			}
@@ -393,8 +404,14 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		if (count_overflow) {
 			TPL_free(tmpbuf);
 
-			if ((ch == 'r') || (ch == 'R'))
-				return throw_error(q, p1, p1_ctx, "domain_error", "radix_invalid");
+			if (((ch == 'r') || (ch == 'R')) && count_huge)
+				return throw_error(q, p1, p1_ctx, "representation_error", "max_integer");
+
+			if ((ch == 'r') || (ch == 'R')) {
+				cell tmp;
+				make_int(&tmp, count_value);
+				return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "radix");
+			}
 
 			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
 		}
@@ -524,6 +541,15 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			*dst = '\0';
 			start_of_line = false;
 			continue;
+		}
+
+		// An unknown directive is named itself, before an argument is taken for it: ~z, not the a after it, nor no argument
+		if ((ch > 0) && ((ch > 127) || !strchr("sceEgGfIdDrRpkqwaWi", ch))) {
+			TPL_free(tmpbuf);
+			char name[MAX_BYTES_PER_CODEPOINT+1];
+			cell tmp;
+			make_cstringn(&tmp, name, put_char_utf8(name, ch));
+			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "format_character");
 		}
 
 		if (!p2 || !is_list(p2)) {
@@ -751,7 +777,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		case 'r': {
 			if (!noargval && ((argval < 2) || (argval > 36))) {
 				TPL_free(tmpbuf);
-				return throw_error(q, p1, p1_ctx, "domain_error", "radix_invalid");
+				cell tmp;
+				make_int(&tmp, argval);
+				return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "radix");
 			}
 
 			FMT_EVAL(p1, c);
@@ -778,7 +806,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		case 'R': {
 			if (!noargval && ((argval < 2) || (argval > 36))) {
 				TPL_free(tmpbuf);
-				return throw_error(q, p1, p1_ctx, "domain_error", "radix_invalid");
+				cell tmp;
+				make_int(&tmp, argval);
+				return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "radix");
 			}
 
 			FMT_EVAL(p1, c);

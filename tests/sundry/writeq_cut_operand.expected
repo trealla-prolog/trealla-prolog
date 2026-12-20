@@ -1,0 +1,10 @@
+slash: !/2
+minus: !-a
+eq: !=a
+is: !is a
+conj: !,a
+bar: [!|a]
+nil_brace: [[]/2,{}/2]
+var: !/2
+slice: !/2
+culprit: existence_error(procedure,!/1)

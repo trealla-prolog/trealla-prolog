@@ -2225,7 +2225,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	if (is_atom_operand(lhs) && !lhs_parens && !((q->quoted > 0) && needs_quoting(q->st.m, lhs_src, C_STRLEN(q, lhs)))) {
 		if (!uni_isalpha(peek_char_utf8(lhs_src)) && !uni_isdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
 			&& strcmp(src, ",") && strcmp(src, ";")
-			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}")
+			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}") && !((C_STRLEN(q, lhs) == 1) && (*lhs_src == '!'))
 			)
 			space = true;
 	}
