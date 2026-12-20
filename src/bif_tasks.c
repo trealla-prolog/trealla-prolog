@@ -1889,6 +1889,14 @@ static bool bif_sys_task_limits_2(query *q)
 	q->goal_trap = goal_trap_armed(q);
 	return true;
 }
+
+// '$task_accounts': a sandbox's memory counts what its actors allocate, strings and bigints too; not on 32-bit.
+
+static bool bif_sys_task_accounts_0(query *q)
+{
+	(void)q;
+	return alloc_accounts_kept();
+}
 #endif
 
 // '$task_death_path': the actor's own catcher has caught what ends it, so a sandbox's limit, past, throws no more and
@@ -3228,6 +3236,7 @@ builtins g_tasks_bifs[] =
 #if TPL_FEATURE_NODES
 	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
 	{"$task_limits", 2, bif_sys_task_limits_2, "+integer,+integer", false, false, BLAH},
+	{"$task_accounts", 0, bif_sys_task_accounts_0, NULL, false, false, BLAH},
 #endif
 	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
 	{"$task_sandboxed", 1, bif_sys_task_sandboxed_1, "-integer", false, false, BLAH},

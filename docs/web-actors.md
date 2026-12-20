@@ -648,7 +648,7 @@ Why C, measured over a loop of a million on this Mac:
 
 A visible Pid is made on every spawn.
 
-**Builds without nodes.** `TPL_FEATURE_NODES` in `src/tpl_features.h`, on where networking is, so off in freestanding builds, leaves out the node's name and the sandboxes' C: `'$task_sandbox'/1`, `'$task_limits'/2`, `'$sandbox_module'/2` and `'$stateless_library'/1` are absent, and the rest answer as for a process with no name and no sandbox: `'$node_name'/1` and `'$task_sandboxed'/1` fail, `'$task_may_reach'/1` succeeds and `'$actor_pid'/2` gives the task id, so `library(actors)` runs as before. That took what this branch adds to a freestanding image from about 18 KB to about 4.5 KB, estimated by compiling the freestanding sources for RV32 and the Pi 4, under the room CI's size checks leave (16 KB and 8.5 KB). Built with nodes off on a hosted build, `make test` fails only the seven node and sandbox tests.
+**Builds without nodes.** `TPL_FEATURE_NODES` in `src/tpl_features.h`, on where networking is, so off in freestanding builds, leaves out the node's name and the sandboxes' C: `'$task_sandbox'/1`, `'$task_limits'/2`, `'$task_accounts'/0`, `'$sandbox_module'/2` and `'$stateless_library'/1` are absent, and the rest answer as for a process with no name and no sandbox: `'$node_name'/1` and `'$task_sandboxed'/1` fail, `'$task_may_reach'/1` succeeds and `'$actor_pid'/2` gives the task id, so `library(actors)` runs as before. That took what this branch adds to a freestanding image from about 18 KB to about 4.5 KB, estimated by compiling the freestanding sources for RV32 and the Pi 4, under the room CI's size checks leave (16 KB and 8.5 KB). Built with nodes off on a hosted build, `make test` fails only the seven node and sandbox tests.
 
 ## Wire
 

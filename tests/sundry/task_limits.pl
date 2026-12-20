@@ -3,7 +3,7 @@
 % or resource_error(stack), whatever it catches or cleans up, a loop of builtins and a lambda's included. Bigint work
 % and password hashing are paid for from the budget, and what it holds, strings and bigints too, counts against the
 % memory. Each runs on a thread of its own, as a sandbox's actors do on a node, so one that loops holds up nothing
-% here; with no threads the lines are printed as they would be.
+% here; with no threads the lines are printed as they would be, as for a case this build can't run (skip/1).
 
 :- use_module(library(actors)).
 :- use_module(library(lists)).
@@ -36,8 +36,14 @@ host(Main) :-
 	actor_send(Main, made(Name, P)),
 	host(Main).
 
+% Strings and bigints count only where the allocator keeps accounts (not 32-bit); password hashing needs TLS.
+
+skip(Name) :- memberchk(Name, [string_doubling, big_bigint, many_strings]), \+ '$task_accounts'.
+skip(Name) :- memberchk(Name, [password_hash, password_check, password_hash_within]),
+	\+ predicate_property(crypto_password_hash(_, _), built_in).
+
 run(H, Name, B, Mem, G, Then, Want) :-
-	(	var(H)
+	(	( var(H) ; skip(Name) )
 	->	Why = Want
 	;	actor_send(H, spawn(Name, B, Mem, G)),
 		actor_recv(made(Name, P)),

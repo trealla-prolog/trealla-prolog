@@ -256,6 +256,11 @@ unsigned alloc_account_open(size_t limit)
 	return 0;
 }
 
+bool alloc_accounts_kept(void)
+{
+	return ALLOC_ACCOUNT_BITS != 0;
+}
+
 void alloc_account_close(unsigned a)
 {
 	if (a)
