@@ -3563,6 +3563,35 @@ static bool bif_iso_op_3(query *q)
 	if (is_negative(p1) || is_gt(p1,1200))
 		return throw_error(q, p1, p1_ctx, "domain_error", "operator_priority");
 
+	// The whole list is checked before any of it is made, so [a|b] no longer makes b too, nor [a|f(x)] a alone.
+
+	if (is_list(p3)) {
+		cell *l = p3;
+		pl_ctx l_ctx = p3_ctx;
+		PROLOG_LIST_HANDLER(l);
+
+		while (is_list(l)) {
+			cell *h = PROLOG_LIST_HEAD(l);
+			h = deref(q, h, l_ctx);
+
+			if (is_var(h))
+				return throw_error(q, h, q->latest_ctx, "instantiation_error", "atom");
+
+			if (!is_atom(h))
+				return throw_error(q, h, q->latest_ctx, "type_error", "atom");
+
+			l = PROLOG_LIST_TAIL(l);
+			l = deref(q, l, l_ctx);
+			l_ctx = q->latest_ctx;
+		}
+
+		if (is_var(l))
+			return throw_error(q, l, l_ctx, "instantiation_error", "list");
+
+		if (!is_nil(l))
+			return throw_error(q, p3, p3_ctx, "type_error", "list");
+	}
+
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_list(p3)) {
