@@ -41,7 +41,7 @@ number_codes(133,1)
 [215] -> '×'
 round_trips_done
 55 [alnum,decimal_digit,numeric]
-95 [ascii_punctuation]
+95 [alpha,alnum,ascii_punctuation]
 1633 [alnum,numeric]
 65297 [alnum,numeric]
 768 []
