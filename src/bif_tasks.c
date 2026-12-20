@@ -1726,7 +1726,9 @@ static bool bif_sys_node_name_1(query *q)
 #endif
 
 // A Pid as users see it: a local task id is Id@Name once the node has a name, and anything else is unchanged.
+// Without nodes a Pid is its id, so '$actor_pid'/2 is =/2.
 
+#if TPL_FEATURE_NODES
 static bool bif_sys_actor_pid_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1739,6 +1741,7 @@ static bool bif_sys_actor_pid_2(query *q)
 	CHECKED(pid);
 	return unify(q, p2, p2_ctx, pid, q->st.cur_ctx);
 }
+#endif
 
 // The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
 
@@ -1963,9 +1966,12 @@ static bool bif_sys_task_sandboxed_1(query *q)
 // '$actor_spawn_route'(+Opts, -Route): how actor_spawn/3 makes an actor, found in one call, as a branch for each case
 // in Prolog cost a spawn more than the rest of the choice: sandboxed in a sandbox (as '$task_sandboxed'/1 succeeds),
 // options for options naming node/1 or thread/1 or holding a variable, else task. The atoms are looked up once.
+// Without nodes there is no sandbox, and any options go the options way, which finds thread(true) or makes a task.
 
-static pl_idx s_route_task = ERR_IDX, s_route_options = ERR_IDX, s_route_sandboxed = ERR_IDX;
-static pl_idx s_route_node = ERR_IDX, s_route_thread = ERR_IDX;
+static pl_idx s_route_task = ERR_IDX, s_route_options = ERR_IDX;
+#if TPL_FEATURE_NODES
+static pl_idx s_route_sandboxed = ERR_IDX, s_route_node = ERR_IDX, s_route_thread = ERR_IDX;
+#endif
 
 static pl_idx route_atom(query *q, pl_idx *cache, const char *name)
 {
@@ -1986,6 +1992,12 @@ static bool bif_sys_actor_spawn_route_2(query *q)
 	pl_idx *cache = &s_route_task;
 	const char *name = "task";
 
+#if !TPL_FEATURE_NODES
+	if (!is_nil(p1)) {
+		cache = &s_route_options;
+		name = "options";
+	}
+#else
 	if (acting_sandbox(q)) {
 		cache = &s_route_sandboxed;
 		name = "sandboxed";
@@ -2008,6 +2020,7 @@ static bool bif_sys_actor_spawn_route_2(query *q)
 			p1_ctx = q->latest_ctx;
 		}
 	}
+#endif
 
 	cell tmp;
 	make_atom(&tmp, route_atom(q, cache, name));
@@ -3251,7 +3264,11 @@ builtins g_tasks_bifs[] =
 	{"$set_actors_spawned", 0, bif_sys_set_actors_spawned_0, NULL, false, false, BLAH},
 	{"$actors_spawned", 0, bif_sys_actors_spawned_0, NULL, false, false, BLAH},
 	{"$node_name", 1, bif_sys_node_name_1, "?atom", false, false, BLAH},
+#if TPL_FEATURE_NODES
 	{"$actor_pid", 2, bif_sys_actor_pid_2, "+term,?term", false, false, BLAH},
+#else
+	{"$actor_pid", 2, bif_iso_unify_2, "+term,?term", false, false, BLAH},
+#endif
 	{"$actor_recv", 2, bif_sys_actor_recv_2, "?term,+list", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
