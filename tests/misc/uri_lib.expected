@@ -79,9 +79,9 @@ cm2 FAIL
 cm3 urn isbn '0451' '_' '_'
 am u '_' h 80
 am2 FAIL
-ab ERR error(domain_error(uri_port,-1),'$uri_authority_build'/5)
-ab ERR error(domain_error(uri_port,70000),'$uri_authority_build'/5)
-ab ERR error(domain_error(uri_port,99999999999999999999999),'$uri_authority_build'/5)
-cu ERR error(instantiation_error,'$uri_parse'/6)
-au ERR error(instantiation_error,'$uri_authority_parse'/5)
+ab ERR error(domain_error(uri_port,-1),uri_authority_components/2)
+ab ERR error(domain_error(uri_port,70000),uri_authority_components/2)
+ab ERR error(domain_error(uri_port,99999999999999999999999),uri_authority_components/2)
+cu ERR error(instantiation_error,uri_components/2)
+au ERR error(instantiation_error,uri_authority_components/2)
 ed2 FAIL

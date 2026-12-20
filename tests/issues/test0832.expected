@@ -1,1 +1,1 @@
-   Warning: Initialization goal exception: error(type_error(callable,1),'$dcg_body'/4).
+   Warning: Initialization goal exception: error(type_error(callable,1),phrase/3).

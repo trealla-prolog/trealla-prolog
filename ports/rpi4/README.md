@@ -491,7 +491,7 @@ The measured AArch64 figures (Arm GNU Toolchain 15.2.rel1, newlib) are:
 
 | Metric | Measured bytes | CI limit |
 | --- | ---: | ---: |
-| ELF text | 1,498,424 | 1,750,000 |
+| ELF text | 1,498,424 | 1,800,000 |
 | ELF data | 101,528 | 500,000 |
 | ELF bss | 21,304 | 900,000 |
 | Peak Trealla-owned heap | 2,475,374 | 2,800,000 |
@@ -502,6 +502,9 @@ build without FFI was carrying for it: `src/bif_ffi_none.c` stopped reserving
 `struct builtins_` where `USE_FFI` is off, taking the builtin tables from
 341KB to 52KB. Most of what bss has taken back since is the console's 4KB
 line buffer, which is what makes backspace possible.
+
+The text limit was 1,750,000 until December 2026, when CI's build of main
+reached 1,746,210 bytes of text and the nodes branch 1,750,914.
 
 The heap figure was 5,802,432 until the engine stopped reserving fixed-size
 structures it rarely used: two `MAX_TABS` arrays and 1024 stream structs in

@@ -277,7 +277,7 @@ utf8_prefix_([C|Cs], Max, Prefix) :-
 
 ws_send(WS, Message) :-
 	message_frame(Message, Op, Code, Data),
-	catch('$ws_write'(WS, Op, Code, Data), error(E, '$ws_write'/4), throw(error(E, ws_send/2))).
+	catch('$ws_write'(WS, Op, Code, Data), error(E, _), throw(error(E, ws_send/2))).
 
 message_frame(M, _, _, _) :-
 	var(M),
@@ -365,7 +365,7 @@ ws_receive(WS, Message, Options) :-
 	receive(WS, F, ReadOpts, Message).
 
 receive(WS, F, ReadOpts, Message) :-
-	catch('$ws_read'(WS, Op, Code, Data), error(E, '$ws_read'/4), throw(error(E, ws_receive/3))),
+	catch('$ws_read'(WS, Op, Code, Data), error(E, _), throw(error(E, ws_receive/3))),
 	(	Op == ping ->
 		catch('$ws_write'(WS, pong, 0, Data), _, true),
 		receive(WS, F, ReadOpts, Message)
