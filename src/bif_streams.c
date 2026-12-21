@@ -5711,8 +5711,14 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	if (!is_atom(mod) || !is_atom(file))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-	module *tmp_m = module_create(q->pl, C_STR(q, mod));
-	CHECKED(tmp_m);
+	// Into the module of that name if there is one: a new one each time made a second user, which user code never saw
+
+	module *tmp_m = find_module(q->pl, C_STR(q, mod));
+	const bool made = !tmp_m;
+
+	if (made)
+		CHECKED(tmp_m = module_create(q->pl, C_STR(q, mod)));
+
 	char *src = DUP_STRING(q, file);
 	char *filename = relative_to(loading_base(q->st.m), src);
 	TPL_free(src);
@@ -5721,7 +5727,9 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	TPL_free(filename);
 
 	if (!m) {
-		module_destroy(tmp_m);
+		if (made)
+			module_destroy(tmp_m);
+
 		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 	}
 
