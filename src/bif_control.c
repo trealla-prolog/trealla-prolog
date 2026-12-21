@@ -1361,6 +1361,7 @@ static bool bif_sys_register_cleanup_1(query *q)
 	if (q->retry) {
 		GET_FIRST_ARG(p1,callable);
 		cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3);
+		CHECKED(tmp);									// out of memory it was written through
 		pl_idx num_cells = p1->num_cells;
 		make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 		make_instr(tmp+num_cells++, g_fail_s, bif_iso_fail_0, 0, 0);
