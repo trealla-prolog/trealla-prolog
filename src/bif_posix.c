@@ -167,7 +167,14 @@ static bool bif_posix_gmtime_2(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,var);
 
-	time_t t = get_smallint(p1);
+	if (!is_smallint(p1))
+		return false;
+
+	time_t t = (time_t)get_smallint(p1);
+
+	if ((pl_int)t != get_smallint(p1))
+		return false;
+
 	struct tm tm = {0};
 
 	if (gmtime_r(&t, &tm) == NULL)
@@ -194,7 +201,14 @@ static bool bif_posix_localtime_2(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,var);
 
-	time_t t = get_smallint(p1);
+	if (!is_smallint(p1))
+		return false;
+
+	time_t t = (time_t)get_smallint(p1);
+
+	if ((pl_int)t != get_smallint(p1))
+		return false;
+
 	struct tm tm = {0};
 
 	if (localtime_r(&t, &tm) == NULL)
@@ -220,10 +234,24 @@ static bool bif_posix_ctime_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,var);
-	time_t when = get_smallint(p1);
+
+	// A time ctime_r() can't show fails, as for posix_gmtime/2; so does one past time_t
+
+	if (!is_smallint(p1))
+		return false;
+
+	time_t when = (time_t)get_smallint(p1);
+
+	if ((pl_int)when != get_smallint(p1))
+		return false;
+
 	char tmpbuf[256];
+
+	if (!ctime_r(&when, tmpbuf))
+		return false;
+
 	cell tmp;
-	make_cstring(&tmp, ctime_r(&when, tmpbuf));
+	make_cstring(&tmp, tmpbuf);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
