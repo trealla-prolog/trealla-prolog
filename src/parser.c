@@ -6821,7 +6821,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 
 	p->in_body = true;
 	p->srcptr = SB_cstr(pr);
-	bool ok;
+	bool ok = true, ran = false;	// ok was read unset when nothing ran: -g '% x' failed or not by chance
 
 	while (p->srcptr && *p->srcptr) {
 		parser_reset(p);
@@ -6834,11 +6834,21 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 
 		if (p->error) {
 			p->pl->error = p->error;
+			ok = false;
 			break;
 		}
 
-		if (!p->cl->cidx)
+		// Only a comment, as /* c */ is: SWI and Scryer have it a syntax error too
+
+		if (!p->cl->cidx) {
+			if (!ran) {
+				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				p->pl->error = true;
+				ok = false;
+			}
+
 			break;
+		}
 
 		if (!p->error && !p->end_of_term && !p->m->run_init) {
 			fprintf(stderr, "Error: syntax error, missing operand or operator, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
@@ -6891,6 +6901,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		q->do_dump_vars = dump;
 		q->run_init = p->m->run_init;
 		execute(q, p->cl->cells, p->cl->num_vars);
+		ran = true;
 
 		if (q->halt) {
 			p->pl->halt = q->halt;
