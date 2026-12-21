@@ -129,7 +129,7 @@ static bool bif_findnsols_ge_2(query *q)
 	if (is_bigint(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "small_integer_range");
 
-	int num = get_smallint(p1), count = get_smallint(p2);
+	pl_int num = get_smallint(p1), count = get_smallint(p2);
 
 	if (num < count) {
 		set_smallint(p1, num+1);
@@ -187,16 +187,16 @@ static bool bif_findnsols_4(query *q)
 	GET_NEXT_ARG(p1,any);
 	GET_NEXT_ARG(p2,callable);
 	GET_NEXT_ARG(p3,list_or_nil_or_var);
-	int nsols = 0;
+	pl_int nsols = 0;
 
 	if (!q->retry) {
-		if (is_smallint(p0)) {
-			nsols = get_smallint(p0);
-		} else
+		if (!is_integer(p0))
 			return throw_error(q, p0, p0_ctx, "type_error", "integer");
 
-		if (nsols < 0)
+		if (is_negative(p0))
 			return throw_error(q, p0, p0_ctx, "domain_error", "not_less_than_zero");
+
+		nsols = is_bigint(p0) ? PL_INT_MAX : get_smallint(p0);		// a bigint as good as no limit
 
 		bool is_partial = false;
 
@@ -2033,13 +2033,10 @@ static bool bif_iso_arg_3(query *q)
 	if (is_negative(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 
-	if (is_bigint(p1))
+	if (is_bigint(p1) || !get_smallint(p1) || (get_smallint(p1) > (pl_int)get_arity(p2)))
 		return false;
 
 	unsigned arg_nbr = get_smalluint(p1);
-
-	if ((arg_nbr == 0) || (arg_nbr > get_arity(p2)))
-		return false;
 
 	if (is_list(p2)) {
 		PROLOG_LIST_HANDLER(p2);
@@ -2540,7 +2537,7 @@ static bool bif_iso_functor_3(query *q)
 		if (is_negative(p3))
 			return throw_error(q, p3, p3_ctx, "domain_error", "not_less_than_zero");
 
-		if (is_bigint(p3))
+		if (is_bigint(p3) || (get_smallint(p3) >= MAX_ARITY))		// with its functor, its cells would overflow
 			return throw_error(q, p3, p3_ctx, "resource_error", "memory");
 
 		if (!is_atom(p2) && is_positive(p3))
@@ -2876,6 +2873,9 @@ static bool bif_iso_current_predicate_1(query *q)
 
 	if (is_var(p1) || is_var(p2))
 		return search_functor(q, m, p1, p1_ctx, p2, p2_ctx);
+
+	if (is_bigint(p2) || (get_smallint(p2) > MAX_ARITY))
+		return false;
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;

@@ -1,0 +1,11 @@
+false
+false
+resource_error(memory)
+resource_error(memory)
+true
+true
+true
+domain_error(not_less_than_zero,-10000000000000000000000)
+false
+false
+true
