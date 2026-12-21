@@ -8671,18 +8671,24 @@ static bool bif_numlist_3(query *q)
 		return throw_error(q, is_bigint(p1) ? p1 : p2, is_bigint(p1) ? p1_ctx : p2_ctx, "representation_error", "max_integer");
 	}
 
-	long long from = get_smallint(p1);
-	long long to = get_smallint(p2);
+	pl_int from = get_smallint(p1);
+	pl_int to = get_smallint(p2);
 
 	if (from > to)
 		return false;
 
-	long long cnt = (to - from) + 1;
+	// Unsigned, as min_integer to max_integer overflowed to an empty list, and bounded by what the heap can index
+
+	uint64_t span = (uint64_t)to - (uint64_t)from;
+
+	if (span >= (UINT32_MAX / 2))
+		return throw_error(q, p2, p2_ctx, "resource_error", "memory");
+
 	CHECKED(init_tmp_heap(q));
 
-	while (cnt--) {
+	for (uint64_t i = 0; i <= span; i++) {
 		cell tmp;
-		make_int(&tmp,  from++);
+		make_int(&tmp, (pl_int)((uint64_t)from + i));
 		cell *l = append_list(q, &tmp);
 		CHECKED(l);
 		l->flags |= FLAG_INTERNED_GROUND;
