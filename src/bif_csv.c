@@ -54,7 +54,7 @@ static bool make_csv_bigint(query *q, cell *tmpc, const char *src)
 
 bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *p2, pl_ctx p2_ctx)
 {
-	bool quoted = false, was_quoted = false, first = true, was_sep = false;
+	bool quoted = false, was_quoted = false, first = true, was_sep = false, unterminated = false;
 	unsigned chars = 0, args = 0;
 	SB(pr);
 
@@ -63,7 +63,25 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 			get_char_utf8(&src);
 	}
 
-	while (*src && (*src != '\r') && (*src != '\n')) {
+	while ((*src && (*src != '\r') && (*src != '\n')) || (quoted && p->fp)) {
+		// A quoted field goes on past the line's end, which is part of it: the line break was dropped, and a quote
+		// ending a line ended the field. At the end of the file the field is what there was; the row was dropped.
+
+		if (!*src || (*src == '\r') || (*src == '\n')) {
+			while (*src) {
+				SB_putchar(pr, *src++);
+				chars++;
+			}
+
+			if (tpl_getline_fp(&p->save_line, &p->n_line, p->fp) == -1) {
+				unterminated = true;
+				break;
+			}
+
+			src = p->save_line;
+			continue;
+		}
+
 		int ch = get_char_utf8(&src);
 
 		if (params->trim) {
@@ -106,18 +124,8 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 			SB_putchar(pr, ch);
 			chars++;
 
-			if (*src && (*src != '\r') && (*src != '\n'))
+			if ((*src && (*src != '\r') && (*src != '\n')) || (quoted && p->fp))
 				continue;
-
-			if (quoted && p->fp) {
-				ssize_t len;
-
-				if ((len = tpl_getline_fp(&p->save_line, &p->n_line, p->fp)) == -1)
-					return true;
-
-				src = p->save_line;
-				continue;
-			}
 		}
 
 		if (!ch || (ch == '\r') || (ch == '\n'))
@@ -208,7 +216,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 		}
 	}
 
-	if (was_sep && !params->trim) {
+	if ((was_sep && !params->trim) || unterminated) {
 		cell tmpc;
 
 		if (params->use_strings) {

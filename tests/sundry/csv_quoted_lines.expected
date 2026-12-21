@@ -1,0 +1,6 @@
+[r1(a,'b\nc',d),r1(e,f,g)]
+[r2(a,'\nb',c)]
+[r3(x,y),r3(a,'b\nc\n')]
+[r4(a,'b\r\nc',d)]
+[r5(a,'b,"c"\n\nd',e)]
+[r6(a,b),r6(c,d)]
