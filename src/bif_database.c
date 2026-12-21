@@ -682,6 +682,11 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 	if (get_smallint(arity) < 0)
 		return throw_error(q, arity, arity_ctx, "domain_error", "not_less_than_zero");
 
+	// As dynamic/1 says: a key can't hold the arity, and the lookup ran out as a resource_error(memory)
+
+	if (get_smallint(arity) > MAX_PROCEDURE_ARITY)
+		return throw_error(q, c, c_ctx, "representation_error", "max_procedure_arity");
+
 	const char *src = C_STR(q, name);
 	unsigned n = (unsigned)get_smallint(arity);
 	cell key = (cell){0};
