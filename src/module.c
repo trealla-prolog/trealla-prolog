@@ -1561,7 +1561,8 @@ static pl_thread_local unsigned g_library_loads;		// library code being loaded o
 bool module_library_loading(void) { return g_library_loads > 0; }
 
 #if TPL_FEATURE_NODES
-// A library's module with no dynamic predicate but the expansion hooks and '$directive'/1 every module is given.
+// A library's module with no dynamic predicate but the expansion hooks, '$directive'/1 and '$predicate_property'/3
+// every module is given.
 
 bool module_keeps_no_state(const module *m)
 {
@@ -1576,7 +1577,8 @@ bool module_keeps_no_state(const module *m)
 		unsigned arity = get_arity(&pr->key);
 
 		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
-			|| ((arity == 1) && !strcmp(name, "$directive")))
+			|| ((arity == 1) && !strcmp(name, "$directive"))
+			|| ((arity == 3) && !strcmp(name, "$predicate_property")))
 			continue;
 
 		return false;
@@ -4721,6 +4723,7 @@ module *module_create(prolog *pl, const char *name)
 	m->p = parser_create(m);
 	check_error(m->p);
 	set_multifile_in_db(m, "$predicate_property", 3);
+	set_dynamic_in_db(m, "$predicate_property", 3);		// as in user: a reader holds it, so purging a property waits
 
 	parser *p = parser_create(m);
 	if (p) {

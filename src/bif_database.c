@@ -590,8 +590,9 @@ static bool bif_sys_sandbox_module_2(query *q)
 }
 
 // '$stateless_library'(+Name): Name was declared by a library's text, embedded or found as library(...), and has no
-// dynamic predicate but the expansion hooks and '$directive'/1 each module is made with, as a library would keep a
-// process's state in one. For library(actors/webnodes), whose sandboxes may reach such a module but not the node's own.
+// dynamic predicate but the expansion hooks, '$directive'/1 and '$predicate_property'/3 each module is made with, as a
+// library would keep a process's state in one. For library(actors/webnodes), whose sandboxes may reach such a module
+// but not the node's own.
 
 static bool bif_sys_stateless_library_1(query *q)
 {
