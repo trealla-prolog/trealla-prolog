@@ -8998,9 +8998,50 @@ static bool bif_discontiguous_1(query *q)
 	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_DISCONTIGUOUS, false);
 }
 
+// Each specifier is checked, and a conjunction is its specs: meta_predicate(foo(x)) was taken, and
+// meta_predicate((a(0), b(0))) declared (',')/2.
+
 static bool bif_meta_predicate_1(query *q)
 {
 	GET_FIRST_ARG(p1,compound);
+
+	while (is_named(p1, g_conjunction_s) && (get_arity(p1) == 2)) {
+		cell *lhs = deref(q, p1 + 1, p1_ctx);
+		pl_ctx lhs_ctx = q->latest_ctx;
+
+		if (is_var(lhs))
+			return throw_error(q, lhs, lhs_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+		if (!is_compound(lhs))
+			return throw_error(q, lhs, lhs_ctx, "type_error", "compound");
+
+		for (cell *a = lhs + 1, *end = lhs + lhs->num_cells; a < end; a += a->num_cells) {
+			cell *c = deref(q, a, lhs_ctx);
+			const char *type, *expected = meta_spec_error(q->st.m, c, &type);
+
+			if (expected)
+				return throw_error(q, c, q->latest_ctx, type, expected);
+		}
+
+		set_meta_predicate_in_db(q->st.m, lhs);
+		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
+		p1_ctx = q->latest_ctx;
+
+		if (is_var(p1))
+			return throw_error(q, p1, p1_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+		if (!is_compound(p1))
+			return throw_error(q, p1, p1_ctx, "type_error", "compound");
+	}
+
+	for (cell *a = p1 + 1, *end = p1 + p1->num_cells; a < end; a += a->num_cells) {
+		cell *c = deref(q, a, p1_ctx);
+		const char *type, *expected = meta_spec_error(q->st.m, c, &type);
+
+		if (expected)
+			return throw_error(q, c, q->latest_ctx, type, expected);
+	}
+
 	set_meta_predicate_in_db(q->st.m, p1);
 	return true;
 }

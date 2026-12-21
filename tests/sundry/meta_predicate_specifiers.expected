@@ -1,0 +1,16 @@
+ok
+domain_error(meta_argument_specifier,x)
+domain_error(meta_argument_specifier,10)
+type_error(meta_argument_specifier,1.5)
+type_error(meta_argument_specifier,f(x))
+instantiation_error
+ok
+ok
+mp8(?,1)
+ok
+0,0
+domain_error(meta_argument_specifier,bad)
+ok
+mpd_ok(0,?,:)
+failed
+_17

@@ -86,6 +86,7 @@ rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *find_in_db(module *m, uint64_t ref);
 void set_meta_predicate_in_db(module *m, cell *c);
+const char *meta_spec_error(module *m, const cell *a, const char **type);
 predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity);
 predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity);
 predicate *tbl_worker_of(predicate *pr);

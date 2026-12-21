@@ -1543,6 +1543,32 @@ void set_tabled_in_db(predicate *pr, pl_idx worker)
 		set_incremental_in_db(pr);
 }
 
+// What is wrong with a meta-argument specifier, as SWI says, else NULL: 0..9, :, ^, //, +, -, ? and * were not
+// checked, so meta_predicate(foo(x)) was taken. *type is the error's kind.
+
+const char *meta_spec_error(module *m, const cell *a, const char **type)
+{
+	if (is_var(a)) {
+		*type = "instantiation_error";
+		return "args_not_sufficiently_instantiated";
+	}
+
+	if (is_smallint(a) && (get_smallint(a) >= 0) && (get_smallint(a) <= 9))
+		return NULL;
+
+	if (is_atom(a)) {
+		static const char *ok[] = {":", "^", "//", "+", "-", "?", "*", NULL};
+
+		for (const char **s = ok; *s; s++) {
+			if (!strcmp(C_STR(m, a), *s))
+				return NULL;
+		}
+	}
+
+	*type = is_integer(a) || is_atom(a) ? "domain_error" : "type_error";
+	return "meta_argument_specifier";
+}
+
 void set_meta_predicate_in_db(module *m, cell *c)
 {
 	const char *name = C_STR(m, c);

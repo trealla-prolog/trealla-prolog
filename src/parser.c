@@ -2409,6 +2409,18 @@ static bool directive_term(parser *p, cell *c)
 			if (is_named(p1, g_conjunction_s))
 				p1 += 1;
 
+			for (cell *a = p1 + 1, *end = p1 + p1->num_cells; a < end; a += a->num_cells) {
+				const char *type;
+
+				if (meta_spec_error(m, a, &type)) {
+					if (!p->do_read_term)
+						fprintf(stderr, "Error: meta_predicate argument specifier, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+					p->error = true;
+					return true;
+				}
+			}
+
 			set_meta_predicate_in_db(m, p1);
 			p->error = m->error;
 			p1 += p1->num_cells;
