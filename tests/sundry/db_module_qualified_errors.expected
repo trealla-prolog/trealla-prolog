@@ -1,0 +1,13 @@
+instantiation_error
+type_error(callable,1)
+type_error(callable,1)
+instantiation_error
+instantiation_error
+type_error(callable,1)
+type_error(callable,1)
+ok
+1
+ok
+foo(1)-true
+ok
+failed

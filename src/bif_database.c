@@ -14,7 +14,7 @@
 
 static void abolish_predicate(query *q, predicate *pr, bool hard);
 
-static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, bool *status, bool if_missing)
+static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, bool *status, bool if_missing, bool var_ok)
 {
 	*mp = NULL;
 
@@ -32,6 +32,19 @@ static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, boo
 				return false;
 			}
 
+			// What follows M: is checked as the term itself would be: retractall(user:_) succeeded. clause/3 takes a
+			// variable, with a reference.
+
+			cell *h = *p1 + 1;
+			h += h->num_cells;
+			cell *t = deref(q, h, *p1_ctx);
+			pl_ctx t_ctx = q->latest_ctx;
+
+			if ((is_var(t) && !var_ok) || (!is_var(t) && !is_callable(t))) {
+				*status = throw_error(q, t, t_ctx, is_var(t) ? "instantiation_error" : "type_error", is_var(t) ? "args_not_sufficiently_instantiated" : "callable");
+				return false;
+			}
+
 			module *m = find_module(q->pl, C_STR(q, cm));
 
 			if (!m) {
@@ -39,10 +52,8 @@ static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, boo
 				return false;
 			}
 
-			cell *h = *p1 + 1;
-			h += h->num_cells;
-			*p1 = deref(q, h, *p1_ctx);
-			*p1_ctx = q->latest_ctx;
+			*p1 = t;
+			*p1_ctx = t_ctx;
 			*mp = m;
 		}
 	}
@@ -194,7 +205,7 @@ static bool bif_clause_3(query *q)
 	module *m;
 	bool status;
 
-	if (!module_context(q, &p1, &p1_ctx, &m, &status, false))
+	if (!module_context(q, &p1, &p1_ctx, &m, &status, false, true))
 		return status;
 
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
@@ -297,7 +308,7 @@ static bool do_clause_2(query *q, enum clause_type type)
 	module *m;
 	bool status;
 
-	if (!module_context(q, &p1, &p1_ctx, &m, &status, false))
+	if (!module_context(q, &p1, &p1_ctx, &m, &status, false, false))
 		return status;
 
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
@@ -714,7 +725,7 @@ static bool bif_iso_retract_1(query *q)
 	module *m;
 	bool status;
 
-	if (!module_context(q, &p1, &p1_ctx, &m, &status, false)
+	if (!module_context(q, &p1, &p1_ctx, &m, &status, false, false)
 		|| !rule_head_context(q, &p1, &p1_ctx, &m, &status))
 		return status;
 
@@ -733,7 +744,7 @@ static bool bif_iso_retractall_1(query *q)
 	module *m;
 	bool status;
 
-	if (!module_context(q, &p1, &p1_ctx, &m, &status, true))
+	if (!module_context(q, &p1, &p1_ctx, &m, &status, true, false))
 		return status;
 
 	cell *orig = p1;									// the head as written, for '$retractall_hooked'/2
