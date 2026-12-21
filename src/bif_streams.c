@@ -1135,8 +1135,10 @@ static bool bif_iso_stream_property_2(query *q)
 	if (!q->retry) {
 		clear_streams_properties(q);
 
+		// An alias/2 slot keeps its handle where fp would be: it is not a stream
+
 		for (int i = 0; i < MAX_STREAMS; i++) {
-			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending)
+			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending || q->pl->streams[i].is_alias)
 				continue;
 
 			add_stream_properties(q, i);
