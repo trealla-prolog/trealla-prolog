@@ -1498,6 +1498,46 @@ static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actio
 	return true;
 }
 
+// The FILE behind a stdin/stdout/stderr(stream(S)) option, or NULL with *ret what the error thrown gave
+
+static FILE *process_option_file(query *q, cell *c, pl_ctx c_ctx, cell *name, pl_ctx name_ctx, bool input, bool *ret)
+{
+	if (get_arity(name) != 1) {
+		*ret = throw_error(q, c, c_ctx, "domain_error", "process_create_option");
+		return NULL;
+	}
+
+	cell *ns = deref(q, name+1, name_ctx);
+	pl_ctx ns_ctx = q->latest_ctx;
+
+	if (is_var(ns)) {
+		*ret = throw_error(q, ns, ns_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+		return NULL;
+	}
+
+	int n = get_stream(q, ns);
+
+	if (n < 0) {
+		*ret = throw_error(q, ns, ns_ctx, "existence_error", "stream");
+		return NULL;
+	}
+
+	stream *str = &q->pl->streams[n];
+	bool reads = str->mode && (!strcmp(str->mode, "read") || !strcmp(str->mode, "update"));
+	bool writes = str->mode && strcmp(str->mode, "read");
+	FILE *fp = str->is_string || (input ? !reads : !writes) ? NULL : input ? str->fp_in : str->fp_out;
+
+	if (!fp) {
+		*ret = throw_error(q, ns, ns_ctx, "permission_error", input ? "input,stream" : "output,stream");
+		return NULL;
+	}
+
+	if (!input)
+		fflush(fp);
+
+	return fp;
+}
+
 #define RETURN_CLEANUP(x) do { ret = (x); goto done; } while (0)
 
 static bool bif_process_create_3(query *q)
@@ -1667,9 +1707,9 @@ static bool bif_process_create_3(query *q)
 				tmp.flags |= FLAG_INT_STREAM;
 				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				cell *ns = deref(q, name+1, name_ctx);
-				int n = get_stream(q, ns);
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(q->pl->streams[n].fp_in), 0);
+				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, true, &ret);
+				if (!fp) goto done;
+				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "std")) {
 				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_output, 1);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "null")) {
@@ -1702,9 +1742,9 @@ static bool bif_process_create_3(query *q)
 				tmp.flags |= FLAG_INT_STREAM;
 				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				cell *ns = deref(q, name+1, name_ctx);
-				int n = get_stream(q, ns);
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(q->pl->streams[n].fp_out), 1);
+				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, false, &ret);
+				if (!fp) goto done;
+				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 1);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "std")) {
 				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_error, 2);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "null")) {
@@ -1737,9 +1777,9 @@ static bool bif_process_create_3(query *q)
 				tmp.flags |= FLAG_INT_STREAM;
 				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				cell *ns = deref(q, name+1, name_ctx);
-				int n = get_stream(q, ns);
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(q->pl->streams[n].fp_out), 2);
+				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, false, &ret);
+				if (!fp) goto done;
+				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 2);
 			} else
 				RETURN_CLEANUP(throw_error(q, c, q->latest_ctx, "domain_error", "process_create_option"));
 		} else

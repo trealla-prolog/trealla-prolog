@@ -1,0 +1,8 @@
+existence_error(stream,nosuch)
+domain_error(process_create_option,stdin(stream))
+instantiation_error
+existence_error(stream,nosuch)
+domain_error(process_create_option,stderr(stream(a,b)))
+permission_error(input,stream)
+permission_error(output,stream)
+permission_error(input,stream)
