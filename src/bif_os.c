@@ -1679,7 +1679,7 @@ static bool bif_process_create_3(query *q)
 				if (!proc_env_option(q, &env, &use_env, !CMP_STRING_TO_CSTR(q, c, "env"), name, name_ctx))
 					RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_input, 0);
+				;	// inherited, as on Windows and in SWI: dup2 of the current stream's index took it as an fd
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "null")) {
 				posix_spawn_file_actions_addopen(&file_actions, 0, "/dev/null", O_RDONLY, 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "pipe")
@@ -1714,7 +1714,7 @@ static bool bif_process_create_3(query *q)
 				if (!fp) goto done;
 				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_output, 1);
+				;	// inherited, as stdin(std)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "null")) {
 				posix_spawn_file_actions_addopen(&file_actions, 1, "/dev/null", O_WRONLY, 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "pipe")
@@ -1749,7 +1749,7 @@ static bool bif_process_create_3(query *q)
 				if (!fp) goto done;
 				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 1);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				posix_spawn_file_actions_adddup2(&file_actions, q->pl->current_error, 2);
+				;	// inherited, as stdin(std)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "null")) {
 				posix_spawn_file_actions_addopen(&file_actions, 2, "/dev/null", O_WRONLY, 0);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "pipe")
