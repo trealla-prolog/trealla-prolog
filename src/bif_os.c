@@ -474,8 +474,8 @@ bool next_alarm_delay(query *q, unsigned *ms)
 	if (!self->alarms || !earliest_alarm(self->alarms, &best))
 		return false;
 
-	uint64_t now = monotonic_time_in_usec();
-	*ms = best <= now ? 0 : (unsigned)((best - now + 999) / 1000);
+	uint64_t now = monotonic_time_in_usec(), left = best <= now ? 0 : (best - now + 999) / 1000;
+	*ms = left > INT_MAX ? INT_MAX : (unsigned)left;		// callers take it as an int
 	return true;
 }
 
@@ -611,19 +611,20 @@ static bool bif_sys_alarm_2(query *q)
 {
 	GET_FIRST_ARG(p1,number);
 	GET_NEXT_ARG(p2,integer_or_var);
-	int time_ms = 0;
 	thread *self = q->thread_ptr ? q->thread_ptr : q->pl->main_thread;
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "positive_integer");
+	// Ms, or seconds for a float, capped at 1e15 ms: in an int, 2200000 s was negative and 4294967.3 s some 4 ms
+
+	pl_flt ms;
+	num_to_double(p1, &ms);
 
 	if (is_float(p1))
-		time_ms = get_float(p1) * 1000;
-	else
-		time_ms = get_smallint(p1);
+		ms *= 1000;
 
-	if (time_ms < 0)
+	if (isnan(ms) || (ms < 0.0) || is_negative(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "positive_integer");
+
+	uint64_t time_ms = ms > 1e15 ? (uint64_t)1e15 : (uint64_t)ms;
 
 	if (time_ms == 0) {
 		if (!is_integer(p2))
@@ -653,7 +654,7 @@ static bool bif_sys_alarm_2(query *q)
 
 	alarm_entry *e = TPL_calloc(1, sizeof(alarm_entry));
 	CHECKED(e);
-	e->deadline = monotonic_time_in_usec() + ((uint64_t)time_ms * 1000);
+	e->deadline = monotonic_time_in_usec() + (time_ms * 1000);
 	e->owner = q;
 	e->next = self->alarms;
 	self->alarms = e;

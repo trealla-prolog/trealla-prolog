@@ -1,0 +1,7 @@
+2200000-ok
+4294967.3-ok
+1.0e20-ok
+10000000000000000000000-ok
+0.05-time_limit_exceeded(timed_out,sleep(5))
+-1-domain_error(positive_integer,-1000)
+task_done
