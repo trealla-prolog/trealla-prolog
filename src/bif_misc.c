@@ -162,7 +162,7 @@ static int get_engine_stream(query *q, cell *p)
 	if (!is_atom(p) && !((p->tag == TAG_INT) && (p->flags & FLAG_INT_STREAM)))
 		return -1;
 
-	int n = get_stream(q, p);
+	int n = get_stream_or_engine(q, p);
 	return (n >= 0) && q->pl->streams[n].is_engine ? n : -2;
 }
 
@@ -329,7 +329,7 @@ static bool bif_engine_self_1(query *q)
 static bool bif_is_engine_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	int n = get_stream(q, p1);
+	int n = get_stream_or_engine(q, p1);
 
 	if (n < 0)
 		return false;
@@ -370,7 +370,7 @@ static bool bif_engine_destroy_1(query *q)
 	if (n < 0)
 		return throw_error(q, pstr, pstr_ctx, n == -1 ? "type_error" : "existence_error", "engine");
 
-	return bif_iso_close_1(q);
+	return stream_close(q, n);
 }
 
 builtins g_misc_bifs[] =

@@ -1152,7 +1152,7 @@ static bool bif_format_3(query *q)
 
 	int n = get_output_stream(q, pstr);
 
-	if ((n < 0) && is_atom(pstr)) {
+	if ((n < 0) && (is_atom(pstr) || (is_smallint(pstr) && (pstr->flags & FLAG_INT_STREAM)))) {
 		return throw_error(q, pstr, pstr_ctx, "existence_error", "stream");
 	} else if ((n < 0) && !is_compound(pstr)) {
 		return throw_error(q, pstr, pstr_ctx, "domain_error", "stream_or_alias");

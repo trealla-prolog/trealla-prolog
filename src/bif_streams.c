@@ -414,7 +414,9 @@ static int held_stream(query *q, int n)
 	return q->pl->streams[n].close_pending ? -1 : n;
 }
 
-int get_stream(query *q, cell *p1)
+// An engine's slot too, for the engine builtins and stream_property/2
+
+int get_stream_or_engine(query *q, cell *p1)
 {
 	if (is_atom(p1)) {
 		int n = get_named_stream(q->pl, C_STR(q, p1), C_STRLEN(q, p1));
@@ -437,6 +439,14 @@ int get_stream(query *q, cell *p1)
 		return -1;
 
 	return held_stream(q, n);
+}
+
+// An engine is no stream to read or write: it has no mode or file, as in SWI
+
+int get_stream(query *q, cell *p1)
+{
+	int n = get_stream_or_engine(q, p1);
+	return (n >= 0) && q->pl->streams[n].is_engine ? -1 : n;
 }
 
 // A thread's builtin using a socket or pipe stream holds it till it returns (release_deferred()), as it may wait on
@@ -888,7 +898,7 @@ static bool do_stream_property(query *q)
 {
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,any);
-	int n = get_stream(q, pstr);
+	int n = get_stream_or_engine(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	// An engine has no file, mode or position
@@ -1010,7 +1020,7 @@ static bool do_stream_property(query *q)
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	if (!CMP_STRING_TO_CSTR(q, p1, "eof_action") && is_stream(pstr)) {
+	if (!CMP_STRING_TO_CSTR(q, p1, "eof_action")) {
 		cell tmp;
 
 		if (str->eof_action == eof_action_eof_code)
@@ -1025,7 +1035,7 @@ static bool do_stream_property(query *q)
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	if (!CMP_STRING_TO_CSTR(q, p1, "end_of_stream") && is_stream(pstr)) {
+	if (!CMP_STRING_TO_CSTR(q, p1, "end_of_stream")) {
 		bool at_end_of_file = false;
 
 		// A speculative tpl_getc() here would misreport a live, merely
@@ -1116,7 +1126,7 @@ static bool bif_iso_stream_property_2(query *q)
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,any);
 
-	if (!is_stream_or_var(pstr)) {
+	if (!is_var(pstr) && (get_stream_or_engine(q, pstr) < 0)) {
 		if (is_closed_stream(q->pl, pstr))
 			return throw_error(q, pstr, q->st.cur_ctx, "existence_error", "stream");
 		else
@@ -2018,16 +2028,26 @@ static bool bif_open_string_2(query *q)
 	return unify(q, p2, p2_ctx, &c, q->st.cur_ctx);
 }
 
+// close/1 takes an engine too, destroying it
+
 bool bif_iso_close_1(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
-	int n = get_stream(q, pstr);
+	GET_FIRST_ARG(pstr,any);
+	int n = get_stream_or_engine(q, pstr);
+
+	if (n < 0)
+		return throw_error(q, pstr, pstr_ctx, "type_error", "stream_or_alias");
+
 	return stream_close(q, n);
 }
 
 static bool bif_iso_close_2(query *q)
 {
-	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_FIRST_ARG(pstr,any);
+
+	if (get_stream_or_engine(q, pstr) < 0)
+		return throw_error(q, pstr, pstr_ctx, "type_error", "stream_or_alias");
+
 	GET_NEXT_ARG(p1,list_or_nil);
 	PROLOG_LIST_HANDLER(p1);
 
