@@ -740,13 +740,52 @@ static void mark_first_unifies(clause *cl)
 	TPL_free(cnt);
 }
 
+// The cells of the constructs in c that may copy a goal of theirs whole, for '$call_check' or as call/N and M:G do.
+// Nested, each copies the next, so the compiled body can grow by the square of their depth.
+
+static size_t copying_cells(const cell *c)
+{
+	size_t n = 0;
+
+	while (is_interned(c)) {
+		unsigned arity = get_arity(c);
+		const cell *a1 = c + 1, *a2 = (arity > 1) ? a1 + a1->num_cells : NULL;
+
+		if ((arity == 2) && ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
+			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))) {
+			n += copying_cells(a1);
+			c = a2;
+		} else if ((arity == 3) && (c->val_off == g_if_s)) {
+			n += copying_cells(a1) + copying_cells(a2);
+			c = a2 + a2->num_cells;
+		} else if (((arity == 1) && ((c->val_off == g_call_s) || (c->val_off == g_once_s)
+				|| (c->val_off == g_ignore_s) || (c->val_off == g_negation_s)))) {
+			n += c->num_cells;
+			c = a1;
+		} else if ((arity == 2) && (c->val_off == g_forall_s)) {
+			n += c->num_cells + copying_cells(a1);
+			c = a2;
+		} else if ((arity == 3) && (c->val_off == g_catch_s)) {
+			n += c->num_cells + copying_cells(a1);
+			c = a2 + a2->num_cells;
+		} else if (((arity > 1) && (c->val_off == g_call_s)) || ((arity == 2) && (c->val_off == g_colon_s))) {
+			n += c->num_cells;
+			break;
+		} else
+			break;
+	}
+
+	return n;
+}
+
 void compile_clause(predicate *pr, clause *cl, cell *body)
 {
 	if (cl->alt)
 		return;
 
 	pl_idx num_cells = cl->cidx - (body - cl->cells);
-	cl->alt = TPL_malloc(sizeof(cell)*num_cells*100+1024); // FIXME
+	size_t max_cells = (size_t)num_cells * 100 + 2 * copying_cells(body);
+	cl->alt = TPL_malloc(sizeof(cell) * max_cells + 1024);
 
 	// The compiled body is an optimisation: query.c falls back to the
 	// clause itself when alt is null, so a failure here just leaves the
