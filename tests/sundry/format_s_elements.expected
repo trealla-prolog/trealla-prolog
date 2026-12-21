@@ -1,0 +1,15 @@
+type_error(character,foo)
+representation_error(character_code)
+type_error(character_code,f(x))
+type_error(character_code,[b,c])
+representation_error(character_code)
+type_error(list,[97,97|...])
+type_error(list,[97|foo])
+instantiation_error
+instantiation_error
+type_error(list,f(x))
+ab
+ab
+ab
+xy
+

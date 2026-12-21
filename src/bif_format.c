@@ -616,6 +616,47 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 				argval -= len;
 			} else {
+				// A list of codes or chars, all of it: a cyclic one ran memory away, and [0'a,foo] printed af
+
+				if (!check_list(q, c, c_ctx, &is_partial, NULL)) {
+					TPL_free(tmpbuf);
+					return is_partial ? throw_error(q, c, c_ctx, "instantiation_error", "atom") : throw_error(q, c, c_ctx, "type_error", "list");
+				}
+
+				cell *l = c;
+				pl_ctx l_ctx = c_ctx;
+				PROLOG_LIST_HANDLER(l);
+
+				while (!is_string(c) && is_list(l)) {
+					cell *h = PROLOG_LIST_HEAD(l);
+					h = deref(q, h, l_ctx);
+					pl_ctx h_ctx = q->latest_ctx;
+					const char *err = "type_error", *expected = NULL;
+
+					if (is_var(h)) {
+						err = "instantiation_error";
+						expected = "args_not_sufficiently_instantiated";
+					} else if (is_integer(h)) {
+						if (is_bigint(h) || (get_smallint(h) < 0) || (get_smallint(h) > MAX_CODEPOINT)) {
+							err = "representation_error";
+							expected = "character_code";
+						}
+					} else if (is_atom(h) && !is_string(h)) {
+						if (C_STRLEN_UTF8(h) != 1)
+							expected = "character";
+					} else
+						expected = "character_code";
+
+					if (expected) {
+						TPL_free(tmpbuf);
+						return throw_error(q, h, h_ctx, err, expected);
+					}
+
+					l = PROLOG_LIST_TAIL(l);
+					l = deref(q, l, l_ctx);
+					l_ctx = q->latest_ctx;
+				}
+
 				list_reader_t fmt3 = {0};
 				fmt3.p = c;
 				fmt3.p_ctx = c_ctx;
