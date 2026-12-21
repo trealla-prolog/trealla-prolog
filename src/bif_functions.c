@@ -2339,7 +2339,11 @@ static unsigned seed_unmix(unsigned h)
 static bool bif_set_seed_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	q->rand_seed = seed_mix((unsigned)p1->val_uint);
+
+	// A bigint's low bits: val_uint was its pointer, so two equal seeds gave different numbers
+
+	unsigned seed = is_bigint(p1) ? (unsigned)MP_DIGITS(&p1->val_bigint->ival)[0] : (unsigned)p1->val_uint;
+	q->rand_seed = seed_mix(seed);
 	srand(q->rand_seed);
 	return true;
 }
