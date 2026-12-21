@@ -1534,12 +1534,13 @@ static bool bif_listing_0(query *q)
 	return true;
 }
 
-// List from m, as given by M:PI, else the module the call is running in.
+// List from m, as given by M:PI, else the module the call is running in. Not st.dbe's: that is the last clause
+// tried, from any module, and may be freed.
 
 static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arity, bool alt, bool dump)
 {
 	if (!m)
-		m = q->st.dbe ? q->st.dbe->owner->m : q->st.m;
+		m = q->st.m;
 
 	q->listing = true;
 	bool any = false;
