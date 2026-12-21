@@ -1321,21 +1321,31 @@ static bool any_property(module *m, const char *name, unsigned arity)
 	return sl_get(m->props, &k, &v);
 }
 
+// Sized to the name, escaped, and the type: in 1024 bytes a long name was cut short, and the clause a syntax error
+
 void push_property(module *m, const char *name, unsigned arity, const char *type)
 {
 	//printf("*** PUSH %s/%u\n", name, arity);
-	char tmpbuf[1024];
-	format_property(m, tmpbuf, sizeof(tmpbuf), name, arity, type, false);
+	size_t len = (strlen(name) * 6) + strlen(type) + 80;
+	char *tmpbuf = TPL_malloc(len);
+
+	if (!tmpbuf)
+		return;
+
+	format_property(m, tmpbuf, len, name, arity, type, false);
 	parser *p = parser_create(m);
 
-	if (!p)
+	if (!p) {
+		TPL_free(tmpbuf);
 		return;
+	}
 
 	p->srcptr = tmpbuf;
 	p->is_consulting = true;
 	p->internal = true;
 	tokenize(p, false, false);
 	parser_destroy(p);
+	TPL_free(tmpbuf);
 	note_property(m, name, arity);
 }
 
@@ -1594,10 +1604,13 @@ void set_meta_predicate_in_db(module *m, cell *c)
 		q.depth_limit = g_max_depth;
 		char *dst = print_canonical_to_strbuf(&q, c, 0, 0);
 		ENSURE(dst);
-		char tmpbuf[1024];
-		snprintf(tmpbuf, sizeof(tmpbuf), "meta_predicate(%s)", dst);
+		size_t len = strlen(dst) + 20;
+		char *tmpbuf = TPL_malloc(len);
+		ENSURE(tmpbuf);
+		snprintf(tmpbuf, len, "meta_predicate(%s)", dst);
 		TPL_free(dst);
 		push_property(m, name, arity, tmpbuf);
+		TPL_free(tmpbuf);
 
 		if (pr->meta_args) {
 			unshare_cells(pr->meta_args, pr->meta_args->num_cells);
@@ -1839,9 +1852,10 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 
 	if (pr->is_bif_override)
 		pr2->is_bif_override = cur_m->bif_overrides = true;
-	char tmpbuf[1024];
-	snprintf(tmpbuf, sizeof(tmpbuf), "imported_from(%s)", m->name);
-	push_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key), tmpbuf);
+	SB(imp);
+	SB_sprintf(imp, "imported_from(%s)", m->name);
+	push_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key), SB_cstr(imp));
+	SB_free(imp);
 
 	if (pr->is_dynamic)
 		push_property(cur_m, C_STR(m, as), get_arity(as), "dynamic");
@@ -1868,6 +1882,7 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 
 	SB_strcat(pr, "))");
 	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(pr));
+	SB_free(pr);
 	return true;
 }
 
