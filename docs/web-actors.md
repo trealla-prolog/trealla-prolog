@@ -43,12 +43,12 @@ The line should be drawn by audience, not by how capable each is. Lager's own wr
 | Location | Pids are `Id@URL`; `Name@Node` sends; `actor_whereis/2` across nodes; spawning on another node with `node(N)`, its code sent by hash with `code(Modules)`; process groups with `pg_join/3` and `pg_members/2`, and `monitor_nodes/1` |
 | Connections | a handshake with MACs over the URL dialled, keyed per peer, which guards only the handshake, so frames after it need `wss://`; trusted and restricted peers; incarnations, so a restarted node is told apart; two nodes dialling at once end with one connection |
 | Language models | `library(llm)`, which works with any OpenAI-style server (llama.cpp, Ollama, vLLM, hosted): `llm_chat/3`, `llm_json/4` with a JSON schema for the reply, embeddings, and tool calls run by `llm_agent/4` |
-| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP; `library(a2a)`, for A2A clients, is on branch `a2a` (4) |
+| Other agent systems | `library(mcp)`, which serves `llm_agent/4`'s tools to MCP hosts over stdio or HTTP; `library(a2a)`, which serves an agent to A2A clients and calls other A2A agents, over JSON-RPC and HTTP+JSON (4) |
 | Reasoning | DCGs, `clpz`, `clpb`, tabling, `glpk`, `nlopt` |
 | Data and tools | HTTP client and server, JSON, `sqlite3`, `duckdb`, `postgres` |
 | Deployment | one `tpl` binary with its Prolog libraries embedded; the FFI ones (`glpk`, `duckdb` and so on) need their C libraries |
 
-The location and connection rows, `node_monitor/1`, tool calls and `library(mcp)` are on branch `nodes`, not merged.
+The location and connection rows, `node_monitor/1`, tool calls and `library(mcp)` were built on branch `nodes`, and `library(a2a)` on branch `a2a`; both were merged into main on 2026-12-21.
 
 A node that dies or is cut off gives `noconnection` to every link and monitor across it, and `nodedown` to `node_monitor/1` holders, as in Erlang.
 
@@ -56,7 +56,7 @@ A node that dies or is cut off gives `noconnection` to every link and monitor ac
 
 Each of these is a decision still to make, and each lists its options.
 
-Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built on branch `nodes` but A2A, in 4, built and then moved to branch `a2a`. The sandboxed level of 1 came after them, designed and built in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
+Closing the gaps, after the positioning, proposes a design for items 1 to 5, and all five are built: on branch `nodes`, but A2A, in 4, built there and then moved to branch `a2a`, both merged into main on 2026-12-21. The sandboxed level of 1 came after them, designed and built in *The sandboxed level*, after Closing the gaps. The options stay below as they were weighed.
 
 1. **Trust model.** Today any node in the cluster may spawn any goal on any other, as in Erlang. That suits one owner's fleet of agents, but not agents from different owners.
    - Option: say so plainly, and pitch a platform for your own fleet.
@@ -200,7 +200,7 @@ The proposal:
 - Without that, two nodes that dial only the seed never learn of each other's members, since a node tells others only of its own.
 - Sends already dial on demand (`remote_send/2` calls `connect/2`), so the mesh costs connections, not code. It suits tens of nodes, not thousands.
 
-**The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4), on branch `a2a`, publishes the same Card as an Agent Card.
+**The Card.** It holds a description and an input schema as a Prolog term. The A2A bridge (4) publishes the same Card as an Agent Card.
 
 ### 3. Code on other nodes: sent once, by hash
 
@@ -248,6 +248,8 @@ The proposal:
 - Option: cut it to a core, the card and JSON-RPC `SendMessage`, `GetTask` and `CancelTask`, under 1,000 lines; still upkeep while no one uses it.
 - Option: keep it on `nodes` as built.
 
+**Merged into main** whole on 2026-12-21, on request, after a review fixed an unbounded `ListTasks` page token and the groups test's shutdown race.
+
 What the MCP build settled:
 
 - It is `library(mcp)`, with one predicate, `mcp_serve(Transport, Tools, Options)`. Tools is the list `llm_agent/4` takes, each `tool(Name, Description, Schema, Goal)`, so one list serves both, instead of the proposed `mcp_tool/4` declarations. A gateway serves only the tools it is given.
@@ -270,10 +272,10 @@ The proposal:
 - Over stdio, stdout carries the protocol, so `user_output` goes to stderr: an actor writing to it would otherwise corrupt the stream.
 - A tool whose Goal is `actor_call/3` to `Name@Node` lets one MCP endpoint front the whole cluster.
 
-**A2A, after MCP** (built, then moved to branch `a2a`, as above).
+**A2A, after MCP** (built, kept on branch `a2a` for a while, and merged, as above).
 - A task's id names the actor running it. `message/send` starts or continues it, `tasks/get` reads its state, and cancelling it is `actor_exit/2`.
 - One `actor_call/3` per task would block for as long as the task runs.
-- The group Cards (2) are published as Agent Cards. Built: a gateway that sends each task to one member of a group, `group(Group)` and `a2a_forward/2,4`, with a fixed card; and `group(Group)` among a model's tools, each distinct member card a tool and a skill of a live card. See *Gateways from groups* in `docs/a2a-bridge.md` on branch `a2a`.
+- The group Cards (2) are published as Agent Cards. Built: a gateway that sends each task to one member of a group, `group(Group)` and `a2a_forward/2,4`, with a fixed card; and `group(Group)` among a model's tools, each distinct member card a tool and a skill of a live card. See *Gateways from groups* in `docs/a2a-bridge.md`.
 
 **Outside the node wire.**
 - Both are gateways, so `tpl-node` stays Prolog terms and Web Prolog's door stays open.
@@ -529,7 +531,7 @@ These were bugs for any program, found while building nodes. d57a9976 was merged
 
 Actors in different tpl processes or machines send, link, monitor and spawn as if local, with Erlang's distribution model and Web Prolog's `Id@URL` Pid shape.
 
-**Status: steps 1 to 6 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 6 on 2026-12-14); the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. The six questions it left open were settled the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
+**Status: steps 1 to 6 of the order of work are built**, on branch `nodes` (steps 1 and 2 on 2026-12-13, steps 3 to 6 on 2026-12-14), merged into main on 2026-12-21; the rest is design. It grew out of the sketch of 10-12 December (`docs/actors-nodes.sketch.md`, tagged v4.1.1), which it replaces. Each claim about today's tpl was checked on main at `929192e2` with `tpl` v4.1.2-4, and SWI-Prolog 11.1, Scryer and GNU Prolog where it says so. The probe files aren't in the tree; each finding says what was run. A review the same day found eighteen faults, all corrected here. The six questions it left open were settled the same day (Decisions), and each keeps its options for a later review. A review of step 3 on 2026-12-14 found eleven faults, fixed the same day and noted where they fall, and one of step 4 the same day found seven, fixed the same day.
 
 **In one line:** a Prolog library, `library(actors/webnodes)`, over `library(http/websocket)`, plus about 40 lines of C for two process-wide values. Once a node starts, local Pids are `Id@Node` wherever a user or a message sees them and stay integers inside. Exit signals, monitors and spawns cross the wire as control terms that the far node's connection reader applies, under Erlang's rules.
 
