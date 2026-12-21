@@ -1541,6 +1541,7 @@ prolog *pl_create()
 	pl->global_bb = true;		// Tabling seems to need it
 	pl->tabling = true;			// (:- table)/1 memoizes; false = plain calls
 	pl->tbl_list_residual = true;	// as in SWI
+	pl->debug_info = true;		// as in SWI
 	pl->float_concise = true;	// 1.0e15 and 1.0e-5, not %g's 1.0e+15 and 1.0e-05
 
 	// In user space...

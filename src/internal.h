@@ -1623,6 +1623,7 @@ struct prolog_ {
 	bool tabling:1;			// tabling flag: enabled by default
 	bool tbl_list_residual:1;	// toplevel_list_wfs_residual_program flag
 	bool float_concise:1;		// float_representation_concise flag: 1.0e15, not 1.0e+15
+	bool debug_info;			// generate_debug_info flag: kept for SWI code that sets and restores it, means nothing here
 	void *tbl_shared;
 	bool tbl_any_specs;
 	bool tbl_incremental;			// an "as incremental" table is declared

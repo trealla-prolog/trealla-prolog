@@ -1,0 +1,9 @@
+true
+ok
+ok
+false
+ok
+domain_error(flag_value,generate_debug_info+foo)
+ok
+true
+ok

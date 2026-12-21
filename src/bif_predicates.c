@@ -3165,6 +3165,9 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 			new_atom(q->pl, "fail"));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "generate_debug_info")) {
+		cell tmp;	// it could be set but not read: a domain_error
+		make_atom(&tmp, q->pl->debug_info ? g_true_s : g_false_s);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
 	return throw_error(q, p1, p1_ctx, "domain_error", "prolog_flag");
@@ -3440,6 +3443,13 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		) {
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,flag");
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "generate_debug_info")) {
+		if (!CMP_STRING_TO_CSTR(q, p2, "true") || !CMP_STRING_TO_CSTR(q, p2, "on"))
+			q->pl->debug_info = true;
+		else if (!CMP_STRING_TO_CSTR(q, p2, "false") || !CMP_STRING_TO_CSTR(q, p2, "off"))
+			q->pl->debug_info = false;
+		else {
+			return flag_value_error(q, p1, p2);
+		}
 	} else {
 		return throw_error(q, p1, p1_ctx, "domain_error", "prolog_flag");
 	}
@@ -9956,6 +9966,7 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "tabling", q->pl->tabling?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "toplevel_list_wfs_residual_program", q->pl->tbl_list_residual?"true":"false");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "float_representation_concise", q->pl->float_concise?"true":"false");
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "generate_debug_info", q->pl->debug_info?"true":"false");
 
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "task_time_slice", __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED));
 
