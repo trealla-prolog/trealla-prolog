@@ -6263,36 +6263,83 @@ static bool bif_getlines_3(query *q)
 	return true;
 }
 
-static char *fixup(const char *srcptr)
+// Resolves the . and .. segments of a path realpath() can't, as it doesn't exist. As in SWI a .. at the root stays
+// there, repeated separators are one and a trailing one is kept. Only whole segments count: '/a./b' is left alone.
+
+#define IS_PATH_SEP(ch) (((ch) == '/') || ((ch) == '\\'))
+
+static char *fixup(const char *src)
 {
-	char *tmpbuf = TPL_strdup(srcptr);
-	const char *src = srcptr;
+	size_t len = strlen(src);
+	char trailing = len && IS_PATH_SEP(src[len-1]) ? src[len-1] : '\0';
+	char *tmpbuf = TPL_malloc(len + 1);
+
+	if (!tmpbuf)
+		return NULL;
+
 	char *dst = tmpbuf;
 
-	while (*src) {
-		if ((src[0] == '.') && (src[1] == '.') && ((src[2] == '/') || (src[2] == '\\'))) {
-			dst -= 2;
-
-			while ((dst != tmpbuf) && ((*dst != '/') && (*dst != '\\')
 #ifdef _WIN32
-				&& (*dst != ':')
-#endif
-				))
-				dst--;
-
-			src += 2;
-			dst++;
-		} else if ((src[0] == '.') && ((src[1] == '/') || (src[1] == '\\')
-#ifdef _WIN32
-				|| (src[1] == ':')
-#endif
-			))
-			src += 1;
-		else
-			*dst++ = *src;
-
-		src++;
+	if (isalpha((unsigned char)src[0]) && (src[1] == ':')) {
+		*dst++ = *src++;
+		*dst++ = *src++;
 	}
+
+	while (IS_PATH_SEP(*src))
+		*dst++ = *src++;
+#else
+	if (IS_PATH_SEP(*src))
+		*dst++ = *src++;
+#endif
+
+	char *base = dst;		// the root, if any, is never backed over
+	bool absolute = (dst != tmpbuf) && IS_PATH_SEP(dst[-1]);
+	char sep = absolute ? dst[-1] : '/';
+
+	while (*src) {
+		while (IS_PATH_SEP(*src))
+			sep = *src++;
+
+		if (!*src)
+			break;
+
+		const char *end = src;
+
+		while (*end && !IS_PATH_SEP(*end))
+			end++;
+
+		size_t n = end - src;
+
+		if ((n == 2) && (src[0] == '.') && (src[1] == '.')) {
+			char *last = dst;
+
+			while ((last > base) && !IS_PATH_SEP(last[-1]))
+				last--;
+
+			bool last_is_up = ((dst - last) == 2) && (last[0] == '.') && (last[1] == '.');
+
+			if ((dst > base) && !last_is_up)
+				dst = last > base ? last - 1 : base;
+			else if (!absolute) {
+				if (dst > base)
+					*dst++ = sep;
+
+				*dst++ = '.';
+				*dst++ = '.';
+			}
+		} else if ((n != 1) || (src[0] != '.')) {
+			if (dst > base)
+				*dst++ = sep;
+
+			memcpy(dst, src, n);
+			dst += n;
+		}
+
+		src = end;
+	}
+
+	if (trailing && (dst > base))
+		*dst++ = trailing;
 
 	*dst = '\0';
 	return tmpbuf;

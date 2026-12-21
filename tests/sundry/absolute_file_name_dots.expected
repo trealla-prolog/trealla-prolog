@@ -1,0 +1,17 @@
+'/zz_a/b/../c'-'/zz_a/c'
+'/../zz'-'/zz'
+'/zz_a/../../zz'-'/zz'
+'/zz_tmp/a./b'-'/zz_tmp/a./b'
+'/zz_tmp/x../y'-'/zz_tmp/x../y'
+'/zz_a/b/..'-'/zz_a'
+'/zz_a/./b'-'/zz_a/b'
+'/zz_a/b/../../../c'-'/c'
+'/zz_a//b/../c'-'/zz_a/c'
+'/zz_a/b/'-'/zz_a/b/'
+'/zz_a/b/../'-'/zz_a/'
+'/zz_a/b/.'-'/zz_a/b'
+'//zz_a/../b'-'/b'
+'/zz_a/b/./'-'/zz_a/b/'
+/.. - (/)
+'/zz_a/..'-(/)
+'/zz_a/../'-(/)
