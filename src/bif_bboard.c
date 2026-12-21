@@ -268,8 +268,19 @@ static bool bb_make_key(query *q, char *buf, size_t bufsz, const char *mod, cell
 
 	if (is_atom(key))
 		n = snprintf(buf, bufsz, backtrackable ? "%s:%s:b" : "%s:%s", mod, C_STR(q, key));
-	else
-		n = snprintf(buf, bufsz, backtrackable ? "%s:%d:b" : "%s:%d", mod, (int)get_smallint(key));
+	else if (is_smallint(key))
+		n = snprintf(buf, bufsz, backtrackable ? "%s:%lld:b" : "%s:%lld", mod, (long long)get_smallint(key));
+	else {
+		// Read as an int, 4294967296 was key 0, a bigint any key, and floats went by their bits: 1.5 was 2.5's key
+
+		char *s = print_canonical_to_strbuf(q, key, q->st.cur_ctx, 0);
+
+		if (!s)
+			return false;
+
+		n = snprintf(buf, bufsz, backtrackable ? "%s:%s:b" : "%s:%s", mod, s);
+		TPL_free(s);
+	}
 
 	return (n > 0) && ((size_t)n < bufsz);
 }
