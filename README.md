@@ -1099,6 +1099,8 @@ Text, grammars and I/O:
 	abnf         the RFC 5234 core rules as nonterminals: abnf_alpha//1,
 	             abnf_digit//1, abnf_crlf//0, abnf_wsp//0 ...
 	json         json_chars//1, JSON text to and from pairs/1, list/1, string/1 terms
+	             (reading text nested past 1000 levels raises
+	             representation_error(max_json_depth); writing has no limit),
 	             and json_canonical//1, such a term as RFC 8785 (JCS) text, to sign
 	sgml         XML and HTML as element/3 terms: load_xml/3, load_html/3, XPath
 	             queries with xml_xpath/3,4, xml_write/3; needs libxml2

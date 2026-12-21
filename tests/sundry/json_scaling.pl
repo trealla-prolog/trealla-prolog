@@ -22,7 +22,7 @@ test(long_fraction_digits, (digits(300, '0', Zs), append(["0.", Zs, "5"], Cs), s
 test(long_exponent_digits, (digits(5000, '0', Zs), append(["1e", Zs, "3"], Cs), string_chars(S, Cs), parsed(S, number(1000)))).
 test(long_string, (length(L, 200000), maplist(=(a), L), atom_chars(A, L), format(string(S), "{\"k\":\"~a\",\"z\":1}", [A]), parsed(S, pairs([_-string(T), _])), length(T, 200000))).
 test(long_array, (numlist(1, 20000, Ns), atomic_list_concat(Ns, ',', A), format(string(S), "[~a]", [A]), parsed(S, list(L)), length(L, 20000), last(L, number(20000)))).
-test(deep_arrays, (deep(J, 20000), written(J, S), parsed(S, J2), J2 == J)).
+test(deep_arrays, (deep(J, 999), written(J, S), parsed(S, J2), J2 == J)).		% as deep as is read, see json_depth_limit.pl
 test(numbers, (E308 is 2 * 10^308, maplist(parsed, ["0", "-0", "12", "1.5", "-2.5e3", "1E2", "1e-2", "0.05", "123E2", "2e308", "1e+2"], Js),
     Js == [number(0), number(0), number(12), number(1.5), number(-2500.0), number(100), number(0.01), number(0.05), number(12300),
            number(E308),

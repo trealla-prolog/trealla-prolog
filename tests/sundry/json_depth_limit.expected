@@ -1,0 +1,14 @@
+empty_arrays(1000)-read
+arrays(1000)-read
+empty_object(1000)-read
+objects(1000)-read
+empty_arrays(1001)-representation_error(max_json_depth)
+arrays(1001)-representation_error(max_json_depth)
+empty_object(1001)-representation_error(max_json_depth)
+objects(1001)-representation_error(max_json_depth)
+both(1000)-read
+both(1002)-representation_error(max_json_depth)
+unclosed(100000)-representation_error(max_json_depth)
+siblings-read
+brackets_in_a_string-read
+written(10002)

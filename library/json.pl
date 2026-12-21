@@ -48,31 +48,41 @@
 
 /*  The DCGs are written to match the McKeeman form presented on the right side of https://www.json.org/json-en.html
     as closely as possible. Note that the names in the McKeeman form conflict with the pictures on the site. */
-json_chars(Internal) --> json_element(Internal).
+json_chars(Internal) --> json_element(Internal, 1000).
+
+/*  RFC 8259 (section 9) lets a parser limit how deep it reads. The last argument of the rules from here to
+    `json_element//2` is how many more arrays and objects may be entered. Text of any depth can still be generated. */
+json_deeper(D0, D) -->
+        (   { D0 > 0 } -> ""
+        ;   parsing -> { throw(error(representation_error(max_json_depth), json_chars//1)) }
+        ;   ""
+        ),
+        { D is D0 - 1 }.
 
 /*  Because it's impossible to distinguish between an empty array [] and an empty string "", we distinguish between
     different types of values based on their principal functor. The principal functors match the types defined in
     the JSON Schema spec here: https://json-schema.org/draft/2020-12/json-schema-validation.html#rfc.section.6.1.1
     EXCEPT we don't yet support the integer type. There are plans for more JSON Schema support in the near future. */
-json_value(pairs(Pairs))    --> json_object(Pairs).
-json_value(list(List))      --> json_array(List).
-json_value(string(Chars))   --> json_string(Chars).
-json_value(number(Number))  --> json_number(Number).
-json_value(boolean(Bool))   --> json_boolean(Bool).
-json_value(null)            --> "null".
+json_value(pairs(Pairs), D)   --> json_object(Pairs, D).
+json_value(list(List), D)     --> json_array(List, D).
+json_value(string(Chars), _)  --> json_string(Chars).
+json_value(number(Number), _) --> json_number(Number).
+json_value(boolean(Bool), _)  --> json_boolean(Bool).
+json_value(null, _)           --> "null".
 
 /*  We pull json_boolean out into its own predicate in order to take advantage of first argument indexing and not leave
     choice points. For more details, watch this video on decomposing arguments: https://youtu.be/FZLofckPu4A?t=1648 */
 json_boolean(true) --> "true".
 json_boolean(false) --> "false".
 
-json_object([])           --> "{", json_ws, "}".
-json_object([Pair|Pairs]) -->
+json_object([], D)           --> "{", json_ws, ( { D > 0 } -> "" ; json_deeper(D, _) ), "}".
+json_object([Pair|Pairs], D) -->
         "{",
-        json_members(Pairs, Pair),
+        json_deeper(D, D1),
+        json_members(Pairs, Pair, D1),
         "}".
 
-/*  `json_members//2` below is implemented with a lagged argument to take advantage of first argument indexing.
+/*  `json_members//3` below is implemented with a lagged argument to take advantage of first argument indexing.
     This is a pure performance-driven decision that doesn't affect the logic. The predicate could equivalently be
     implementes as `json_members//1` below:
     ```
@@ -83,59 +93,59 @@ json_object([Pair|Pairs]) -->
     */
 /*  When parsing, though, the lagged argument is unbound, so each member but the last is parsed as the last first,
     and again once "," shows it isn't: twice over for each level it is nested in. With the input bound, a look at the
-    next character parses each member once, and json_members_//2 does the rest. */
-json_members(Pairs, Key-Value) -->
+    next character parses each member once, and json_members_//3 does the rest. */
+json_members(Pairs, Key-Value, D) -->
         (   parsing ->
-            json_member(Key, Value),
-            json_more_members(Pairs)
-        ;   json_members_(Pairs, Key-Value)
+            json_member(Key, Value, D),
+            json_more_members(Pairs, D)
+        ;   json_members_(Pairs, Key-Value, D)
         ).
 
-json_more_members(Pairs) -->
-        (   parsing, "," -> { Pairs = [Key-Value|Pairs1] }, json_member(Key, Value), json_more_members(Pairs1)
+json_more_members(Pairs, D) -->
+        (   parsing, "," -> { Pairs = [Key-Value|Pairs1] }, json_member(Key, Value, D), json_more_members(Pairs1, D)
         ;   parsing -> { Pairs = [] }
-        ;   json_members_rest(Pairs)
+        ;   json_members_rest(Pairs, D)
         ).
 
-json_members_rest([])                 --> "".
-json_members_rest([Key-Value|Pairs])  --> ",", json_member(Key, Value), json_members_rest(Pairs).
+json_members_rest([], _)                --> "".
+json_members_rest([Key-Value|Pairs], D) --> ",", json_member(Key, Value, D), json_members_rest(Pairs, D).
 
-json_members_([], Key-Value)               --> json_member(Key, Value).
-json_members_([NextPair|Pairs], Key-Value) -->
-        json_member(Key, Value),
+json_members_([], Key-Value, D)               --> json_member(Key, Value, D).
+json_members_([NextPair|Pairs], Key-Value, D) -->
+        json_member(Key, Value, D),
         ",",
-        json_members_(Pairs, NextPair).
+        json_members_(Pairs, NextPair, D).
 
-json_member(string(Key), Value) --> json_ws, json_string(Key), json_ws, ":", json_element(Value).
+json_member(string(Key), Value, D) --> json_ws, json_string(Key), json_ws, ":", json_element(Value, D).
 
-json_array([])             --> "[", json_ws, "]".
-json_array([Value|Values]) --> "[", json_elements(Values, Value), "]".
+json_array([], D)             --> "[", json_ws, ( { D > 0 } -> "" ; json_deeper(D, _) ), "]".
+json_array([Value|Values], D) --> "[", json_deeper(D, D1), json_elements(Values, Value, D1), "]".
 
-/* Also using a lagged argument with `json_elements_//2` to take advantage of first-argument indexing, and parsing
-   as `json_members//2` does */
-json_elements(Values, Value) -->
+/* Also using a lagged argument with `json_elements_//3` to take advantage of first-argument indexing, and parsing
+   as `json_members//3` does */
+json_elements(Values, Value, D) -->
         (   parsing ->
-            json_element(Value),
-            json_more_elements(Values)
-        ;   json_elements_(Values, Value)
+            json_element(Value, D),
+            json_more_elements(Values, D)
+        ;   json_elements_(Values, Value, D)
         ).
 
-json_more_elements(Values) -->
-        (   parsing, "," -> { Values = [Value|Values1] }, json_element(Value), json_more_elements(Values1)
+json_more_elements(Values, D) -->
+        (   parsing, "," -> { Values = [Value|Values1] }, json_element(Value, D), json_more_elements(Values1, D)
         ;   parsing -> { Values = [] }
-        ;   json_elements_rest(Values)
+        ;   json_elements_rest(Values, D)
         ).
 
-json_elements_rest([])             --> "".
-json_elements_rest([Value|Values]) --> ",", json_element(Value), json_elements_rest(Values).
+json_elements_rest([], _)             --> "".
+json_elements_rest([Value|Values], D) --> ",", json_element(Value, D), json_elements_rest(Values, D).
 
-json_elements_([], Value)                 --> json_element(Value).
-json_elements_([NextValue|Values], Value) -->
-        json_element(Value),
+json_elements_([], Value, D)                 --> json_element(Value, D).
+json_elements_([NextValue|Values], Value, D) -->
+        json_element(Value, D),
         ",",
-        json_elements_(Values, NextValue).
+        json_elements_(Values, NextValue, D).
 
-json_element(Value) --> json_ws, json_value(Value), json_ws.
+json_element(Value, D) --> json_ws, json_value(Value, D), json_ws.
 
 json_string(Chars) --> "\"", json_characters(Chars), "\"".
 
