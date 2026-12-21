@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 
 // C11's _Thread_local, else GNU C's __thread (gcc before 4.9, or C99 mode)
@@ -17,6 +18,16 @@ void *tpl_calloc(size_t count, size_t size);
 void *tpl_realloc(void *ptr, size_t size);
 void tpl_free(void *ptr);
 char *tpl_strdup(const char *src);
+
+// Accounts: what a thread allocates while it has one entered is charged to it, and freed, on any thread, credited back.
+// Account 0 is none; where the header has no room for one (32-bit), none is ever opened.
+
+unsigned alloc_account_open(size_t limit);
+bool alloc_accounts_kept(void);
+void alloc_account_close(unsigned a);
+unsigned alloc_account_entered(void);
+void alloc_account_enter(unsigned a);
+bool alloc_account_over(unsigned a);
 
 #define TPL_malloc tpl_malloc
 #define TPL_calloc tpl_calloc

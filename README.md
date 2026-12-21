@@ -24,6 +24,7 @@ For programming logic. An ISO Prolog interpreter in C.
 - FFIs for Sqlite3 & Postgres & zmq
 - Bi-directional Python interface (Janus)
 - Concurrency via threads / tasks / futures / engines (aka. generators) & actors
+- Erlang-style nodes: actors across processes and machines over WebSockets
 - Definite Clause Grammar (DCGs)
 - Attributed variables with freeze/2, dif/2 & when/2
 - Constraints: CLP(B) & CLP(Z)
@@ -1077,6 +1078,9 @@ Higher-order and control:
 	             gen_server_call/3,4, gen_server_cast/2, gen_server_stop/1,3 ...
 	gen_statem   Erlang's gen_statem over actors: gen_statem_start/3,4,
 	             gen_statem_call/3,4, gen_statem_cast/2, gen_statem_stop/1,3 ...
+	webnodes     Erlang-style nodes over ws:// and wss://, so actors talk across
+	             processes: node_start/1, Id@Node and Name@Node Pids, process
+	             groups pg_join/2,3, pg_members/2 ... (library(actors/webnodes))
 	sandbox      safe_goal/1, safe_call/1-8, safe_load/2: run untrusted code
 	             with SWI-Prolog's safe_primitive hooks
 	error        must_be/2, can_be/2 and the error-throwing helpers type_error/2,
@@ -3224,8 +3228,8 @@ legacy ones (2024-11-05 to 2025-11-25) by `initialize`, and modern ones
 (2026-07-28), which name the version on each request, with
 `server/discover`; over HTTP a modern request's `Mcp-Method`, `Mcp-Name`
 and `Mcp-Param-` headers (for schema properties marked `x-mcp-header`)
-must match its body. A tool whose goal is an *actor_call/3* puts an
-actor behind it:
+must match its body. A tool whose goal is an *actor_call/3* to
+`Name@Node` puts a whole cluster behind one endpoint:
 
 ```prolog
 	main :- mcp_serve(stdio, [tool(weather, "Weather in a city",
@@ -3806,6 +3810,242 @@ door(event(call(From), state, S, _, keep_state_and_data([reply(From, S)]))).
 
 :- gen_statem_start(door, 1234, P), gen_statem_cast(P, code(1234)), gen_statem_call(P, state, S), writeln(S), gen_statem_stop(P).
 ```
+
+Nodes: library(actors/webnodes)
+-------------------------------
+
+`library(actors/webnodes)` joins tpl processes into a cluster, as
+Erlang's distribution does, over WebSockets. It needs threads: without
+them, as in WASM and Cosmopolitan builds, `node_start/1` raises
+`resource_error(threads)`. Each node listens at a `ws://` or `wss://`
+URL, its name, and dials a peer the first time something goes there.
+Once a node has started, every Pid is `Id@Node`, and `Name@Node` names
+an actor registered on another node; `@` is an operator in each module
+that imports the library. Either is taken by sends, links, monitors,
+exits, `actor_call/3,4` and `actor_send_after/4`, and `Name@Node` by
+`actor_whereis/2`, so these work across nodes as within one.
+`actor_alive/1`, `actor_property/2`, `actor_register/2`,
+`actor_recv/2`'s *from(Pid)*, `pg_join/2,3` and `pg_leave/2` take only
+this node's actors, and raise `domain_error(local_actor, Pid)` for
+another's.
+
+A link, monitor or call to a node that can't be reached, or whose
+connection goes, gives `noconnection`: a linked actor gets that exit
+signal, a monitor `down(Ref, Pid, noconnection)`, and a call raises
+`actor_error(Pid, noconnection)`. A send to such a node is dropped, as
+one to an actor that has ended is. Each of these dials a node not yet
+connected and waits for the handshake: a refused connection fails at
+once, but a node that takes the connection and doesn't answer holds the
+caller up to 10 s, or an `actor_call/3,4` up to its timeout if that is
+shorter, which then raises `timeout_error(actor_call, Pid)`.
+
+	node_start/1			# node_start(+opts)
+	node_stop/0				# node_stop
+	node_self/1				# node_self(-url)
+	nodes/1					# nodes(-list)
+	node_connect/1			# node_connect(+url)
+	node_disconnect/1		# node_disconnect(+url)
+	node_monitor/1			# node_monitor(+url)
+	node_demonitor/1		# node_demonitor(+url)
+	monitor_nodes/1			# monitor_nodes(+boolean)
+	pg_join/2,3				# pg_join(+group,+pid[,+card])
+	pg_leave/2				# pg_leave(+group,+pid)
+	pg_members/2			# pg_members(+group,-list)
+	pg_groups/1				# pg_groups(-list)
+	node_code/1				# :- node_code(+module)
+
+`node_start/1` returns once the node listens. The first one must come
+before any actor is spawned, as Pids handed out earlier are plain
+integers, and one after raises `permission_error(create, node, Name)`,
+so start it before anything that spawns actors loads or runs.
+*name(URL)* is the URL peers dial, made from the host name, *port(P)*
+and *path(P)* if not given. *port(P)* is the port the node listens on,
+needed unless the name writes one, and *path(P)* the path it listens at,
+the name's path unless given, or `/node`. A node takes a dial only to
+its name, its *alias(URLs)*, `localhost` and `127.0.0.1`, and a peer
+that dialled an alias still knows the node by the name: the Pids it is
+given name it, so after a drop a send to one of them dials the name. So
+behind NAT, port forwarding or a proxy, give the URL peers dial as the
+name, the port the node listens on as *port(P)*, and its path as
+*path(P)* if that differs. *tick(Secs)*, 60 unless given, is how long a
+connection may be silent before it is taken as down, a tick going every
+quarter of that; each side waits the longer of its own and its peer's,
+so give every node the same. *max_message_size(Bytes)*, 16 MB unless
+given, is the largest message the node takes. *seeds(URLs)* are dialled
+once `node_start/1` has returned, each tried five times a second apart
+and then left, and each seed that trusts the node, and that the node
+trusts, gives the nodes it is connected to, which are dialled too, so
+nodes that share seeds form a full mesh. `node_stop/0` closes the
+connections and stops listening. A node may start again, its actors
+alive, under the same name only; another raises
+`permission_error(modify, node, Name)`.
+
+One of *cookie(C)* or *peers(...)* must be given. *cookie(C)* is a key
+every peer shares and is trusted under. *peers([peer(Pattern, Cookie,
+Level), ...])* gives each peer a key and a level by its name instead,
+from the first Pattern that matches; with *cookie(C)* too, that is the
+key of any other peer, trusted, and without, any other is refused. A
+Pattern is a URL, or text with `*` for any run of characters, matched
+against the peer's name normalised: scheme and host in lower case and
+the port always written. So a URL with no port means port 80 or 443, and
+a pattern for any port needs `:*`, as in `'ws://10.0.0.*:*/node'`. A
+peer that no Pattern matches is refused as one with a wrong key is.
+
+Each side proves it holds the key with an HMAC over a challenge that
+names the URL dialled, so the key never goes on the wire. The messages
+after that aren't protected, so `ws://` suits a trusted network only,
+and `wss://` the rest. *ssl(SSL)* serves `wss://`, taking what
+`http_server/2` takes. A node dialling `wss://` checks the far node's
+certificate against OpenSSL's default store, so for a private CA set
+`SSL_CERT_FILE` in every node's environment, and the certificate must
+name the host or address in the URL. With *peers(...)*, plain `ws://` is
+used only with a loopback host or one *ws_hosts(Patterns)* names, each a
+host with `*`, as in `'192.168.1.*'`, both to dial and to accept; the
+accepting side matches the peer's IP address, so give addresses, not
+host names.
+
+A *trusted* peer may do anything, as in Erlang. A peer
+*restricted(Opts)* may send to, call, monitor and look up only the
+registered *names(Names)*, and send to and monitor the actors it
+spawned. It may spawn only *entry_points(PIs)*, each `Name/Arity` in
+user or `M:Name/Arity`, with no spawn options but *link(true)*,
+*monitor(Ref)* and *trap_exit(true)*, and at most *max_spawns(N)* of its
+spawns alive, 16 unless given. A refused spawn raises
+`permission_error(spawn, entry_point, PI)`, `permission_error(spawn,
+option, O)` or `resource_error(max_spawns)` on the caller. It may start
+at most *max_rate(R)* terms a second on its connection, in bursts of up
+to R, 100 unless given, and a term past that is dropped unanswered, so a
+spawn or a lookup from it waits. It may not start a link, or send exits,
+kills or code. As it can send only to those names and actors, it can't
+answer a Pid this node hands it: its reply to an `actor_call/3,4` from
+this node is dropped, and the call times out. Nor may it send what would
+pass for the library's own messages, which are dropped: a reply, or a
+`down/3` under a ref, but to an actor whose call or monitor is on one of
+its own actors; a call whose reply would go to an actor not its own, or
+to none, which would end a server as it replied;
+`exit(Pid, Why)`, as a trapping actor takes an exit signal; or any other
+term named with `$`, as `gen_server_stop/1`'s. An error it answers to a
+spawn, a lookup or code is raised on the caller only if `catch/3` can
+take it, so not an abort; any other answer is taken as none.
+
+A peer *sandboxed(Opts)* may do what a restricted one may, with the same
+options, and may also spawn any goal that `safe_goal/1` of
+`library(sandbox)` passes, refused with that check's error, such as
+`permission_error(call, sandboxed, halt)`. An unqualified goal runs in a
+module of its entry's own, `'$sandbox_I'` for the I-th entry of
+*peers(...)*, whose `assert/1`, `retract/1` and `clause/2` see only its
+own predicates, and one of a module the peer sent runs in that module,
+kept apart the same way. Neither may call into another module but those
+its entry may send, the builtins, and a library that keeps no dynamic
+predicate, called qualified, as `lists:member(X, L)`. A call into the
+node's own modules, another sandbox's, or a library holding the node's
+state, as `library(actors/webnodes)` and `library(http/http_dispatch)`
+do, or to `freeze/2` or `when/2`, whose goal would run wherever its
+variable is bound, the node's own code included, outside the limits
+below, raises `permission_error(call, sandboxed, M:G)`, when checked and
+when a goal built as the actor runs is called; so it reaches the node's
+code only through an entry point. Every actor of a sandbox, entry points
+included, runs on a thread of the entry's own and ends, whatever it
+catches, past *budget(N)* inferences on any one message it takes,
+10,000,000 unless given, with reason `inference_limit_exceeded`, or past
+*memory(Bytes)*, 64 MB unless given, with reason
+`resource_error(stack)`. Each may reach by Pid only actors of its own
+sandbox, by name only the *names(Names)*, to send to, call or monitor,
+but not `'$pg'`, which is on a list for the peer's own group actor, and
+on another node only a connected peer of its entry; anything else
+raises `permission_error(access, actor, P)`. By name it may not send
+what a restricted peer may not, which raises `permission_error(send,
+message, Msg)`. Its own spawns make task
+actors here, counted under the peer's *max_spawns(N)*, with a restricted
+peer's options only. The peer may send with a spawn's *code(Modules)*
+the modules *modules(Names)* lists, none unless given, and
+`node_start/1` refuses a name on two sandboxed entries' lists with
+`permission_error(share, module, M)`. A sent module loads through
+`safe_load/2`; its directives may declare predicates and operators, set
+the flags the check allows, and load libraries and the modules on that
+list held here, but run no goal: a spawn needing a text with a goal
+directive or `initialization/1` raises `permission_error(execute,
+sandboxed_directive, (:- D))`. The budget counts bigint arithmetic's
+work and password hashing's iterations, but any other builtin as one
+inference however long it runs. The memory limit counts what an actor
+allocates, strings, bigints, facts and messages included, till they are
+freed, but not once it has ended what it left behind, and its timers end
+with it. *max_rate(R)* counts what the peer sends, not what its sandbox's
+actors send. And a peer that stops reading its connection isn't cut
+off: a send to it waits on the socket, and answers to it queue without
+limit. So a peer trusted with nothing belongs on a node of its own, in
+a process with OS limits.
+
+`actor_spawn/3` with *node(URL)* starts the actor on that node, its
+goal's code already loaded there or sent with *code(Modules)*, a module
+or a list. A module goes only if its file has the directive
+`node_code(Module)`, after `use_module(library(actors/webnodes))`. It
+goes once, by hash, with the modules it loads other than libraries, and
+the far node loads them before the spawn. Each of those must have its
+own `node_code/1` and be loaded by its module's name, as
+`use_module(helper)`, or the spawn raises `existence_error(node_code,
+Spec)` before anything is sent. A node takes code only from a peer it
+trusts, or from a sandboxed peer the modules its list names. It holds
+one version of a module till its process restarts: another raises
+`permission_error(modify, module, M)`. A message larger than the far
+node's limit raises `resource_error(max_message_size)`, and a cyclic one
+`type_error(acyclic_term, T)`, before anything is sent. A node that
+can't be reached, or that refuses the handshake for a wrong key, a host
+not allowed plain `ws://` or a certificate not trusted, raises
+`existence_error(node, Node)` from `node_connect/1`, a remote spawn and
+a remote `actor_whereis/2`; the last two also raise it if the node goes
+down before it answers. Only `node_connect/1` says why, in its error's
+context, so use it to find out.
+
+Process groups are Erlang's `pg`. `pg_join(Group, Pid, Card)` puts an
+actor of this node in Group, any ground term, with a Card saying what it
+offers, `[]` for `pg_join/2`. Joining again replaces the Card, where
+Erlang's `pg` would count the joins, one `pg_leave/2` takes it out, and
+an actor that ends leaves its groups. `pg_members/2` gives `Pid-Card`
+pairs in standard order, this node's and those of the nodes it is
+connected to, and `pg_groups/1` the groups any of them has. Groups are
+eventually consistent: a node sends a peer all its members as their
+connection comes up, then each join and leave, and drops a node's
+members as it goes down. So a node sees only the members of nodes it is
+connected to: connect them first, with `node_connect/1`, any send, or
+*seeds(URLs)*. Members go to trusted peers, and to restricted or
+sandboxed peers whose *names(...)* list `'$pg'`; without it neither side
+sees the other's.
+
+`monitor_nodes(true)` sends the caller `nodeup(Node)` and
+`nodedown(Node)`, Node the peer's own name, for each connection that
+comes up or goes from then on, till `monitor_nodes(false)`; `nodes/1`
+lists those up already. `node_monitor(URL)` connects if need be and
+sends the caller one `nodedown(URL)`, URL as given, when that connection
+goes, or at once if it can't be made, and `node_demonitor/1` takes it
+back. `node_disconnect/1` closes a connection, and `node_self/1` gives
+this node's name.
+
+```prolog
+% adder.pl, on one node
+:- use_module(library(actors)).
+:- use_module(library(actors/webnodes)).
+
+adder :- actor_recv('$call'(From, add(X, Y))), Z is X + Y, actor_reply(From, Z), adder.
+
+:- initialization((node_start([name('ws://127.0.0.1:3060/node'), cookie(secret)]),
+	actor_spawn(adder, _, [name(adder), thread(true)]))).
+```
+
+```prolog
+% On another node, in a second process:
+?- use_module(library(actors)), use_module(library(actors/webnodes)).
+?- node_start([name('ws://127.0.0.1:3061/node'), cookie(secret)]).
+?- actor_call(adder@'ws://127.0.0.1:3060/node', add(1, 2), Z).
+Z = 3.
+```
+
+Across machines, start the first node under an address the second can
+dial, and call `adder@` that URL. `samples/nodes` runs a planner, a
+writer and a checker as three nodes on one machine, with a supervisor,
+a node killed and code sent to another: `tpl -q samples/nodes/demo.pl`. See
+[docs/web-actors.md](docs/web-actors.md) for the design: the wire, the
+handshake, trust, groups and code on other nodes.
 
 Concurrent Futures
 ==================

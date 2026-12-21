@@ -153,6 +153,7 @@ TPL_FEATURE_TTY
 TPL_FEATURE_FFI
 TPL_FEATURE_TLS
 TPL_FEATURE_REALTIME_CLOCK
+TPL_FEATURE_NODES
 ```
 
 `TPL_FREESTANDING` selects defaults; it is not itself used as a substitute for
@@ -163,6 +164,7 @@ from the new feature values where practical.
 Feature dependencies are validated by the build. Examples:
 
 - TLS requires networking;
+- nodes, library(actors/webnodes)'s node names and sandboxes, require networking;
 - mmap requires a filesystem and mmap service;
 - an interactive TTY requires console input and output;
 - threads require a scheduler/thread backend; and

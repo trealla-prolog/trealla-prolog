@@ -353,6 +353,13 @@ predicate *search_predicate(module *m, cell *c)
 	return NULL;
 }
 
+// What a database builtin acts on: in a sandbox's module its own predicate only, so a sandboxed goal can't reach user's.
+
+predicate *search_db_predicate(module *m, cell *c)
+{
+	return m->is_sandbox ? find_predicate(m, c) : search_predicate(m, c);
+}
+
 // Exporting a builtin leaves an empty entry (and its importers' aliases) that must not hide it
 
 builtins *builtin_behind(const predicate *pr)
@@ -1550,6 +1557,34 @@ static bool is_check_directive(const cell *c)
 }
 
 static pl_thread_local unsigned g_library_loads;		// library code being loaded on this thread
+
+bool module_library_loading(void) { return g_library_loads > 0; }
+
+#if TPL_FEATURE_NODES
+// A library's module with no dynamic predicate but the expansion hooks and '$directive'/1 every module is given.
+
+bool module_keeps_no_state(const module *m)
+{
+	if (!m->is_library)
+		return false;
+
+	for (predicate *pr = list_front((list*)&m->predicates); pr; pr = list_next(pr)) {
+		if (!pr->is_dynamic || pr->is_abolished)
+			continue;
+
+		const char *name = C_STR(m, &pr->key);
+		unsigned arity = get_arity(&pr->key);
+
+		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
+			|| ((arity == 1) && !strcmp(name, "$directive")))
+			continue;
+
+		return false;
+	}
+
+	return true;
+}
+#endif
 
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 
@@ -4545,6 +4580,8 @@ static module *module_reuse(prolog *pl)
 	m->in_quad = m->quad_recorded = m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = m->wild_goal_expansion = m->run_init = m->reading_file = false;
+	m->is_sandbox = m->is_library = false;
+	m->sandbox_tag = 0;
 	return m;
 }
 

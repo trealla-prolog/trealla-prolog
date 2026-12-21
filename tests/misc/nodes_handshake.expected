@@ -1,0 +1,119 @@
+url ws://HAL/node/ -> ws://hal:80/node
+url WSS://Example.COM:8443/a/b/ -> wss://example.com:8443/a/b
+url ws://[::1]:3000 -> ws://[::1]:3000
+url ws://h// -> ws://h:80
+url http://h/node -> no
+url ws://user@h/node -> no
+url ws://h:99999/node -> no
+url ws:///node -> no
+url ws://h:/node -> no
+url ws://h/node?x -> no
+url ws://h?x/node -> no
+url ws://h#x -> no
+url ws://a b/node -> no
+url ws://h/a\b -> no
+url 42 -> no
+url codes -> ws://h:80/n
+own [ws://127.0.0.1:3060/node,ws://alias:3060/node,ws://hal:3060/node,ws://localhost:3060/node]
+own bad name domain_error(node_url,nope)
+byte length 6 3 0
+byte length of a variable instantiation_error
+connect peer ws://alpha:3461/node 16777216
+accept peer ws://gamma:3462/node 16777216
+round trip same
+cyclic type_error(acyclic_term)
+after cyclic ok
+1000 bytes echoed
+1001 bytes resource_error(max_message_size)
+after too big ok
+infinite peer infinite
+infinite echoed
+wrong cookie connect refused(closed(1008,'bad signature'))
+wrong cookie accept refused(bad_mac)
+relay connect refused(closed(1008,'not this node'))
+relay accept refused(not_this_node('ws://127.0.0.1:3461/relay'))
+reflected connect refused(self)
+reflected accept refused(closed(1008,'own name'))
+bad ack connect refused(bad_mac)
+bad ack peer closed(1008,'bad signature')
+out of order accept refused(unexpected(ack/1))
+out of order peer closed(1008,'unexpected term')
+subprotocol mismatch 400
+origin 403
+split offer 101 refused
+offer tpl-node.2 101 tpl-node.2
+offer tpl-node.1 first 101 tpl-node.1
+no subprotocol connect refused(subprotocol)
+no subprotocol peer closed(1002,'tpl-node not agreed')
+dial http refused(bad_url)
+dial 42 refused(bad_url)
+dial nothing listening refused(connect(_))
+binary accept refused(unexpected(binary))
+binary peer closed(1008,'unexpected term')
+ping accept refused(unexpected(ping))
+ping peer closed(1008,'unexpected term')
+close accept refused(closed(1000,bye))
+close peer eof
+syntax accept refused(bad_frame)
+syntax peer closed(1008,'bad frame')
+two terms accept refused(bad_frame)
+two terms peer closed(1008,'bad frame')
+other functor accept refused(bad_frame)
+other functor peer closed(1008,'bad frame')
+nested accept refused(bad_frame)
+nested peer closed(1008,'bad frame')
+char code accept refused(bad_frame)
+char code peer closed(1008,'bad frame')
+variable accept refused(bad_frame)
+variable peer closed(1008,'bad frame')
+symbol char accept refused(bad_frame)
+symbol char peer closed(1008,'bad frame')
+bad field accept refused(unexpected(reply/6))
+bad field peer closed(1008,'unexpected term')
+too big accept refused(too_big)
+too big peer closed(1009,'message too big')
+silent peer closed(1008,'handshake timeout')
+silent accept refused(timeout)
+silent within the deadline
+trickle accept refused(timeout)
+trickle within the deadline
+key by name connect ws://alpha:3461/keyed
+key by name accept ws://gamma:3462/node
+key by pattern connect ws://alpha:3461/keyed
+key by pattern accept ws://delta:3463/node
+no key for the name connect refused(closed(1008,'bad signature'))
+no key for the name accept refused(bad_mac)
+wrong key connect refused(closed(1008,'bad signature'))
+wrong key accept refused(bad_mac)
+no key here connect refused(no_key)
+no key here peer closed(1008,'no key')
+level of gamma trusted
+level of delta restricted(r([],[],16,100))
+level of epsilon none
+pattern WS://Gamma:* name ws://gamma:3462/node yes
+pattern ws://gamma:*/Node name ws://gamma:3462/node no
+pattern ws://gamma:*/Node name ws://gamma:3462/Node yes
+plain ws://127.0.0.1:1/n keys yes cookie yes
+plain ws://localhost:1/n keys yes cookie yes
+plain ws://[::1]:1/n keys yes cookie yes
+plain ws://192.168.50.7:1/n keys yes cookie yes
+plain ws://10.0.0.1:1/n keys no cookie yes
+plain wss://10.0.0.1:1/n keys yes cookie yes
+plain ws://127.1.2.3:1/n keys yes cookie yes
+plain ws://127.example.com:1/n keys no cookie yes
+plain ws://127.0.0.256:1/n keys no cookie yes
+plain ws://127.0.0:1/n keys no cookie yes
+peer host ip(127,0,0,1) yes
+peer host ip(192,168,50,9) yes
+peer host ip(10,0,0,1) no
+dial plain to another host refused(insecure)
+option peers(foo) type_error(list,foo)
+option peers([foo]) type_error(peer,foo)
+option peers([peer(nope,k,trusted)]) domain_error(node_url,nope)
+option peers([peer(ws://h:1/n,k,admin)]) domain_error(peer_level,admin)
+option peers([peer(ws://h:1/n,k,restricted([bogus]))]) domain_error(restricted_option,bogus)
+option peers([peer(ws://h:1/n,k,restricted([max_spawns(-1)]))]) domain_error(restricted_option,max_spawns(-1))
+option peers([peer(ws://h:1/n,k,restricted(x))]) type_error(list,x)
+option peers([peer(ws://h:*,f(x),trusted)]) type_error(atom,f(x))
+option cookie(f(x)) type_error(atom,f(x))
+option ws_hosts([_]) instantiation_error

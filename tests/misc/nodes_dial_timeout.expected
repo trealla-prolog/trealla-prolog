@@ -1,0 +1,4 @@
+silent, timeout 1: timeout_error within 3 s
+silent, timeout 0: timeout_error within 1 s
+refused, timeout 5: actor_error(noconnection) within 2 s
+this node by name, timeout 1: true within 1 s

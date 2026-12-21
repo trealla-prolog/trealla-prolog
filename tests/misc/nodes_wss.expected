@@ -1,0 +1,13 @@
+connected: ['wss://127.0.0.1:3452/node']
+pong: pid@'wss://127.0.0.1:3452/node'
+big_send: 60000
+call_b: got(hi)
+call_from_b: got(ping)
+spawn_pid: pid@'wss://127.0.0.1:3452/node'
+spawned_sends: got
+trusted_dial_in: got(ping)
+untrusted_dial_in: refused(certificate_verify_failed)
+wrong_cookie: existence_error(node,'wss://127.0.0.1:3453/node')-closed(1008,'bad signature')
+killed_nodedown: got
+killed_monitor: noconnection
+b_after_kill: gone

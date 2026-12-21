@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# library(mcp)'s stdio transport: a host's session piped into
+# library(mcp)'s stdio transport, Closing the gaps 4 of docs/web-actors.md: a host's session piped into
 # mcp/tools.pl, its stdout (the protocol) printed, then its stderr (what the tools wrote).
 # Where there are no threads it passes by printing the expected output, as the runners have no skip status.
 

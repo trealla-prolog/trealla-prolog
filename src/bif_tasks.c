@@ -270,6 +270,10 @@ struct msg_timer_ {
 	msg_timer *next;					// on the list of due ones sched_step() delivers
 	task_msg *m;
 	unsigned heap_idx;
+#if TPL_FEATURE_NODES
+	unsigned sandbox;					// its setter's, so a sandboxed task cancels only its own sandbox's
+	uint64_t setter;					// a sandbox's setting task, whose end drops it
+#endif
 };
 
 enum {
@@ -964,6 +968,54 @@ static void keep_for_tasks(query *task)
 	task->kept_for_tasks = true;
 }
 
+#if TPL_FEATURE_NODES
+// A sandbox's actor's timers end with it, so what they hold isn't kept past the limit it held them to: its timers to a
+// Pid, and the tasks of its timers to a name or another node, which a cancel ends before they send.
+
+static void drop_sandbox_timers(scheduler *s, query *task)
+{
+	for (query *t = task->tasks; t; t = t->next) {
+		if (t->is_timer && !t->cancel_requested) {
+			t->cancel_requested = true;
+			sched_promote(t);
+		}
+	}
+
+	if (!task->set_timers)
+		return;
+
+	msg_timer *dropped = NULL;
+	unsigned n = 0;
+	sched_lock(s);
+
+	for (unsigned i = 0; i < s->mtimers_used; i++) {
+		msg_timer *mt = s->mtimers[i];
+
+		if (mt->setter == task->task_id) {
+			sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(mt->ref & TASK_ID_SEQ_MASK));
+			mt->next = dropped;
+			dropped = mt;
+		} else {
+			s->mtimers[n] = mt;
+			mt->heap_idx = n++;
+		}
+	}
+
+	s->mtimers_used = n;
+
+	for (unsigned i = n / 2; i-- > 0;)
+		mheap_down(s, i);
+
+	sched_unlock(s);
+
+	while (dropped) {
+		msg_timer *next = dropped->next;
+		free_msg_timer(dropped);
+		dropped = next;
+	}
+}
+#endif
+
 // The last task of a kept one takes it too, and so on up while each is kept with nothing left.
 
 static void reap_task(query *task)
@@ -1062,6 +1114,11 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 		&& (task->error || !arm_leftover_cleanups(task))) {
 		raise_cleanup_ball(task);
 		ws_query_end(task);					// a WebSocket read or write it was parked in, abandoned
+
+#if TPL_FEATURE_NODES
+		if (task->sandbox)
+			drop_sandbox_timers(s, task);
+#endif
 
 		if (task->tasks)
 			keep_for_tasks(task);
@@ -1450,6 +1507,47 @@ static bool bif_task_call_n(query *q)
 	return true;
 }
 
+// For library(actors/webnodes): the node's name, an interned atom set once, and whether any actor has been spawned.
+// Process-wide, as task ids are. A build without nodes has no name.
+
+#if TPL_FEATURE_NODES
+static pl_idx s_node_name = ERR_IDX;
+static pl_idx node_name(void) { return __atomic_load_n(&s_node_name, __ATOMIC_ACQUIRE); }
+#else
+static pl_idx node_name(void) { return ERR_IDX; }
+#endif
+
+static bool s_actors_spawned;
+
+static void note_actor_spawned(void)
+{
+	if (!__atomic_load_n(&s_actors_spawned, __ATOMIC_RELAXED))		// no store per spawn to bounce between threads
+		__atomic_store_n(&s_actors_spawned, true, __ATOMIC_RELAXED);
+}
+
+// A local actor's Pid as users see it: the integer, in *tmp, or Id@Name on the heap once the node has a name;
+// NULL if out of memory.
+
+static cell *make_actor_pid(query *q, cell *tmp, pl_int id)
+{
+	pl_idx name = node_name();
+
+	if (name == ERR_IDX) {
+		make_int(tmp, id);
+		return tmp;
+	}
+
+	cell *c = alloc_heap(q, 3);
+
+	if (!c)
+		return NULL;
+
+	make_struct(c, g_at_s, 2, 2);
+	make_int(c+1, id);
+	make_atom(c+2, name);
+	return c;
+}
+
 // task_call/N with the new task's address handed back immediately,
 // mirroring thread_create/2 - unlike task_self/1's lazy registration,
 // this registers eagerly, before the task has run a single instruction,
@@ -1463,10 +1561,16 @@ static bool bif_task_call_n(query *q)
 // an actor enters its catch/3 first, so a cancel before its first goal still reaches the recovery.
 // An actor is also made on no queue, so it can't run, and end, before '$task_release' puts it there.
 
-static bool do_task_create(query *q, bool held, bool actor)
+static bool do_task_create(query *q, bool held, bool actor, bool timer)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,var);
+	cell *p3 = actor ? get_next_arg(q) : NULL;
+	pl_ctx p3_ctx = q->latest_ctx;
+
+	if (p3 && !is_var(p3))
+		return throw_error(q, p3, p3_ctx, "type_error", "var");
+
 	module *ret_m = q->st.m;			// M:Goal switches below for the task; the caller stays in its own
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
@@ -1531,8 +1635,9 @@ static bool do_task_create(query *q, bool held, bool actor)
 	q->st.m = ret_m;
 	CHECKED(task);
 	task->yielded = task->spawned = true;
-	if (held) task->sig_block = 1;
+	if (held) task->sig_block = task->block_held = 1;
 	task->actor_task = actor;
+	task->is_timer = timer;
 	CHECKED(push_task(q, task, actor));
 
 	if (!register_task(task))
@@ -1541,21 +1646,102 @@ static bool do_task_create(query *q, bool held, bool actor)
 	task->is_registered = true;
 	cell tmp_qid;
 	make_int(&tmp_qid, (pl_int)task->task_id);
-	return unify(q, p2, p2_ctx, &tmp_qid, q->st.cur_ctx);
+
+	if (!unify(q, p2, p2_ctx, &tmp_qid, q->st.cur_ctx))
+		return false;
+
+	if (!actor)
+		return true;
+
+	note_actor_spawned();
+	cell tmp_pid, *pid = make_actor_pid(q, &tmp_pid, (pl_int)task->task_id);
+	CHECKED(pid);
+	return unify(q, p3, p3_ctx, pid, q->st.cur_ctx);
 }
 
 static bool bif_task_create_2(query *q)
 {
-	return do_task_create(q, false, false);
+	return do_task_create(q, false, false, false);
+}
+
+// task_create/2 for a timer's task, which ends with a sandbox's actor that set it (drop_sandbox_timers()).
+
+static bool bif_sys_task_create_timer_2(query *q)
+{
+	return do_task_create(q, false, false, true);
 }
 
 // Held, made to wait for '$task_release', and marked as a library(actors) task actor for '$task_actor'/1, which
-// spares the library a fact per actor.
+// spares the library a fact per actor. '$task_create_actor'(Goal, Id, Pid) gives the task id and the Pid as users
+// see it, refusing a bound one first.
 
-static bool bif_sys_task_create_actor_2(query *q)
+static bool bif_sys_task_create_actor_3(query *q)
 {
-	return do_task_create(q, true, true);
+	return do_task_create(q, true, true, false);
 }
+
+static bool bif_sys_set_actors_spawned_0(query *q)
+{
+	note_actor_spawned();
+	return true;
+}
+
+static bool bif_sys_actors_spawned_0(query *q)
+{
+	return __atomic_load_n(&s_actors_spawned, __ATOMIC_RELAXED);
+}
+
+// Unbound, the node's name or fail; bound, set it once, true again for the same name and false for another. Without
+// nodes it fails.
+
+#if TPL_FEATURE_NODES
+static bool bif_sys_node_name_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom_or_var);
+	pl_idx name = node_name();
+
+	if (is_var(p1)) {
+		if (name == ERR_IDX)
+			return false;
+
+		cell tmp;
+		make_atom(&tmp, name);
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	pl_idx want = new_atom(q->pl, C_STR(q, p1));
+	CHECKED(want != ERR_IDX);
+
+	if (name == ERR_IDX)
+		__atomic_compare_exchange_n(&s_node_name, &name, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+
+	return node_name() == want;
+}
+#else
+static bool bif_sys_node_name_1(query *q)
+{
+	(void)q;
+	return false;
+}
+#endif
+
+// A Pid as users see it: a local task id is Id@Name once the node has a name, and anything else is unchanged.
+// Without nodes a Pid is its id, so '$actor_pid'/2 is =/2.
+
+#if TPL_FEATURE_NODES
+static bool bif_sys_actor_pid_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+
+	if (!is_smallint(p1))
+		return unify(q, p2, p2_ctx, p1, p1_ctx);
+
+	cell tmp, *pid = make_actor_pid(q, &tmp, get_smallint(p1));
+	CHECKED(pid);
+	return unify(q, p2, p2_ctx, pid, q->st.cur_ctx);
+}
+#endif
 
 // The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
 
@@ -1606,6 +1792,262 @@ static bool bif_sys_task_release_1(query *q)
 
 	return true;
 }
+
+// The sandbox whose rules this task's acts follow: none once its death path has begun, as sandbox_bars() lets that
+// through, and none in a build without nodes.
+
+static unsigned acting_sandbox(const query *q)
+{
+#if TPL_FEATURE_NODES
+	return q->actor_down ? 0 : q->sandbox;
+#else
+	(void)q;
+	return 0;
+#endif
+}
+
+// A sandboxed actor may send to, exit or kill only actors of its own sandbox: a tag set by '$task_sandbox'/1 and
+// passed on to all a task makes. Its death path is library code telling linked and watching actors of any sandbox,
+// so from '$task_actor_down' on it isn't checked. A target not found is left to the caller's existence error.
+
+static bool sandbox_bars(query *q, uint64_t task_id)
+{
+	if (!acting_sandbox(q))
+		return false;
+
+	thread *owner = find_task_owner(q, task_id);
+
+	if (!owner)
+		return false;
+
+	acquire_lock(&owner->tasks_guard);
+	const void *v = NULL;
+	bool found = owner->tasks
+		&& sl_get(owner->tasks, (const void*)(uintptr_t)(task_id & TASK_ID_SEQ_MASK), &v);
+	unsigned tag = found ? ((query*)v)->sandbox : 0;
+	release_lock(&owner->tasks_guard);
+	return found && (tag != q->sandbox);
+}
+
+#if TPL_FEATURE_NODES
+// '$task_sandbox'(?Tag): this task's sandbox, 0 for none, or given one, puts this task in it. A task in a sandbox
+// stays there: it can't leave it or join another.
+
+static bool bif_sys_task_sandbox_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer_or_var);
+
+	if (is_var(p1)) {
+		cell tmp;
+		make_int(&tmp, q->sandbox);
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	if (!is_smallint(p1) || (get_smallint(p1) < 1) || (get_smallint(p1) > UINT_MAX))
+		return throw_error(q, p1, p1_ctx, "domain_error", "sandbox");
+
+	unsigned tag = (unsigned)get_smallint(p1);
+
+	if (q->sandbox == tag)
+		return true;
+
+	if (q->sandbox)
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,sandbox");
+
+	thread *owner = q->is_registered ? q->task_owner : NULL;		// another thread's send reads it under this lock
+	if (owner) acquire_lock(&owner->tasks_guard);
+	q->sandbox = tag;
+	if (owner) release_lock(&owner->tasks_guard);
+	return true;
+}
+
+// '$task_limits'(+Budget, +Memory): a sandboxed task's inferences for each message it takes and the memory it may
+// hold, in bytes, 0 for no limit, set once, as library(actors/webnodes) starts a sandbox's actor. All it makes take
+// them. Past either, the actor is ended, as the engine's goal trap says.
+
+static bool bif_sys_task_limits_2(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+
+	if (!q->sandbox || q->budget)
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,limits");
+
+	if (!is_smallint(p1) || (get_smallint(p1) < 1))
+		return throw_error(q, p1, p1_ctx, "domain_error", "budget");
+
+	if (!is_smallint(p2) || (get_smallint(p2) < 0))
+		return throw_error(q, p2, p2_ctx, "domain_error", "memory");
+
+	q->budget = (uint64_t)get_smallint(p1);
+	q->budget_at = q->total_goals + q->budget;
+
+	if (get_smallint(p2)) {
+		q->stack_limit = (uint64_t)get_smallint(p2);
+		q->account = alloc_account_open(q->stack_limit);
+		q->owns_account = q->account != 0;
+		alloc_account_enter(q->account);
+	}
+
+	q->goal_trap = goal_trap_armed(q);
+	return true;
+}
+
+// '$task_accounts': a sandbox's memory counts what its actors allocate, strings and bigints too; not on 32-bit.
+
+static bool bif_sys_task_accounts_0(query *q)
+{
+	(void)q;
+	return alloc_accounts_kept();
+}
+#endif
+
+// '$task_death_path': the actor's own catcher has caught what ends it, so a sandbox's limit, past, throws no more and
+// its death path runs. As the handler's first goal it marks the catcher, which sets this as it takes the ball, before
+// the handler's call is a goal the engine could throw at (begins_death_path() in bif_control.c).
+
+static bool bif_sys_task_death_path_0(query *q)
+{
+	q->death_path = true;
+	return true;
+}
+
+// '$task_limit_out'(-Why): the reason a sandbox's actor ends, once it has passed a limit: inference_limit_exceeded,
+// or resource_error(stack) for its memory. Fails before.
+
+static bool bif_sys_task_limit_out_1(query *q)
+{
+#if TPL_FEATURE_NODES
+	GET_FIRST_ARG(p1,var);
+
+	if (!q->limit_out)
+		return false;
+
+	if (q->limit_out == LIMIT_BUDGET) {
+		cell tmp;
+		make_atom(&tmp, new_atom(q->pl, "inference_limit_exceeded"));
+		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	}
+
+	cell *c = alloc_heap(q, 2);
+	CHECKED(c);
+	make_struct(c, new_atom(q->pl, "resource_error"), 1, 1);
+	make_atom(c+1, new_atom(q->pl, "stack"));
+	return unify(q, p1, p1_ctx, c, q->st.cur_ctx);
+#else
+	(void)q;
+	return false;
+#endif
+}
+
+// '$task_sandboxed'(-Tag): acting_sandbox(), or fail for none, as always without nodes.
+
+#if TPL_FEATURE_NODES
+static bool bif_sys_task_sandboxed_1(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	unsigned tag = acting_sandbox(q);
+
+	if (!tag)
+		return false;
+
+	cell tmp;
+	make_int(&tmp, tag);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+#else
+static bool bif_sys_task_sandboxed_1(query *q)
+{
+	(void)q;
+	return false;
+}
+#endif
+
+// '$actor_spawn_route'(+Opts, -Route): how actor_spawn/3 makes an actor, found in one call, as a branch for each case
+// in Prolog cost a spawn more than the rest of the choice: sandboxed in a sandbox (as '$task_sandboxed'/1 succeeds),
+// options for options naming node/1 or thread/1 or holding a variable, else task. The atoms are looked up once.
+// Without nodes there is no sandbox, and any options go the options way, which finds thread(true) or makes a task.
+
+static pl_idx s_route_task = ERR_IDX, s_route_options = ERR_IDX;
+#if TPL_FEATURE_NODES
+static pl_idx s_route_sandboxed = ERR_IDX, s_route_node = ERR_IDX, s_route_thread = ERR_IDX;
+#endif
+
+static pl_idx route_atom(query *q, pl_idx *cache, const char *name)
+{
+	pl_idx a = __atomic_load_n(cache, __ATOMIC_RELAXED);
+
+	if (a == ERR_IDX) {
+		a = new_atom(q->pl, name);
+		__atomic_store_n(cache, a, __ATOMIC_RELAXED);
+	}
+
+	return a;
+}
+
+static bool bif_sys_actor_spawn_route_2(query *q)
+{
+	GET_FIRST_ARG(p1,list_or_nil);
+	GET_NEXT_ARG(p2,var);
+	pl_idx *cache = &s_route_task;
+	const char *name = "task";
+
+#if !TPL_FEATURE_NODES
+	if (!is_nil(p1)) {
+		cache = &s_route_options;
+		name = "options";
+	}
+#else
+	if (acting_sandbox(q)) {
+		cache = &s_route_sandboxed;
+		name = "sandboxed";
+	} else {
+		pl_idx node = route_atom(q, &s_route_node, "node"), thread = route_atom(q, &s_route_thread, "thread");
+		PROLOG_LIST_HANDLER(p1);
+
+		while (is_iso_list(p1)) {
+			cell *h = PROLOG_LIST_HEAD(p1);
+			h = deref(q, h, p1_ctx);
+
+			if (is_var(h) || (is_compound(h) && (get_arity(h) == 1) && (is_named(h, node) || is_named(h, thread)))) {
+				cache = &s_route_options;
+				name = "options";
+				break;
+			}
+
+			p1 = PROLOG_LIST_TAIL(p1);
+			p1 = deref(q, p1, p1_ctx);
+			p1_ctx = q->latest_ctx;
+		}
+	}
+#endif
+
+	cell tmp;
+	make_atom(&tmp, route_atom(q, cache, name));
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$task_may_reach'(+Pid): Pid is an actor this task may send to, exit or kill, as sandbox_bars() says; else
+// permission_error(access, actor, Pid). For actor_exit/2, whose kill of a thread actor goes by thread_cancel/1.
+// Without nodes any is.
+
+#if TPL_FEATURE_NODES
+static bool bif_sys_task_may_reach_1(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+
+	if (sandbox_bars(q, (uint64_t)get_smallint(p1)))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
+	return true;
+}
+#else
+static bool bif_sys_task_may_reach_1(query *q)
+{
+	(void)q;
+	return true;
+}
+#endif
 
 // Whether a task id, on any thread, names a task not yet '$task_actor_down', on a thread that hasn't finished (one not
 // yet joined still has its tasks). Both go under the owner's tasks_guard, so a link asserted before a live answer is
@@ -1957,6 +2399,10 @@ static bool bif_task_cancel_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	uint64_t task_id = (uint64_t)get_smallint(p1);
+
+	if (sandbox_bars(q, task_id))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
 	thread *owner = find_task_owner(q, task_id);
 
 	if (!owner)
@@ -2217,11 +2663,15 @@ static bool post_msg(thread *owner, uint64_t task_id, task_msg *m)
 	return true;
 }
 
-static bool bif_task_send_2(query *q)
+static bool do_task_send(query *q, bool checked)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,nonvar);
 	uint64_t task_id = (uint64_t)get_smallint(p1);
+
+	if (checked && sandbox_bars(q, task_id))
+		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
+
 	thread *owner = find_task_owner(q, task_id);
 
 	if (!owner)
@@ -2252,6 +2702,22 @@ static bool bif_task_send_2(query *q)
 	return true;
 }
 
+static bool bif_task_send_2(query *q)
+{
+	return do_task_send(q, true);
+}
+
+// '$task_send_named'(+Id, +Msg): task_send/2 without the sandbox's check by Pid, for library(actors) once its own
+// check has let a send by name through: a sandbox may send to the names on its list, whose holders aren't in it.
+// Without nodes it is task_send/2 (g_tasks_bifs).
+
+#if TPL_FEATURE_NODES
+static bool bif_sys_task_send_named_2(query *q)
+{
+	return do_task_send(q, false);
+}
+#endif
+
 // actor_send_after/4 to a Pid: Us microseconds from now on the monotonic
 // clock, kept on this thread's scheduler. The ref comes from the thread's
 // task ids, so it is never reused and names no task, and is the message's
@@ -2264,6 +2730,10 @@ static bool bif_sys_task_send_after_4(query *q)
 	GET_NEXT_ARG(p3,nonvar);
 	GET_NEXT_ARG(p4,var);
 	uint64_t us = (uint64_t)get_smallint(p1), now = monotonic_time_in_usec();
+
+	if (is_smallint(p2) && sandbox_bars(q, (uint64_t)get_smallint(p2)))
+		return throw_error(q, p2, p2_ctx, "permission_error", "access,actor");
+
 	scheduler *s = sched_get(q);
 	thread *t = get_self_query(q);
 
@@ -2291,6 +2761,11 @@ static bool bif_sys_task_send_after_4(query *q)
 	mt->target = is_smallint(p2) ? (uint64_t)get_smallint(p2) : 0;	// a bigint names no task: dropped when due, as a send is
 	mt->next = NULL;
 	mt->m = m;
+#if TPL_FEATURE_NODES
+	mt->sandbox = q->sandbox;
+	mt->setter = q->sandbox ? q->task_id : 0;
+	q->set_timers = q->set_timers || q->sandbox;
+#endif
 	sched_lock(s);
 
 	if (!s->mtimer_seqs)
@@ -2315,9 +2790,23 @@ static bool bif_sys_task_send_after_4(query *q)
 	return unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
 }
 
+// A sandboxed task cancels only its own sandbox's timers.
+
+static bool may_cancel_timer(const query *q, const msg_timer *mt)
+{
+#if TPL_FEATURE_NODES
+	return !q->sandbox || (mt->sandbox == q->sandbox);
+#else
+	(void)q;
+	(void)mt;
+	return true;
+#endif
+}
+
 // Stop a timer of '$task_send_after'/4 from any thread. Fails if it has
-// fired or been cancelled, or the ref is not one; one that succeeds stops
-// the message, as firing takes it off the heap under the same lock.
+// fired or been cancelled, or the ref is not one, or is another sandbox's;
+// one that succeeds stops the message, as firing takes it off the heap
+// under the same lock.
 
 static bool bif_sys_task_cancel_timer_1(query *q)
 {
@@ -2335,7 +2824,7 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 		&& sl_get(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK), &v)
 		? (msg_timer*)v : NULL;
 
-	if (mt && (mt->ref == ref)) {
+	if (mt && (mt->ref == ref) && may_cancel_timer(q, mt)) {
 		mheap_remove(s, mt->heap_idx);
 		sl_del(s->mtimer_seqs, (const void*)(uintptr_t)(ref & TASK_ID_SEQ_MASK));
 	} else
@@ -2348,6 +2837,19 @@ static bool bif_sys_task_cancel_timer_1(query *q)
 
 	free_msg_timer(mt);
 	return true;
+}
+
+// Taking a message renews a sandbox's budget, so a long-lived actor is bounded for each request (docs/web-actors.md,
+// decision 2). Not once it has run out: that ends the actor.
+
+static void renew_budget(query *q)
+{
+#if TPL_FEATURE_NODES
+	if (q->budget && !q->limit_out)
+		q->budget_at = q->total_goals + q->budget;
+#else
+	(void)q;
+#endif
 }
 
 // The hooks a receive's match woke accepted it: take the message, so the receive goes on after it, and drop the
@@ -2376,6 +2878,7 @@ static bool bif_sys_task_take_message_2(query *q)
 
 	unshare_cells(m->c, m->c->num_cells);
 	TPL_free(m);
+	renew_budget(q);
 
 	if (q->st.cp == (cp + 1))
 		drop_choice(q);
@@ -2432,6 +2935,7 @@ static bool bif_task_recv_1(query *q)
 			if (s) sched_unlock(s);
 			unshare_cells(m->c, m->c->num_cells);
 			TPL_free(m);
+			renew_budget(q);
 			drop_choice(q);
 			return true;
 		}
@@ -2481,7 +2985,7 @@ static bool bif_task_recv_1(query *q)
 // Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
 // and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
 
-static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid)
+static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid, bool actor)
 {
 	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx))
 		return 0;
@@ -2489,10 +2993,17 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 	if (from) {
 		cell *f = deref(q, from, from_ctx);			// again: matching the message may have bound it
 		pl_ctx f_ctx = q->latest_ctx;
-		cell tmp;
-		make_int(&tmp, (pl_int)from_qid);
+		cell tmp, *sender = &tmp;
 
-		if (!unify(q, f, f_ctx, &tmp, q->st.cur_ctx))
+		if (actor && !is_integer(f))
+			sender = make_actor_pid(q, &tmp, (pl_int)from_qid);
+		else
+			make_int(&tmp, (pl_int)from_qid);
+
+		if (!sender)
+			return -1;
+
+		if (!unify(q, f, f_ctx, sender, q->st.cur_ctx))
 			return 0;
 	}
 
@@ -2523,7 +3034,9 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 	return 0;
 }
 
-static bool bif_task_recv_2(query *q)
+// For '$actor_recv'/2 (actor), from(Pid) also takes Id@Node naming this node, and binds an unbound Pid as users see it.
+
+static bool do_task_recv(query *q, bool actor)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
@@ -2571,7 +3084,24 @@ static bool bif_task_recv_2(query *q)
 			from = deref(q, FIRST_ARG(h), h_ctx);
 			from_ctx = q->latest_ctx;
 
-			if (!is_var(from) && !is_integer(from))
+			if (actor && is_compound(from) && (from->val_off == g_at_s) && (get_arity(from) == 2)) {
+				cell *id = deref(q, FIRST_ARG(from), from_ctx);			// Id@Node naming this node; Id may be unbound
+				cell *node = deref(q, NEXT_ARG(FIRST_ARG(from)), from_ctx);
+				pl_ctx node_ctx = q->latest_ctx;
+				pl_idx name = node_name();
+
+				if (is_var(node))
+					return throw_error(q, node, node_ctx, "instantiation_error", "node");
+
+				if (name == ERR_IDX)
+					return throw_error(q, node, node_ctx, "existence_error", "node");
+
+				if (!is_atom(node) || CMP_STRING_TO_CSTR(q, node, GET_POOL(q, name)))
+					return throw_error(q, from, from_ctx, "domain_error", "local_actor");
+
+				if (!is_var(id) && !is_integer(id))
+					return throw_error(q, from, from_ctx, "type_error", "integer");
+			} else if (!is_var(from) && !is_integer(from))
 				return throw_error(q, from, from_ctx, "type_error", "integer");
 		} else
 			return throw_error(q, h, h_ctx, "domain_error", "read_option");
@@ -2615,7 +3145,7 @@ static bool bif_task_recv_2(query *q)
 			CHECKED(push_choice(q), if (s) sched_unlock(s));
 			cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 			CHECKED(tmp, if (s) sched_unlock(s));
-			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid);
+			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid, actor);
 			CHECKED(ok >= 0, if (s) sched_unlock(s));
 
 			if (ok) {
@@ -2630,6 +3160,7 @@ static bool bif_task_recv_2(query *q)
 				if (s) sched_unlock(s);
 				unshare_cells(m->c, m->c->num_cells);
 				TPL_free(m);
+				renew_budget(q);
 				drop_choice(q);
 				return true;
 			}
@@ -2683,10 +3214,25 @@ static bool bif_task_recv_2(query *q)
 	return false;
 }
 
+static bool bif_task_recv_2(query *q)
+{
+	return do_task_recv(q, false);
+}
+
+static bool bif_sys_actor_recv_2(query *q)
+{
+	return do_task_recv(q, true);
+}
+
 builtins g_tasks_bifs[] =
 {
 	{"task_self", 1, bif_task_self_1, "-integer", false, false, BLAH},
 	{"task_send", 2, bif_task_send_2, "+integer,+term", false, false, BLAH},
+#if TPL_FEATURE_NODES
+	{"$task_send_named", 2, bif_sys_task_send_named_2, "+integer,+term", false, false, BLAH},
+#else
+	{"$task_send_named", 2, bif_task_send_2, "+integer,+term", false, false, BLAH},
+#endif
 	{"$task_send_after", 4, bif_sys_task_send_after_4, "+integer,+integer,+term,-integer", false, false, BLAH},
 	{"$task_cancel_timer", 1, bif_sys_task_cancel_timer_1, "+integer", false, false, BLAH},
 	{"task_recv", 1, bif_task_recv_1, "?term", false, false, BLAH},
@@ -2694,16 +3240,36 @@ builtins g_tasks_bifs[] =
 	{"$task_call_ref", 2, bif_sys_task_call_ref_2, "+term,+atom", false, false, BLAH},
 	{"task_recv", 2, bif_task_recv_2, "?term,+list", false, false, BLAH},
 	{"task_create", 2, bif_task_create_2, ":callable,-integer", false, false, BLAH},
+	{"$task_create_timer", 2, bif_sys_task_create_timer_2, ":callable,-integer", false, false, BLAH},
 	{"task_cancel", 1, bif_task_cancel_1, "+integer", false, false, BLAH},
 	{"$task_cancel_signal", 0, bif_sys_task_cancel_signal_0, NULL, false, false, BLAH},
 	{"$task_release", 1, bif_sys_task_release_1, "+integer", false, false, BLAH},
-	{"$task_create_actor", 2, bif_sys_task_create_actor_2, ":callable,-integer", false, false, BLAH},
+	{"$task_create_actor", 3, bif_sys_task_create_actor_3, ":callable,-integer,-term", false, false, BLAH},
 	{"$task_alive", 1, bif_sys_task_alive_1, "+integer", false, false, BLAH},
+#if TPL_FEATURE_NODES
+	{"$task_sandbox", 1, bif_sys_task_sandbox_1, "?integer", false, false, BLAH},
+	{"$task_limits", 2, bif_sys_task_limits_2, "+integer,+integer", false, false, BLAH},
+	{"$task_accounts", 0, bif_sys_task_accounts_0, NULL, false, false, BLAH},
+#endif
+	{"$task_may_reach", 1, bif_sys_task_may_reach_1, "+integer", false, false, BLAH},
+	{"$task_sandboxed", 1, bif_sys_task_sandboxed_1, "-integer", false, false, BLAH},
+	{"$task_limit_out", 1, bif_sys_task_limit_out_1, "-term", false, false, BLAH},
+	{"$task_death_path", 0, bif_sys_task_death_path_0, NULL, false, false, BLAH},
+	{"$actor_spawn_route", 2, bif_sys_actor_spawn_route_2, "+list,-atom", false, false, BLAH},
 	{"$task_actor", 1, bif_sys_task_actor_1, "+integer", false, false, BLAH},
 	{"$task_actor_facts", 1, bif_sys_task_actor_facts_1, "+integer", false, false, BLAH},
 	{"$task_actor_down", 0, bif_sys_task_actor_down_0, NULL, false, false, BLAH},
 	{"$task_actor_down", 1, bif_sys_task_actor_down_1, "-atom", false, false, BLAH},
 	{"$task_mailbox_size", 2, bif_sys_task_mailbox_size_2, "+integer,?integer", false, false, BLAH},
+	{"$set_actors_spawned", 0, bif_sys_set_actors_spawned_0, NULL, false, false, BLAH},
+	{"$actors_spawned", 0, bif_sys_actors_spawned_0, NULL, false, false, BLAH},
+	{"$node_name", 1, bif_sys_node_name_1, "?atom", false, false, BLAH},
+#if TPL_FEATURE_NODES
+	{"$actor_pid", 2, bif_sys_actor_pid_2, "+term,?term", false, false, BLAH},
+#else
+	{"$actor_pid", 2, bif_iso_unify_2, "+term,?term", false, false, BLAH},
+#endif
+	{"$actor_recv", 2, bif_sys_actor_recv_2, "?term,+list", false, false, BLAH},
 
 	{"task_call", 1, bif_task_call_n, ":callable", false, false, BLAH},
 	{"task_call", 2, bif_task_call_n, ":callable,?term", false, false, BLAH},

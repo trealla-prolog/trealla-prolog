@@ -1191,6 +1191,19 @@ static bool bif_shift_1(query *q)
 	return return_to_reset(q, reset_cp, p1, p1_ctx);
 }
 
+#if TPL_FEATURE_NODES
+// A handler that starts with '$task_death_path', as an actor's own catcher's does: what it caught ends the actor, so a
+// sandbox's limit, past, throws no more at it, from its call on.
+
+static bool begins_death_path(query *q, cell *h, pl_ctx h_ctx)
+{
+	if (is_compound(h) && (get_arity(h) == 2) && is_named(h, g_conjunction_s))
+		h = deref(q, FIRST_ARG(h), h_ctx);
+
+	return is_atom(h) && !strcmp(C_STR(q, h), "$task_death_path");
+}
+#endif
+
 bool bif_sys_call_cleanup_3(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -1220,6 +1233,17 @@ bool bif_sys_call_cleanup_3(query *q)
 		GET_NEXT_ARG(p2,any);
 		GET_NEXT_ARG(p3,callable);
 		q->retry = QUERY_OK;
+
+#if TPL_FEATURE_NODES
+		// A limit passed that no goal has thrown for yet, memory past the stack's or its account's, is past here too.
+
+		if (!q->limit_out && q->budget && (q->stack_over || (q->account && alloc_account_over(q->account))))
+			q->limit_out = LIMIT_STACK;
+
+		if (q->limit_out && begins_death_path(q, p3, p3_ctx))
+			q->death_path = true;
+#endif
+
 		cell tmp2;
 		make_instr(&tmp2, g_call_s, bif_iso_call_1, 1, 0);
 		cell *tmp = prepare_call(q, CALL_NOSKIP, &tmp2, p3_ctx, p3->num_cells+3);
@@ -1298,20 +1322,44 @@ static bool bif_sys_register_cleanup_1(query *q)
 
 // setup_call_cleanup/3 holds thread signals and time limits from before its
 // Setup until its cleanup is registered, so neither can throw in between, as in SWI.
+// Its callers make no predicate call before it, so call_mid is the module that
+// called them: unless that is user's, a sandbox's or, in a sandbox's task, a
+// library's keeping no state, the block holds off a sandbox's limits and kill.
 
 static bool bif_sys_sig_block_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
+
+#if TPL_FEATURE_NODES
+	if (!q->block_held) {
+		const module *m = module_by_id(q->pl, q->call_mid);
+
+		if (!m || ((m != q->pl->user_m) && !m->is_sandbox && (!q->sandbox || !module_keeps_no_state(m))))
+			q->block_held = q->sig_block + 1;
+	}
+#endif
+
 	cell tmp;
 	make_int(&tmp, q->sig_block);
 	q->sig_block++;
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// Back to level B: a block opened at B or above is closed. Raising the level, as an actor's own code does, holds.
+
 static bool bif_sys_sig_unblock_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	q->sig_block = get_smallint(p1);
+	unsigned b = get_smallint(p1);
+
+#if TPL_FEATURE_NODES
+	if (q->block_held > b)
+		q->block_held = 0;
+	else if ((b > q->sig_block) && !q->block_held)
+		q->block_held = q->sig_block + 1;
+#endif
+
+	q->sig_block = b;
 	return true;
 }
 
@@ -2324,6 +2372,24 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 	// Exception handling copies the ball, and again for each catcher it
 	// unwinds to. Spend a block of the reserve before doing any of that
 	// work; push_catcher() rearms it after recovery is ready.
+
+	// A sandbox's bigint work stopped (charge_work() in query.c): a kill pending is thrown as the engine throws it, and
+	// past its budget its limit, so a catch/3 can't take either for a memory error and go on.
+
+#if TPL_FEATURE_NODES
+	if (is_memory_error && q->budget && mp_work_get()->aborted) {
+		mp_work_get()->aborted = false;
+		q->did_throw = true;
+
+		if (q->cancel_requested && q->is_task) {
+			q->cancel_taken = true;
+			q->cancel_due = false;
+			return find_exception_handler_text(q, q->actor_task ? "error('$abort'(abort),task_cancel/1)" : "error(unwind(abort),task_cancel/1)");
+		}
+
+		return throw_budget(q);
+	}
+#endif
 
 	if (is_memory_error)
 		release_oom_reserve(q);

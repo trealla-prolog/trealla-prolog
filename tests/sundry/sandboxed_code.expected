@@ -1,0 +1,21 @@
+helper_loads: ok
+box_loads: ok
+sibling_called: yes
+keeps_own_facts: yes
+wipe_runs: yes
+user_facts_kept: yes
+user_facts_unread: no
+recorded: yes
+held_again: ok
+goal_directive: permission_error(execute,sandboxed_directive,(:- true))
+initialization: permission_error(execute,sandboxed_directive,(:- initialization(true)))
+file_use: permission_error(execute,sandboxed_directive,(:- use_module('tests/misc/nodes/sandboxed_evil')))
+file_unloaded: no
+sibling_not_held: permission_error(execute,sandboxed_directive,(:- use_module(nosuch)))
+unsafe_body: permission_error(call,sandboxed,shell(A))
+broken_kept: permission_error(call,sandboxed,shell(A))
+user_clause: permission_error(modify,sandboxed_procedure,user:ledger/1)
+user_clause_absent: no
+qualified_export: domain_error(module_text,g7)
+not_on_list: permission_error(load,code,boxoff)
+shared_module_refused: permission_error(share,module,m)

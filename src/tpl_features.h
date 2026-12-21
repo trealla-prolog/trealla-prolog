@@ -48,8 +48,18 @@
 #define TPL_FEATURE_REALTIME_CLOCK (!TPL_FREESTANDING)
 #endif
 
+// Node names and sandboxes, for library(actors/webnodes): without them library(actors) is local only.
+
+#ifndef TPL_FEATURE_NODES
+#define TPL_FEATURE_NODES TPL_FEATURE_NETWORK
+#endif
+
 #if TPL_FEATURE_TLS && !TPL_FEATURE_NETWORK
 #error "TPL_FEATURE_TLS requires TPL_FEATURE_NETWORK"
+#endif
+
+#if TPL_FEATURE_NODES && !TPL_FEATURE_NETWORK
+#error "TPL_FEATURE_NODES requires TPL_FEATURE_NETWORK"
 #endif
 
 #if (USE_OPENSSL || USE_MBEDTLS) && !TPL_FEATURE_TLS

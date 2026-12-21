@@ -7,6 +7,10 @@
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l);
 module *module_create(prolog *pl, const char *name);
 bool module_is_implicit(prolog *pl, const module *m);
+bool module_library_loading(void);
+#if TPL_FEATURE_NODES
+bool module_keeps_no_state(const module *m);
+#endif
 void module_duplicate(prolog *pl, module *m, const char *name, unsigned arity);
 void module_destroy(module *m);
 
@@ -43,6 +47,7 @@ void visit_ops(module *m, const char *name, void (*fn)(void*, const op_table*), 
 predicate *find_functor(module *m, const char *name, unsigned arity);
 predicate *find_predicate(module *m, cell *c);
 predicate *search_predicate(module *m, cell *c);
+predicate *search_db_predicate(module *m, cell *c);
 builtins *builtin_behind(const predicate *pr);
 predicate *create_predicate(module *m, cell *c, bool *created);
 predicate *create_dynamic_predicate(module *m, cell *c, bool *created);

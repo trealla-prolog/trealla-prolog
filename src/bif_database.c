@@ -96,7 +96,7 @@ static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
 	if (!is_interned(h))
 		return true;
 
-	predicate *pr = m ? find_predicate(m, h) : search_predicate(q->st.m, h);
+	predicate *pr = m ? find_predicate(m, h) : search_db_predicate(q->st.m, h);
 
 	if (!pr || !pr->is_tabled || !pr->is_dynamic)
 		return true;
@@ -560,6 +560,47 @@ static bool bif_sys_create_module_1(query *q)
 	return true;
 }
 
+#if TPL_FEATURE_NODES
+// '$sandbox_module'(+Name, +Tag): a module of sandbox Tag's, its goals' or a text its peer sent, for
+// library(actors/webnodes), made if it doesn't exist. Its database builtins see its own predicates only, never user's,
+// so retract/1 and clause/2 there can't reach the node's facts. A module of a file or library, or another sandbox's,
+// can't be one.
+
+static bool bif_sys_sandbox_module_2(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	GET_NEXT_ARG(p2,integer);
+
+	if (!is_smallint(p2) || (get_smallint(p2) < 1) || (get_smallint(p2) > UINT_MAX))
+		return throw_error(q, p2, p2_ctx, "domain_error", "sandbox");
+
+	unsigned tag = (unsigned)get_smallint(p2);
+	module *m = find_module(q->pl, C_STR(q, p1));
+
+	if (!m)
+		CHECKED(m = module_create(q->pl, C_STR(q, p1)));
+
+	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file
+		|| (m->is_sandbox && (m->sandbox_tag != tag)))
+		return throw_error(q, p1, p1_ctx, "permission_error", "modify,module");
+
+	m->sandbox_tag = tag;
+	m->is_sandbox = true;
+	return true;
+}
+
+// '$stateless_library'(+Name): Name was declared by a library's text, embedded or found as library(...), and has no
+// dynamic predicate but the expansion hooks and '$directive'/1 each module is made with, as a library would keep a
+// process's state in one. For library(actors/webnodes), whose sandboxes may reach such a module but not the node's own.
+
+static bool bif_sys_stateless_library_1(query *q)
+{
+	GET_FIRST_ARG(p1,atom);
+	const module *m = find_module(q->pl, C_STR(q, p1));
+	return m && module_keeps_no_state(m);
+}
+#endif
+
 // thread_local(+Spec), the directive and the predicate: Name/Arity, a list
 // or conjunction of them, or M:Spec. Each becomes dynamic, with the clauses
 // each thread asserts kept to itself (see thread_local_shadow()).
@@ -699,10 +740,13 @@ static bool bif_iso_retractall_1(query *q)
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	module *lm = m ? m : q->st.m;
 	cell *head = deref(q, get_head(p1), p1_ctx);
-	predicate *pr = m ? find_predicate(m, head) : search_predicate(lm, head);	// see find_db_predicate()
+	predicate *pr = m ? find_predicate(m, head) : search_db_predicate(lm, head);	// see find_db_predicate()
 
 	if (pr && pr->is_thread_local)
 		pr = thread_local_shadow(pr);
+
+	if (sandbox_db_barred(q, pr))
+		return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");
 
 	if (!pr) {
 		bool found = false, evaluable = false;
@@ -777,7 +821,7 @@ static void abolish_predicate(query *q, predicate *pr, bool hard)
 
 bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
 {
-	predicate *pr = search_predicate(q->st.m, c_pi);
+	predicate *pr = search_db_predicate(q->st.m, c_pi);
 	if (!pr) return true;
 
 	if (!pr->is_dynamic)
@@ -810,7 +854,7 @@ static bool abolish_pi(query *q, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p
 		return throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
 
 	prolog_lock_mod(q->pl, q->st.m);
-	predicate *pr = force ? search_predicate(q->st.m, &tmp) : NULL;
+	predicate *pr = force ? search_db_predicate(q->st.m, &tmp) : NULL;
 
 	if (pr && pr->is_builtin)
 		ok = throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
@@ -1663,6 +1707,10 @@ builtins g_database_bifs[] =
 	{"thread_local", 1, bif_thread_local_1, "+term", false, false, BLAH},
 	{"$destroy_module", 1, bif_sys_destroy_module_1, "+atom", false, false, BLAH},
 	{"$create_module", 1, bif_sys_create_module_1, "+atom", false, false, BLAH},
+#if TPL_FEATURE_NODES
+	{"$sandbox_module", 2, bif_sys_sandbox_module_2, "+atom,+integer", false, false, BLAH},
+	{"$stateless_library", 1, bif_sys_stateless_library_1, "+atom", false, false, BLAH},
+#endif
 	{"asserta", 1, bif_iso_asserta_1, "+term", true, false, BLAH},
 	{"assertz", 1, bif_iso_assertz_1, "+term", true, false, BLAH},
 	{"retract", 1, bif_iso_retract_1, "+term", true, false, BLAH},

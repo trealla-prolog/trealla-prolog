@@ -135,6 +135,26 @@
           run: make release
         - name: Test
           run: make test
+        - name: Nodes
+          run: |
+            bash tests/misc/nodes.sh > nodes.out
+            diff tests/misc/nodes.expected nodes.out
+            bash tests/misc/nodes_trust.sh > nodes_trust.out
+            diff tests/misc/nodes_trust.expected nodes_trust.out
+            bash tests/misc/nodes_groups.sh > nodes_groups.out
+            diff tests/misc/nodes_groups.expected nodes_groups.out
+            bash tests/misc/nodes_code.sh > nodes_code.out
+            diff tests/misc/nodes_code.expected nodes_code.out
+            bash tests/misc/nodes_alias_dials.sh > nodes_alias_dials.out
+            diff tests/misc/nodes_alias_dials.expected nodes_alias_dials.out
+            ./tpl -q -f tests/misc/nodes_dial_timeout.pl -g halt > nodes_dial_timeout.out
+            diff tests/misc/nodes_dial_timeout.expected nodes_dial_timeout.out
+            ./tpl -q -f tests/misc/nodes_pg_swap.pl -g halt > nodes_pg_swap.out
+            diff tests/misc/nodes_pg_swap.expected nodes_pg_swap.out
+            ./tpl -q -f tests/misc/nodes_swap_close.pl -g halt > nodes_swap_close.out
+            diff tests/misc/nodes_swap_close.expected nodes_swap_close.out
+            bash tests/misc/nodes_wss.sh > nodes_wss.out
+            diff tests/misc/nodes_wss.expected nodes_wss.out
         - name: Tool loop and MCP
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out

@@ -103,6 +103,8 @@ extern unsigned char library_sgml_pl[];
 extern unsigned int library_sgml_pl_len;
 extern unsigned char library_actors_pl[];
 extern unsigned int library_actors_pl_len;
+extern unsigned char library_actors_webnodes_pl[];
+extern unsigned int library_actors_webnodes_pl_len;
 extern unsigned char library_concurrent_pl[];
 extern unsigned int library_concurrent_pl_len;
 extern unsigned char library_crypto_pl[];
@@ -176,6 +178,7 @@ library g_libs[] = {
 	 {"cairo", library_cairo_pl, &library_cairo_pl_len},
 	 {"charsio", library_charsio_pl, &library_charsio_pl_len},
 	 {"actors", library_actors_pl, &library_actors_pl_len},
+	 {"webnodes", library_actors_webnodes_pl, &library_actors_webnodes_pl_len},
 	 {"concurrent", library_concurrent_pl, &library_concurrent_pl_len},
 	 {"clpb", library_clpb_pl, &library_clpb_pl_len},
 	 {"clpz", library_clpz_pl, &library_clpz_pl_len},
