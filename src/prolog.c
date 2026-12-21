@@ -1387,9 +1387,7 @@ void pl_destroy(prolog *pl)
 				&& (str->fp != stdout)
 				&& (str->fp != stderr)
 			) {
-				if (str->is_alias)
-					;
-				else if (str->is_engine)
+				if (str->is_engine)
 					;	// destroyed above
 				else if (str->is_string) {
 					SB_free(str->sb);

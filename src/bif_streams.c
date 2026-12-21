@@ -549,7 +549,6 @@ int new_stream(prolog *pl)
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
-		str->is_alias = false;
 		str->is_engine = false;
 		str->is_string = false;
 		str->is_file = false;
@@ -822,8 +821,6 @@ static void add_stream_properties(query *q, int n)
 
 	if (str->is_engine)
 		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, engine(true)).\n", n);
-	else if (str->is_alias)
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, alias(true)).\n", n);
 
 	// The facts live in user, where '$stream_property'/2 is dynamic, whatever module calls stream_property/2
 
@@ -894,7 +891,7 @@ static bool do_stream_property(query *q)
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 
-	// An engine, or an alias/2 slot, has no file, mode or position
+	// An engine has no file, mode or position
 
 	if (!get_arity(p1)) {
 		if (!str->mode)
@@ -1036,7 +1033,7 @@ static bool do_stream_property(query *q)
 		// bif_net.c), so "nothing pending yet" and "peer closed" both
 		// leave ferror() set with no data. add_stream_properties() above
 		// already excludes sockets from the equivalent peek for the same
-		// reason. An engine or an alias/2 stream has no mode and nothing to read.
+		// reason. An engine has no mode and nothing to read.
 		if (!str->at_end_of_file && (n > 2) && !str->is_socket
 			&& str->mode && (!strcmp(str->mode, "read") || !strcmp(str->mode, "update"))) {
 			// Only into an empty slot: a character already held back was overwritten, and lost.
@@ -1135,10 +1132,8 @@ static bool bif_iso_stream_property_2(query *q)
 	if (!q->retry) {
 		clear_streams_properties(q);
 
-		// An alias/2 slot keeps its handle where fp would be: it is not a stream
-
 		for (int i = 0; i < MAX_STREAMS; i++) {
-			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending || q->pl->streams[i].is_alias)
+			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending)
 				continue;
 
 			add_stream_properties(q, i);
@@ -1816,8 +1811,7 @@ static bool stream_shut(stream *str)
 {
 	bool ok = true;
 
-	if (str->is_alias) {
-	} else if (str->is_engine) {
+	if (str->is_engine) {
 		query_destroy(str->engine);
 		free_detached_term(str->cur_yield);
 		free_detached_term(str->cur_post);
@@ -8811,40 +8805,7 @@ static bool bif_portray_clause_2(query *q)
 static bool bif_is_stream_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return is_stream(p1) && !(p1->flags & FLAG_INT_ALIAS);
-}
-
-static bool bif_alias_2(query *q)
-{
-	GET_FIRST_ARG(p1,integer_or_var);
-
-	if (is_integer(p1)) {
-		GET_NEXT_ARG(p2,atom);
-		int n = new_stream(q->pl);
-
-		if (n < 0)
-			return throw_error(q, p1, p1_ctx, "resource_error", "too_many_streams");
-
-		stream *str = &q->pl->streams[n];
-		CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-		sl_app(str->alias, DUP_STRING(q, p2), NULL);
-		str->is_alias = true;
-		str->handle = (void*)(size_t)get_smalluint(p1);
-		return true;
-	}
-
-	GET_NEXT_ARG(p2,stream);
-	int n = get_stream(q, p2);
-	stream *str = &q->pl->streams[n];
-	cell tmp;
-	make_uint(&tmp, (size_t)str->handle);
-
-	if (str->is_alias)
-		tmp.flags |= FLAG_INT_ALIAS;
-	else
-		tmp.flags |= FLAG_INT_STREAM;
-
-	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	return is_stream(p1);
 }
 
 static bool bif_sys_stream_to_file_2(query *q)
@@ -8987,7 +8948,6 @@ builtins g_streams_bifs[] =
 #if TPL_FEATURE_FILESYSTEM
 	{"read_file_to_string", 3, bif_read_file_to_string_3, "+source_sink,-string,+options", false, false, BLAH},
 #endif
-	{"alias", 2, bif_alias_2, "+blob,+atom", false, false, BLAH},
 
 #if TPL_FEATURE_FILESYSTEM
 	{"$stream_to_file", 2, bif_sys_stream_to_file_2, "+stream,-integer", false, false, BLAH},

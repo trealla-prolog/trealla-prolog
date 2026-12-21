@@ -806,7 +806,7 @@ When the connection ends (a close, end of file, a timeout or a read error), the 
 Dynamic facts in module `webnodes`, changed under mutex `'$webnodes'`:
 
 - `conn(Name, Inc, Max, WS, Writer, Dialler)`, `Max` being the peer's limit, which each send checks against;
-- `dialled_as(URL, Name)`, `alias/2` being a builtin, the node the URL reached when last dialled;
+- `dialled_as(URL, Name)`, the node the URL reached when last dialled;
 - `dialling(URL, Waiters)`, each waiter a `Task-Ref` pair;
 - `pending(Ref, Node, Caller, Kind)`, from step 5. As built, `Node` is the peer's name, as node down finds them by it, and `Kind` is `spawn(Link, MRef)` or `whereis`; `spawner(Id)` holds the query of the `'$node'` thread.
 

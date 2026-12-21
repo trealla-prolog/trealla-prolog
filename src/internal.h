@@ -294,7 +294,6 @@ enum {
 	FLAG_INT_STREAM=1<<1,
 	FLAG_INT_THREAD=1<<2,
 	FLAG_INT_ENGINE=1<<3,
-	FLAG_INT_ALIAS=1<<4,
 	FLAG_INT_BIG=1<<5,
 	FLAG_INT_TABLE=1<<6,
 
@@ -891,7 +890,6 @@ struct stream_ {
 	bool is_string:1;					// reads from sb, has no FILE
 	bool str_eof:1;
 	bool is_engine:1;
-	bool is_alias:1;
 	bool is_file:1;						// a regular file opened to write or append, which sb_flush() leaves to stdio to flush
 };
 

@@ -1,4 +1,4 @@
-% Issue #1186 review: end_of_stream on an engine or alias/2 stream crashed, make_directory_path/1 passed over a file,
+% Issue #1186 review: end_of_stream on an engine crashed, make_directory_path/1 passed over a file,
 % posix_realpath/2 kept '\' on Windows, relative_file_name/3 saw c: and C: as two drives, and read_file_to_string/3
 % refused a CRLF file on Windows, and access_file/2 took any existing file as executable on Windows.
 
@@ -10,8 +10,6 @@ main :-
 	engine_create(X, member(X, [a]), E),
 	check(engine_end_of_stream, (stream_property(E, end_of_stream(A)), A == not)),
 	engine_destroy(E),
-	alias(7, tmp1186b),
-	check(alias_end_of_stream, (stream_property(tmp1186b, end_of_stream(B)), B == not)),
 	F = 'tmp1186b.txt',
 	open(F, write, S), close(S),
 	check(mkpath_on_file, catch((make_directory_path(F), fail), error(existence_error(file, _), _), true)),

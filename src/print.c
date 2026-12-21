@@ -2677,14 +2677,6 @@ static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, in
 		return true;
 	}
 
-	// ALIAS
-
-	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_ALIAS)) {
-		emit_sprintf(q, "'$alias'(%d)", (int)get_smallint(c));
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
 	// MAP
 
 	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_ENGINE)) {
