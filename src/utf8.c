@@ -678,6 +678,7 @@ const char *strrchr_utf8(const char *s, int ch)
 			return save_src;
 
 		save_src = src;
+		get_char_utf8(&src);	// past the match: it was found again for ever
 	}
 
 	return save_src;
