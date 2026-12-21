@@ -3589,6 +3589,8 @@ static void report_expansion_error(parser *p)
 		fprintf(stderr, "Error: term_expansion/2 did not terminate, %s:%d\n", filename, p->line_num);
 	else if (desc && !strcmp(desc, "instantiation_error"))
 		fprintf(stderr, "Error: instantiation error, goal_expansion/2, %s:%d\n", filename, p->line_num);
+	else if (desc && !strcmp(desc, "body_too_deep"))
+		fprintf(stderr, "Error: clause body nested too deeply, %s:%d\n", filename, p->line_num);
 	else if (!desc || !strcmp(desc, "memory"))
 		fprintf(stderr, "Error: out of memory, goal_expansion/2, %s:%d\n", filename, p->line_num);
 
@@ -3967,9 +3969,25 @@ static cell *insert_call_here(parser *p, cell *c, cell *p1)
 	return p->cl->cells + c_idx;
 }
 
+// Where the outermost term_to_body() began on this thread's stack
+static pl_thread_local char *g_body_base;
+
 static cell *term_to_body_conversion(parser *p, cell *c)
 {
 	//printf("*** term_to_body_conversion %s/%u, p->is_command=%d\n", C_STR(p, c), get_arity(c), p->is_command);
+
+	// A left operand or meta argument is recursed into: past half the stack, as for print, the body is too deep
+
+	uintptr_t here = (uintptr_t)__builtin_frame_address(0), base = (uintptr_t)g_body_base;
+
+	if ((here < base) && (((base - here) / 512) > g_max_depth)) {
+		if (!p->error) {
+			p->error_desc = "body_too_deep";
+			p->error = true;
+		}
+
+		return c;
+	}
 
 	// The right-hand chain of control constructs is walked in a loop, so a long conjunction can't exhaust the C stack
 
@@ -4147,33 +4165,35 @@ next:;
 
 void term_to_body(parser *p)
 {
+	char *save_base = g_body_base;
+	if (!save_base) g_body_base = __builtin_frame_address(0);
 	term_to_body_conversion(p, p->cl->cells);
+	g_body_base = save_base;
 	p->cl->cells->num_cells = p->cl->cidx - 1;	// Drops TAG_END
 }
 
-// The right-hand chain in a loop, the left recursed into, so a long
-// conjunction doesn't run out of C stack.
+// One pass over the body's cells: a control construct's two arguments follow it, each a goal, and any other goal is
+// passed over whole. Recursing into each left argument ran out of C stack on a long left-nested chain.
 
 cell *check_body_callable(cell *c)
 {
-	while ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))) {
-		if (!is_named(c, g_conjunction_s)
-			&& !is_named(c, g_disjunction_s)
-			&& !is_named(c, g_if_then_s)
-			&& !is_named(c, g_soft_cut_s)
-			&& !is_named(c, g_neck_s))
-			return NULL;
+	const cell *end = c + c->num_cells;
 
-		cell *lhs = c + 1;
-		cell *tmp;
+	while (c < end) {
+		if ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))
+			&& (is_named(c, g_conjunction_s) || is_named(c, g_disjunction_s) || is_named(c, g_if_then_s)
+				|| is_named(c, g_soft_cut_s) || is_named(c, g_neck_s))) {
+			c++;
+			continue;
+		}
 
-		if ((tmp = check_body_callable(lhs)) != NULL)
-			return tmp;
+		if (!is_callable(c) && !is_var(c))
+			return c;
 
-		c = lhs + lhs->num_cells;
+		c += c->num_cells;
 	}
 
-	return !is_callable(c) && !is_var(c) ? c : NULL;
+	return NULL;
 }
 
 bool virtual_term(parser *p, const char *src)

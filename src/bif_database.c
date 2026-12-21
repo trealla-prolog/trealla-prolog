@@ -986,6 +986,9 @@ static bool throw_expansion_error(query *q, parser *p, cell *tmp)
 	if (!strcmp(desc, "goal_expansion_limit"))
 		return throw_error(q, tmp, q->st.cur_ctx, "resource_error", desc);
 
+	if (!strcmp(desc, "body_too_deep"))
+		return throw_error(q, tmp, q->st.cur_ctx, "resource_error", "stack");
+
 	return throw_error(q, tmp, q->st.cur_ctx, "syntax_error", desc);
 }
 

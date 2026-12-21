@@ -75,21 +75,25 @@ static bool is_lists_member(const predicate *pr)
 
 // The eager callability check of issue #1110 clones the body at run time to keep a cyclic term safe, so
 // emit it only where the body could fail the check: a variable leaf, or one that is not callable at all.
+// One pass over the cells, a control construct's goals following it, so it recurses on no nesting.
 
 static bool body_needs_call_check(const cell *c)
 {
-	while (is_interned(c) && (get_arity(c) == 2)
-		&& ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))) {
-		const cell *lhs = c + 1;
+	const cell *end = c + c->num_cells;
 
-		if (body_needs_call_check(lhs))
+	while (c < end) {
+		if (is_control_pair(c)) {
+			c++;
+			continue;
+		}
+
+		if (is_var(c) || !is_interned(c))
 			return true;
 
-		c = lhs + lhs->num_cells;
+		c += c->num_cells;
 	}
 
-	return is_var(c) || !is_interned(c);
+	return false;
 }
 
 // A builtin, or a control construct by its functor: one asserted from data built by functor/3, say, has no flag.
@@ -740,42 +744,79 @@ static void mark_first_unifies(clause *cl)
 	TPL_free(cnt);
 }
 
-// The cells of the constructs in c that may copy a goal of theirs whole, for '$call_check' or as call/N and M:G do.
-// Nested, each copies the next, so the compiled body can grow by the square of their depth.
+// The goals compile_term() runs into constructs of which it compiles each by a call of its own, or copies whole for
+// '$call_check' or as call/N and M:G do. Nested copies copy the next, so the compiled body can grow by the square of
+// their depth: the cells of those constructs are summed into *copying. And false if the calls would nest past max,
+// the C stack's measure. One pass over the cells, the intervals of the goals compiled by a call on a stack max deep.
 
-static size_t copying_cells(const cell *c)
+static bool compile_bounds(const cell *c, unsigned max, size_t *copying)
 {
+	const cell *ends_local[64], **ends = ends_local;
+	const cell *end = c + c->num_cells;
+	unsigned depth = 0, max_depth = 64;
 	size_t n = 0;
+	bool ok = true;
 
-	while (is_interned(c)) {
-		unsigned arity = get_arity(c);
-		const cell *a1 = c + 1, *a2 = (arity > 1) ? a1 + a1->num_cells : NULL;
+	while (c < end) {
+		while (depth && (c >= ends[depth-1]))
+			depth--;
 
-		if ((arity == 2) && ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)
-			|| (c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))) {
-			n += copying_cells(a1);
-			c = a2;
-		} else if ((arity == 3) && (c->val_off == g_if_s)) {
-			n += copying_cells(a1) + copying_cells(a2);
-			c = a2 + a2->num_cells;
-		} else if (((arity == 1) && ((c->val_off == g_call_s) || (c->val_off == g_once_s)
-				|| (c->val_off == g_ignore_s) || (c->val_off == g_negation_s)))) {
-			n += c->num_cells;
-			c = a1;
-		} else if ((arity == 2) && (c->val_off == g_forall_s)) {
-			n += c->num_cells + copying_cells(a1);
-			c = a2;
-		} else if ((arity == 3) && (c->val_off == g_catch_s)) {
-			n += c->num_cells + copying_cells(a1);
-			c = a2 + a2->num_cells;
-		} else if (((arity > 1) && (c->val_off == g_call_s)) || ((arity == 2) && (c->val_off == g_colon_s))) {
-			n += c->num_cells;
-			break;
-		} else
-			break;
+		unsigned arity = is_interned(c) ? get_arity(c) : 0;
+
+		if (!arity) {
+			c += c->num_cells;
+			continue;
+		}
+
+		const cell *last = c + 1;
+
+		for (unsigned i = 1; i < arity; i++)
+			last += last->num_cells;
+
+		const cell *upto = NULL;		// the goals compiled by calls of their own run to here
+
+		if (((arity == 2) && ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s)))
+			|| ((arity == 3) && (c->val_off == g_if_s)))
+			upto = last;				// all but the last, which is looped
+		else if (((arity == 2) && ((c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s)
+				|| (c->val_off == g_forall_s)))
+			|| ((arity == 1) && ((c->val_off == g_call_s) || (c->val_off == g_once_s)
+				|| (c->val_off == g_ignore_s) || (c->val_off == g_negation_s)))
+			|| ((arity == 3) && (c->val_off == g_catch_s))) {
+			upto = c + c->num_cells;
+
+			if ((c->val_off != g_if_then_s) && (c->val_off != g_soft_cut_s))
+				n += c->num_cells;
+		} else {
+			if (((arity > 1) && (c->val_off == g_call_s)) || ((arity == 2) && (c->val_off == g_colon_s)))
+				n += c->num_cells;
+
+			c += c->num_cells;			// a goal, copied: its arguments are data
+			continue;
+		}
+
+		if (depth == max_depth) {
+			const cell **tmp = (depth < max) ? TPL_malloc(sizeof(cell*) * max) : NULL;
+
+			if (!tmp) {
+				ok = false;
+				break;
+			}
+
+			memcpy(tmp, ends, sizeof(cell*) * depth);
+			ends = tmp;
+			max_depth = max;
+		}
+
+		ends[depth++] = upto;
+		c++;
 	}
 
-	return n;
+	if (ends != ends_local)
+		TPL_free(ends);
+
+	*copying = n;
+	return ok;
 }
 
 void compile_clause(predicate *pr, clause *cl, cell *body)
@@ -784,7 +825,14 @@ void compile_clause(predicate *pr, clause *cl, cell *body)
 		return;
 
 	pl_idx num_cells = cl->cidx - (body - cl->cells);
-	size_t max_cells = (size_t)num_cells * 100 + 2 * copying_cells(body);
+	size_t copying;
+
+	// Deeper than the recursion limit, compile_term()'s calls could run out of C stack: the clause runs from its own cells
+
+	if (!compile_bounds(body, g_max_depth, &copying))
+		return;
+
+	size_t max_cells = (size_t)num_cells * 100 + 2 * copying;
 	cl->alt = TPL_malloc(sizeof(cell) * max_cells + 1024);
 
 	// The compiled body is an optimisation: query.c falls back to the

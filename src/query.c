@@ -983,48 +983,94 @@ static void resolve_control(query *q, cell *c)
 	}
 }
 
-// The right-hand chain, as in a long conjunction, is walked in a loop and
-// only a left operand recursed into, so the C stack grows with the left
-// nesting, not with the length of the goal.
+// The clone and the original are walked together, the clone's control constructs copied and the original's goals taken
+// by reference. A construct's right argument waits on a stack, as does its header for its length, so neither a long
+// conjunction nor a deep left nesting uses the C stack. Zero if a stack can't grow.
+
+typedef struct { cell *cl, *o; pl_ctx o_ctx; } body_goal;
+typedef struct { pl_idx pos; unsigned left; } body_header;
+
+static bool grow_stack(void **stk, void *local, size_t *max, size_t size)
+{
+	void *tmp = (*stk == local) ? TPL_malloc(size * *max * 2) : TPL_realloc(*stk, size * *max * 2);
+
+	if (!tmp)
+		return false;
+
+	if (*stk == local)
+		memcpy(tmp, local, size * *max);
+
+	*stk = tmp;
+	*max *= 2;
+	return true;
+}
 
 static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
 {
+	body_goal goals_local[64];
+	body_header headers_local[64];
+	body_goal *goals = goals_local;
+	body_header *headers = headers_local;
+	size_t ngoals = 0, max_goals = 64, nheaders = 0, max_headers = 64;
 	pl_idx n = 0;
-	unsigned spine = 0;
 
 	for (;;) {
 		o = deref(q, o, o_ctx);
 		o_ctx = q->latest_ctx;
 
-		if (!is_control_pair(cl) || !is_control_pair(o) || (o->val_off != cl->val_off))
-			break;
+		if (is_control_pair(cl) && is_control_pair(o) && (o->val_off == cl->val_off)) {
+			if (((ngoals == max_goals) && !grow_stack((void**)&goals, goals_local, &max_goals, sizeof(body_goal)))
+				|| ((nheaders == max_headers) && !grow_stack((void**)&headers, headers_local, &max_headers, sizeof(body_header)))) {
+				n = 0;
+				break;
+			}
 
-		if (dst) {
-			copy_cells(dst + n, cl, 1);
-			resolve_control(q, dst + n);
+			if (dst) {
+				copy_cells(dst + n, cl, 1);
+				resolve_control(q, dst + n);
+			}
+
+			cell *cl1 = cl + 1, *o1 = o + 1;
+			goals[ngoals++] = (body_goal){cl1 + cl1->num_cells, o1 + o1->num_cells, o_ctx};
+			headers[nheaders++] = (body_header){n, 2};
+			n++;
+			cl = cl1;
+			o = o1;
+			continue;
 		}
 
-		cell *cl1 = cl + 1, *o1 = o + 1;
-		n++;
-		n += body_cells(q, cl1, o1, o_ctx, dst ? dst + n : NULL);
-		cl = cl1 + cl1->num_cells;
-		o = o1 + o1->num_cells;
-		spine++;
+		if (dst) {
+			dup_cells_by_ref(dst + n, o, o_ctx, o->num_cells);
+
+			if (is_interned(dst + n) && !get_arity(dst + n) && (dst[n].val_off == g_cut_s))
+				resolve_control(q, dst + n);
+		}
+
+		n += o->num_cells;
+
+		// A header spans from itself to the end of its second goal
+
+		while (nheaders && !--headers[nheaders-1].left) {
+			if (dst)
+				dst[headers[nheaders-1].pos].num_cells = n - headers[nheaders-1].pos;
+
+			nheaders--;
+		}
+
+		if (!ngoals)
+			break;
+
+		ngoals--;
+		cl = goals[ngoals].cl;
+		o = goals[ngoals].o;
+		o_ctx = goals[ngoals].o_ctx;
 	}
 
-	if (dst) {
-		dup_cells_by_ref(dst + n, o, o_ctx, o->num_cells);
+	if (goals != goals_local)
+		TPL_free(goals);
 
-		if (is_interned(dst + n) && !get_arity(dst + n) && (dst[n].val_off == g_cut_s))
-			resolve_control(q, dst + n);
-	}
-
-	n += o->num_cells;
-
-	// Each header on the chain spans from itself to the end.
-
-	for (pl_idx pos = 0; dst && spine--; pos += 1 + dst[pos+1].num_cells)
-		dst[pos].num_cells = n - pos;
+	if (headers != headers_local)
+		TPL_free(headers);
 
 	return n;
 }
@@ -1032,10 +1078,11 @@ static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
 cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras)
 {
 	pl_idx n = body_cells(q, clone, p1, p1_ctx, NULL);
+	if (!n) return NULL;
 	cell *tmp = alloc_heap(q, n + extras);
 	if (!tmp) return NULL;
 	q->noskip = noskip;
-	body_cells(q, clone, p1, p1_ctx, tmp);
+	if (!body_cells(q, clone, p1, p1_ctx, tmp)) return NULL;
 	return tmp;
 }
 

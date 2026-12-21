@@ -2692,60 +2692,54 @@ static void mark_tail_call(cell *c)
 
 void mark_tail_positions(cell *body)
 {
-	// Each construct's last tail is looped rather than recursed, so a long conjunction can't exhaust the C stack
+	// One pass over the body's cells. A construct's goals that aren't tails come before those that are, so a tail goal
+	// is followed by the next one or by the end of its construct: nothing is recursed, however the constructs nest.
 
-	for (;;) {
-		if (!is_interned(body) || !get_arity(body)) {
-			mark_tail_call(body);
-			return;
+	const cell *end = body + body->num_cells;
+	cell *c = body;
+
+	while (c < end) {
+		if (!is_interned(c) || !get_arity(c)) {
+			mark_tail_call(c);
+			c += c->num_cells;
+			continue;
 		}
 
-		cell *arg1 = body + 1;
+		cell *arg1 = c + 1;
 		cell *arg2 = arg1 + arg1->num_cells;
 
-		if (is_named(body, g_conjunction_s) && (get_arity(body) == 2)) {
-			body = arg2;							// (_ , Tail)
+		if ((is_named(c, g_conjunction_s) || is_named(c, g_if_then_s) || is_named(c, g_soft_cut_s)
+			|| is_named(c, g_colon_s)) && (get_arity(c) == 2)) {
+			c = arg2;								// (_ , Tail), (_ -> Tail), _:Tail
 			continue;
 		}
 
-		if (is_named(body, g_disjunction_s) && (get_arity(body) == 2)) {
-			mark_tail_positions(arg1);				// (Tail ; _)
-			body = arg2;							// (_ ; Tail)
+		if (is_named(c, g_disjunction_s) && (get_arity(c) == 2)) {
+			c = arg1;								// (Tail ; Tail)
 			continue;
 		}
 
-		if ((is_named(body, g_if_then_s) || is_named(body, g_soft_cut_s))
-			&& (get_arity(body) == 2)) {
-			body = arg2;							// (_ -> Tail)
-			continue;
-		}
-
-		if (is_named(body, g_if_s) && (get_arity(body) == 3)) {
-			cell *arg3 = arg2 + arg2->num_cells;
-			mark_tail_positions(arg2);				// if(_, Tail, _)
-			body = arg3;							// if(_, _, Tail)
+		if (is_named(c, g_if_s) && (get_arity(c) == 3)) {
+			c = arg2;								// if(_, Tail, Tail)
 			continue;
 		}
 
 		// call/N run at run time hands its own mark on to the goal it builds (bif_iso_call_n())
 
-		if (is_named(body, g_call_s)) {
-			body->flags |= FLAG_INTERNED_TAIL_CALL;
+		if (is_named(c, g_call_s)) {
+			c->flags |= FLAG_INTERNED_TAIL_CALL;
 
-			if (get_arity(body) > 1)
-				return;
+			if (get_arity(c) == 1) {
+				c = arg1;							// call(Tail)
+				continue;
+			}
 
-			body = arg1;							// call(Tail)
+			c += c->num_cells;
 			continue;
 		}
 
-		if (is_named(body, g_colon_s) && (get_arity(body) == 2)) {
-			body = arg2;							// _:Tail
-			continue;
-		}
-
-		mark_tail_call(body);
-		return;
+		mark_tail_call(c);
+		c += c->num_cells;
 	}
 }
 
@@ -2939,39 +2933,23 @@ static inline bool is_body_construct(const cell *c)
 
 static bool intern_body_goals(module *m, cell *body)
 {
+	// One pass over the body's cells, a construct's goals following it, so nothing is recursed however they nest
+
+	const cell *end = body + body->num_cells;
 	bool any = false;
 
-	for (;;) {
-		if (is_cstring(body) && !is_string(body)) {
-			convert_owned_to_literal(m, body);
-			return true;
-		}
-
-		if (!is_body_construct(body))
-			return any;
-
-		cell *arg1 = body + 1;
-		cell *arg2 = arg1 + arg1->num_cells;
-
-		if (is_named(body, g_colon_s)) {
-			body = arg2;					// M:Goal
-			continue;
-		}
-
-		// The goal on the left is nearly always a plain one, so it's seen to here rather than by a call
-
-		if (is_cstring(arg1) && !is_string(arg1)) {
-			convert_owned_to_literal(m, arg1);
+	for (cell *c = body; c < end;) {
+		if (is_cstring(c) && !is_string(c)) {
+			convert_owned_to_literal(m, c);
 			any = true;
-		} else if (is_body_construct(arg1))
-			any |= intern_body_goals(m, arg1);
-
-		if (get_arity(body) == 3) {
-			any |= intern_body_goals(m, arg2);	// if(_, Then, _)
-			body = arg2 + arg2->num_cells;
-		} else
-			body = arg2;
+			c += c->num_cells;
+		} else if (is_body_construct(c))
+			c = is_named(c, g_colon_s) ? c + 1 + c[1].num_cells : c + 1;	// M:Goal's M is no goal
+		else
+			c += c->num_cells;
 	}
+
+	return any;
 }
 
 static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consulting)

@@ -76,19 +76,27 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 	return true;
 }
 
-// Whether a control construct holds a variable where a goal goes, so it
-// has to be run as a body rebuilt with that variable dereferenced. It only
-// walks the term's own cells, without following bindings, so it ends.
+// Whether a control construct holds a variable where a goal goes, so it has to be run as a body rebuilt with that
+// variable dereferenced. One pass over the term's own cells, a construct's goals following it, without following
+// bindings, so it ends and uses no C stack however the constructs nest.
 
 static bool control_has_var(const cell *c)
 {
-	while (is_control_pair(c)) {
-		const cell *c1 = c + 1, *c2 = c1 + c1->num_cells;
+	if (!is_control_pair(c))
+		return false;
 
-		if (is_var(c1) || is_var(c2) || control_has_var(c1))
+	const cell *end = c + c->num_cells;
+
+	while (c < end) {
+		if (is_control_pair(c)) {
+			c++;
+			continue;
+		}
+
+		if (is_var(c))
 			return true;
 
-		c = c2;							// the right-hand chain in a loop, as body_cells() has it
+		c += c->num_cells;
 	}
 
 	return false;
