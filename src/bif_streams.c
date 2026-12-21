@@ -4905,7 +4905,7 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 	bool has_var, is_partial, free_src = false;
 	size_t srclen;
 
-	if (is_atom(p_chars) && !is_string(p_chars)) {
+	if (is_iso_atom(p_chars)) {
 		if (!strcmp(C_STR(q, p_chars), "[]")) {
 			cell tmp;
 			make_atom(&tmp, g_eof_s);
@@ -5039,7 +5039,7 @@ static bool bif_read_term_from_chars_3(query *q)
 	size_t len;
 	bool has_var, is_partial;
 
-	if (is_atom(p_chars) && !is_string(p_chars)) {
+	if (is_iso_atom(p_chars)) {
 		if (!strcmp(C_STR(q, p_chars), "[]")) {
 			cell tmp;
 			make_atom(&tmp, g_eof_s);

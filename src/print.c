@@ -1931,7 +1931,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 
 static bool is_atom_operand(const cell *c)
 {
-	return is_atom(c) && !is_string(c);
+	return is_iso_atom(c);
 }
 
 // is_negative() leaves out rationals, which need the same spacing when written

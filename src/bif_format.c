@@ -641,7 +641,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 							err = "representation_error";
 							expected = "character_code";
 						}
-					} else if (is_atom(h) && !is_string(h)) {
+					} else if (is_iso_atom(h)) {
 						if (C_STRLEN_UTF8(h) != 1)
 							expected = "character";
 					} else

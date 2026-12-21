@@ -705,10 +705,10 @@ static bool bif_iso_atom_chars_2(query *q)
 
 			// A string "a" is the list [a], not the char a: atom_chars(A, ["a"]) gave a
 
-			if ((!is_atom(head) || is_string(head)) && is_var(p1))
+			if (!is_iso_atom(head) && is_var(p1))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
-			if ((!is_atom(head) || is_string(head)) && !is_var(head))
+			if (!is_iso_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
 			// '' is no character: len_char_utf8() counts its terminating NUL as one, so the NUL went into the atom.
@@ -731,14 +731,6 @@ static bool bif_iso_atom_chars_2(query *q)
 
 		p2 = save_p2;
 		p2_ctx = save_p2_ctx;
-	}
-
-	if (is_string(p2) && is_var(p1)) {
-		cell tmp = *p2;
-		tmp.flags &= ~FLAG_CSTR_STRING;
-		set_arity(&tmp, 0);
-		bool ok = unify(q, p1, p1_ctx, p2, q->st.cur_ctx);
-		return ok;
 	}
 
 	if (!is_var(p2) && is_var(p1)) {
@@ -824,10 +816,10 @@ static bool bif_iso_number_chars_2(query *q)
 
 			// A string "a" is the list [a], not the char a: atom_chars(A, ["a"]) gave a
 
-			if ((!is_atom(head) || is_string(head)) && is_var(p1))
+			if (!is_iso_atom(head) && is_var(p1))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
-			if ((!is_atom(head) || is_string(head)) && !is_var(head))
+			if (!is_iso_atom(head) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
 			// != as char_code/2 has it: len_char_utf8() counts ''s terminating NUL, so < took '' for a character,
@@ -7455,7 +7447,7 @@ static bool bif_term_hash_2(query *q)
 		char tmpbuf[256];
 		snprintf(tmpbuf, sizeof(tmpbuf), "%"PRId64"", (int64_t)get_smallint(p1));
 		make_int(&tmp, fnv1a_64(tmpbuf, strlen(tmpbuf)));
-	} else if (is_atom(p1) && !is_string(p1)) {
+	} else if (is_iso_atom(p1)) {
 		make_int(&tmp, fnv1a_64(C_STR(q, p1), C_STRLEN(q, p1)));
 	} else {
 		// Canonical, so a packed list prints as its unpacked equal does: written, "abc" and [a,b,c] differed
