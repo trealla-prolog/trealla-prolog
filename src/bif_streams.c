@@ -4825,6 +4825,15 @@ static bool bif_iso_set_stream_position_2(query *q)
 
 	stream_clear_unget(str);
 	str->invalid_pending = false;
+	str->at_end_of_file = false;
+
+	// Nor the rest of a line read/1 took off the stream: get_char/2 read on from it, not from the new position
+
+	if (str->p) {
+		str->p->srcptr = NULL;
+		str->p->did_getline = false;
+	}
+
 	return true;
 }
 
