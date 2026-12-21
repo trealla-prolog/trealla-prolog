@@ -332,14 +332,6 @@ bool bif_sleep_1(query *q)
 	return true;
 }
 
-static bool bif_now_0(query *q)
-{
-	pl_int secs = wall_time_in_usec() / 1000 / 1000;
-	q->accum.tag = TAG_INT;
-	set_smallint(&q->accum, secs);
-	return true;
-}
-
 static bool bif_now_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
@@ -2524,7 +2516,6 @@ builtins g_os_bifs[] =
 	{"setenv", 2, bif_setenv_2, "+atom,+atom", false, false, BLAH},
 	{"unsetenv", 1, bif_unsetenv_1, "+atom", false, false, BLAH},
 	{"sleep", 1, bif_sleep_1, "+number", false, false, BLAH},
-	{"now", 0, bif_now_0, NULL, false, false, BLAH},
 	{"now", 1, bif_now_1, "-integer", false, false, BLAH},
 	{"time", 1, bif_time_1, ":callable", false, false, BLAH},
 	{"get_time", 1, bif_get_time_1, "-float", false, false, BLAH},
