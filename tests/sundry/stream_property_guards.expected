@@ -1,0 +1,14 @@
+domain_error(stream_property,mode)
+domain_error(stream_property,foo(_26))
+domain_error(stream_property,mode)
+domain_error(stream_property,put(_26))
+yes(stream_property('$stream'(0),input))
+yes(stream_property('$stream'(0),mode(read)))
+no
+yes(stream_property('$stream'(3),mode(read)))
+no
+no
+no
+no
+no
+yes(stream_property('$engine'(4),engine(true)))

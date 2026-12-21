@@ -861,17 +861,58 @@ static bool del_stream_properties(query *q, int n)
 	return true;
 }
 
+// The properties stream_property/2 knows: input and output alone, the rest with one argument; any other is a domain error
+
+static bool is_stream_property(query *q, cell *p)
+{
+	static const char *props[] = {
+		"alias", "file_name", "file_no", "file", "mode", "engine", "bom", "type", "reposition", "encoding",
+		"newline", "timeout", "eof_action", "end_of_stream", "position", "line_count", NULL
+	};
+
+	if (!is_callable(p))
+		return false;
+
+	if (!get_arity(p))
+		return !CMP_STRING_TO_CSTR(q, p, "input") || !CMP_STRING_TO_CSTR(q, p, "output");
+
+	if (get_arity(p) != 1)
+		return false;
+
+	for (int i = 0; props[i]; i++) {
+		if (!CMP_STRING_TO_CSTR(q, p, props[i]))
+			return true;
+	}
+
+	return false;
+}
+
 static bool do_stream_property(query *q)
 {
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,any);
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
-	cell *c = p1 + 1;
-	c = deref(q, c, p1_ctx);
+
+	// An engine, or an alias/2 slot, has no file, mode or position
+
+	if (!get_arity(p1)) {
+		if (!str->mode)
+			return false;
+
+		if (!CMP_STRING_TO_CSTR(q, p1, "input"))
+			return !strcmp(str->mode, "read");
+
+		return strcmp(str->mode, "read");
+	}
+
+	cell *c = deref(q, p1 + 1, p1_ctx);
 	pl_ctx c_ctx = q->latest_ctx;
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "file_name")) {
+		if (!str->filename)
+			return false;
+
 		cell tmp;
 		make_cstring(&tmp, str->filename);
 		bool ok = unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
@@ -917,6 +958,9 @@ static bool do_stream_property(query *q)
 	}
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "mode")) {
+		if (!str->mode)
+			return false;
+
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, str->mode));
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
@@ -968,12 +1012,6 @@ static bool do_stream_property(query *q)
 
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
-
-	if (!CMP_STRING_TO_CSTR(q, p1, "input"))
-		return !strcmp(str->mode, "read");
-
-	if (!CMP_STRING_TO_CSTR(q, p1, "output"))
-		return strcmp(str->mode, "read");
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "eof_action") && is_stream(pstr)) {
 		cell tmp;
@@ -1033,6 +1071,9 @@ static bool do_stream_property(query *q)
 	}
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "position") && !is_var(pstr)) {
+		if (!str->is_string && !str->fp_out)
+			return false;
+
 		pl_int pos = stream_tell(str);
 
 		if (stream_has_unget(str))
@@ -1073,11 +1114,6 @@ static void clear_streams_properties(query *q)
 	}
 }
 
-static const char *s_properties =
-	"alias,file_name,mode,encoding,type,line_count,"			\
-	"position,reposition,end_of_stream,eof_action,"				\
-	"input,output,newline,engine,skiplist,timeout";
-
 static bool bif_iso_stream_property_2(query *q)
 {
 	GET_FIRST_ARG(pstr,any);
@@ -1090,10 +1126,7 @@ static bool bif_iso_stream_property_2(query *q)
 			return throw_error(q, pstr, q->st.cur_ctx, "domain_error", "stream");
 	}
 
-	if (get_arity(p1) > 1)
-		return throw_error(q, p1, p1_ctx, "domain_error", "stream_property");
-
-	if (!is_var(p1) && !is_callable(p1))
+	if (!is_var(p1) && !is_stream_property(q, p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "stream_property");
 
 	if (!is_var(pstr) && !is_var(p1))
@@ -1117,10 +1150,6 @@ static bool bif_iso_stream_property_2(query *q)
 
 	if (match_clause(q, q->pl->user_m, tmp, q->st.cur_ctx, NULL, DO_CLAUSE) != true) {
 		clear_streams_properties(q);
-
-		if (is_callable(p1) && !strstr(s_properties, C_STR(q, p1)))
-			return throw_error(q, p1, p1_ctx, "domain_error", "stream_property");
-
 		return false;
 	}
 
