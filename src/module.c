@@ -4077,6 +4077,7 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 	parser *p = parser_create(m);
 	if (!p) return NULL;
 	p->is_reconsult = reload;
+	int save_if_depth = m->if_depth;
 	const char *save_filename = m->filename;
 	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
 	if (!including) m->filename = g_load_source = set_known(m, filename);
@@ -4117,6 +4118,15 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 			fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", filename, p->line_num);
 
 		p->error = true;
+	}
+
+	// An if left open blocked all that was loaded into the module after this file: as in SWI, reported and closed
+
+	int if_base = p->m == m ? save_if_depth : 0;
+
+	if (!g_tpl_interrupt && (p->m->if_depth > if_base)) {
+		fprintf(stderr, "Error: unterminated conditional compilation, %s:%d\n", filename, p->line_num);
+		p->m->if_depth = if_base;
 	}
 
 	module *save_m = p->m;

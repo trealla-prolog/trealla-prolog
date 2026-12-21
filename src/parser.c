@@ -871,6 +871,24 @@ static bool conditionals(parser *p, cell *d)
 
 	const char *dirname = C_STR(p, c);
 
+	bool is_if = !strcmp(dirname, "if") && (get_arity(c) == 1);
+	bool is_elif = !strcmp(dirname, "elif") && (get_arity(c) == 1);
+	bool is_else = !strcmp(dirname, "else") && (get_arity(c) == 0);
+	bool is_endif = !strcmp(dirname, "endif") && (get_arity(c) == 0);
+
+	// A stray elif, else or endif took the depth below zero, or blocked everything after it, and too many ifs ran
+	// past the arrays: as in SWI, reported and ignored
+
+	if (is_if && (p->m->if_depth >= (MAX_IF_DEPTH - 1))) {
+		fprintf(stderr, "Error: conditional compilation nested too deeply, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		return true;
+	}
+
+	if ((is_elif || is_else || is_endif) && (p->m->if_depth <= 0)) {
+		fprintf(stderr, "Error: :- %s without :- if, %s:%d\n", dirname, get_loaded(p->m, p->m->filename), p->line_num);
+		return true;
+	}
+
 	if (!strcmp(dirname, "if") && (get_arity(c) == 1) && !p->m->ifs_blocked[p->m->if_depth]) {
 		bool ok = goal_run(p, FIRST_ARG(c));
 		p->m->ifs_blocked[++p->m->if_depth] = !ok;

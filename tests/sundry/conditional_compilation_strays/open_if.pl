@@ -1,0 +1,2 @@
+:- if(fail).
+hidden.
