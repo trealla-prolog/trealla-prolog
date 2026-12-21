@@ -6313,6 +6313,7 @@ next_token:
 			st.arg_idx = p->cl->cidx;
 			p->start_term = last_op = true;
 			st.last_postfix = false;	// a - starting the next element is prefix: [a xf,-b]
+			st.last_prefix = false;		// nor did the last element's prefix op come just before: [-, :-]
 			last_num = false;
 			p->last_close = false;
 			continue;
@@ -6357,6 +6358,7 @@ next_token:
 			p->last_close = false;
 			last_op = true;
 			st.last_postfix = false;	// as above: f(a xf,-b), [a xf|-1]
+			st.last_prefix = false;		// as above: f(-, :-) read :- as an operand of the -
 			last_num = false;
 			continue;
 		}
