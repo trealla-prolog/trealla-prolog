@@ -1,0 +1,6 @@
+domain_error(stream_option,bad)
+domain_error(stream_option,type(x))
+instantiation_error
+domain_error(stream_option,bad)
+ok
+ok

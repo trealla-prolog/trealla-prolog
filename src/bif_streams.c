@@ -5616,19 +5616,9 @@ static bool bif_read_file_to_string_3(query *q)
 	GET_FIRST_ARG(p1,source_sink);
 	GET_NEXT_ARG(p2,var);
 	GET_NEXT_ARG(p3,list_or_nil);
-	char *filename;
-	char *src = NULL;
 
-	if (is_iso_list(p1)) {
-		size_t len = scan_is_chars_list(q, p1, p1_ctx, true);
-
-		if (!len)
-			return throw_error(q, p1, p1_ctx, "type_error", "atom");
-
-		src = chars_list_to_string(q, p1, p1_ctx);
-		filename = src;
-	} else
-		filename = src = DUP_STRING(q, p1);
+	if (is_iso_list(p1) && !scan_is_chars_list(q, p1, p1_ctx, true))
+		return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 	bool bom_specified = false, use_bom = false, is_binary = false;
 	PROLOG_LIST_HANDLER(p3);
@@ -5670,6 +5660,11 @@ static bool bif_read_file_to_string_3(query *q)
 			return throw_error(q, p3, p3_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
 	}
 
+	// The name copied once the options are read: copied first, it was lost to an option's error
+
+	char *src = is_iso_list(p1) ? chars_list_to_string(q, p1, p1_ctx) : DUP_STRING(q, p1);
+	CHECKED(src);
+	const char *filename = src;
 	FILE *fp = fopen(filename, is_binary?"rb":"r");
 	TPL_free(src);
 
