@@ -1425,8 +1425,8 @@ static void print_string_list(query *q, cell *c, bool cons, int running, unsigne
 			emit(q, "'");
 			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
 			emit(q, "'");
-		} else{
-			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
+		} else {
+			emit_n(q, C_STR(q, h), C_STRLEN(q, h));		// as is, as a char atom unquoted: escaped, "a\nb" wrote [a,\n,b]
 		}
 
 		c = PROLOG_LIST_TAIL(c);
