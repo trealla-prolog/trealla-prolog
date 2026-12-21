@@ -6782,8 +6782,10 @@ static bool bif_access_file_2(query *q)
 		amode = W_OK;
 	else if (!CMP_STRING_TO_CSTR(q, p2, "append"))
 		amode = W_OK;
-	else if (!CMP_STRING_TO_CSTR(q, p2, "execute"))
+	else if (!CMP_STRING_TO_CSTR(q, p2, "execute") || !CMP_STRING_TO_CSTR(q, p2, "search"))
 		amode = X_OK;
+	else if (!CMP_STRING_TO_CSTR(q, p2, "exist"))	// as in SWI, with search: tested below, they were a domain_error
+		amode = F_OK;
 	else if (!CMP_STRING_TO_CSTR(q, p2, "none")) {
 		TPL_free(filename);
 		return true;
@@ -6795,9 +6797,14 @@ static bool bif_access_file_2(query *q)
 	struct stat st = {0};
 	int status = stat(filename, &st);
 
-	if (status && (!CMP_STRING_TO_CSTR(q, p2, "read") || !CMP_STRING_TO_CSTR(q, p2, "exist") || !CMP_STRING_TO_CSTR(q, p2, "execute") || !CMP_STRING_TO_CSTR(q, p2, "none"))) {
+	if (status && (!CMP_STRING_TO_CSTR(q, p2, "read") || !CMP_STRING_TO_CSTR(q, p2, "exist") || !CMP_STRING_TO_CSTR(q, p2, "execute") || !CMP_STRING_TO_CSTR(q, p2, "search") || !CMP_STRING_TO_CSTR(q, p2, "none"))) {
 		TPL_free(filename);
 		return false;
+	}
+
+	if ((amode == F_OK) || (!CMP_STRING_TO_CSTR(q, p2, "search") && !S_ISDIR(st.st_mode))) {
+		TPL_free(filename);
+		return amode == F_OK;
 	}
 
 	if (status && (!CMP_STRING_TO_CSTR(q, p2, "write") || !CMP_STRING_TO_CSTR(q, p2, "append"))) {
