@@ -751,9 +751,7 @@ bool is_closed_stream(prolog *pl, cell *p1)
 static void add_stream_properties(query *q, int n)
 {
 	stream *str = &q->pl->streams[n];
-	char tmpbuf[1024*8];
-	char *dst = tmpbuf;
-	*dst = '\0';
+	SB(pr);					// not a fixed buffer: a long alias or file name ran past one
 	off_t pos = !str->is_socket && !str->is_engine ? stream_tell(str) : 0;
 	bool at_end_of_file = false;
 
@@ -784,7 +782,7 @@ static void add_stream_properties(query *q, int n)
 	while (sl_next(iter, NULL)) {
 		const char *alias = sl_key(iter);
 		char *dst2 = formatted(alias, strlen(alias), false, false);
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, alias('%s')).\n", n, dst2);
+		SB_sprintf(pr, "'$stream_property'(%d, alias('%s')).\n", n, dst2);
 		TPL_free(dst2);
 	}
 
@@ -793,56 +791,61 @@ static void add_stream_properties(query *q, int n)
 	if (!str->is_engine) {
 		if (str->filename) {
 			char *dst2 = formatted(str->filename, strlen(str->filename), false, false);
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, file_name('%s')).\n", n, dst2);
+			SB_sprintf(pr, "'$stream_property'(%d, file_name('%s')).\n", n, dst2);
 			TPL_free(dst2);
 		}
 
 		if (!str->is_string)
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, file_no(%u)).\n", n, stream_fileno(str));
+			SB_sprintf(pr, "'$stream_property'(%d, file_no(%u)).\n", n, stream_fileno(str));
 
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, file(%llu)).\n", n, (unsigned long long)(size_t)str->fp_in);
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, mode(%s)).\n", n, str->mode);
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, type(%s)).\n", n, str->binary ? "binary" : "text");
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, line_count(%d)).\n", n, str->p ? str->p->line_num : 1);
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, position(%llu)).\n", n, (unsigned long long)(pos != -1 ? pos : 0));
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, reposition(%s)).\n", n, (n < 3) || str->is_socket ? "false" : "true");
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, end_of_stream(%s)).\n", n, str->at_end_of_file ? "past" : at_end_of_file ? "at" : "not");
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, eof_action(%s)).\n", n, str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
+		SB_sprintf(pr, "'$stream_property'(%d, file(%llu)).\n", n, (unsigned long long)(size_t)str->fp_in);
+		SB_sprintf(pr, "'$stream_property'(%d, mode(%s)).\n", n, str->mode);
+		SB_sprintf(pr, "'$stream_property'(%d, type(%s)).\n", n, str->binary ? "binary" : "text");
+		SB_sprintf(pr, "'$stream_property'(%d, line_count(%d)).\n", n, str->p ? str->p->line_num : 1);
+		SB_sprintf(pr, "'$stream_property'(%d, position(%llu)).\n", n, (unsigned long long)(pos != -1 ? pos : 0));
+		SB_sprintf(pr, "'$stream_property'(%d, reposition(%s)).\n", n, (n < 3) || str->is_socket ? "false" : "true");
+		SB_sprintf(pr, "'$stream_property'(%d, end_of_stream(%s)).\n", n, str->at_end_of_file ? "past" : at_end_of_file ? "at" : "not");
+		SB_sprintf(pr, "'$stream_property'(%d, eof_action(%s)).\n", n, str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
 
 		// Seconds as SWI gives them, written digit by digit so no locale's decimal comma gets in.
 
-		if (str->timeout_ms < 0)
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, timeout(infinite)).\n", n);
-		else
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, timeout(%d.%03d)).\n", n, str->timeout_ms / 1000, str->timeout_ms % 1000);
-
-		if (!str->binary) {
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, bom(%s)).\n", n, str->bom ? "true" : "false");
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, encoding('%s')).\n", n, "UTF-8");
+		if (str->timeout_ms < 0) {
+			SB_sprintf(pr, "'$stream_property'(%d, timeout(infinite)).\n", n);
+		} else {
+			SB_sprintf(pr, "'$stream_property'(%d, timeout(%d.%03d)).\n", n, str->timeout_ms / 1000, str->timeout_ms % 1000);
 		}
 
-		if (!strcmp(str->mode, "read"))
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, input).\n", n);
-		else
-			dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, output).\n", n);
+		if (!str->binary) {
+			SB_sprintf(pr, "'$stream_property'(%d, bom(%s)).\n", n, str->bom ? "true" : "false");
+			SB_sprintf(pr, "'$stream_property'(%d, encoding('%s')).\n", n, "UTF-8");
+		}
 
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, newline(%s)).\n", n, "posix");
+		if (!strcmp(str->mode, "read")) {
+			SB_sprintf(pr, "'$stream_property'(%d, input).\n", n);
+		} else {
+			SB_sprintf(pr, "'$stream_property'(%d, output).\n", n);
+		}
+
+		SB_sprintf(pr, "'$stream_property'(%d, newline(%s)).\n", n, "posix");
 	}
 
 	if (str->is_engine)
-		dst += snprintf(dst, sizeof(tmpbuf)-strlen(tmpbuf), "'$stream_property'(%d, engine(true)).\n", n);
+		SB_sprintf(pr, "'$stream_property'(%d, engine(true)).\n", n);
 
 	// The facts live in user, where '$stream_property'/2 is dynamic, whatever module calls stream_property/2
 
 	parser *p = parser_create(q->pl->user_m);
 
-	if (!p)
+	if (!p) {
+		SB_free(pr);
 		return;
+	}
 
-	p->srcptr = tmpbuf;
+	p->srcptr = (char*)SB_cstr(pr);
 	p->is_consulting = true;
 	tokenize(p, false, false);
 	parser_destroy(p);
+	SB_free(pr);
 }
 
 static bool del_stream_properties(query *q, int n)
