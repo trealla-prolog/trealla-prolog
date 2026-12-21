@@ -1,0 +1,7 @@
+foo(10)-end_of_file
+x(1000)-end_of_file
+y(1000)-end_of_file
+syntax_error(read_term)-end_of_file
+syntax_error(read_term)-end_of_file
+syntax_error(number)-end_of_file
+syntax_error(read_term)-end_of_file

@@ -1463,6 +1463,7 @@ struct parser_ {
 	bool was_string:1;
 	bool was_partial:1;
 	bool did_getline:1;
+	bool num_getline:1;					// a digit group's layout left the line the number began on
 	bool already_loaded_error:1;
 	bool is_reconsult:1;				// consult/1 or make/0, not an import, may reload a module's file
 	bool v_owned:1;						// v holds a bigint or rational no cell has taken yet

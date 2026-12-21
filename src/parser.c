@@ -4387,6 +4387,10 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 		if (last_ch == '_') {
 			p->srcptr = (char*)src;
 			src = eat_space(p);
+
+			// At the end of the text src may be a "" of eat_space()'s own, with no getline
+			if (p->did_getline || p->error || !*src)
+				p->num_getline = true;
 		}
 	}
 
@@ -4427,6 +4431,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 {
 	set_smallint(&p->v, 0);
 	p->v.flags = 0;
+	p->num_getline = false;
 	const char *s = *srcptr;
 
 	if (*s == '.')
@@ -4669,6 +4674,18 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	// 8.16.7.3 e (issue #1140). Which limit depends on the sign, as
 	// with min_integer/max_integer: strtod only ever sees the digits
 	// here, the sign is carried in neg.
+
+	// strtod() starts again from tmpptr, which a digit group's line break left in an old line
+
+	if (p->num_getline && s && ((*s == '.') || (*s == 'e') || (*s == 'E')) && isdigit((unsigned char)s[1])) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+		p->error_desc = "number";
+		p->error = true;
+		mp_int_clear(&v2);
+		return false;
+	}
 
 	if (p->flags.json && s && ((*s == 'e') || (*s == 'E')) && isdigit((unsigned char)s[1])) {
 		p->v.tag = TAG_FLOAT;
@@ -5149,7 +5166,12 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	if ((*src != '-') && parse_number(p, &src, neg)) {
 		if (neg) p->cl->cidx--;
 
-		if (p->q && !SB_try_strcatn(p->token, tmpptr, src-tmpptr)) {
+		// The number's text is gone when a digit group crossed a line: src is then in another buffer than tmpptr,
+		// and src-tmpptr was any size. The value is in p->v; the token's text is only for messages.
+
+		if (p->num_getline) {
+			SB_strcpy(p->token, "0");
+		} else if (p->q && !SB_try_strcatn(p->token, tmpptr, src-tmpptr)) {
 			SB_free(p->token);
 			(void)throw_error(p->q, p->q->st.instr, p->q->st.cur_ctx,
 				"resource_error", "memory");
