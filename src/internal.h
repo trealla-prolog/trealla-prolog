@@ -1444,6 +1444,7 @@ struct parser_ {
 	query *q;
 	char *save_line, *srcptr, *error_desc;
 	const char *error_type;				// NULL means syntax_error
+	const char *num_line;				// where a digit group's layout went on to, in another line or at the end
 	size_t token_size, n_line, pos_start;
 	size_t line_len;					// save_line's length as read: a NUL in it is a character, see buffered_left()
 	unsigned line_num, line_num_start;

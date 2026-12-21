@@ -4409,8 +4409,10 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 			src = eat_space(p);
 
 			// At the end of the text src may be a "" of eat_space()'s own, with no getline
-			if (p->did_getline || p->error || !*src)
+			if (p->did_getline || p->error || !*src) {
 				p->num_getline = true;
+				p->num_line = p->srcptr;
+			}
 		}
 	}
 
@@ -4423,7 +4425,11 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 		return;
 	}
 
-	if ((base != 16) && !isdigit((unsigned char)src[-1]))
+	// Not back past the start of a new line: src[-1] was outside it, and in WASM '1_\n' read as incomplete
+
+	if (src == p->num_line)
+		;
+	else if ((base != 16) && !isdigit((unsigned char)src[-1]))
 		src--;
 	else if ((base == 16) && !isxdigit((unsigned char)src[-1]))
 		src--;
@@ -4477,6 +4483,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	set_smallint(&p->v, 0);
 	p->v.flags = 0;
 	p->num_getline = false;
+	p->num_line = NULL;
 	const char *s = *srcptr;
 
 	if (*s == '.')
@@ -4850,7 +4857,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	int ch;
 	p->v.tag = rat ? TAG_RATIONAL : TAG_INT;
 
-	if ((s[-1] == '.') || isspace((unsigned char)s[-1]))
+	if ((s != p->num_line) && ((s[-1] == '.') || isspace((unsigned char)s[-1])))
 		s--;
 
 	*srcptr = s;
