@@ -56,6 +56,13 @@ static bool get_host_port(query *q, cell *p1, pl_ctx p1_ctx, char hostname[1024]
 	return !hp->err;
 }
 
+// A source's text, a chars list's included: copied as an atom, a list's was its functor's, so a socket was named '.'
+
+static char *source_text(query *q, cell *c, pl_ctx c_ctx)
+{
+	return is_iso_list(c) ? chars_list_to_string(q, c, c_ctx) : DUP_STRING(q, c);
+}
+
 static bool is_host_port(query *q, cell *c)
 {
 	return is_compound(c) && (get_arity(c) == 2) && !CMP_STRING_TO_CSTR(q, c, ":");
@@ -314,7 +321,7 @@ static bool bif_sys_server_3(query *q)
 	stream *str = &q->pl->streams[n];
 	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
 	sl_app(str->alias, TPL_strdup(hostname), NULL);
-	CHECKED(str->filename = named ? TPL_strdup(name) : DUP_STRING(q, p1));
+	CHECKED(str->filename = named ? TPL_strdup(name) : source_text(q, p1, p1_ctx));
 	CHECKED(str->mode = TPL_strdup("update"));
 	str->is_socket = true;
 	str->nodelay = nodelay;
@@ -699,8 +706,8 @@ static bool bif_sys_client_5(query *q)
 
 	stream *str = &q->pl->streams[n];
 	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	sl_app(str->alias, named ? TPL_strdup(name) : DUP_STRING(q, p1), NULL);
-	CHECKED(str->filename = named ? TPL_strdup(name) : DUP_STRING(q, p1));
+	sl_app(str->alias, named ? TPL_strdup(name) : source_text(q, p1, p1_ctx), NULL);
+	CHECKED(str->filename = named ? TPL_strdup(name) : source_text(q, p1, p1_ctx));
 	CHECKED(str->mode = TPL_strdup("update"));
 	str->is_socket = true;
 	str->nodelay = nodelay;
