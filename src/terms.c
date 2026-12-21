@@ -404,7 +404,7 @@ LOOP:
 		const char *src = C_STR(q, head);
 		size_t len_src = C_STRLEN(q, head);
 		const char *save_src = src;
-		const bool bytes = is_bytes(head);
+		const bool bytes = is_bytes(head), codes = is_codes(head);
 
 		while ((max-- > 0) && (len_src > 0)) {
 			size_t len = bytes ? 1 : len_char_utf8(src);
@@ -422,10 +422,13 @@ LOOP:
 		} else {
 			make_stringn(tmp, src, C_STRLEN(q, head) - (src-save_src));
 
-			// The rest is walked as the whole is
+			// The rest is walked as the whole is, and holds codes if it did: nth0(1, Codes, X) gave the char
 
 			if (bytes && is_string(tmp))
 				tmp->flags |= FLAG_CSTR_BYTES;
+
+			if (codes && is_string(tmp))
+				tmp->flags |= FLAG_CSTR_CODES;
 		}
 
 		*skip += offset;
@@ -472,11 +475,14 @@ LOOP:
 	}
 
 	if (done) {
+		// What max leaves goes into a string tail, as above: all of it was skipped, so nth0(3, [a,b|"cdef"], X) failed
+
 		if (is_string(fast)) {
-			cnt += C_STRLEN_UTF8(fast);
-			*skip = cnt;
-			make_atom(tmp, g_nil_s);
-			return tmp;
+			head = fast;
+			*head_ctx = fast_ctx;
+			max -= cnt;
+			offset = cnt;
+			goto LOOP;
 		}
 
 		*skip = cnt;
