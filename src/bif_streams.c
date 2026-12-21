@@ -6389,14 +6389,17 @@ static bool bif_absolute_file_name_3(query *q)
 		char *dst = envbuf;
 		s++;
 
-		while (*s && (*s != '/') && (*s != '\\') && ((dst-envbuf-1) != sizeof(envbuf)))
+		while (*s && (*s != '/') && (*s != '\\') && ((size_t)(dst - envbuf) < (sizeof(envbuf) - 1)))
 			*dst++ = *s++;
+
+		// A name too long for the buffer names no variable: the bound let it run two bytes past
+		bool too_long = *s && (*s != '/') && (*s != '\\');
 
 		if ((*s == '\\') || (*s == '/'))
 			s++;
 
 		*dst = '\0';
-		char *ptr = getenv(envbuf);
+		char *ptr = too_long ? NULL : getenv(envbuf);
 
 		if (!ptr) {
 			TPL_free(here);
