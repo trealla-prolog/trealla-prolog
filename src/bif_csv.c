@@ -251,10 +251,28 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 
 	SB_free(pr);
 
+	// No fields, as in a blank line trimmed: nothing was put on the heap, and ending it gave what was there before
+
+	if (first && !p2)
+		return true;
+
 	if ((params->arity > 0) && (args != params->arity)) {
 		cell tmp;
 		make_int(&tmp, params->arity);
 		return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "row_arity");
+	}
+
+	if (first) {
+		cell tmp;
+
+		if (params->functor)
+			CHECKED(make_cstring(&tmp, params->functor));
+		else
+			make_atom(&tmp, g_nil_s);
+
+		bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);
+		return ok;
 	}
 
 	cell *l = params->functor ? end_structure_heap(q) : end_list(q);
