@@ -1212,20 +1212,6 @@ static cell *tbl_image(query *q, cell *c, pl_ctx ctx)
 // every existing reader can go on calling import_term() on it and
 // nothing else has to understand tries. The caller frees it.
 
-static void tbl_emit_term(cell *out, unsigned *oi, tnode **path, unsigned *pi)
-{
-	unsigned start = (*oi)++;
-	const cell *k = &path[(*pi)++]->key;
-	out[start] = *k;
-	share_cell(&out[start]);
-	unsigned arity = is_interned(k) ? get_arity(k) : 0;
-
-	for (unsigned a = 0; a < arity; a++)
-		tbl_emit_term(out, oi, path, pi);
-
-	out[start].num_cells = *oi - start;
-}
-
 static cell *tbl_reconstruct(query *q, tnode *leaf)
 {
 	(void)q;
@@ -1247,18 +1233,35 @@ static cell *tbl_reconstruct(query *q, tnode *leaf)
 	for (tnode *p = leaf; p; p = p->parent)
 		path[--i] = p;
 
-	// One trie node emits exactly one cell, so the path length IS the
-	// cell count - no second pass needed to size the term.
+	// One trie node emits exactly one cell, so the path, in prefix order, is the term's cells. Each one's length is set
+	// in a pass from the end, its arguments' lengths on a stack: recursing went a C frame deep per cell of a long list.
 
 	cell *out = TPL_malloc(sizeof(cell) * n);
+	unsigned *lens = TPL_malloc(sizeof(unsigned) * n);
 
-	if (!out) {
+	if (!out || !lens) {
+		TPL_free(out);
+		TPL_free(lens);
 		TPL_free(path);
 		return NULL;
 	}
 
-	unsigned oi = 0, pi = 0;
-	tbl_emit_term(out, &oi, path, &pi);
+	unsigned sp = 0;
+
+	for (unsigned j = n; j-- > 0;) {
+		const cell *k = &path[j]->key;
+		out[j] = *k;
+		share_cell(&out[j]);
+		unsigned arity = is_interned(k) ? get_arity(k) : 0, len = 1;
+
+		while (arity-- && sp)
+			len += lens[--sp];
+
+		out[j].num_cells = len;
+		lens[sp++] = len;
+	}
+
+	TPL_free(lens);
 	TPL_free(path);
 	return out;
 }
