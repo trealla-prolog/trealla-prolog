@@ -9036,7 +9036,7 @@ static bool bif_strip_module_3(query *q)
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1+1, p1_ctx);
 		pl_ctx cm_ctx = q->latest_ctx;
-		cell *ct = deref(q, p1+2, p1_ctx);
+		cell *ct = deref(q, p1+1+p1[1].num_cells, p1_ctx);		// past a compound module, as in f(x):g
 		pl_ctx ct_ctx = q->latest_ctx;
 
 		// As in SWI, the innermost of nested qualifications: a:b:c is b and c.
