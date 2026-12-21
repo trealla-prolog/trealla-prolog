@@ -1,0 +1,3 @@
+integer
+instantiation_error
+type_error(integer,a)

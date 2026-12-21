@@ -146,15 +146,17 @@ static bool bif_posix_mktime_2(query *q)
 	struct tm tm = {0};
 	cell *arg;
 
-	arg = deref(q, p1+1, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_sec = get_smallint(arg);
-	arg = deref(q, p1+2, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_min = get_smallint(arg);
-	arg = deref(q, p1+3, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_hour = get_smallint(arg);
-	arg = deref(q, p1+4, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_mday = get_smallint(arg);
-	arg = deref(q, p1+5, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_mon = get_smallint(arg);
-	arg = deref(q, p1+6, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_year = get_smallint(arg);
-	arg = deref(q, p1+7, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_wday = get_smallint(arg);
-	arg = deref(q, p1+8, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_yday = get_smallint(arg);
-	arg = deref(q, p1+9, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_isdst = get_smallint(arg);
+	// The arguments are p1's, not p2's: from another frame their bindings weren't seen
+
+	arg = deref(q, p1+1, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_sec = get_smallint(arg);
+	arg = deref(q, p1+2, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_min = get_smallint(arg);
+	arg = deref(q, p1+3, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_hour = get_smallint(arg);
+	arg = deref(q, p1+4, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_mday = get_smallint(arg);
+	arg = deref(q, p1+5, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_mon = get_smallint(arg);
+	arg = deref(q, p1+6, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_year = get_smallint(arg);
+	arg = deref(q, p1+7, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_wday = get_smallint(arg);
+	arg = deref(q, p1+8, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_yday = get_smallint(arg);
+	arg = deref(q, p1+9, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_isdst = get_smallint(arg);
 
 	time_t now = mktime(&tm);
 	cell tmp;
