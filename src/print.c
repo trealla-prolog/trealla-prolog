@@ -779,7 +779,9 @@ static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v, bool concise)
 	*dst = '\0';
 }
 
-static const char *varformat2(char *tmpbuf, size_t tmplen, cell *c)
+// '$VAR'(N) as a name: a letter, then N//26 when not zero, its digits as many as a bigint needs
+
+static void emit_varformat2(query *q, cell *c)
 {
 	mpz_t tmp;
 
@@ -790,15 +792,22 @@ static const char *varformat2(char *tmpbuf, size_t tmplen, cell *c)
 
 	mp_small num;
 	mp_int_mod_value(&tmp, 26, &num);
-	char *dst = tmpbuf;
-	dst += snprintf(dst, tmplen, "%c", 'A'+(unsigned)(num));
+	char letter[2] = {'A'+(char)num, '\0'};
+	emit(q, letter);
 	mp_int_div_value(&tmp, 26, &tmp, NULL);
 
-	if (mp_int_compare_zero(&tmp) > 0)
-		dst += mp_int_to_string(&tmp, 10, dst, tmplen);
+	if (mp_int_compare_zero(&tmp) > 0) {
+		size_t len = mp_int_string_len(&tmp, 10);
+		char *dst = TPL_malloc(len);
+
+		if (dst) {
+			mp_int_to_string(&tmp, 10, dst, len);
+			emit(q, dst);
+			TPL_free(dst);
+		}
+	}
 
 	mp_int_clear(&tmp);
-	return tmpbuf;
 }
 
 static const char *varformat(char *tmpbuf, size_t tmplen, unsigned long long num, bool listing)
@@ -1807,9 +1816,8 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 
 	if (running && is_interned(c) && get_arity(c)
 		&& q->numbervars && (c->val_off == g_sys_var_s) && c1
-		&& is_integer(c1) && (get_smallint(c1) >= 0)) {
-		char tmpbuf[256];
-		emit(q, varformat2(tmpbuf, sizeof(tmpbuf), c1));
+		&& is_integer(c1) && !is_negative(c1)) {
+		emit_varformat2(q, c1);
 		q->last_thing = WAS_OTHER;
 		return true;
 	}
@@ -1967,7 +1975,7 @@ static bool starts_with_number(query *q, cell *c, pl_ctx c_ctx, bool running)
 			pl_ctx a_ctx = c_ctx;
 			cell *a = deref_if(q, running, c + 1, &a_ctx);
 
-			if (is_integer(a) && (get_smallint(a) >= 0))	// written as a variable name
+			if (is_integer(a) && !is_negative(a))	// written as a variable name
 				return false;
 		}
 
@@ -2393,7 +2401,7 @@ static unsigned written_op_priority(query *q, cell *c, pl_ctx c_ctx, bool runnin
 	if (my_priority && running && q->numbervars && is_named(c, g_sys_var_s) && (get_arity(c) == 1)) {
 		cell *c1 = deref(q, FIRST_ARG(c), c_ctx);
 
-		if (is_integer(c1) && (get_smallint(c1) >= 0))
+		if (is_integer(c1) && !is_negative(c1))
 			return 0;
 	}
 
