@@ -5,7 +5,7 @@
  *   print_term, print_term_to_stream, print_term_to_strbuf
  *   print_canonical, print_canonical_to_stream, print_canonical_to_strbuf
  *   clear_write_options, partial_clear_write_options
- *   needs_quoting, formatted, sprint_int
+ *   needs_quoting, formatted
  *   chars_list_to_string, string_to_chars_list
  *
  * Write-option flags on query (set by bif_streams parse_write_params):
@@ -586,19 +586,6 @@ size_t sprint_uint(char *dst, size_t dstlen, pl_uint n, int base)
 		*dst = '\0';
 
 	return dst - save_dst;
-}
-
-// The magnitude is taken unsigned: negating PL_INT_MIN as a pl_int overflows.
-
-size_t sprint_int(char *dst, size_t dstlen, pl_int n, int base)
-{
-	if (n >= 0)
-		return sprint_uint(dst, dstlen, n, base);
-
-	if (dstlen)
-		*dst = '-';
-
-	return 1 + sprint_uint(dst + 1, dstlen ? dstlen - 1 : 0, -(pl_uint)n, base);
 }
 
 // For a C library that misprints a double outright, as mingw-w64's printf on aarch64 does subnormals: the same

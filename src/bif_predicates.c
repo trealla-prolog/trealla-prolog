@@ -9324,39 +9324,6 @@ bool bif_sys_make_string_2(query *q)
 	return ok;
 }
 
-static bool bif_sys_integer_in_radix_3(query *q)
-{
-	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,smallint);
-	GET_NEXT_ARG(p3,var);
-
-	if (!is_positive(p1) && !is_zero(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "integer");
-
-	if (!is_positive(p2) || (get_smallint(p2) == 1))
-		return throw_error(q, p2, p2_ctx, "domain_error", "integer");
-
-	int radix = get_smallint(p2);
-
-	cell tmp;
-
-	if (is_bigint(p1)) {
-		size_t len = mp_int_string_len(&p1->val_bigint->ival, radix) - 1;
-		char *dst = TPL_malloc(len+1);
-		mp_int_to_string(&p1->val_bigint->ival, radix, dst, len+1);
-		make_string(&tmp, dst);
-		TPL_free(dst);
-	} else {
-		char tmpbuf[256];
-		sprint_int(tmpbuf, sizeof(tmpbuf), get_smallint(p1), radix);
-		make_string(&tmp, tmpbuf);
-	}
-
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
-}
-
 bool bif_sys_reset_handler_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
@@ -10234,7 +10201,6 @@ builtins g_other_bifs[] =
 	{"$byte_length", 2, bif_sys_byte_length_2, "+string,?integer", false, false, BLAH},
 	{"$interned_atom", 1, bif_sys_interned_atom_1, "+atom", false, false, BLAH},
 	{"$skip_max_list", 4, bif_sys_skip_max_list_4, "?integer,?integer?,?term,?term", false, false, BLAH},
-	{"$integer_in_radix", 3, bif_sys_integer_in_radix_3, "+integer,+integer,-string", false, false, BLAH},
 	{"$lt", 3, bif_sys_lt_3, NULL, false, false, BLAH},
 	{"$gt", 3, bif_sys_gt_3, NULL, false, false, BLAH},
 	{"$ge", 2, bif_findnsols_ge_2, NULL, false, false, BLAH},
