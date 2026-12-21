@@ -4173,14 +4173,15 @@ void term_to_body(parser *p)
 }
 
 // One pass over the body's cells: a control construct's two arguments follow it, each a goal, and any other goal is
-// passed over whole. Recursing into each left argument ran out of C stack on a long left-nested chain.
+// passed over whole. Recursing into each left argument ran out of C stack on a long left-nested chain. A control
+// construct is one by its name, with or without operator flags: call(',', fail, 1) builds one without, and failed.
 
 cell *check_body_callable(cell *c)
 {
 	const cell *end = c + c->num_cells;
 
-	while (c < end) {
-		if ((get_arity(c) == 2) && (is_xfx(c) || is_xfy(c))
+	while ((c < end) && !is_end(c)) {	// a clause read in still counts its end cell
+		if ((get_arity(c) == 2) && is_interned(c)
 			&& (is_named(c, g_conjunction_s) || is_named(c, g_disjunction_s) || is_named(c, g_if_then_s)
 				|| is_named(c, g_soft_cut_s) || is_named(c, g_neck_s))) {
 			c++;
