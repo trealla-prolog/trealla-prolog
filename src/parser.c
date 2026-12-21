@@ -4427,6 +4427,31 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 	*srcptr = src;
 }
 
+// strtod() for a float whose integer part has digit groups, from the digits read (the text may be in an earlier line)
+
+static bool strtod_grouped(mp_int v2, const char *s, pl_flt *v, const char **end)
+{
+	size_t n = strspn(s, "0123456789.eE+-");
+	int len = mp_int_string_len(v2, 10);
+	char *buf = malloc(len + n + 1);
+
+	if (!buf)
+		return false;
+
+	mp_int_to_string(v2, 10, buf, len);
+	size_t dlen = strlen(buf);
+	memcpy(buf + dlen, s, n);
+	buf[dlen + n] = '\0';
+	char *e;
+	errno = 0;
+	*v = strtod(buf, &e);
+	int save_errno = errno;
+	*end = s + ((e - buf) - dlen);
+	free(buf);
+	errno = save_errno;
+	return true;
+}
+
 static bool parse_number(parser *p, const char **srcptr, bool neg)
 {
 	set_smallint(&p->v, 0);
@@ -4675,22 +4700,24 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	// with min_integer/max_integer: strtod only ever sees the digits
 	// here, the sign is carried in neg.
 
-	// strtod() starts again from tmpptr, which a digit group's line break left in an old line
+	// strtod() can't start again from tmpptr when digit groups broke up the integer part, perhaps across lines
 
-	if (p->num_getline && s && ((*s == '.') || (*s == 'e') || (*s == 'E')) && isdigit((unsigned char)s[1])) {
-		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-
-		p->error_desc = "number";
-		p->error = true;
-		mp_int_clear(&v2);
-		return false;
-	}
+	bool grouped = p->num_getline || (s && memchr(tmpptr, '_', s - tmpptr));
 
 	if (p->flags.json && s && ((*s == 'e') || (*s == 'E')) && isdigit((unsigned char)s[1])) {
 		p->v.tag = TAG_FLOAT;
 		errno = 0;
-		pl_flt v = strtod(tmpptr, &tmpptr);
+		pl_flt v;
+
+		if (!grouped)
+			v = strtod(tmpptr, &tmpptr);
+		else if (!strtod_grouped(&v2, s, &v, (const char**)&tmpptr)) {
+			mp_int_clear(&v2);
+			p->error_desc = "memory";
+			p->error_type = "resource_error";
+			p->error = true;
+			return false;
+		}
 
 		if (isinf(v) && (errno == ERANGE)) {
 			if (!p->do_read_term)
@@ -4715,7 +4742,17 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	if (s && (*s == '.') && isdigit((unsigned char)s[1])) {
 		p->v.tag = TAG_FLOAT;
 		errno = 0;
-		pl_flt v = strtod(tmpptr, &tmpptr);
+		pl_flt v;
+
+		if (!grouped)
+			v = strtod(tmpptr, &tmpptr);
+		else if (!strtod_grouped(&v2, s, &v, (const char**)&tmpptr)) {
+			mp_int_clear(&v2);
+			p->error_desc = "memory";
+			p->error_type = "resource_error";
+			p->error = true;
+			return false;
+		}
 
 		if (isinf(v) && (errno == ERANGE)) {
 			if (!p->do_read_term)
