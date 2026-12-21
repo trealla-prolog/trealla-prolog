@@ -7430,7 +7430,9 @@ static bool bif_term_hash_2(query *q)
 	if (is_bigint(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "small_integer_range");
 
-	if (is_var(p1))
+	// As in SWI, a term with variables has no hash yet: its printed names made one that changed from call to call
+
+	if (is_var(p1) || has_vars(q, p1, p1_ctx))
 		return true;
 
 	cell tmp;
@@ -7439,10 +7441,11 @@ static bool bif_term_hash_2(query *q)
 		char tmpbuf[256];
 		snprintf(tmpbuf, sizeof(tmpbuf), "%"PRId64"", (int64_t)get_smallint(p1));
 		make_int(&tmp, fnv1a_64(tmpbuf, strlen(tmpbuf)));
-	} else if (is_atom(p1)) {
+	} else if (is_atom(p1) && !is_string(p1)) {
 		make_int(&tmp, fnv1a_64(C_STR(q, p1), C_STRLEN(q, p1)));
 	} else {
-		char *tmpbuf = print_term_to_strbuf(q, p1, p1_ctx, 1);
+		// Canonical, so a packed list prints as its unpacked equal does: written, "abc" and [a,b,c] differed
+		char *tmpbuf = print_canonical_to_strbuf(q, p1, p1_ctx, 1);
 		CHECKED(tmpbuf);
 		make_int(&tmp, fnv1a_64(tmpbuf, strlen(tmpbuf)));
 		TPL_free(tmpbuf);
