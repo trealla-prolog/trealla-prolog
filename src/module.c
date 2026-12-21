@@ -1263,16 +1263,51 @@ static uint64_t property_key(module *m, const char *name, unsigned arity)
 	return ((uint64_t)new_atom(m->pl, name) << 32) | arity;
 }
 
+// The keys are boxed: cast to a pointer, a 32-bit build kept only the arity, and a reconsult purged the properties of
+// every predicate of that arity
+
+static int cmp_property_key(const void *k1, const void *k2, const void *p, void *l)
+{
+	const uint64_t a = *(const uint64_t*)k1, b = *(const uint64_t*)k2;
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+static void free_property_key(void *k, void *v, const void *p)
+{
+	TPL_free(k);
+}
+
+static skiplist *create_key_set(void)
+{
+	return sl_create(cmp_property_key, free_property_key, NULL);
+}
+
+static void add_key(skiplist *s, uint64_t k)
+{
+	if (sl_get(s, &k, NULL))
+		return;
+
+	uint64_t *box = TPL_malloc(sizeof(uint64_t));
+
+	if (!box)
+		return;
+
+	*box = k;
+
+	if (!sl_set(s, box, NULL))
+		TPL_free(box);
+}
+
 static void note_property(module *m, const char *name, unsigned arity)
 {
 	if (!m->props) {
-		m->props = sl_create(NULL, NULL, NULL);
+		m->props = create_key_set();
 
 		if (!m->props)
 			return;
 	}
 
-	sl_set(m->props, (void*)(size_t)property_key(m, name, arity), NULL);
+	add_key(m->props, property_key(m, name, arity));
 }
 
 static bool any_property(module *m, const char *name, unsigned arity)
@@ -1282,7 +1317,8 @@ static bool any_property(module *m, const char *name, unsigned arity)
 	if (!m->props)
 		return false;
 
-	return sl_get(m->props, (void*)(size_t)property_key(m, name, arity), &v);
+	const uint64_t k = property_key(m, name, arity);
+	return sl_get(m->props, &k, &v);
 }
 
 void push_property(module *m, const char *name, unsigned arity, const char *type)
@@ -1365,7 +1401,8 @@ void clear_property(module *m, const char *name, unsigned arity)
 	if (removed && (pr->is_var_in_head || pr->is_var_in_first_arg || pr->is_var_in_idx2_arg))
 		recheck_var_in_indexed_args(pr);
 
-	sl_del(m->props, (void*)(size_t)property_key(m, name, arity));
+	const uint64_t k = property_key(m, name, arity);
+	sl_del(m->props, &k);
 }
 
 void push_template(module *m, const char *name, unsigned arity, const builtins *ptr)
@@ -3751,7 +3788,7 @@ static void purge_properties(module *m, skiplist *keys)
 		const unsigned arity = get_smallint(a);
 		uint64_t k = is_interned(n) ? (((uint64_t)n->val_off << 32) | arity) : property_key(m, C_STR(m, n), arity);
 
-		if (!sl_get(keys, (void*)(size_t)k, NULL))
+		if (!sl_get(keys, &k, NULL))
 			continue;
 
 		if (pr->refcnt)
@@ -3867,7 +3904,7 @@ static void restore_kept(module *m)
 
 static bool unload_realfile(module *m, const char *filename, bool keep)
 {
-	skiplist *keys = sl_create(NULL, NULL, NULL);
+	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
 	unsigned num_kept = 0, max_kept = 0;
 
@@ -3881,10 +3918,10 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 		const uint64_t k = property_key(m, C_STR(m, &pr->key), get_arity(&pr->key));
 
 		if (keys)
-			sl_set(keys, (void*)(size_t)k, NULL);
+			add_key(keys, k);
 
 		if (m->props)
-			sl_del(m->props, (void*)(size_t)k);
+			sl_del(m->props, &k);
 
 		pr->is_static_noted = false;
 
