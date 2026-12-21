@@ -7801,10 +7801,16 @@ static bool bif_replace_4(query *q)
 	const char *s2 = C_STR(q, p3);
 	size_t s1len = C_STRLEN(q, p2);
 	size_t s2len = C_STRLEN(q, p3);
+
+	if (!s1len)
+		return throw_error(q, p2, p2_ctx, "domain_error", "non_empty_atom");
+
 	SB(pr);
 
+	// By length, not strncmp: a shorter tail matched and wrapped srclen, and a NUL stopped the compare early
+
 	while (srclen > 0) {
-		if (!strncmp(src, s1, s1len)) {
+		if ((srclen >= s1len) && !memcmp(src, s1, s1len)) {
 			SB_strcatn(pr, s2, s2len);
 			src += s1len;
 			srclen -= s1len;
