@@ -5328,6 +5328,8 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 				SB_putchar(p->token, ch);
 			}
 
+			bool closed = !p->quote_char;
+
 			if (p->quote_char && (p->fp || p->strm)) {
 				if (p->no_fp || getline_interruptible(p) == -1) {
 					p->srcptr = "";
@@ -5372,12 +5374,16 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 			} else
 				p->quote_char = -1;
 
+			// The text ends at the closing quote, incomplete as an unquoted name there is, or with none. The text was not
+			// passed over, so every later read found it again and the stream never reached its end.
+
 			if (!src || !*src || !ch) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, unexpected term %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, %s, %s:%d\n", closed ? "incomplete" : "unterminated quoted atom", get_loaded(p->m, p->m->filename), p->line_num);
 
-				p->error_desc = "unterminated_quoted_atom";
+				p->error_desc = closed ? "incomplete" : "unterminated_quoted_atom";
 				p->error = true;
+				p->srcptr = "";
 				return false;
 			}
 
