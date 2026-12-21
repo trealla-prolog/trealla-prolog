@@ -1109,7 +1109,7 @@ static bool bif_iso_asserta_1(query *q)
 	if (is_var(head))
 		return throw_error(q, head, q->st.cur_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
 
-	if (!is_interned(head) && !is_cstring(head))
+	if (!is_callable(head))		// a string too: assertz(("abc" :- true)) defined abc/0
 		return throw_error(q, head, q->st.cur_ctx, "type_error", "callable");
 
 	cell *bad_m = bad_db_module(q, head, q->st.cur_ctx);
@@ -1161,7 +1161,7 @@ static bool do_assertz_1(query *q)
 	if (is_var(head))
 		return throw_error(q, head, q->st.cur_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
 
-	if (!is_interned(head) && !is_cstring(head))
+	if (!is_callable(head))		// a string too: assertz(("abc" :- true)) defined abc/0
 		return throw_error(q, head, q->st.cur_ctx, "type_error", "callable");
 
 	cell *bad_m = bad_db_module(q, head, q->st.cur_ctx);
@@ -1210,6 +1210,9 @@ static bool do_asserta_2(query *q)
 
 	if (is_var(head))
 		return throw_error(q, head, q->latest_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+	if (!is_callable(head))		// assertz(1, R) went into dummy/0
+		return throw_error(q, head, q->latest_ctx, "type_error", "callable");
 
 	cell *bad_m = bad_db_module(q, head, q->latest_ctx);
 
@@ -1286,6 +1289,9 @@ static bool do_assertz_2(query *q)
 
 	if (is_var(head))
 		return throw_error(q, head, q->latest_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+	if (!is_callable(head))		// assertz(1, R) went into dummy/0
+		return throw_error(q, head, q->latest_ctx, "type_error", "callable");
 
 	cell *bad_m = bad_db_module(q, head, q->latest_ctx);
 

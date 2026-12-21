@@ -1,0 +1,13 @@
+type_error(callable,1)
+type_error(callable,1.1)
+type_error(callable,1267650600228229401496703205376)
+type_error(callable,1)
+type_error(callable,[a,b,c])
+type_error(callable,[a,b,c])
+type_error(callable,[a,b,c])
+type_error(callable,[a,b,c])
+no_abc
+ok
+ok
+ok
+type_error(callable,[a,b,c])
