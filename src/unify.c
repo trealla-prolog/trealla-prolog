@@ -332,6 +332,19 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 		return compare_internal(q, p1, p1_ctx, p2, p2_ctx, depth+1);
 	}
 
+	// A string against a compound of its arity that isn't a list: by name, a string's being '.', not its text
+
+	if (is_string(p1) || is_string(p2)) {
+		const char *s1 = is_string(p1) ? "." : C_STR(q, p1), *s2 = is_string(p2) ? "." : C_STR(q, p2);
+		size_t l1 = is_string(p1) ? 1 : C_STRLEN(q, p1), l2 = is_string(p2) ? 1 : C_STRLEN(q, p2);
+		int val = memcmp(s1, s2, l1 < l2 ? l1 : l2);
+
+		if (val)
+			return val < 0 ? -1 : 1;
+
+		return l1 < l2 ? -1 : l1 > l2 ? 1 : 0;
+	}
+
 	if (depth > UNIFY_DEEP)
 		return compare_deep(q, p1, p1_ctx, p2, p2_ctx);
 
