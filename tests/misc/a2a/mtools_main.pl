@@ -48,12 +48,6 @@ p256_pub(public_key(ec(-,
 % seen(Tools, Results), the names of the tools it was given and the contents of its tool messages.
 
 model(R) :-
-	memberchk(path(P), R),
-	(	P == "/stop" -> format("Content-type: text/plain~n~nbye~n")
-	;	model_answer(R)
-	).
-
-model_answer(R) :-
 	http_read_data(R, Body, [to(chars)]),
 	once(phrase(json_chars(pairs(Ps)), Body)),
 	(	memberchk(string("tools")-list(Ts), Ps) ->
@@ -169,8 +163,7 @@ main :-
 	live_card,
 	routing,
 	signed,
-	forall(member(P, [3721, 3722, 3723]), (http_stop_server(P, []), u(P, U), atom_concat(U, '/stop', SU),
-		catch(http_get(SU, _, [status_code(_)]), _, true))),
+	forall(member(P, [3721, 3722, 3723]), http_stop_server(P, [])),
 	thread_join(T1, _),
 	thread_join(T3, _),
 	thread_join(TM, _),
@@ -309,7 +302,6 @@ signed :-
 		ids(3724, E4, _),
 		(E3 == E1, E4 == E1 -> say(signed_not_signed_for_replicas, yes) ; say(signed_not_signed_for_replicas, no)),
 		http_stop_server(3724, []),
-		catch(http_get('http://127.0.0.1:3724/.well-known/agent-card.json', _, [status_code(_)]), _, true),
 		thread_join(T, _)
 	;	say(signed_before, verified-[]),
 		say(signed_after, verified-[sign1]),

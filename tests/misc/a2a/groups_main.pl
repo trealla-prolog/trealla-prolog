@@ -150,7 +150,7 @@ main(BPid) :-
 	said(bdies, node_down),
 	until(members(bdies, 0)),
 	say(dropped_on_nodedown, yes),
-	forall(member(P, [3701, 3702]), (http_stop_server(P, []), etag(P, _) -> true ; true)),
+	forall(member(P, [3701, 3702]), http_stop_server(P, [])),
 	thread_join(T1, _),
 	thread_join(T2, _),
 	halt.
