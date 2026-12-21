@@ -15,6 +15,7 @@ TMP=tmp.out
 trap "rm -f $TMP" EXIT
 
 . tests/locale.sh
+. tests/diff.sh
 
 failed_count=0
 succeeded_count=0
@@ -56,7 +57,7 @@ do
 	timeout 60 $cmd "$source" >$TMP
 	run_rc=$?
 
-	diff -a --strip-trailing-cr "${source%.*}.expected" $TMP
+	$DIFF "${source%.*}.expected" $TMP
 	diff_rc=$?
 
 	if [ $diff_rc -ne 0 ]
