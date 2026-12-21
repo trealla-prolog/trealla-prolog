@@ -3111,8 +3111,10 @@ bool parse_write_params(query *q, cell *c, pl_ctx c_ctx, cell **vnames, pl_ctx *
 			return false;
 		}
 
-		if (is_integer(c1) && (get_smallint(c1) >= 0))
-			q->max_depth = get_smallint(c1);
+		// A bigint's depth was its pointer, and a negative one passed; one past unsigned can't be reached: no limit
+
+		if (is_integer(c1) && !is_negative(c1))
+			q->max_depth = is_bigint(c1) || (get_smallint(c1) > (pl_int)UINT_MAX) ? 0 : (unsigned)get_smallint(c1);
 		else {
 			throw_error(q, c, c_ctx, "domain_error", "write_option");
 			return false;

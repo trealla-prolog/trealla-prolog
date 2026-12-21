@@ -3246,7 +3246,8 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 				if (is_negative(h1))
 					return answer_write_options_error(q, h);
 
-				q->pl->def_max_depth = get_smallint(h1);
+				// As write_term/2's: a depth past unsigned can't be reached, so no limit, not its low bits
+				q->pl->def_max_depth = is_bigint(h1) || (get_smallint(h1) > (pl_int)UINT_MAX) ? 0 : (unsigned)get_smallint(h1);
 			} else if (!CMP_STRING_TO_CSTR(q, h, "quoted") && (get_arity(h) == 1)) {
 				if (!is_atom(h1))
 					return answer_write_options_error(q, h);

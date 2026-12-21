@@ -1,0 +1,7 @@
+f(g(h(i)))
+f(g(h(i)))
+domain_error(write_option,max_depth(-1180591620717411303424))
+f(g(...))
+0
+flag_value
+7
