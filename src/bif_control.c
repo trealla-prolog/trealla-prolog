@@ -1210,7 +1210,13 @@ static bool bif_shift_1(query *q)
 
 	cell **goals = TPL_malloc(sizeof(cell*) * n);
 	pl_ctx *ctxs = TPL_malloc(sizeof(pl_ctx) * n);
-	CHECKED(goals); CHECKED(ctxs);
+
+	if (!goals || !ctxs) {		// one of them alone was lost
+		TPL_free(goals);
+		TPL_free(ctxs);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+	}
+
 	collect_cont_goals(q, 1, goals, ctxs, NULL, reset_cp, NULL, NULL);
 
 	// Right-nested conjunction: (n-1) comma cells + total goal cells,
