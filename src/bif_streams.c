@@ -5522,7 +5522,9 @@ static bool bif_read_line_to_string_2(query *q)
 		fflush(str->fp_out);
 	}
 
-	if (reader_getline(&line, &len, q, str) == -1) {
+	int got = reader_getline(&line, &len, q, str);	// by its count: a NUL in the line ended it as a C string
+
+	if (got == -1) {
 		TPL_free(line);
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
@@ -5546,7 +5548,7 @@ static bool bif_read_line_to_string_2(query *q)
 		return throw_read_timeout(q, str);
 	}
 
-	len = strlen(line);
+	len = (size_t)got;
 
 	cell tmp;
 	make_line(&tmp, line, len, false);
@@ -5570,7 +5572,9 @@ static bool bif_read_line_to_codes_2(query *q)
 		fflush(str->fp_out);
 	}
 
-	if (reader_getline(&line, &len, q, str) == -1) {
+	int got = reader_getline(&line, &len, q, str);	// by its count: a NUL in the line ended it as a C string
+
+	if (got == -1) {
 		TPL_free(line);
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
@@ -5594,7 +5598,7 @@ static bool bif_read_line_to_codes_2(query *q)
 		return throw_read_timeout(q, str);
 	}
 
-	len = strlen(line);
+	len = (size_t)got;
 
 	cell tmp;
 	make_line(&tmp, line, len, false);
@@ -6214,8 +6218,10 @@ static bool bif_getlines_1(query *q)
 	size_t len = 0;
 	CHECKED(init_tmp_heap(q));
 
-	while (reader_getline(&line, &len, q, str) != -1) {
-		int len = strlen(line);
+	int got;
+
+	while ((got = reader_getline(&line, &len, q, str)) != -1) {
+		int len = got;		// by its count: a NUL in the line ended it as a C string
 
 		cell tmp;
 		make_line(&tmp, line, len, false);
@@ -6246,8 +6252,10 @@ static bool bif_getlines_2(query *q)
 	size_t len = 0;
 	CHECKED(init_tmp_heap(q));
 
-	while (reader_getline(&line, &len, q, str) != -1) {
-		int len = strlen(line);
+	int got;
+
+	while ((got = reader_getline(&line, &len, q, str)) != -1) {
+		int len = got;		// by its count: a NUL in the line ended it as a C string
 
 		cell tmp;
 		make_line(&tmp, line, len, false);
@@ -6281,8 +6289,10 @@ static bool bif_getlines_3(query *q)
 	bool empty = get_empty(q, p2, p2_ctx);
 	CHECKED(init_tmp_heap(q));
 
-	while (reader_getline(&line, &len, q, str) != -1) {
-		int len = strlen(line);
+	int got;
+
+	while ((got = reader_getline(&line, &len, q, str)) != -1) {
+		int len = got;		// by its count: a NUL in the line ended it as a C string
 
 		if (empty) {
 			if (!len || !strcmp(line, "\n") || !strcmp(line, "\r\n"))
@@ -6587,7 +6597,9 @@ static bool bif_getline_1(query *q)
 		fflush(str->fp_out);
 	}
 
-	if (reader_getline(&line, &len, q, str) == -1) {
+	int got = reader_getline(&line, &len, q, str);	// by its count: a NUL in the line ended it as a C string
+
+	if (got == -1) {
 		TPL_free(line);
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
@@ -6608,7 +6620,7 @@ static bool bif_getline_1(query *q)
 		return throw_read_timeout(q, str);
 	}
 
-	len = strlen(line);
+	len = (size_t)got;
 
 	cell tmp;
 	make_line(&tmp, line, len, false);
@@ -6632,7 +6644,9 @@ static bool bif_getline_2(query *q)
 		fflush(str->fp_out);
 	}
 
-	if (reader_getline(&line, &len, q, str) == -1) {
+	int got = reader_getline(&line, &len, q, str);	// by its count: a NUL in the line ended it as a C string
+
+	if (got == -1) {
 		TPL_free(line);
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
@@ -6653,7 +6667,7 @@ static bool bif_getline_2(query *q)
 		return throw_read_timeout(q, str);
 	}
 
-	len = strlen(line);
+	len = (size_t)got;
 
 	cell tmp;
 	make_line(&tmp, line, len, false);
@@ -6679,7 +6693,9 @@ static bool bif_getline_3(query *q)
 		fflush(str->fp_out);
 	}
 
-	if (reader_getline(&line, &len, q, str) == -1) {
+	int got = reader_getline(&line, &len, q, str);	// by its count: a NUL in the line ended it as a C string
+
+	if (got == -1) {
 		TPL_free(line);
 
 		if (q->is_task && !stream_eof(str) && stream_error(str)) {
@@ -6700,7 +6716,7 @@ static bool bif_getline_3(query *q)
 		return throw_read_timeout(q, str);
 	}
 
-	len = strlen(line);
+	len = (size_t)got;
 
 	cell tmp;
 	make_line(&tmp, line, len, terminator);
