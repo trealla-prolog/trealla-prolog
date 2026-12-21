@@ -514,9 +514,8 @@
             release: "7.9"
             cache-after-prepare: true
             prepare: |
-              pkg_add bash coreutils gdiff git gmake libffi
+              pkg_add bash coreutils git gmake libffi
               ln -sf /usr/local/bin/gtimeout /usr/local/bin/timeout
-              ln -sf /usr/local/bin/gdiff /usr/local/bin/diff
             run: |
               export PATH="/usr/local/bin:$PATH"
               git config --global --add safe.directory "$GITHUB_WORKSPACE"
