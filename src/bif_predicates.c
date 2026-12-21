@@ -1949,7 +1949,7 @@ static bool bif_iso_atom_concat_3(query *q)
 static bool bif_iso_atom_length_2(query *q)
 {
 	GET_FIRST_ARG(p1,iso_atom);
-	GET_NEXT_ARG(p2,smallint_or_var);
+	GET_NEXT_ARG(p2,integer_or_var);	// a bigint is too long, so fails as in SWI and Scryer
 
 	if (is_negative(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");

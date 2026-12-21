@@ -1,0 +1,6 @@
+failed
+domain_error(not_less_than_zero,-100000000000000000000)
+ok
+domain_error(not_less_than_zero,-1)
+type_error(integer,a)
+ok
