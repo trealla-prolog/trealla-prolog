@@ -6572,7 +6572,7 @@ next_token:
 			if (IS_PREFIX(specifier) && p->is_symbol && st.last_prefix)
 				;
 			else if ((nextch == ',')
-				|| (nextch == ';')
+				|| ((nextch == ';') && (s[1] != '('))	// ;( is a functor: \+ ;(a,b) read as ;(\+, (a,b))
 				|| (nextch == ')')
 				|| (nextch == '|')
 				|| (nextch == ']')
