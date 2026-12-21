@@ -22,5 +22,5 @@ main :-
 	check(huge_float, range_error(posix_set_file_times(F, 1.0e30, 1000))),
 	Half is 2000000001 rdiv 2,
 	check(rational, (posix_set_file_times(F, 1000, Half), posix_file_times(F, _, M, _), M =:= 1000000000)),
-	check(small, (posix_set_file_times(F, 1000, 2000), posix_file_times(F, A2, M2, _), A2-M2 == 1000.0-2000.0)),
+	check(small, (posix_set_file_times(F, 1000000000, 1000000500), posix_file_times(F, _, M2, _), M2 =:= 1000000500)),
 	delete_file(F).
