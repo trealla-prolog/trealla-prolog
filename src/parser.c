@@ -4640,6 +4640,16 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			p->error_desc = "number";
 			p->error = true;
 			return false;
+		} else if (((unsigned char)*s >= 0x80) && (peek_char_utf8_strict(s) == UTF8_INVALID)) {
+			// No character, as elsewhere in a read (issue #1099): decoded leniently, it was a syntax error
+			if (!p->do_read_term)
+				fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
+			p->error_desc = "character";
+			p->error_type = "representation_error";
+			p->error = true;
+			*srcptr = (char*)s + 1;		// past the byte, or every later read stops on it again
+			return false;
 		} else
 			v = get_char_utf8(&s);
 
@@ -5275,6 +5285,13 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		}
 
 		return true;
+	}
+
+	// 0'<bad byte> said why already: read on, a ')' after it named it start_expected. Other number errors read on.
+
+	if (p->error && p->error_desc && !strcmp(p->error_desc, "character")) {
+		p->srcptr = (char*)src;
+		return false;
 	}
 
 	p->last_neg = false;
