@@ -1533,6 +1533,29 @@ static bool has_initialization(parser *p, cell *c)
 
 static bool directive_term(parser *p, cell *c);
 
+
+// A module/2 directive inside an :- if goes on with the file in another module: this file's open conditionals go with it
+
+static void move_open_ifs(parser *p, module *to)
+{
+	module *from = p->m;
+	int n = from->if_depth - p->if_base, base = to->if_depth;
+
+	if ((to == from) || (n <= 0))
+		return;
+
+	if (base + n > MAX_IF_DEPTH - 1)
+		n = MAX_IF_DEPTH - 1 - base;
+
+	for (int i = 1; i <= n; i++) {
+		to->ifs_blocked[base+i] = from->ifs_blocked[p->if_base+i];
+		to->ifs_done[base+i] = from->ifs_done[p->if_base+i];
+	}
+
+	to->if_depth = base + n;
+	from->if_depth = p->if_base;
+	p->if_base = base;
+}
 static bool directives(parser *p, cell *d)
 {
 	p->skip = false;
@@ -1967,6 +1990,8 @@ static bool directive_term(parser *p, cell *c)
 			unload_for_reload(tmp_m, file);		// what the old copy put there, not what was asserted since
 		} else if (tmp_m && !module_is_implicit(p->pl, tmp_m)) {
 			p->already_loaded_error = true;
+			p->m->if_depth = p->if_base;		// the rest of the file is not read, so neither are its endifs
+			p->if_base = tmp_m->if_depth;
 			p->m = tmp_m;
 			return true;
 		} else {
@@ -1991,6 +2016,7 @@ static bool directive_term(parser *p, cell *c)
 		module_load_done(p);
 		tmp_m->filename = set_known(tmp_m, file);
 		tmp_m->reading_file = p->switched_module = true;
+		move_open_ifs(p, tmp_m);
 		p->m = tmp_m;
 
 		if (get_arity(c) == 1)

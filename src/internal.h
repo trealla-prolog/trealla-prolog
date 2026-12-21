@@ -1458,7 +1458,8 @@ struct parser_ {
 	unsigned reduce_max;
 	pl_idx reduce_cells_max;
 	int quote_char, entered;
-	bool error, if_depth[MAX_IF_DEPTH];
+	bool error;
+	int if_base;						// p->m's if_depth before this file's conditionals
 	op_lookup op_lookups[16];			// see parser_search_op()
 	atom_lookup atom_lookups[16];		// see parser_new_atom()
 	bool was_consing:1;

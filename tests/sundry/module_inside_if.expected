@@ -1,0 +1,7 @@
+a(a)
+b(b)
+Error: :- endif without :- if, tmp_mif_c.pl:3
+c(c)
+Error: unterminated conditional compilation, tmp_mif_d.pl:4
+d(d)
+twice(a)
