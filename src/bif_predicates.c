@@ -4469,7 +4469,7 @@ static bool bif_split_4(query *q)
 		}
 
 		unshare_cell(&tmp);
-		ptr = ptr+1;
+		ptr += len_char_utf8(ptr);			// all of a multibyte separator
 
 		while (isspace((unsigned char)*ptr))
 			ptr++;
