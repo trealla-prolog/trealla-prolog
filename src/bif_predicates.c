@@ -7329,7 +7329,7 @@ static bool bif_atom_lower_2(query *q)
 
 	*dst = '\0';
 	cell tmp;
-	make_cstringn(&tmp, tmps, C_STRLEN(q, p1));
+	make_cstringn(&tmp, tmps, dst - tmps);			// mapped, it need not be as long as the source
 	TPL_free(tmps);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
@@ -7354,7 +7354,7 @@ static bool bif_atom_upper_2(query *q)
 
 	*dst = '\0';
 	cell tmp;
-	make_cstringn(&tmp, tmps, C_STRLEN(q, p1));
+	make_cstringn(&tmp, tmps, dst - tmps);			// mapped, it need not be as long as the source
 	TPL_free(tmps);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
