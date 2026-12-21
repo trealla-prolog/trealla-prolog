@@ -66,8 +66,16 @@ typedef struct {
 }
  list_reader_t;
 
+static bool is_more_data(query *q, list_reader_t *fmt);
+
 static int get_next_char(query *q, list_reader_t *fmt)
 {
+	// At the end 0, as a string's NUL: a '~' ending a code list read the cell past its [], and named that.
+	// A string tail is read as bytes from here, where [0'~|"w"] took its cell for a list's.
+
+	if (!is_more_data(q, fmt))
+		return 0;
+
 	if (fmt->src) {
 		int len = len_char_utf8(fmt->src);
 		int ch = get_char_utf8(&fmt->src);

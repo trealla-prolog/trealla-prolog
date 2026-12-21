@@ -1,0 +1,7 @@
+domain_error(non_empty_list,[])
+domain_error(non_empty_list,[])
+domain_error(non_empty_list,[])
+domain_error(non_empty_list,[])
+x
+abcx
+y
