@@ -270,11 +270,13 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_iso_atom(p1) && is_iso_atom(p2))
 		return CMP_STRING_TO_STRING(q, p1, p2);
 
+	// Codes before chars, as their first elements are a number and an atom: both ways round said less
+
 	if (is_codes(p1) && is_string(p2) && !is_codes(p2))
 		return -1;
 
 	if (is_codes(p2) && is_string(p1) && !is_codes(p1))
-		return -1;
+		return 1;
 
 	// A byte string and a text string can hold identical bytes and still
 	// be different lists, so the backing store may only be compared when
