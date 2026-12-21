@@ -527,7 +527,27 @@ static dcg_rc emit_terminals(dcg_ctx *c, const cell *l, pl_ctx l_ctx,
 	dcg_rc rc = DCG_OK;
 	PROLOG_LIST_HANDLER(p);
 
+	// Brent's cycle check: a cyclic list ran on until memory gave out, where SWI and Scryer raise type_error(list).
+	// Only cons cells are compared, as a string's tail is walked in one cell over and over, and ends in [].
+
+	const cell *mark = p;
+	pl_ctx mark_ctx = p_ctx;
+	size_t power = 1, steps = 0;
+
 	while (is_list(p)) {
+		if (n_opens && !is_string(p) && (p == mark) && (p_ctx == mark_ctx)) {
+			set_ball_must_be_list(c, whole, whole_ctx);
+			rc = DCG_ERROR;
+			goto done;
+		}
+
+		if (++steps == power) {
+			mark = p;
+			mark_ctx = p_ctx;
+			power *= 2;
+			steps = 0;
+		}
+
 		if (n_opens == cap_opens) {
 			unsigned newcap = cap_opens ? cap_opens * 2 : 32;
 			unsigned *tmp = TPL_realloc(opens, sizeof(unsigned) * newcap);

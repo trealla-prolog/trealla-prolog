@@ -1,0 +1,8 @@
+type_error(list)
+type_error(list)
+type_error(list)
+type_error(list)
+type_error(list)
+ok
+x(A,B):-A=[a,b,c,d,e,f|B]
+ok
