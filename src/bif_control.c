@@ -2005,6 +2005,22 @@ static const predicate *library_caller(query *q, const cell *c)
 	return NULL;
 }
 
+// One string cell per comma-separated part of expected; the caller sized the term by counting the commas
+
+static pl_idx make_expected(cell *tmp, const char *expected)
+{
+	pl_idx n = 0;
+	const char *ptr;
+
+	while ((ptr = strchr(expected, ',')) != NULL) {
+		make_cstringn(tmp+n++, expected, ptr - expected);
+		expected = ptr + 1;
+	}
+
+	make_cstring(tmp+n++, expected);
+	return n;
+}
+
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
 {
 	if (/*g_tpl_interrupt ||*/ q->halt || q->pl->halt)
@@ -2175,23 +2191,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
 
-		if (!extra)
-			make_cstring(tmp+num_cells++, expected);
-		else {
-			char tmpbuf[1024*8];
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
-			char *ptr = tmpbuf;
-			char *ptr2 = strchr(ptr, ',');
-			if (*ptr2) *ptr2++ = '\0';
-
-			while (ptr2) {
-				make_cstring(tmp+num_cells++, ptr);
-				ptr = ptr2;
-				ptr2 = strchr(ptr, ',');
-			}
-
-			make_cstring(tmp+num_cells++, ptr);
-		}
+		num_cells += make_expected(tmp+num_cells, expected);
 
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
@@ -2212,23 +2212,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
 
-		if (!extra)
-			make_cstring(tmp+num_cells++, expected);
-		else {
-			char tmpbuf[1024*8];
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
-			char *ptr = tmpbuf;
-			char *ptr2 = strchr(ptr, ',');
-			if (*ptr2) *ptr2++ = '\0';
-
-			while (ptr2) {
-				make_cstring(tmp+num_cells++, ptr);
-				ptr = ptr2;
-				ptr2 = strchr(ptr, ',');
-			}
-
-			make_cstring(tmp+num_cells++, ptr);
-		}
+		num_cells += make_expected(tmp+num_cells, expected);
 
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
@@ -2291,23 +2275,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 6+(c->num_cells-1)+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 2+(c->num_cells-1)+extra);
 
-		if (!extra) {
-			make_cstring(tmp+num_cells++, expected);
-		} else {
-			char tmpbuf[1024*8];
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s", expected);
-			char *ptr = tmpbuf;
-			char *ptr2 = strchr(ptr, ',');
-			if (*ptr2) *ptr2++ = '\0';
-
-			while (ptr2) {
-				make_cstring(tmp+num_cells++, ptr);
-				ptr = ptr2;
-				ptr2 = strchr(ptr, ',');
-			}
-
-			make_cstring(tmp+num_cells++, ptr);
-		}
+		num_cells += make_expected(tmp+num_cells, expected);
 
 		num_cells += dup_cells_by_ref(tmp+num_cells, c, c_ctx, c->num_cells);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);

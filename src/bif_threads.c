@@ -2105,7 +2105,7 @@ static bool bif_thread_cancel_1(query *q)
 	int n = get_thread(q, p1);
 
 	if (n == 0)
-		return throw_error(q, p1, p1_ctx, "permission_error", "detach,thread,main");
+		return throw_error(q, p1, p1_ctx, "permission_error", "cancel,thread");
 
 	if (n < 0) {
 		THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
@@ -2156,7 +2156,7 @@ static bool bif_thread_detach_1(query *q)
 	int n = get_thread(q, p1);
 
 	if (n == 0)
-		return throw_error(q, p1, p1_ctx, "permission_error", "detach,thread,main");
+		return throw_error(q, p1, p1_ctx, "permission_error", "detach,thread");
 
 	if (n < 0) {
 		THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
