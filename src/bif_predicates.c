@@ -7486,7 +7486,9 @@ static bool bif_hex_chars_2(query *q)
 			CHECKED(dst);
 			mp_int_to_string(&p1->val_bigint->ival, 16, dst, len+1);
 		} else {
-			snprintf(tmpbuf, sizeof(tmpbuf), "%"PRIx64"", (uint64_t)get_smallint(p1));
+			pl_int v = get_smallint(p1);		// signed as number_chars is, not two's complement
+			uint64_t mag = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s%"PRIx64"", v < 0 ? "-" : "", mag);
 		}
 
 		cell tmp;
@@ -7550,7 +7552,9 @@ static bool bif_octal_chars_2(query *q)
 			CHECKED(dst);
 			mp_int_to_string(&p1->val_bigint->ival, 8, dst, len+1);
 		} else {
-			snprintf(tmpbuf, sizeof(tmpbuf), "%"PRIo64"", (uint64_t)get_smallint(p1));
+			pl_int v = get_smallint(p1);		// signed as number_chars is, not two's complement
+			uint64_t mag = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s%"PRIo64"", v < 0 ? "-" : "", mag);
 		}
 
 		cell tmp;
