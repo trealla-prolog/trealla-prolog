@@ -7,6 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 
 #include "files.h"
 #include "prolog.h"
@@ -845,8 +846,18 @@ static bool bif_posix_set_file_times_3(query *q)
 	GET_NEXT_ARG(p2,number);
 	GET_NEXT_ARG(p3,number);
 #if USE_POSIX_FILES
-	double atime = is_float(p2) ? get_float(p2) : (double)get_smallint(p2);
-	double mtime = is_float(p3) ? get_float(p3) : (double)get_smallint(p3);
+	// By value: a bigint's time was its pointer, a rational's too. Past time_t, as sleep/1 says, out of range.
+
+	const double lim = sizeof(time_t) == 4 ? 2147483648.0 : 9223372036854775808.0;
+	double atime, mtime;
+	num_to_double(p2, &atime);
+	num_to_double(p3, &mtime);
+
+	if (is_bigint(p2) || !(fabs(atime) < lim))
+		return throw_error(q, p2, p2_ctx, "domain_error", "small_integer_range");
+
+	if (is_bigint(p3) || !(fabs(mtime) < lim))
+		return throw_error(q, p3, p3_ctx, "domain_error", "small_integer_range");
 #ifdef _WIN32
 	// Whole seconds only, as stat() reports them back.
 
