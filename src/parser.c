@@ -4877,6 +4877,8 @@ static const char *skip_line_comment(const char *src)
 	return src;
 }
 
+// At the end of the text, in an open comment too, "" and p->error set: NULL was dereferenced by some callers
+
 char *eat_space(parser *p)
 {
 	if (!*p->srcptr)
@@ -4893,7 +4895,7 @@ char *eat_space(parser *p)
 					fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
 				p->error = true;
-				return NULL;
+				return p->srcptr = "";
 			}
 
 			p->did_getline = true;
@@ -5001,7 +5003,7 @@ char *eat_space(parser *p)
 						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
 					p->error = true;
-					return NULL;
+					return p->srcptr = "";
 				}
 
 				p->did_getline = true;
