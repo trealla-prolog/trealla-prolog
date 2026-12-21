@@ -3061,7 +3061,11 @@ static bool do_task_recv(query *q, bool actor)
 			if (!is_number(c1))
 				return throw_error(q, c1, h_ctx, "type_error", "read_option");
 
-			timeout = is_float(c1) ? get_float(c1) : get_smallint(c1);
+			// As in SWI, zero or less doesn't wait: a negative was taken as no timeout at all
+			timeout = wait_seconds(c1);
+
+			if (timeout < 0.0)
+				timeout = 0.0;
 		} else if (!CMP_STRING_TO_CSTR(q, h, "any") && (get_arity(h) == 1)) {
 			any = deref(q, FIRST_ARG(h), h_ctx);
 			any_ctx = q->latest_ctx;

@@ -234,6 +234,20 @@ bool num_to_double(cell *c, pl_flt *d)
 	return is_float(c) || !isinf(*d);
 }
 
+// Seconds for a wait, a rational's value and not its cell's pointer bits: NaN reads as 0 and the size is capped at
+// 1e9, some 31 years, which still fits a deadline in milliseconds
+
+pl_flt wait_seconds(cell *c)
+{
+	pl_flt d;
+	num_to_double(c, &d);
+
+	if (isnan(d))
+		return 0.0;
+
+	return d > 1e9 ? 1e9 : d < -1e9 ? -1e9 : d;
+}
+
 // The sign of any number, a rational included
 
 static int num_sign(cell *c)

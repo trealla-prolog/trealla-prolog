@@ -1312,7 +1312,11 @@ static bool bif_thread_get_message_3(query *q)
 				return false;
 			}
 
-			timeout = is_float(c1) ? get_float(c1) : get_smallint(c1);
+			// As in SWI, zero or less doesn't wait: a negative was taken as no timeout at all
+			timeout = wait_seconds(c1);
+
+			if (timeout < 0.0)
+				timeout = 0.0;
 		} else if (!CMP_STRING_TO_CSTR(q, h, "deadline")) {
 			cell *c1 = deref(q, FIRST_ARG(h), h_ctx);
 			pl_ctx c1_ctx = q->latest_ctx;
@@ -1322,7 +1326,7 @@ static bool bif_thread_get_message_3(query *q)
 				return false;
 			}
 
-			deadline = is_float(c1) ? get_float(c1) : get_smallint(c1);
+			num_to_double(c1, &deadline);
 			has_deadline = true;
 		} else {
 			throw_error(q, h, h_ctx, "domain_error", "read_option");
@@ -2228,7 +2232,7 @@ static bool bif_thread_sleep_1(query *q)
 {
 	GET_FIRST_ARG(p1,number);
 
-	if (is_negative(p1) && !is_bigint(p1))
+	if (!is_bigint(p1) && (wait_seconds(p1) < 0.0))
 		return true;
 
 	return bif_sleep_1(q);

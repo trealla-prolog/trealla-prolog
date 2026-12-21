@@ -77,6 +77,7 @@ void clr_accum(cell *p);
 // An evaluated result frees its fresh bigint or rational when it goes out of scope
 #define CLEANUP __attribute__((cleanup (clr_accum)))
 bool num_to_double(cell *c, pl_flt *d);
+pl_flt wait_seconds(cell *c);
 cell pi_key(query *q, cell *pn, unsigned arity);
 bool check_name_arity(query *q, cell *pn, pl_ctx pn_ctx, cell *pa, pl_ctx pa_ctx, bool dcg, cell **name, unsigned *arity);
 bool call_userfun(query *q, cell *c, pl_ctx c_ctx);

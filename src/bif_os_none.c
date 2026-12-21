@@ -106,13 +106,13 @@ static bool bif_sleep_1(query *q)
 
 	GET_FIRST_ARG(p1,number);
 
-	if (is_negative(p1))
+	if (is_negative(p1) || (wait_seconds(p1) < 0.0))
 		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
 
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
 
-	double seconds = is_float(p1) ? get_float(p1) : (double)get_smallint(p1);
+	double seconds = wait_seconds(p1);
 	uint64_t usecs = seconds >= (double)MAX_WAIT_USECS / 1000000
 		? MAX_WAIT_USECS : (uint64_t)(seconds * 1000000);
 
