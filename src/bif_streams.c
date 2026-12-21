@@ -1158,13 +1158,23 @@ static bool bif_iso_stream_property_2(query *q)
 	CHECKED(tmp);
 	tmp->val_off = g_sys_stream_property_s;
 
+	// The facts are by stream number: an alias, as in stream_property(user_input, P), matched none of them
+
+	if (!is_var(pstr) && (tmp[1].num_cells == 1)) {
+		make_int(tmp+1, get_stream_or_engine(q, pstr));
+		tmp[1].flags |= FLAG_INT_STREAM;
+	}
+
 	if (match_clause(q, q->pl->user_m, tmp, q->st.cur_ctx, NULL, DO_CLAUSE) != true) {
 		clear_streams_properties(q);
 		return false;
 	}
 
-	GET_FIRST_ARG(pstrx,integer);
-	pstrx->flags |= FLAG_INT_STREAM;
+	if (is_var(pstr)) {
+		GET_FIRST_ARG(pstrx,integer);
+		pstrx->flags |= FLAG_INT_STREAM;
+	}
+
 	return true;
 }
 
