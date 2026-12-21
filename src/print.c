@@ -1636,13 +1636,10 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 				} else
 					emit_n(q, tmp_src, tmp_len);
 			} else {
+				// Escaped as in any "...": as needs_quoting() saw it, two backslashes went out as one, and three ran on past the quote
+
 				emit(q, "|\"");
-
-				if ((tmp_len > 1) && needs_quoting(q->st.m, tmp_src, tmp_len))
-					emit_formatted(q, tmp_src, tmp_len, true, false);
-				else
-					emit_n(q, tmp_src, tmp_len);
-
+				emit_formatted(q, tmp_src, tmp_len, true, false);
 				emit(q, "\"");
 			}
 
