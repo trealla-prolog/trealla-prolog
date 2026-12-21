@@ -1086,6 +1086,9 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 	GET_FIRST_ARG(pq,queue);
 	thread *t = find_thread_by_id(q->pl, chan);
 
+	if (!t)		// a parked task's queue was destroyed, its struct reused
+		return throw_error(q, pq, pq_ctx, "existence_error", "thread_object");
+
 	// The deadline is absolute and in q->st.uv2, kept by each choice this pushes: a parked task and a match a hook
 	// refused retry from the top, where a new one would never expire, and on the query a hook's receive reset it.
 
@@ -1119,6 +1122,13 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 			return retry_after_signal(q);
 
 		acquire_lock(&t->guard);
+
+		// Destroyed while this waited: an existence error, as in SWI, where it waited for ever
+
+		if (!t->is_active || (t->chan != (int)chan)) {
+			release_lock(&t->guard);
+			return throw_error(q, pq, pq_ctx, "existence_error", "thread_object");
+		}
 
 		if (!list_count(&t->queue)) {
 			release_lock(&t->guard);
@@ -2742,6 +2752,13 @@ static bool bif_message_queue_destroy_1(query *q)
 	// Unlock before retiring - see the note in start_routine_thread_create().
 	release_lock(&t->guard);
 	retire_thread(q->pl, t);
+
+	// Its waiters woken to find it gone
+
+	acquire_lock(&t->guard);
+	wake_msg_waiters(t);
+	release_lock(&t->guard);
+	resume_thread(t);
 	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }
