@@ -1473,6 +1473,8 @@ static bool bif_iso_open_4(query *q)
 				use_bom = true;
 			else if (!CMP_STRING_TO_CSTR(q, name, "false"))
 				use_bom = false;
+			else
+				return throw_error(q, c, c_ctx, "domain_error", "stream_option");		// was ignored, as for the two below
 		} else if (!CMP_STRING_TO_CSTR(q, c, "reposition")) {
 			if (is_var(name))
 				return throw_error(q, name, q->latest_ctx, "instantiation_error", "stream_option");
@@ -1484,6 +1486,8 @@ static bool bif_iso_open_4(query *q)
 				repo = true;
 			else if (!CMP_STRING_TO_CSTR(q, name, "false"))
 				repo = false;
+			else
+				return throw_error(q, c, c_ctx, "domain_error", "stream_option");
 		} else if (!CMP_STRING_TO_CSTR(q, c, "eof_action")) {
 			if (is_var(name))
 				return throw_error(q, name, q->latest_ctx, "instantiation_error", "stream_option");
@@ -1497,6 +1501,8 @@ static bool bif_iso_open_4(query *q)
 				eof_action = eof_action_eof_code;
 			else if (!CMP_STRING_TO_CSTR(q, name, "reset"))
 				eof_action = eof_action_reset;
+			else
+				return throw_error(q, c, c_ctx, "domain_error", "stream_option");
 		} else
 			return throw_error(q, c, c_ctx, "domain_error", "stream_option");
 

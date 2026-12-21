@@ -1,0 +1,9 @@
+eof_action(foo)-domain_error(stream_option,eof_action(foo))
+reposition(foo)-domain_error(stream_option,reposition(foo))
+bom(foo)-domain_error(stream_option,bom(foo))
+type(foo)-domain_error(stream_option,type(foo))
+eof_action(error)-ok
+eof_action(eof_code)-ok
+eof_action(reset)-ok
+reposition(true)-ok
+bom(false)-ok
