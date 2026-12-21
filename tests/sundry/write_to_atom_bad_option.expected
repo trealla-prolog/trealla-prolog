@@ -1,0 +1,6 @@
+domain_error(write_option,foo)
+domain_error(write_option,max_depth(-1))
+domain_error(write_option,quoted(maybe))
+domain_error(write_option,bad)
+a(_14)
+done

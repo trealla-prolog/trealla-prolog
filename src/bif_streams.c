@@ -5121,7 +5121,14 @@ static bool bif_write_term_to_atom_3(query *q)
 		cell *h = PROLOG_LIST_HEAD(p2);
 		h = deref(q, h, p2_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
-		parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx);
+
+		// The error is thrown: going on printed a term the throw may have freed, then bound the output
+
+		if (!parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx)) {
+			clear_write_options(q);
+			return true;
+		}
+
 		p2 = PROLOG_LIST_TAIL(p2);
 		p2 = deref(q, p2, p2_ctx);
 		p2_ctx = q->latest_ctx;
@@ -5160,7 +5167,12 @@ static bool bif_write_term_to_chars_3(query *q)
 		cell *h = PROLOG_LIST_HEAD(p2);
 		h = deref(q, h, p2_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
-		parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx);
+
+		if (!parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx)) {
+			clear_write_options(q);
+			return true;
+		}
+
 		p2 = PROLOG_LIST_TAIL(p2);
 		p2 = deref(q, p2, p2_ctx);
 		p2_ctx = q->latest_ctx;
@@ -5199,7 +5211,12 @@ static bool do_write_canonical_to(query *q, bool to_atom)
 		cell *h = PROLOG_LIST_HEAD(p2);
 		h = deref(q, h, p2_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
-		parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx);
+
+		if (!parse_write_params(q, h, h_ctx, &vnames, &vnames_ctx)) {
+			clear_write_options(q);
+			return true;
+		}
+
 		p2 = PROLOG_LIST_TAIL(p2);
 		p2 = deref(q, p2, p2_ctx);
 		p2_ctx = q->latest_ctx;
