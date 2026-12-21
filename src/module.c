@@ -1863,7 +1863,14 @@ static bool get_import_pi(module *m, const cell *pi, cell *tmp)
 	if (!is_atom(c_name) || !is_smallint(c_arity))
 		return false;
 
-	*tmp = *c_name;
+	// An atom read at run time is text, not interned: as a key it found nothing, and dummy/N was made
+
+	pl_idx off = is_interned(c_name) ? c_name->val_off : new_atom(m->pl, C_STR(m, c_name));
+
+	if (off == ERR_IDX)
+		return false;
+
+	make_atom(tmp, off);
 	set_arity(tmp, get_smalluint(c_arity) + (dcg ? 2 : 0));
 	return true;
 }
@@ -1967,10 +1974,11 @@ bool do_use_module_2(module *cur_m, cell *c)
 				if (tmp.val_off == ERR_IDX) return false;
 				do_import_predicate(cur_m, m, pr, &tmp);
 			} else if (get_import_pi(m, lhs, &tmp)
-				&& is_structure(rhs) && (get_arity(rhs) == 2)) {
+				&& is_structure(rhs) && (get_arity(rhs) == 2) && is_atom(rhs+1)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
-				tmp.val_off = (rhs+1)->val_off;
+				tmp.val_off = is_interned(rhs+1) ? (rhs+1)->val_off : new_atom(m->pl, C_STR(m, rhs+1));
+				if (tmp.val_off == ERR_IDX) return false;
 				do_import_predicate(cur_m, m, pr, &tmp);
 			}
 		} else {

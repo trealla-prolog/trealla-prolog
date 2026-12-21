@@ -8808,6 +8808,7 @@ static bool bif_use_module_1(query *q)
 static bool bif_use_module_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
+	if (!is_atom(p1) && !is_compound(p1)) return false;		// as use_module/1: a number's text was read
 	GET_NEXT_ARG(p2,list_or_nil);
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
