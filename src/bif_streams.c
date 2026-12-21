@@ -3506,8 +3506,8 @@ static bool bif_iso_put_char_1(query *q)
 	const char *src = C_STR(q, p1);
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
-	put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, strlen(tmpbuf), str);
+	size_t n_bytes = put_char_utf8(tmpbuf, ch);		// not strlen(): '\x0\' is a character too
+	stream_write(q, tmpbuf, n_bytes, str);
 	return true;
 }
 
@@ -3535,8 +3535,8 @@ static bool bif_iso_put_char_2(query *q)
 	const char *src = C_STR(q, p1);
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
-	put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, strlen(tmpbuf), str);
+	size_t n_bytes = put_char_utf8(tmpbuf, ch);		// not strlen(): '\x0\' is a character too
+	stream_write(q, tmpbuf, n_bytes, str);
 	return true;
 }
 
@@ -3547,7 +3547,7 @@ static bool bif_iso_put_code_1(query *q)
 	stream *str = &q->pl->streams[n];
 
 	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
+		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
 
 	if (str->binary) {
 		cell tmp;
@@ -3562,10 +3562,15 @@ static bool bif_iso_put_code_1(query *q)
 	if (is_integer(p1) && is_le(p1,-1))
 		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
 
+	// Past Unicode nothing was written, and by strlen() a NUL wasn't either
+
+	if (get_smallint(p1) > 0x10FFFF)
+		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
+
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
-	put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, strlen(tmpbuf), str);
+	size_t len = put_char_utf8(tmpbuf, ch);
+	stream_write(q, tmpbuf, len, str);
 	return true;
 }
 
@@ -3577,7 +3582,7 @@ static bool bif_iso_put_code_2(query *q)
 	GET_NEXT_ARG(p1,integer);
 
 	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
+		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
 
 	if (!strcmp(str->mode, "read"))
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,stream");
@@ -3595,10 +3600,15 @@ static bool bif_iso_put_code_2(query *q)
 	if (is_integer(p1) && is_le(p1,-1))
 		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
 
+	// Past Unicode nothing was written, and by strlen() a NUL wasn't either
+
+	if (get_smallint(p1) > 0x10FFFF)
+		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
+
 	int ch = (int)get_smallint(p1);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
-	put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, strlen(tmpbuf), str);
+	size_t len = put_char_utf8(tmpbuf, ch);
+	stream_write(q, tmpbuf, len, str);
 	return true;
 }
 
