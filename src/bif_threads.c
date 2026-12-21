@@ -625,6 +625,7 @@ static int new_thread(prolog *pl)
 	t->locked_by = -1;
 	t->locked_by_task = 0;
 	t->num_locks = 0;
+	t->destroy_pending = false;
 	t->at_exit_goal = NULL;
 	t->goal = NULL;
 	t->ball = NULL;
@@ -1395,6 +1396,13 @@ static query *lock_task(query *q)
 	return NULL;
 }
 
+// Its lock got, mutex n may have been destroyed meanwhile, its struct even reused
+
+static bool still_mutex(const thread *t, int n)
+{
+	return t->is_active && (t->chan == n) && t->is_mutex_only;
+}
+
 static bool holds_lock(const thread *t, const thread *me, uint64_t task)
 {
 	return t->num_locks && (t->locked_by == me->chan) && (t->locked_by_task == task);
@@ -1411,6 +1419,20 @@ static void take_lock(query *q, thread *t, thread *me)
 		task->locks_held++;
 }
 
+// Retire mutex n, marked by mutex_destroy/1, if nobody holds it. Tried by that and after each last unlock, so
+// whichever comes second sees the other's half. A holder never keeps the lock of a struct a new mutex reuses.
+
+static void retire_if_destroyed(prolog *pl, thread *t, int n)
+{
+	if (!t->destroy_pending || !try_lock(&t->guard))
+		return;
+
+	if (!t->num_locks && t->is_active && (t->chan == n) && t->destroy_pending)
+		retire_thread(pl, t);
+
+	release_lock(&t->guard);
+}
+
 // Release the mutexes me holds, each as often as taken and only once marked
 // free, under the lock that guards the live list. With all, its tasks' too.
 
@@ -1419,7 +1441,9 @@ static void unlock_held(thread *me, uint64_t task, bool all)
 	prolog *pl = me->pl;
 	prolog_lock(pl);
 
-	for_each_thread(pl, t) {
+	for (thread *t = pl->live_head, *next; t; t = next) {
+		next = t->live_next;				// retiring t unlinks it
+
 		if (!t->num_locks || (t->locked_by != me->chan))
 			continue;
 
@@ -1433,6 +1457,8 @@ static void unlock_held(thread *me, uint64_t task, bool all)
 
 		while (n--)
 			release_lock(&t->guard);
+
+		retire_if_destroyed(pl, t, t->chan);
 	}
 
 	prolog_unlock(pl);
@@ -2957,7 +2983,10 @@ static bool bif_mutex_destroy_1(query *q)
 	if (!t->is_mutex_only)
 		return throw_error(q, p1, p1_ctx, "permission_error", "destroy,not_mutex");
 
-	retire_thread(q->pl, t);
+	// As in SWI, a locked mutex goes once it is unlocked: retired now, its holder kept the lock of a reused struct
+
+	t->destroy_pending = true;
+	retire_if_destroyed(q->pl, t, n);
 	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }
@@ -2977,6 +3006,11 @@ static bool bif_mutex_trylock_1(query *q)
 
 	if (!try_lock(&t->guard))
 		return false;
+
+	if (!still_mutex(t, n)) {
+		release_lock(&t->guard);
+		return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
+	}
 
 	thread *me = get_self_query(q);
 	query *task = lock_task(q);
@@ -3021,6 +3055,11 @@ static bool bif_mutex_lock_1(query *q)
 		if (!try_lock(&t->guard))
 			return do_yield(q, MSG_TASK_POLL_MS);
 
+		if (!still_mutex(t, n)) {
+			release_lock(&t->guard);
+			return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
+		}
+
 		if (t->num_locks && !holds_lock(t, me, task_id)) {
 			release_lock(&t->guard);
 			return do_yield(q, MSG_TASK_POLL_MS);
@@ -3029,6 +3068,11 @@ static bool bif_mutex_lock_1(query *q)
 		// Not a task, so it can't yield: a root, or a callback or portray query under a task, whose lock is the task's.
 
 		acquire_lock(&t->guard);
+
+		if (!still_mutex(t, n)) {
+			release_lock(&t->guard);
+			return throw_error(q, p1, p1_ctx, "existence_error", "thread_object");
+		}
 
 		// A suspended task of this thread holds it, and can only run once this query lets it: waiting would never end.
 
@@ -3068,12 +3112,18 @@ static bool bif_mutex_unlock_1(query *q)
 	if (task && task->locks_held)
 		task->locks_held--;
 
-	if (--t->num_locks == 0) {
+	bool freed = --t->num_locks == 0;
+
+	if (freed) {
 		t->locked_by = -1;
 		t->locked_by_task = 0;
 	}
 
 	release_lock(&t->guard);
+
+	if (freed)
+		retire_if_destroyed(q->pl, t, n);
+
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }

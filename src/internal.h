@@ -1046,6 +1046,7 @@ struct thread_ {
 	unsigned num_vars, at_exit_goal_num_vars, num_locks;
 	int chan, locked_by;
 	uint64_t locked_by_task;				// with locked_by, the task holding this mutex: 0 for the thread itself
+	pl_atomic bool destroy_pending;			// mutex_destroy/1 of a locked mutex: it goes when it is next free
 	pl_atomic bool is_active;
 	bool is_joining;						// under guard: a join is waiting, so it can't be detached
 	pl_atomic bool cancel_requested;		// thread_cancel/1: a blocking wait gives up and the thread exits
