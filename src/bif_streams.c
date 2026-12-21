@@ -7834,10 +7834,19 @@ static bool bif_sys_bread_3(query *q)
 	str->data_owner = q;
 
 	if (is_integer(p1) && is_positive(p1)) {
-		if (!str->data) {
-			str->data = TPL_malloc(get_smallint(p1)+MAX_BYTES_PER_CODEPOINT+1);
-			CHECKED(str->data);
-			str->data_len = 0;
+		// A partial read kept for a task's retry is grown to this count: one sized for a smaller count was overrun
+
+		const size_t want = (size_t)get_smallint(p1);
+
+		if (!str->data || (str->alloc_nbytes < want)) {
+			char *tmp = TPL_realloc(str->data, want+MAX_BYTES_PER_CODEPOINT+1);
+			CHECKED(tmp);
+
+			if (!str->data)
+				str->data_len = 0;
+
+			str->data = tmp;
+			str->alloc_nbytes = want;
 		}
 
 		unget_into_data(str);
@@ -7851,8 +7860,10 @@ static bool bif_sys_bread_3(query *q)
 			len = get_smallint(p1) - str->data_len;
 			size_t nbytes = tpl_read(str->data+str->data_len, len, str);
 
-			if (errno == EINTR) {
+			if (errno == EINTR) {			// dropped, as the other counts drop theirs
 				stream_clearerr(str);
+				TPL_free(str->data);
+				str->data = NULL;
 				return throw_read_timeout(q, str);
 			}
 
@@ -7913,7 +7924,8 @@ static bool bif_sys_bread_3(query *q)
 
 		// After any held-back character: this read started at the front of data, over it.
 
-		size_t nbytes = tpl_read(str->data+str->data_len, str->alloc_nbytes-str->data_len, str);
+		size_t room = str->alloc_nbytes > str->data_len ? str->alloc_nbytes - str->data_len : 0;
+		size_t nbytes = tpl_read(str->data+str->data_len, room, str);
 
 		if (errno == EINTR) {
 			stream_clearerr(str);
@@ -7944,6 +7956,12 @@ static bool bif_sys_bread_3(query *q)
 	unget_into_data(str);
 
 	for (;;) {
+		if (str->data_len >= str->alloc_nbytes) {	// full, or over with a held-back character: len wrapped
+			char *tmp = TPL_realloc(str->data, (str->alloc_nbytes = (str->data_len * 2) + 1024) + MAX_BYTES_PER_CODEPOINT + 1);
+			CHECKED(tmp);
+			str->data = tmp;
+		}
+
 		size_t len = str->alloc_nbytes - str->data_len;
 		size_t nbytes = tpl_read(str->data+str->data_len, len, str);
 
@@ -7978,11 +7996,6 @@ static bool bif_sys_bread_3(query *q)
 
 		if (!nbytes)
 			break;
-
-		if (str->alloc_nbytes == str->data_len) {
-			str->data = TPL_realloc(str->data, (str->alloc_nbytes*=2)+1);
-			CHECKED(str->data);
-		}
 	}
 
 	cell tmp1;
