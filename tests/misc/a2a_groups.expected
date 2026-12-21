@@ -1,0 +1,40 @@
+error: instantiation_error
+error: type_error(ground)
+error: domain_error(member_timeout,-1)
+error: domain_error(member_timeout,x)
+error: existence_error(a2a_task,self)
+error: domain_error(a2a_forward_option,timeout(0))
+error: domain_error(a2a_forward_option,nope)
+error: type_error(text)
+error: instantiation_error
+error: type_error(ground)
+before_node: a2a_member(workers,none)
+no_members: failed No member could take the task
+local: completed a1: hello
+info_names_task: yes
+reject: rejected no thanks
+error: failed The member failed: oops
+bad_answer: failed The member's answer could not be read
+remote: completed b1: hi
+busy_then_idle: completed a2: x, 10 times
+all_busy: failed Every member is busy
+both_used: yes
+no_member: failed No member could take the task, in_time
+crash: failed The member ended before it answered
+no_retry: yes
+timeout: failed No member answered in time, in_time
+left_during_call: completed released
+after_leave: completed l2: y
+cancel: submitted-canceled-killed
+after_cancel: completed h2: quick
+restricted_listed: yes
+restricted_member: failed No member could take the task, in_time
+member_restricts_us: failed No member could take the task, in_time
+skips_refusal: completed b2: x, 10 times
+too_big_passed_on: yes
+too_big: failed The task is too large for any member
+small_enough: completed b5: x
+forward_outside: reply([text("[]")])
+card_unchanged: yes
+node_down: failed The member ended before it answered
+dropped_on_nodedown: yes

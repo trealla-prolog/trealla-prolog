@@ -155,7 +155,7 @@
             diff tests/misc/nodes_swap_close.expected nodes_swap_close.out
             bash tests/misc/nodes_wss.sh > nodes_wss.out
             diff tests/misc/nodes_wss.expected nodes_wss.out
-        - name: Tool loop and MCP
+        - name: Tool loop, MCP and A2A
           run: |
             ./tpl -q -f tests/misc/llm_tools.pl -g halt > llm_tools.out
             diff tests/misc/llm_tools.expected llm_tools.out
@@ -163,6 +163,22 @@
             diff tests/misc/mcp_stdio.expected mcp_stdio.out
             bash tests/misc/mcp_http.sh > mcp_http.out
             diff tests/misc/mcp_http.expected mcp_http.out
+            bash tests/misc/a2a_http.sh > a2a_http.out
+            diff tests/misc/a2a_http.expected a2a_http.out
+            bash tests/misc/a2a_client.sh > a2a_client.out
+            diff tests/misc/a2a_client.expected a2a_client.out
+            bash tests/misc/a2a_rest.sh > a2a_rest.out
+            diff tests/misc/a2a_rest.expected a2a_rest.out
+            bash tests/misc/a2a_push.sh > a2a_push.out
+            diff tests/misc/a2a_push.expected a2a_push.out
+            bash tests/misc/a2a_card.sh > a2a_card.out
+            diff tests/misc/a2a_card.expected a2a_card.out
+            bash tests/misc/a2a_sign.sh > a2a_sign.out
+            diff tests/misc/a2a_sign.expected a2a_sign.out
+            bash tests/misc/a2a_groups.sh > a2a_groups.out
+            diff tests/misc/a2a_groups.expected a2a_groups.out
+            bash tests/misc/a2a_member_tools.sh > a2a_member_tools.out
+            diff tests/misc/a2a_member_tools.expected a2a_member_tools.out
         - name: Upload artifacts
           uses: actions/upload-artifact@v4
           with:

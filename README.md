@@ -1151,6 +1151,11 @@ Files, networking and the system:
 	             tool calls run by llm_agent/4, grammar and JSON-schema replies,
 	             embeddings
 	mcp          the same tools served to MCP hosts over stdio or HTTP: mcp_serve/3
+	a2a          a goal or a model with tools served to A2A (Agent2Agent) clients
+	             over JSON-RPC and HTTP+JSON: a2a_serve/3, a2a_ask/2,
+	             a2a_artifact/2,3 ...;
+	             other agents called: a2a_send/4, a2a_stream/4, a2a_actor/2,
+	             a2a_tool/2 ...
 	sqlite3      sqlite3_query/4 over SQLite, sqlite3_exec/3 giving each row to a
 	             closure; needs libsqlite3
 	duckdb       DuckDB analytical SQL, in memory or a file, over CSV and Parquet:
@@ -3240,6 +3245,96 @@ Arguments that don't fit the schema, and a tool that fails, raises an
 error or gives a Result that is neither text nor JSON, come back marked
 `isError` for the model to correct.
 
+*library(a2a)* serves an agent to A2A (Agent2Agent) clients, such as
+other agent frameworks, with *a2a_serve(http(Port), Agent, Options)*: its
+Agent Card at `/.well-known/agent-card.json`, and A2A 1.0's JSON-RPC
+methods `SendMessage`, `GetTask`, `ListTasks`, `CancelTask`,
+`SendStreamingMessage` and `SubscribeToTask` on `/a2a`, the last two as
+Server-Sent Events, and the same over HTTP+JSON at paths under it, such as
+`POST /a2a/message:send` and `GET /a2a/tasks/{id}`; `bindings/1` serves
+one of them, or sets their order in the card. Each task is an actor on a
+thread of its own, so it needs threads. Agent is `tools(Model, Tools)`,
+the tools *llm_agent/4*
+takes and Model its options, each message a task with the turns before
+it in its context as history, or `goal(Goal)`, called as
+`call(Goal, Parts)` for each task, which may ask the client and wait for
+the answer:
+
+```prolog
+	greet(_) :- a2a_ask("Your name?", [text(Name)|_]), format(string(S), "Hello, ~s", [Name]), a2a_reply(S).
+
+	main :- a2a_serve(http(9999), goal(greet), [card(card(greeter, "Greets you", '1.0.0', [], []))]).
+```
+
+Parts are `text(String)`, `data(JSON)`, `url(URL, Opts)` and
+`raw(Bytes, Opts)`. Goal reports with *a2a_status/1*, *a2a_artifact/2,3*
+and *a2a_reply/1*, refuses with *a2a_reject/1*, and fails the task if it
+fails or raises; *a2a_task/2* gives its ids and *a2a_message_id/1* the
+id of the message it last took. A part whose media type the card's input
+modes don't name is refused, as the Python SDK's main branch refuses it.
+Each request but the card's is read and answered on a thread of its own,
+so a slow client, a SendMessage waiting for its task, or a stream, holds
+up no other, and *CancelTask* kills the task's actor. A stream carries
+the task, then each change to its status and artifacts till it ends or
+asks for input, a subscription to a task already asking till it ends,
+with a comment after `keep_alive(Secs)` of quiet so that proxies keep it
+open. As with MCP it listens on 127.0.0.1 only unless given
+`token(Token)`, or
+`tokens([Token-Caller, ...])` to keep callers' tasks apart, and
+`max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
+clients can hold.
+
+`group(Group)` as the Agent puts a process group's members behind one
+endpoint: each task goes to one member on this node or a trusted peer,
+which gets `a2a(Group, Parts, Info)` and answers `reply(Parts)`,
+`reject(Parts)` or `error(E)`, as *a2a_forward/2,4* sends it; a goal may
+call that to route a task itself. `group(Group)` among the tools of
+`tools(Model, Tools)` lets the model route instead: each distinct member
+card, `[name(N), description(D)]` with an optional `schema(S)`, is a
+tool, sent the model's arguments as an MCP tool would be. The default
+card, or a `card(Card)` whose skills hold `group(Group)`, then lists a
+skill for each such card, read at each request and signed again only
+when the list changes.
+
+With `push(Options)` it also serves push notifications: a client registers
+a webhook for a task, with `CreateTaskPushNotificationConfig` or inside
+its message, and is POSTed the task and then each change till it ends,
+with retries, from one sender for each task, at most `max_tasks/1` of
+them. Webhooks get requests only at public addresses, unless
+`addresses/1` names other *ip_class/2* classes, checked at each connect
+through *http_open/3*'s `address_filter/1`.
+
+With `extended_card(Card)` and a token it serves an extended card to
+callers with a token, through `GetExtendedAgentCard`: a card term, or a
+goal giving each caller its own, and the public card says so.
+
+With `sign(Key, [kid(Kid)])` and `url(URL)` it signs its cards, as A2A's
+section 8.4 has it: a JWS over the card made canonical by
+*json_canonical//1*, with a P-256, P-384 or P-521 key that
+*load_private_key/3* reads, and over the Python SDK's form of it too
+where that differs. A client given `keys([Kid-Key, ...])` takes only a
+card that one of those keys signed.
+
+The calling side asks other A2A agents by the URL their card is under,
+through the card's first JSON-RPC or HTTP+JSON interface. *a2a_card/2,3*
+fetches the card, kept while its `Cache-Control` and `Age` allow, and
+*a2a_extended_card/3* the extended card, given a token.
+*a2a_send(URL, Parts, Reply, Options)* sends a message and gives
+`task(Id, ContextId, State, Info)` or `message(Parts, Info)`, and
+*a2a_get/3* and *a2a_cancel/3* read and cancel a task. *a2a_stream/4*
+calls a goal on each event of a stream as it comes. *a2a_actor/2* makes
+an agent an actor: each call starts a task in the caller's context, one
+that asks for input replying `ask(TaskId, Parts)`, which a call
+`answer(TaskId, Parts)` continues. *a2a_tool/2* makes an agent a tool
+for *llm_agent/4* or *mcp_serve/3*:
+
+```prolog
+	?- a2a_send('http://127.0.0.1:9999', "hi", R, []).
+	   R = task("9c1f...","51d0...",input_required,[message([text("Your name?")]),...]).
+	?- a2a_actor('http://127.0.0.1:9999', P),
+	   actor_call(P, "hi", ask(Id, Q), 60), actor_call(P, answer(Id, "Ann"), R, 60).
+```
+
 *library(sgml)* reads XML and HTML with libxml2 into the
 `element(Name, Attributes, Content)` terms of SWI-Prolog's library(sgml),
 text and attribute values as strings, and runs XPath over them:
@@ -4019,7 +4114,9 @@ lists those up already. `node_monitor(URL)` connects if need be and
 sends the caller one `nodedown(URL)`, URL as given, when that connection
 goes, or at once if it can't be made, and `node_demonitor/1` takes it
 back. `node_disconnect/1` closes a connection, and `node_self/1` gives
-this node's name.
+this node's name. `library(a2a)` can put a group's members behind one
+A2A endpoint, or make each member's card a tool for a model; see
+*a2a_serve/3* above.
 
 ```prolog
 % adder.pl, on one node

@@ -1,0 +1,245 @@
+== args
+error instantiation_error/0 (a2a_send/4)
+error domain_error/2 (a2a_send/4)
+error type_error/2 (a2a_send/4)
+error type_error/2 (must_be/2)
+error domain_error/2 (a2a_send/4)
+error domain_error/2 (a2a_send/4)
+error domain_error/2 (a2a_send/4)
+error instantiation_error/0 (a2a_send/4)
+error domain_error/2 (a2a_actor/3)
+error uninstantiation_error/1 (must_be/2)
+error type_error/2 (must_be/2)
+error domain_error/2 (a2a_actor/3)
+error type_error/2 (must_be/2)
+error type_error/2 (must_be/2)
+error domain_error/2 (a2a_tool/3)
+== cards
+tester, Runs test tasks, 1.2.3
+skill echo: Echo, Says it back, [test], [echo hi]
+interface http://127.0.0.1:3484/a2a JSONRPC 1.0
+interface http://127.0.0.1:3484/a2a HTTP+JSON 1.0
+provider Example https://example.org
+input_modes [text/plain,text/html,application/json,application/octet-stream]
+output_modes [text/plain]
+streaming(true)
+push_notifications(false)
+trailing slashes: tester
+Stub agent
+skill s: Stubbing, Stubs, [stub], []
+interface http://127.0.0.1:3486/elsewhere GRPC 1.0
+interface http://127.0.0.1:3486/rpc JSONRPC 1.0
+documentation_url https://example.org/doc
+icon_url https://example.org/i.png
+input_modes [text/plain]
+output_modes [text/plain]
+streaming(true)
+extended_card(false)
+again: Stub agent
+revalidated: [none,"v1"]
+/cached: [none]
+/aged: [none,none,none]
+/bare: [none,"b1"]
+token server: security_schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
+interface http://127.0.0.1:3486/elsewhere GRPC 1.0
+interface http://127.0.0.1:3486/rpc JSONRPC 0.3
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+Old agent
+interface http://127.0.0.1:3486/rpc JSONRPC 0.3.0
+interface http://127.0.0.1:3486/rest HTTP+JSON 0.3.0
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+sparse: [] [] [] []
+task completed: hello back
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+a2a_error -32009: The agent has no JSON-RPC or HTTP+JSON interface for A2A 1.0 (a2a_send/4)
+a2a_error -32006: The card is not JSON (a2a_card/3)
+a2a_error http(404): no such page (a2a_card/3)
+socket_error econnrefused
+== redirects
+error permission_error/3 (a2a_card/3)
+error permission_error/3 (a2a_card/3)
+credentials kept on the same origin: Stub agent
+error permission_error/3 (a2a_card/3)
+error permission_error/3 (a2a_card/3)
+redirected over https: Stub agent
+== sends
+task completed: hello history 2
+task completed: two
+task completed: {"k":[true,null]}
+task completed: done artifacts report=part 1|, part 2 numbers=[1,2]
+task failed: boom
+task rejected: Not today
+task completed: copied artifacts copy=url https://example.org/x media_type text/html filename x.html|t metadata {"k":2}|[] media_type application/json
+task completed: 256 bytes artifacts copy=256 bytes media_type application/octet-stream filename all.bin
+bytes back as sent
+task input_required: Your name? history 2
+task completed: Hello, Ann history 4
+the same task
+a2a_error -32004: The task has ended (a2a_send/4)
+returned at once: submitted
+task completed: released history 2
+task completed: released history 1
+a2a_error -32002: The task has ended (a2a_cancel/4)
+task canceled history 1
+task canceled
+a2a_error -32001: Task not found (a2a_get/4)
+a2a_error http(401): unauthorized (a2a_send/4)
+a2a_error http(401): unauthorized (a2a_send/4)
+task completed: with a token
+message: just a message [context]
+task completed: hello back
+task completed
+a2a_error -32006: A task's state must be one of A2A's (a2a_send/4)
+a2a_error -32006: A task's state must be one of A2A's (a2a_send/4)
+a2a_error -32006: A part must hold one of text, raw, url and data (a2a_send/4)
+a2a_error -32006: The reply holds neither a result nor an error (a2a_send/4)
+a2a_error -32006: The reply is not JSON (a2a_send/4)
+a2a_error http(500): oops (a2a_send/4)
+a2a_error -32602: Bad params (a2a_send/4)
+a2a_error http(401): {"error":{"code":401,"message":"bad creds","status":"UNAUTHENTICATED"}} (a2a_send/4)
+a2a_error http(401): {"error":{"message":"Invalid API key","code":"invalid_api_key"}} (a2a_send/4)
+tenants: [t1]
+socket_error econnrefused
+a time limit ends a2a_send as itself
+a2a_error -32006: The card is not JSON (a2a_card/3)
+a request that isn't UTF-8: Parse error
+error type_error/2 (a2a_send/4)
+error permission_error/3 (a2a_send/4)
+error permission_error/3 (a2a_send/4)
+token schemes otherwise allowed
+== streams
+stream:
+  task submitted
+  status working
+  status working: working on it
+  artifact out: a []
+  artifact out: b [append(true)]
+  artifact out: c [append(true),last_chunk(true)]
+  status completed: done
+ask:
+  task submitted
+  status working
+  status input_required: Your name?
+crash:
+  task submitted
+  status working
+  status failed: boom
+answering:
+  task working
+  status completed: Hello, Bea
+failed
+raised stop
+sse-odd:
+  task working
+  status completed: odd but fine
+sse-error:
+  task working
+a2a_error -32603: Internal error (a2a_stream/4)
+sse-short:
+  task working
+a2a_error -32006: The stream ended before the task did (a2a_stream/4)
+sse-json-error:
+a2a_error -32001: Task not found (a2a_stream/4)
+sse-empty:
+  task working
+  status completed: odd but fine
+sse-cr:
+  task working
+  status completed: odd but fine
+sse-auth:
+  task working
+  status auth_required
+  status completed: odd but fine
+sse-authend:
+  task working
+  status auth_required
+sse-crlive:
+  task working
+  status completed: odd but fine
+CR events given as_it_came
+3002 events, frames flat
+no streaming:
+  task completed: hello back
+2000 chunks put back together
+== actors
+task completed: hi history 2
+ask: Your name?
+task completed: Hello, Cy history 4
+the context kept
+error(error type_error/2 (a2a_actor/3))
+Di: Hello, Di
+Ed: Hello, Ed
+each caller its own context
+task completed: Hello, Flo history 4
+task completed: not an answer history 2
+caller gave up: timeout_error
+task completed: x history 2
+the ask given up on is cancelled
+error(error type_error/2 (a2a_actor/3))
+error(error type_error/2 (a2a_actor/3))
+given up on before a call that raised, still cancelled
+no stray reply
+stopped: the task waiting cancelled
+stopped: the task answered badly cancelled
+stopped: the task asked after the stop cancelled
+monitored
+keep(1): the older waiting task cancelled
+error(error permission_error/3 (a2a_actor/3))
+task completed: got yes history 4
+keep(1): the task being answered not counted
+down: true
+a linked actor's failure stops it: false
+its waiting task cancelled
+task completed: still there history 2
+an exit signal stops it: shutdown
+its waiting task cancelled
+linked, it stops as its starter ends
+task auth_required: Sign in first
+stopped: the task waiting for authorization left to go on
+error(a2a_error -32004: The task has ended (a2a_actor/3))
+keep(2): the ended task not put back
+error(a2a_error -32602: Task t7 is in terminal state: 3 (a2a_actor/3))
+keep(2): the task ended, refused with -32602, not put back
+error(error timeout_error/2 (getline/2))
+error(a2a_error -32004: The task is not waiting for input (a2a_actor/3))
+stopped: the task refused an answer while it works cancelled
+message: Please give a number [context,task]
+stopped: the task a message answer leaves cancelled
+caller gave up: timeout_error
+message: just a message [context]
+given up: the task answered and the task its message names cancelled
+socket_error econnrefused
+== tools
+tester
+Runs test tasks
+Skills:
+- Echo: Says it back
+{"type":"object","properties":{"message":{"type":"string","description":"The message for the agent"}},"required":["message"]}
+listed for MCP
+ok: hi
+ok: done
+
+part 1
+, part 2
+
+[1,2]
+ok: files
+
+https://example.org/f
+(2 bytes)
+ok: The agent asks: Sure?
+error: Error: a2a_error(failed,boom)
+error: Error: a2a_error(rejected,'Not today')
+the tool's ask cancelled
+bad_args: Error: the arguments don't fit the tool's schema: message: missing
+Stub_agent
+ok: just a message
+ok: The agent asks: Which one?
+error: Error: a2a_error(auth_required,'Sign in first')
+ok: Please give a number
+stub saw [SendMessage-t1,SendMessage-t1,CancelTask-t1,SendMessage-t1,CancelTask-t1,SendMessage-t1,CancelTask-t1]
+stub
+error: Error: a2a_error(http(401),unauthorized)
+another name refused
+stopped: [true,true,true]

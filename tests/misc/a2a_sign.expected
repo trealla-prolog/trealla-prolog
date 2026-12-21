@@ -1,0 +1,75 @@
+option no_url: existence_error(option,url)
+option no_kid: existence_error(option,kid)
+option unbound_key: instantiation_error
+option not_a_key: domain_error(a2a_signing_key,foo)
+option public_key: domain_error(a2a_signing_key,public_key/1)
+option other_curve: domain_error(a2a_signing_key,private_key/1)
+option not_a_list: type_error(list,kid(k))
+option bad_option: domain_error(a2a_sign_option,alg('ES256'))
+option bad_hex: domain_error(a2a_signing_key,private_key/1)
+option unbound_kid: instantiation_error
+keys not_a_list: type_error(list,foo)
+keys not_a_pair: type_error(pair,foo)
+keys unbound: instantiation_error
+keys not_a_key: domain_error(a2a_key,foo)
+keys private_key: domain_error(a2a_key,private_key/1)
+keys bad_hex: domain_error(a2a_key,public_key/1)
+keys not_a_point: domain_error(a2a_key,public_key/1)
+keys unbound_kid: instantiation_error
+3454 signatures: 6
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"ES384","jku":"https://example.com/jwks.json","kid":"k2","typ":"JOSE"}, signature 128 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"ES384","jku":"https://example.com/jwks.json","kid":"k2","typ":"JOSE"}, signature 128 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"ES384","jku":"https://example.com/jwks.json","kid":"k2","typ":"JOSE"}, signature 128 characters
+3455 signatures: 4
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"ES512","kid":"k5","typ":"JOSE"}, signature 176 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"ES512","kid":"k5","typ":"JOSE"}, signature 176 characters
+3454 ETag the same each time
+3456 unsigned
+card k1: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card p521: tpl "A Trealla Prolog agent" skills [agent] interfaces [interface("http://127.0.0.1:3455/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3455/a2a","HTTP+JSON","1.0")]
+card p521_as_k1: permission_error(trust, a2a_card, http://127.0.0.1:3455)
+card k2: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card both: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card wrong_kid: permission_error(trust, a2a_card, http://127.0.0.1:3454)
+card wrong_curve: permission_error(trust, a2a_card, http://127.0.0.1:3454)
+card wrong_key: permission_error(trust, a2a_card, http://127.0.0.1:3454)
+card none_listed: permission_error(trust, a2a_card, http://127.0.0.1:3454)
+card unsigned: permission_error(trust, a2a_card, http://127.0.0.1:3456)
+card unsigned_no_keys: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3456/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3456/a2a","HTTP+JSON","1.0")]
+card signed_no_keys: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+extended ext_k2: Zoë's agent "The fuller card" skills [s1] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+extended ext_wrong: permission_error(trust, a2a_card, http://127.0.0.1:3454)
+extended ext_alice: pub "For Alice" skills [alices] interfaces [interface("http://127.0.0.1:3455/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3455/a2a","HTTP+JSON","1.0")]
+extended ext_alice_wrong: permission_error(trust, a2a_card, http://127.0.0.1:3455)
+send k1: task/4
+send k3: permission_error(trust, a2a_card, _)
+card as_served: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card description: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card no_signatures: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card garbled: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card legacy_fields: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card defaults_added: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+parts as_served: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
+parts unsigned_scheme_field: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
+parts empty_fields: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
+card single(1): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card single(2): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card single(3): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card single(4): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card single(5): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card single(6): Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3454/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3454/a2a","HTTP+JSON","1.0")]
+card es384_by_p256: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+extended stub(as_served): Zoë's agent "The fuller card" skills [s1] interfaces [interface("http://127.0.0.1:3457/a2a","HTTP+JSON","1.0")]
+extended stub(description): permission_error(trust, a2a_card, http://127.0.0.1:3457)
+extended stub(no_signatures): permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card sdk_k9: SDK agent ✓ "Signed by the SDK, with ünïcode 😀" skills [s] interfaces [interface("http://127.0.0.1:3483/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3483/a2a/v03","JSONRPC","0.3")]
+card sdk_wrong: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card sdk_no_keys: SDK agent ✓ "Signed by the SDK, with ünïcode 😀" skills [s] interfaces [interface("http://127.0.0.1:3483/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3483/a2a/v03","JSONRPC","0.3")]
+parts sdk_k9: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
+parts sdk_no_keys: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"},"scheme":"Bearer","type":"http"}}
+stopped: [true,true,true,true,true]

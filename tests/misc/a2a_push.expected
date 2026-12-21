@@ -1,0 +1,186 @@
+option push(x): type_error(list,x)
+option push([foo(1)]): domain_error(a2a_push_option,foo(1))
+option push([addresses([bogus])]): domain_error(ip_class,bogus)
+option push([addresses([_1])]): instantiation_error
+option push([timeout(0)]): domain_error(timeout,0)
+option push([retries(-1)]): domain_error(retries,-1)
+option push([configs(0)]): domain_error(configs,0)
+card 3494: {"streaming":true,"pushNotifications":true}
+card 3495: {"streaming":true,"pushNotifications":false}
+card 3496: {"streaming":true,"pushNotifications":true}
+off create: error -32003 Push notifications are not supported
+off list: error -32003 Push notifications are not supported
+no_task: error -32602 taskId must be a non-empty string
+empty_task: error -32602 taskId must be a non-empty string
+unknown_task: error -32001 Task not found
+no_url: error -32602 url must be a string
+url_number: error -32602 url must be a string
+ftp: error -32602 url must be an http or https URL with no userinfo or fragment
+no_scheme: error -32602 url must be an http or https URL with no userinfo or fragment
+userinfo: error -32602 url must be an http or https URL with no userinfo or fragment
+fragment: error -32602 url must be an http or https URL with no userinfo or fragment
+space: error -32602 url must be an http or https URL with no userinfo or fragment
+empty_host: error -32602 url must be an http or https URL with no userinfo or fragment
+unknown_host: error -32602 url's host has no address push notifications may go to
+public_only_here: error -32602 url's host has no address push notifications may go to
+token_newline: error -32602 token must be a string with no control characters
+token_number: error -32602 token must be a string with no control characters
+auth_string: error -32602 authentication must be an object
+no_scheme_auth: error -32602 authentication.scheme must be an HTTP authentication scheme
+bad_scheme: error -32602 authentication.scheme must be an HTTP authentication scheme
+credentials_cr: error -32602 credentials must be a string with no control characters
+id_number: error -32602 id must be a string
+loopback where only public addresses are allowed: error -32602 url's host has no address push notifications may go to
+long_id: error -32602 id must be at most 256 characters
+long_url: error -32602 url must be at most 2048 characters
+long_scheme: error -32602 authentication.scheme must be at most 64 characters
+long_token: error -32602 token must be at most 4096 characters
+long_credentials: error -32602 credentials must be at most 4096 characters
+get_no_id: error -32602 id must be a non-empty string
+delete_no_task: error -32602 taskId must be a non-empty string
+list_no_task: error -32602 taskId must be a non-empty string
+create_no_id: {"id":"TASK","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a1","token":"t-1","authentication":{"scheme":"Bearer","credentials":"c-1"}}
+create_c2: {"id":"c2","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a2"}
+create_c3: error -32602 A task has at most 2 push notification configs
+replace_c2: {"id":"c2","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a2b"}
+list: {"configs":[{"id":"TASK","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a1","token":"t-1","authentication":{"scheme":"Bearer","credentials":"c-1"}},{"id":"c2","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a2b"}]}
+get_c2: {"id":"c2","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a2b"}
+get_unknown: error -32001 Push notification config not found
+other caller GetTaskPushNotificationConfig: error -32001 Task not found
+other caller ListTaskPushNotificationConfigs: error -32001 Task not found
+other caller DeleteTaskPushNotificationConfig: error -32001 Task not found
+other caller create: error -32001 Task not found
+a1: 3 posts
+  task INPUT_REQUIRED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "Hello, Ann"
+a1 headers: [authorization(['B',e,a,r,e,r,' ',c,-,'1']),content_type([a,p,p,l,i,c,a,t,i,o,n,/,a,'2',a,+,j,s,o,n]),token([t,-,'1'])]
+a2: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+a2b: 2 posts
+  status WORKING "-"
+  status COMPLETED "Hello, Ann"
+delete_c2: {}
+delete_c2_again: {}
+delete_unknown_task: error -32001 Task not found
+list_after_delete: {"configs":[{"id":"TASK","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/a1","token":"t-1","authentication":{"scheme":"Bearer","credentials":"c-1"}}]}
+in: 7 posts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status WORKING "halfway"
+  artifact report "part 1"
+  artifact report ", part 2" append
+  artifact numbers "data [1,2]"
+  status COMPLETED "done"
+in headers: [authorization(['B',a,s,i,c,' ',d,'X','N',l,c,j,p,w,'Y','X','N',z]),content_type([a,p,p,l,i,c,a,t,i,o,n,/,a,'2',a,+,j,s,o,n]),token([t,-,i,n])]
+inline_config: {"id":"TASK","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/in","token":"t-in","authentication":{"scheme":"Basic","credentials":"dXNlcjpwYXNz"}}
+cont: 2 posts
+  task WORKING, 0 artifacts
+  status COMPLETED "Hello, Bo"
+inline_over_the_cap: error -32602 A task has at most 2 push notification configs
+task after: input_required
+delete_x2: {}
+x1: 3 posts
+  task INPUT_REQUIRED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "Hello, Cy"
+x2: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+same: 5 posts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status INPUT_REQUIRED "Your name?"
+  status WORKING "-"
+  status COMPLETED "Hello, Di"
+replaced_once_ended: {"id":"g","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/gate2"}
+gate1: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+gate2: 2 posts
+  status WORKING "-"
+  status COMPLETED "Hello, Ed"
+keep: 3 posts
+  task INPUT_REQUIRED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "Hello, Flo"
+re1: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+re2: 3 posts
+  task INPUT_REQUIRED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "Hello, Flo"
+fail_del: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+fail_rep: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+fixed: 3 posts
+  task INPUT_REQUIRED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "Hello, Gus"
+once: 4 posts
+  task SUBMITTED, 0 artifacts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+fail: 4 posts
+  task SUBMITTED, 0 artifacts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+gone: 3 posts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+redir: 3 posts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+rest: 5 posts
+  task SUBMITTED, 0 artifacts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status WORKING "halfway"
+  status COMPLETED "done"
+redirected: 0 posts
+threads left behind: none
+message with a config, a sender too many: 503
+config, a sender too many: 503
+continuation with a config, a sender too many: 503, task input_required
+task kept while its sender runs: completed
+task dropped once its sender ends
+config_after: {"id":"TASK","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/capfree"}
+slow: 4 posts
+  task SUBMITTED, 0 artifacts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+capfree: 1 posts
+  task INPUT_REQUIRED, 0 artifacts
+capped: 0 posts
+tls: 3 posts
+  task SUBMITTED, 0 artifacts
+  status WORKING "-"
+  status COMPLETED "hi"
+refused at connect: no, at once: true, posts: 0
+no connection at an address allowed: again
+[global] allows no address of http://127.0.0.1:1/
+[loopback] allows http://localhost:1/
+[loopback] allows http://[::1]:1/
+create: 200 {"id":"r1","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/r1"}
+list: 200 {"configs":[{"id":"r1","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/r1"}]}
+get: 200 {"id":"r1","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/r1"}
+put: 405 GET, HEAD, POST only
+
+delete_list: 405 GET, HEAD, POST only
+
+post_one: 405 GET, HEAD, DELETE only
+
+bad_url: 400 {"error":{"code":400,"status":"INVALID_ARGUMENT","message":"url must be an http or https URL with no userinfo or fragment","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"INVALID_PARAMS","domain":"a2a-protocol.org","metadata":{}}]}}
+delete: 200 {}
+get_deleted: 404 {"error":{"code":404,"status":"NOT_FOUND","message":"Push notification config not found","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org","metadata":{}}]}}
+unknown_task: 404 {"error":{"code":404,"status":"NOT_FOUND","message":"Task not found","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org","metadata":{}}]}}
+off: 400 {"error":{"code":400,"status":"FAILED_PRECONDITION","message":"Push notifications are not supported","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"PUSH_NOTIFICATION_NOT_SUPPORTED","domain":"a2a-protocol.org","metadata":{}}]}}
+post without a length: HTTP/1.1 411 Length Required
+create_on_ended: {"id":"t","taskId":"TASK","url":"http:\/\/127.0.0.1:3497\/h\/term"}
+term: 0 posts
+off: 0 posts
+stopped: [true,true,true,true,true]
