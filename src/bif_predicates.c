@@ -4682,7 +4682,9 @@ static bool is_char_or_eof(query *q, cell *c)
 
 // The first bound element of list or partial list l that is not a character, or with octet one past code 255, or NULL
 
-static cell *first_bad_char(query *q, cell *l, pl_ctx l_ctx, bool octet, pl_ctx *h_ctx)
+// A packed string's element is made in a cell of this frame, so it is copied out to *tmp, whole in one cell
+
+static cell *first_bad_char(query *q, cell *l, pl_ctx l_ctx, bool octet, cell *tmp, pl_ctx *h_ctx)
 {
 	PROLOG_LIST_HANDLER(l);
 
@@ -4691,8 +4693,13 @@ static cell *first_bad_char(query *q, cell *l, pl_ctx l_ctx, bool octet, pl_ctx 
 		h = deref(q, h, l_ctx);
 		*h_ctx = q->latest_ctx;
 
-		if (!is_var(h) && (!is_character(h) || (octet && (peek_char_utf8(C_STR(q, h)) > 255))))
-			return h;
+		if (!is_var(h) && (!is_character(h) || (octet && (peek_char_utf8(C_STR(q, h)) > 255)))) {
+			if (h != &l_h_tmp)
+				return h;
+
+			*tmp = *h;
+			return tmp;
+		}
 
 		l = PROLOG_LIST_TAIL(l);
 		l = deref(q, l, l_ctx);
@@ -4829,8 +4836,9 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 			return throw_error(q, p1, p1_ctx, "type_error", "list");
 
 		// As in Scryer, a type error outranks an instantiation error, which outranks a domain error
+		cell h_tmp;
 		pl_ctx h_ctx;
-		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_ctx);
+		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_tmp, &h_ctx);
 
 		if (h)
 			return throw_error(q, h, h_ctx, "type_error", "character");
@@ -4838,7 +4846,7 @@ static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_
 		if (has_vars(q, p1, p1_ctx))
 			return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_ctx)))
+		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_tmp, &h_ctx)))
 			return throw_error(q, h, h_ctx, "domain_error", "octet_character");
 	} else if (!strcmp(src, "type")) {
 		bool known;
@@ -5084,13 +5092,14 @@ static bool bif_can_be_2(query *q)
 		if (!check_list(q, p1, p1_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p1, p1_ctx, "type_error", "list");
 
+		cell h_tmp;
 		pl_ctx h_ctx;
-		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_ctx);
+		cell *h = first_bad_char(q, p1, p1_ctx, false, &h_tmp, &h_ctx);
 
 		if (h)
 			return throw_error(q, h, h_ctx, "type_error", "character");
 
-		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_ctx)))
+		if (!strcmp(src, "octet_chars") && (h = first_bad_char(q, p1, p1_ctx, true, &h_tmp, &h_ctx)))
 			return throw_error(q, h, h_ctx, "domain_error", "octet_character");
 	} else if (!strcmp(src, "not_less_than_zero") && !is_integer(p1)) {
 		// Not is_number: a float passed, so succ(X, 1.5) fell through to an instantiation error
