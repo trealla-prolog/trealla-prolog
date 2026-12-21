@@ -820,9 +820,9 @@ static void abolish_predicate(query *q, predicate *pr, bool hard)
 		reclaim_predicate(q, pr);
 }
 
-bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
+static bool abolish_in(query *q, module *m, cell *c_orig, cell *c_pi, bool hard)
 {
-	predicate *pr = search_db_predicate(q->st.m, c_pi);
+	predicate *pr = search_db_predicate(m, c_pi);
 	if (!pr) return true;
 
 	if (!pr->is_dynamic)
@@ -832,10 +832,15 @@ bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
 	return true;
 }
 
+bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
+{
+	return abolish_in(q, q->st.m, c_orig, c_pi, hard);
+}
+
 // Abolish Name/Arity, Name//Arity being Name/Arity+2. With force, as SICStus's
 // force(true), a static user predicate goes too; a builtin never does.
 
-static bool abolish_pi(query *q, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p_name_ctx, cell *p_arity, pl_ctx p_arity_ctx, bool dcg, bool force)
+static bool abolish_pi(query *q, module *m, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p_name_ctx, cell *p_arity, pl_ctx p_arity_ctx, bool dcg, bool force)
 {
 	cell *pn;
 	unsigned arity;
@@ -854,17 +859,20 @@ static bool abolish_pi(query *q, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p
 	if (get_builtin_by_atom(q->pl, tmp.val_off, arity, &found, &evaluable), found && !evaluable)
 		return throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
 
-	prolog_lock_mod(q->pl, q->st.m);
-	predicate *pr = force ? search_db_predicate(q->st.m, &tmp) : NULL;
+	if (!m)
+		return true;		// in a module there isn't
+
+	prolog_lock_mod(q->pl, m);
+	predicate *pr = force ? search_db_predicate(m, &tmp) : NULL;
 
 	if (pr && pr->is_builtin)
 		ok = throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
 	else if (pr)
 		abolish_predicate(q, pr, true);
 	else
-		ok = do_abolish(q, pi, &tmp, true);
+		ok = abolish_in(q, m, pi, &tmp, true);
 
-	prolog_unlock_mod(q->pl, q->st.m);
+	prolog_unlock_mod(q->pl, m);
 	return ok;
 }
 
@@ -872,7 +880,21 @@ static bool abolish_pi(query *q, cell *pi, pl_ctx pi_ctx, cell *p_name, pl_ctx p
 
 static bool abolish_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool force)
 {
-	if (is_interned(p1) && (p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+	module *m = q->st.m;
+
+	// M: was skipped, so abolish(m:foo/1) abolished the calling module's foo/1, and abolish(_:foo/1) succeeded
+
+	while (is_interned(p1) && (p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {
+		cell *cm = deref(q, p1 + 1, p1_ctx);
+		pl_ctx cm_ctx = q->latest_ctx;
+
+		if (is_var(cm))
+			return throw_error(q, cm, cm_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
+
+		if (!is_atom(cm))
+			return throw_error(q, cm, cm_ctx, "type_error", "module");
+
+		m = find_module(q->pl, C_STR(q, cm));
 		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
 		p1_ctx = q->latest_ctx;
 	}
@@ -890,7 +912,7 @@ static bool abolish_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool force)
 	pl_ctx p_name_ctx = q->latest_ctx;
 	cell *p_arity = deref(q, NEXT_ARG(FIRST_ARG(p1)), p1_ctx);
 	pl_ctx p_arity_ctx = q->latest_ctx;
-	return abolish_pi(q, p1, p1_ctx, p_name, p_name_ctx, p_arity, p_arity_ctx, !CMP_STRING_TO_CSTR(q, p1, "//"), force);
+	return abolish_pi(q, m, p1, p1_ctx, p_name, p_name_ctx, p_arity, p_arity_ctx, !CMP_STRING_TO_CSTR(q, p1, "//"), force);
 }
 
 static bool bif_iso_abolish_1(query *q)
@@ -1398,7 +1420,7 @@ static bool bif_abolish_2(query *q)
 		else
 			make_int(pi+2, 0);				// unused: a bigint arity returns first
 
-		return abolish_pi(q, pi, q->st.cur_ctx, p_name, p_name_ctx, p2, p2_ctx, false, false);
+		return abolish_pi(q, q->st.m, pi, q->st.cur_ctx, p_name, p_name_ctx, p2, p2_ctx, false, false);
 	}
 
 	if (!is_callable(p1))

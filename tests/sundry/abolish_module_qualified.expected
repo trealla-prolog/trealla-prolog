@@ -1,0 +1,13 @@
+ok
+foo(1)
+m:foo(1)
+ok
+none
+instantiation_error
+type_error(module,1)
+instantiation_error
+ok
+not_made
+ok
+none
+type_error(integer,a)
