@@ -1,0 +1,11 @@
+type_error(character,[a])
+type_error(character,[b])
+type_error(character,[b])
+type_error(character,['1'])
+type_error(character,['2'])
+type_error(character,[a])
+type_error(character,[a])
+ok
+ok
+ok
+ok

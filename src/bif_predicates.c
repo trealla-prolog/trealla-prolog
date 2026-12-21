@@ -703,10 +703,12 @@ static bool bif_iso_atom_chars_2(query *q)
 			cell *head = PROLOG_LIST_HEAD(p2);
 			head = deref(q, head, p2_ctx);
 
-			if (!is_atom(head) && is_var(p1))
+			// A string "a" is the list [a], not the char a: atom_chars(A, ["a"]) gave a
+
+			if ((!is_atom(head) || is_string(head)) && is_var(p1))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
-			if (!is_atom(head) && !is_var(head))
+			if ((!is_atom(head) || is_string(head)) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
 			// '' is no character: len_char_utf8() counts its terminating NUL as one, so the NUL went into the atom.
@@ -820,10 +822,12 @@ static bool bif_iso_number_chars_2(query *q)
 			if (is_var(head))
 				any_vars = true;
 
-			if (!is_atom(head) && is_var(p1))
+			// A string "a" is the list [a], not the char a: atom_chars(A, ["a"]) gave a
+
+			if ((!is_atom(head) || is_string(head)) && is_var(p1))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
-			if (!is_atom(head) && !is_var(head))
+			if ((!is_atom(head) || is_string(head)) && !is_var(head))
 				return throw_error(q, head, q->latest_ctx, "type_error", "character");
 
 			// != as char_code/2 has it: len_char_utf8() counts ''s terminating NUL, so < took '' for a character,

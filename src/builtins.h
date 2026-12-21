@@ -42,9 +42,10 @@ builtins *ffi_evaluable_twin(const builtins *bif_ptr);
 #define is_list_or_atom(c) (is_atom(c) || is_iso_list(c))
 #define is_atom_or_list(c) (is_atom(c) || is_iso_list(c))
 #define is_atom_or_list_or_var(c) (is_atom(c) || is_iso_list(c) || is_var(c))
-#define is_character(c) (is_iso_atom(c) && (C_STRLEN_UTF8(c) == 1))
+// Not a string: "a" is the list [a], which as an atom took char_code("a", C) to 97
+#define is_character(c) (is_iso_atom(c) && !is_string(c) && (C_STRLEN_UTF8(c) == 1))
 #define is_character_or_var(c) (is_in_character(c) || is_var(c))
-#define is_in_character(c) (is_atom(c) && ((strlen_utf8(C_STR(q, c)) <= 1) || !CMP_STRING_TO_CSTR(q, c, "end_of_file")))
+#define is_in_character(c) (is_atom(c) && !is_string(c) && ((strlen_utf8(C_STR(q, c)) <= 1) || !CMP_STRING_TO_CSTR(q, c, "end_of_file")))
 #define is_in_character_or_var(c) (is_in_character(c) || is_var(c))
 #define is_in_byte(c) (is_integer(c) && (get_smallint(c) >= -1) && (get_smallint(c) < 256))
 #define is_in_byte_or_var(c) (is_in_byte(c) || is_var(c))
