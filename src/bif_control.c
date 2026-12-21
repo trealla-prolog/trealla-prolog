@@ -160,6 +160,38 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 	return true;
 }
 
+// A goal argument a builtin runs as a body, checked as call/1 checks one: forall((fail,1), true) succeeded, and
+// if/3, time/1, limit/2, offset/2 and reset/3 ran such a goal as far as it got. False when the caller returns *status.
+
+bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status)
+{
+	*status = true;
+	p = deref(q, p, p_ctx);
+	p_ctx = q->latest_ctx;
+
+	while (is_named(p, g_colon_s) && (get_arity(p) == 2)) {
+		p = deref(q, p + 1 + p[1].num_cells, p_ctx);
+		p_ctx = q->latest_ctx;
+	}
+
+	if (!is_control_pair(p))
+		return true;
+
+	cell *clone = init_tmp_heap(q) ? clone_term_to_tmp(q, p, p_ctx) : NULL;
+
+	if (!clone) {
+		*status = throw_error(q, p, p_ctx, "resource_error", "memory");
+		return false;
+	}
+
+	if (check_body_callable(clone)) {
+		*status = throw_error(q, p, p_ctx, "type_error", "callable");
+		return false;
+	}
+
+	return true;
+}
+
 bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (!is_callable(p1))
@@ -466,20 +498,6 @@ static bool bif_ignore_1(query *q)
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
-	// As call/1: check a clone, run through prepare_checked_call().
-
-	cell *p1_clone = NULL;
-
-	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
-		CHECKED(init_tmp_heap(q));
-		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
-		CHECKED(p1_clone);
-		bool status;
-
-		if (!call_check(q, p1_clone, &status, false))
-			return status;
-	}
-
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = p1 + 1;
 		cm = deref(q, cm, p1_ctx);
@@ -498,6 +516,21 @@ static bool bif_ignore_1(query *q)
 
 		if (!is_callable(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
+	}
+
+	// As once/1: check a clone of the goal past any M:, run through prepare_checked_call(). Checked before it,
+	// ignore(user:(1,true)) ran on to 1 and named it, from dummy/0.
+
+	cell *p1_clone = NULL;
+
+	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
+		CHECKED(init_tmp_heap(q));
+		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
+		CHECKED(p1_clone);
+		bool status;
+
+		if (!call_check(q, p1_clone, &status, false))
+			return status;
 	}
 
 	pl_idx num_cells;
@@ -604,6 +637,12 @@ static bool bif_if_3(query *q)
 		return true;
 	}
 
+	bool status;
+
+	if (!goal_arg_ok(q, p1, q->st.cur_ctx, &status) || !goal_arg_ok(q, p2, q->st.cur_ctx, &status)
+		|| !goal_arg_ok(q, p3, q->st.cur_ctx, &status))
+		return status;
+
 	return do_soft_if_then_else(q, p1, p2, q->st.cur_ctx);
 }
 
@@ -676,6 +715,10 @@ static bool bif_forall_2(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,callable);
+	bool status;
+
+	if (!goal_arg_ok(q, p1, p1_ctx, &status) || !goal_arg_ok(q, p2, p2_ctx, &status))
+		return status;
 
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 1 + p2->num_cells + 5);
 	CHECKED(tmp);
@@ -919,6 +962,10 @@ static bool bif_reset_3(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
+	bool status;
+
+	if (!goal_arg_ok(q, p1, p1_ctx, &status))
+		return status;
 
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3+p3->num_cells+2);
 	CHECKED(tmp);

@@ -138,6 +138,7 @@ cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_
 bool is_control_functor(pl_idx val_off, unsigned arity);
 bool is_control_pair(const cell *c);
 bool call_check(query *q, cell *tmp2, bool *status, bool calln);
+bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 bool match_head(query *q);
 bool check_frame(query *q, unsigned max_vars);

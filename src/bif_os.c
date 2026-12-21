@@ -728,8 +728,13 @@ static bool bif_time_1(query *q)
 		return false;
 	}
 
-	bif_sys_timer_0(q);
 	GET_FIRST_ARG(p1,callable);
+	bool status;
+
+	if (!goal_arg_ok(q, p1, p1_ctx, &status))
+		return status;
+
+	bif_sys_timer_0(q);
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 4);
 	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_sys_elapsed_s, bif_sys_elapsed_0, 0, 0);

@@ -8347,6 +8347,10 @@ static bool bif_limit_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,callable);
+	bool status;
+
+	if (!goal_arg_ok(q, p2, p2_ctx, &status))
+		return status;
 
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
@@ -8394,6 +8398,10 @@ static bool bif_offset_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,callable);
+	bool status;
+
+	if (!goal_arg_ok(q, p2, p2_ctx, &status))
+		return status;
 
 	if (is_bigint(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");

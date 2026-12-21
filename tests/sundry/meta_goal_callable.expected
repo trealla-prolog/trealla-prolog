@@ -1,0 +1,15 @@
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(fail,1))
+type_error(callable,(1,true))
+ok
+ok
+ok
+ok
