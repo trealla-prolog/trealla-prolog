@@ -23,6 +23,7 @@
 #define isatty _isatty
 #define msleep Sleep
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifndef __wasi__
@@ -34,6 +35,18 @@
 	tv.tv_sec = (ms) / 1000;                                           \
 	tv.tv_nsec = ((ms) % 1000) * 1000 * 1000;                          \
 	nanosleep(&tv, &tv);                                               \
+}
+#endif
+
+#if !defined(_WIN32) && !defined(__wasi__)
+// A standard descriptor that is closed goes to the next file or socket opened, which then gets what is printed.
+
+static void open_std_fds(void)
+{
+	for (int fd = 0; fd < 3; fd++) {
+		if ((fcntl(fd, F_GETFD) < 0) && (open("/dev/null", O_RDWR) < 0))
+			break;
+	}
 }
 #endif
 
@@ -134,6 +147,7 @@ static int daemonize(int argc, char *argv[])
 	close(2);
 	close(1);
 	close(0);
+	open_std_fds();
 	return 1;
 #endif
 }
@@ -341,7 +355,9 @@ static char *read_piped_query(prolog *pl, char **pending, bool *unterminated)
 
 int main(int ac, char *av[])
 {
-
+#if !defined(_WIN32) && !defined(__wasi__)
+	open_std_fds();
+#endif
 	srand(time(NULL));
 	setlocale(LC_ALL, "");
 	use_utf8_ctype();

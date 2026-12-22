@@ -68,7 +68,7 @@ where options can be:
 | `-q`, `--quiet` | quiet mode (no banner) |
 | `-v`, `--version` | version |
 | `-h`, `--help` | help |
-| `-d`, `--daemonize` | daemonize |
+| `-d`, `--daemon` | daemonize |
 | `-w`, `--watchdog` | create watchdog |
 | `--autofail` | autofail queries at the toplevel |
 | `--consult` | consult from STDIN |

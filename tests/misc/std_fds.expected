@@ -1,0 +1,12 @@
+error closed: file 1: data 
+error closed: file 2: data 
+error closed: file 3: data 
+all closed: file 1: data 
+all closed: file 2: data 
+all closed: file 3: data 
+daemon: file 1: data 
+daemon: file 2: data 
+daemon: file 3: data 
+input closed: end_of_file
+error unwritable: existence_error(stream,'$stream'(2))
+output unwritable: existence_error(stream,'$stream'(1))

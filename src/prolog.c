@@ -1481,7 +1481,7 @@ prolog *pl_create()
 	sl_app(pl->streams[1].alias, TPL_strdup("user_output"), NULL);
 	pl->streams[1].eof_action = eof_action_reset;
 	pl->streams[1].timeout_ms = -1;
-	pl->streams[1].fd = 1;
+	pl->streams[1].fd = pl->streams[1].idx = 1;
 
 	pl->streams[2].fp_in = stderr;
 	pl->streams[2].fp_out = stderr;
@@ -1491,7 +1491,7 @@ prolog *pl_create()
 	sl_app(pl->streams[2].alias, TPL_strdup("user_error"), NULL);
 	pl->streams[2].eof_action = eof_action_reset;
 	pl->streams[2].timeout_ms = -1;
-	pl->streams[2].fd = 2;
+	pl->streams[2].fd = pl->streams[2].idx = 2;
 
 	init_lock(&pl->guard);
 	init_lock(&pl->live_guard);
