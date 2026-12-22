@@ -1,7 +1,8 @@
 % Round-trip fuzz for the writer and the reader: a term writeq/1 or write_canonical/1 writes reads back as itself,
-% whatever the operators. Each round declares operators of its own, their types and priorities random and many of
-% them the same, then writes random terms of them, the standard ones, operator atoms, numbers and lists. Seeded by
-% round: a mismatch prints the round, the text and the term, and round(R) runs that one again.
+% whatever the operators, and so it does with its strings in double quotes. Each round declares operators of its own,
+% their types and priorities random and many of them the same, then writes random terms of them, the standard ones,
+% operator atoms, numbers, strings and lists. Seeded by round: a mismatch prints the round, how it was written, the
+% text and the term, and round(R) runs that one again.
 
 :- initialization(main).
 :- use_module(library(random)).
@@ -43,7 +44,9 @@ atoms([a, b, 'A', [], {}, !, -, +, *, \, \+, :-, ',', '|', ;, mod, is, dynamic, 
 
 numbers([0, 1, -1, 2.5, -2.5, 12345678901234567890, -12345678901234567890, 1.0e10, -3]).
 
-leaf(T) :- random_integer(0, 10, R), (R < 6 -> atoms(L) ; numbers(L)), pick(L, T).
+strings(["ab", "a", "", "\"'\\", "\n\t", "|", "é b", "ab"||x, "ab"||(-), "ab"||1]).
+
+leaf(T) :- random_integer(0, 12, R), (R < 6 -> atoms(L) ; R < 10 -> numbers(L) ; strings(L)), pick(L, T).
 
 % o(Infix, Prefix, Postfix) are the operators terms are made of.
 
@@ -61,7 +64,9 @@ gen(18, D, Os, [A|B]) :- !, gen(D, Os, A), gen(D, Os, B).
 gen(_, _, _, T) :- leaf(T).
 
 check(R, T) :-
-	forall(member(F, ["~q", "~k"]), (format(chars(Cs), F, [T]), (reads_as(Cs, T) -> true ; assertz(bad(R, F, Cs, T))))).
+	forall(member(F, [writeq, write_canonical, strings]), (
+		with_output_to(chars(Cs), (F == strings -> write_term(T, [quoted(true),double_quotes(true)]) ; call(F, T))),
+		(	append(Cs, " .", Cs1), reads_as(Cs1, T) -> true ; assertz(bad(R, F, Cs, T)) ))).
 
 reads_as(Cs, T) :-
 	catch(read_term_from_chars(Cs, T2, []), _, fail),

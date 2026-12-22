@@ -5281,6 +5281,11 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		return false;
 	}
 
+	// A - negates a numeral that is the next token, not one past a bar held back: `-`|1
+
+	const bool neg = p->last_neg;
+	p->last_neg = false;
+
 	if (p->double_bar) {
 		p->double_bar = false;
 		p->is_op = true;
@@ -5306,12 +5311,6 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	// Numbers...
 
 	const char *tmpptr = src;
-	bool neg = false;
-
-	if (p->last_neg) {
-		p->last_neg = false;
-		neg = true;
-	}
 
 	if ((*src != '-') && parse_number(p, &src, neg)) {
 		if (neg) p->cl->cidx--;
@@ -5356,8 +5355,6 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		p->srcptr = (char*)src;
 		return false;
 	}
-
-	p->last_neg = false;
 
 	// Quoted...
 
@@ -5459,7 +5456,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 					src = eat_space(p);
 
 					if (*src != '"') {
-						if ((src[0] == '[') && (src[1] == ']')) {
+						if ((src[0] == '[') && (src[1] == ']') && (src[2] != '(')) {
 							p->quote_char = 0;
 							p->is_string = true;
 							src += 2;
@@ -5575,7 +5572,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 				if (!check_space_before_function(p, ch, src))
 					return false;
 
-				if (!strcmp(SB_cstr(p->token), "-") && last_op && !was_postfix)
+				if (!p->is_string && !strcmp(SB_cstr(p->token), "-") && last_op && !was_postfix)
 					p->last_neg = true;
 			} else
 				src = NULL;
@@ -6062,7 +6059,7 @@ next_token:
 
 		// Functional notation needs the ( straight after the name, so look before any layout or comment is skipped
 
-		const bool paren_next = p->srcptr && (*p->srcptr == '(');
+		const bool paren_next = p->srcptr && (*p->srcptr == '(') && !p->pending_bar && !p->double_bar;	// a bar held back comes first
 
 		if (p->error && !p->do_read_term)
 			break;
@@ -6733,7 +6730,7 @@ next_token:
 			break;
 		}
 
-		if ((p->was_string || p->is_string) && is_func && !p->double_bar) {
+		if ((p->was_string || p->is_string) && is_func) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: syntax error, near \"%s\", expected atom, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
 
