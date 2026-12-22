@@ -22,9 +22,9 @@ http_upgrade_to_websocket(:Goal, +Options, +Request), as an HTTP
 handler, accepts the upgrade and calls call(Goal, WS), in a thread of its
 own where there are threads (else in the server's loop, one connection
 at a time). Options: guarded(Bool) (default true) closes WS when Goal
-ends, with 1000 if it succeeded, 1011 if it failed or raised an error
-(1002, 1007 or 1009 for the peer's protocol errors), the error's message
-being the reason;
+ends, with 1000 if it succeeded, 1011 if it failed or raised an error,
+what it raised being printed on user_error and not sent, or 1002, 1007 or
+1009 for the peer's protocol errors, the error's message being the reason;
 subprotocols(List), the first one the client offers being taken, over all its
 Sec-WebSocket-Protocol headers;
 max_message_size(Bytes); timeout(T) on reads. A request that is not a
@@ -235,14 +235,25 @@ guard(Goal, WS, Options) :-
 		(	var(E) ->
 			(memberchk(guarded(false), Options) -> Close = false ; Code = 1000, Text = "bye")
 		;	close_code(E, Code),
-			error_text(E, Text0),
-			utf8_prefix(Text0, 123, Text)
+			close_text(Code, E, WS, Text)
 		)
 	;	Code = 1011, Text = "goal failed"
 	),
 	(	Close == false -> true
 	;	catch(ws_close(WS, Code, Text), _, catch(close(WS), _, true))
 	).
+
+% The peer is told its own error, but not the goal's, which can name the server's files. A peer gone or a read that
+% timed out is no error of ours, as in http_server/2, nor does an error output that can't be written matter.
+
+close_text(1011, E, WS, "goal raised an error") :-
+	!,
+	(	(E = error(existence_error(stream, S), _), S == WS ; E = error(timeout_error(read, _), _)) -> true
+	;	catch(format(user_error, "% websocket: ~q~n", [E]), error(_, _), true)
+	).
+close_text(_, E, _, Text) :-
+	error_text(E, Text0),
+	utf8_prefix(Text0, 123, Text).
 
 % The message print_message/2 would print, as SWI's message_to_string/2.
 

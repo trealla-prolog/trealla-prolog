@@ -1,7 +1,8 @@
 #!/bin/sh
 
-# http_server/2 printing what a goal raised and not sending it (http_log/main.pl), then the same where the error output
-# can't be written, as when it is a pipe whose reader has gone: the printing's own error ended the server.
+# http_server/2, and a WebSocket's server side, printing what a goal raised and not sending it (http_log/main.pl), then
+# the same where the error output can't be written, as when it is a pipe whose reader has gone: the printing's own error
+# ended the server.
 # Where there are no threads it passes by printing the expected output, as the runners have no skip status.
 
 TPL=${TPL:-./tpl}

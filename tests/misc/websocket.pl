@@ -69,7 +69,7 @@ expected([
 	'fragmented \'Hello\'',
 	'split offer chat',
 	'too big 1009 ws_receive/3: Not enough resources: max_message_size',
-	'goal error 1011 atom_length/2: Arguments are not sufficiently instantiated',
+	'goal error 1011 goal raised an error',
 	'client close ok',
 	'server close 1000 bye',
 	'close waits no longer than the timeout',

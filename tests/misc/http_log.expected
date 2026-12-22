@@ -8,6 +8,8 @@ printed
 /say: 500 Internal Server Error: said
 /fail: 500 Internal Server Error: goal failed
 /ok: 200 hello
+% websocket: ws_boom
+ws: 1011 goal raised an error
 stopped: true
 error output unwritable:
 /ok: 200 hello
@@ -17,4 +19,5 @@ error output unwritable:
 /say: 500 Internal Server Error: said
 /fail: 500 Internal Server Error: goal failed
 /ok: 200 hello
+ws: 1011 goal raised an error
 stopped: true
