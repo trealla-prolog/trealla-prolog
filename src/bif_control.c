@@ -1981,6 +1981,7 @@ bool find_exception_handler_(query *q, cell *ball)
 			fprintf(stdout, ")");
 
 		if (!is_empty(e)) fprintf(stdout, ".\n");
+		fflush(stdout);					// print_term() flushed the rest, and a task's parent may wait for ever
 		q->quoted = 0;
 		prolog_unlock(q->pl);
 	}
