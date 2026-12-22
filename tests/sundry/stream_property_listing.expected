@@ -1,0 +1,15 @@
+position(1)
+[not]
+[at]
+det
+det
+fails
+det
+det
+[user_input-user_output,user_input-spl,user_output-user_input,user_output-spl]
+[]
+fails
+fails
+fails
+fails
+existence_error(procedure,'$stream_property'/2)

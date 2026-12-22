@@ -857,7 +857,7 @@ struct stream_ {
 	bool timed_out;						// the last read outlasted timeout_ms, for throw_read_timeout()
 	size_t data_len, alloc_nbytes, wbuf_len, wbuf_pos;
 	size_t str_pos;						// an open_string/2 stream's read offset into sb
-	int unget_ch, srclen, chan, idx, port;	// unget_ch only while has_unget, see stream_unget()
+	int unget_ch, srclen, chan, idx, port, fd;	// unget_ch only while has_unget, see stream_unget()
 	bool has_unget;						// a plain bool, not a bitfield sharing a word with flags other code writes
 	pl_atomic unsigned gen;				// bumped each time the slot is opened, see stream_write()
 	unsigned rows, cols;

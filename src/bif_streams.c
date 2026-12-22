@@ -601,6 +601,7 @@ int new_stream(prolog *pl)
 
 void stream_ready(stream *str)
 {
+	str->fd = str->is_engine ? -1 : stream_fileno(str);
 	str->building = false;
 }
 
@@ -764,127 +765,146 @@ bool is_closed_stream(prolog *pl, cell *p1)
 	return true;
 }
 
-static void add_stream_properties(query *q, int n)
+// One property of stream n, name(Arg) or name alone, as a Stream-Property item of stream_property/2's list if it can match P.
+// Arg is atomic, and made here to be given away.
+
+static bool list_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *name, cell *arg)
+{
+	bool match = true;
+
+	if (!is_var(p1)) {
+		match = (get_arity(p1) == (arg != NULL)) && !CMP_STRING_TO_CSTR(q, p1, name);
+
+		if (match && arg) {
+			cell *c = deref(q, p1+1, p1_ctx);
+			match = is_var(c) || !compare(q, c, q->latest_ctx, arg, q->st.cur_ctx);
+		}
+	}
+
+	if (!match) {
+		if (arg)
+			unshare_cell(arg);
+
+		return true;
+	}
+
+	cell tmp[4];
+	make_instr(tmp, g_minus_s, NULL, 2, arg ? 3 : 2);
+	make_int(tmp+1, n);
+	tmp[1].flags |= FLAG_INT_STREAM;
+	make_atom(tmp+2, new_atom(q->pl, name));
+
+	if (arg) {
+		tmp[2].num_cells = 2;
+		set_arity(tmp+2, 1);
+		tmp[3] = *arg;
+	}
+
+	return append_list(q, tmp) != NULL;
+}
+
+static bool list_atom_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *name, const char *arg)
+{
+	cell tmp;
+	make_atom(&tmp, new_atom(q->pl, arg));
+	return list_property(q, n, p1, p1_ctx, name, &tmp);
+}
+
+static bool list_text_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *name, const char *arg)
+{
+	cell tmp;
+	make_cstring(&tmp, arg);
+	return list_property(q, n, p1, p1_ctx, name, &tmp);
+}
+
+static bool list_int_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *name, pl_uint arg)
+{
+	cell tmp;
+	make_uint(&tmp, arg);
+	return list_property(q, n, p1, p1_ctx, name, &tmp);
+}
+
+// The properties of stream n that can match P. Called with the lock held: a close marks the stream before it frees any
+// of it (stream_close()). Another thread may be waiting in a read of the stream with its FILE locked, so unless this
+// is a regular file, where none waits for long, nothing here calls stdio: listing the streams waited for that read.
+
+static bool list_stream_properties(query *q, int n, cell *p1, pl_ctx p1_ctx, bool at_end)
 {
 	stream *str = &q->pl->streams[n];
-	SB(pr);					// not a fixed buffer: a long alias or file name ran past one
-	off_t pos = !str->is_socket && !str->is_engine ? stream_tell(str) : 0;
-	bool at_end_of_file = false;
-
-	// Only an input stream is peeked: a failed read on a write-only FILE leaves Windows' CRT refusing later writes.
-
-	if (!str->at_end_of_file && (n > 2) && !str->is_socket && !str->is_engine && !str->is_pipe && !str->p && str->filename
-		&& str->mode && (!strcmp(str->mode, "read") || !strcmp(str->mode, "update"))) {
-#if 0
-		if (str->p) {
-			if (buffered_left(str)) {
-				stream_unget(str, get_char_utf8((const char**)&str->p->srcptr));
-			}
-		}
-#endif
-
-		stream_read_ahead(str);
-
-		if (!stream_has_unget(str) && (stream_eof(str) || stream_error(str))) {
-			stream_clearerr(str);
-
-			if (str->eof_action != eof_action_reset)
-				at_end_of_file = true;
-		}
-	}
-
+	bool ok = true;
 	sliter *iter = sl_first(str->alias);
 
-	while (sl_next(iter, NULL)) {
-		const char *alias = sl_key(iter);
-		char *dst2 = formatted(alias, strlen(alias), false, false);
-		SB_sprintf(pr, "'$stream_property'(%d, alias('%s')).\n", n, dst2);
-		TPL_free(dst2);
-	}
+	while (ok && sl_next(iter, NULL))
+		ok = list_text_property(q, n, p1, p1_ctx, "alias", sl_key(iter));
 
 	sl_done(iter);
 
-	if (!str->is_engine) {
-		if (str->filename) {
-			char *dst2 = formatted(str->filename, strlen(str->filename), false, false);
-			SB_sprintf(pr, "'$stream_property'(%d, file_name('%s')).\n", n, dst2);
-			TPL_free(dst2);
-		}
-
-		if (!str->is_string)
-			SB_sprintf(pr, "'$stream_property'(%d, file_no(%u)).\n", n, stream_fileno(str));
-
-		SB_sprintf(pr, "'$stream_property'(%d, file(%llu)).\n", n, (unsigned long long)(size_t)str->fp_in);
-		SB_sprintf(pr, "'$stream_property'(%d, mode(%s)).\n", n, str->mode);
-		SB_sprintf(pr, "'$stream_property'(%d, type(%s)).\n", n, str->binary ? "binary" : "text");
-		SB_sprintf(pr, "'$stream_property'(%d, line_count(%d)).\n", n, str->p ? str->p->line_num : 1);
-		SB_sprintf(pr, "'$stream_property'(%d, position(%llu)).\n", n, (unsigned long long)(pos != -1 ? pos : 0));
-		SB_sprintf(pr, "'$stream_property'(%d, reposition(%s)).\n", n, (n < 3) || str->is_socket ? "false" : "true");
-		SB_sprintf(pr, "'$stream_property'(%d, end_of_stream(%s)).\n", n, str->at_end_of_file ? "past" : at_end_of_file ? "at" : "not");
-		SB_sprintf(pr, "'$stream_property'(%d, eof_action(%s)).\n", n, str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
-
-		// Seconds as SWI gives them, written digit by digit so no locale's decimal comma gets in.
-
-		if (str->timeout_ms < 0) {
-			SB_sprintf(pr, "'$stream_property'(%d, timeout(infinite)).\n", n);
-		} else {
-			SB_sprintf(pr, "'$stream_property'(%d, timeout(%d.%03d)).\n", n, str->timeout_ms / 1000, str->timeout_ms % 1000);
-		}
-
-		if (!str->binary) {
-			SB_sprintf(pr, "'$stream_property'(%d, bom(%s)).\n", n, str->bom ? "true" : "false");
-			SB_sprintf(pr, "'$stream_property'(%d, encoding('%s')).\n", n, "UTF-8");
-		}
-
-		if (!strcmp(str->mode, "read")) {
-			SB_sprintf(pr, "'$stream_property'(%d, input).\n", n);
-		} else {
-			SB_sprintf(pr, "'$stream_property'(%d, output).\n", n);
-		}
-
-		SB_sprintf(pr, "'$stream_property'(%d, newline(%s)).\n", n, "posix");
-	}
-
 	if (str->is_engine)
-		SB_sprintf(pr, "'$stream_property'(%d, engine(true)).\n", n);
+		return ok && list_atom_property(q, n, p1, p1_ctx, "engine", "true");
 
-	// The facts live in user, where '$stream_property'/2 is dynamic, whatever module calls stream_property/2
+	const bool reads = !strcmp(str->mode, "read");
+	off_t pos = str->is_string ? (off_t)str->str_pos : 0;
+	struct stat st;
 
-	parser *p = parser_create(q->pl->user_m);
+	if (!str->is_string && !str->is_socket && !fstat(str->fd, &st) && S_ISREG(st.st_mode)) {
+		pos = stream_tell(str);
 
-	if (!p) {
-		SB_free(pr);
-		return;
+		if (!stream_has_unget(str) && !str->p && (n > 2) && (reads || !strcmp(str->mode, "update"))
+			&& (pos >= st.st_size) && (str->eof_action != eof_action_reset))
+			at_end = true;
+
+		if (stream_has_unget(str))
+			pos -= stream_unget_len(str);
 	}
 
-	p->srcptr = (char*)SB_cstr(pr);
-	p->is_consulting = true;
-	tokenize(p, false, false);
-	parser_destroy(p);
-	SB_free(pr);
+	if (str->filename)
+		ok = ok && list_text_property(q, n, p1, p1_ctx, "file_name", str->filename);
+
+	if (!str->is_string)
+		ok = ok && list_int_property(q, n, p1, p1_ctx, "file_no", str->fd);
+
+	ok = ok && list_int_property(q, n, p1, p1_ctx, "file", (size_t)str->fp_in);
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "mode", str->mode);
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "type", str->binary ? "binary" : "text");
+	ok = ok && list_int_property(q, n, p1, p1_ctx, "line_count", str->p ? str->p->line_num : 1);
+	ok = ok && list_int_property(q, n, p1, p1_ctx, "position", pos > 0 ? pos : 0);
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "reposition", (n < 3) || str->is_socket ? "false" : "true");
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "end_of_stream", str->at_end_of_file ? "past" : at_end ? "at" : "not");
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "eof_action", str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
+
+	if (str->timeout_ms < 0)
+		ok = ok && list_atom_property(q, n, p1, p1_ctx, "timeout", "infinite");
+	else {
+		cell tmp;
+		make_float(&tmp, str->timeout_ms / 1000.0);
+		ok = ok && list_property(q, n, p1, p1_ctx, "timeout", &tmp);
+	}
+
+	if (!str->binary) {
+		ok = ok && list_atom_property(q, n, p1, p1_ctx, "bom", str->bom ? "true" : "false");
+		ok = ok && list_atom_property(q, n, p1, p1_ctx, "encoding", "UTF-8");
+	}
+
+	ok = ok && list_property(q, n, p1, p1_ctx, reads ? "input" : "output", NULL);
+	return ok && list_atom_property(q, n, p1, p1_ctx, "newline", "posix");
 }
 
-static bool del_stream_properties(query *q, int n)
+// Whether a stream the caller named is at its end, by reading ahead. Only an input stream is peeked: a failed read on a
+// write-only FILE leaves Windows' CRT refusing later writes.
+
+static bool stream_peek_end(stream *str, int n)
 {
-	cell *tmp = alloc_heap(q, 3);
-	CHECKED(tmp);
-	make_atom(tmp+0, g_sys_stream_property_s);
-	make_int(tmp+1, n);
-	int vnbr = create_vars(q, 1);
-	CHECKED(vnbr != -1);
-	make_ref(tmp+2, vnbr, q->st.cur_ctx);
-	tmp->num_cells = 3;
-	set_arity(tmp, 2);
-	q->retry = QUERY_OK;
+	if (str->at_end_of_file || (n < 3) || str->is_socket || str->is_engine || str->is_pipe || str->p || !str->filename
+		|| !str->mode || (strcmp(str->mode, "read") && strcmp(str->mode, "update")))
+		return false;
 
-	while (do_retract(q, q->pl->user_m, tmp, q->st.cur_ctx, DO_RETRACTALL)) {
-		if (q->did_throw) return false;
-		q->retry = QUERY_RETRY;
-		retry_choice(q);
-	}
+	stream_read_ahead(str);
 
-	q->retry = QUERY_OK;
-	return true;
+	if (stream_has_unget(str) || (!stream_eof(str) && !stream_error(str)))
+		return false;
+
+	stream_clearerr(str);
+	return str->eof_action != eof_action_reset;
 }
 
 // The properties stream_property/2 knows: input and output alone, the rest with one argument; any other is a domain error
@@ -913,11 +933,10 @@ static bool is_stream_property(query *q, cell *p)
 	return false;
 }
 
-static bool do_stream_property(query *q)
+static bool do_stream_property(query *q, int n)
 {
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,any);
-	int n = get_stream_or_engine(q, pstr);
 	stream *str = &q->pl->streams[n];
 
 	// An engine has no file, mode or position
@@ -1119,25 +1138,28 @@ static bool do_stream_property(query *q)
 	return false;
 }
 
-static void clear_streams_properties(query *q)
+// '$stream_property'(S, P, List): the next of List's Stream-Property items at each retry. The list is laid out flat, so
+// where the next one starts is kept as an offset.
+
+static bool bif_sys_stream_property_3(query *q)
 {
-	cell tmp;
-	make_atom(&tmp, g_sys_stream_property_s);
-	tmp.num_cells = 1;
-	set_arity(&tmp, 2);
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,list);
+	cell *h = p3 + (q->retry ? q->st.v1 : 0) + 1;
+	cell *next = h + h->num_cells;
 
-	predicate *pr = find_predicate(q->pl->user_m, &tmp);
-
-	if (pr) {
-		for (rule *r = pr->head; r;) {
-			rule *save = r;
-			r = r->next;
-			retract_from_db(pr->m, save);
-		}
-
-		pr->head = pr->tail = NULL;
-		pr->cnt = 0;
+	if (is_iso_list(next)) {
+		q->st.v1 = next - p3;
+		CHECKED(push_choice(q));
 	}
+
+	if (!unify(q, p1, p1_ctx, h+1, q->st.cur_ctx))
+		return false;
+
+	p2 = deref(q, p2, p2_ctx);			// S and P may be the same variable
+	p2_ctx = q->latest_ctx;
+	return unify(q, p2, p2_ctx, h+2, q->st.cur_ctx);
 }
 
 static bool bif_iso_stream_property_2(query *q)
@@ -1145,7 +1167,9 @@ static bool bif_iso_stream_property_2(query *q)
 	GET_FIRST_ARG(pstr,any);
 	GET_NEXT_ARG(p1,any);
 
-	if (!is_var(pstr) && (get_stream_or_engine(q, pstr) < 0)) {
+	const int given = is_var(pstr) ? -1 : get_stream_or_engine(q, pstr);
+
+	if (!is_var(pstr) && (given < 0)) {
 		if ((pstr->tag == TAG_INT) && (pstr->flags & FLAG_INT_STREAM))
 			return throw_error(q, pstr, q->st.cur_ctx, "existence_error", "stream");
 		else
@@ -1156,41 +1180,50 @@ static bool bif_iso_stream_property_2(query *q)
 		return throw_error(q, p1, p1_ctx, "domain_error", "stream_property");
 
 	if (!is_var(pstr) && !is_var(p1))
-		return do_stream_property(q);
+		return do_stream_property(q, given);
 
-	if (!q->retry) {
-		clear_streams_properties(q);
+	// What matches is listed first, in the query's own heap: the facts it was kept in were every thread's.
 
-		for (int i = 0; i < MAX_STREAMS; i++) {
-			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending || q->pl->streams[i].building)
-				continue;
+	const bool at_end = (given >= 0) && stream_peek_end(&q->pl->streams[given], given);
+	bool ok = init_tmp_heap(q) != NULL;
 
-			add_stream_properties(q, i);
-		}
+	for (int i = given < 0 ? 0 : given; ok && (i < (given < 0 ? MAX_STREAMS : given + 1)); i++) {
+		stream *str = &q->pl->streams[i];
+
+		if (!str->fp)
+			continue;
+
+		prolog_lock(q->pl);
+
+		if (str->fp && !str->close_pending && !str->building)
+			ok = list_stream_properties(q, i, p1, p1_ctx, at_end);
+
+		prolog_unlock(q->pl);
 	}
 
-	CHECKED(init_tmp_heap(q));
-	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
-	CHECKED(tmp);
-	tmp->val_off = g_sys_stream_property_s;
+	CHECKED(ok);
+	cell *l = end_list_made(q);
+	CHECKED(l);
 
-	// The facts are by stream number: an alias, as in stream_property(user_input, P), matched none of them
-
-	if (!is_var(pstr) && (tmp[1].num_cells == 1)) {
-		make_int(tmp+1, get_stream_or_engine(q, pstr));
-		tmp[1].flags |= FLAG_INT_STREAM;
-	}
-
-	if (match_clause(q, q->pl->user_m, tmp, q->st.cur_ctx, NULL, DO_CLAUSE) != true) {
-		clear_streams_properties(q);
+	if (is_nil(l))
 		return false;
-	}
 
-	if (is_var(pstr)) {
-		GET_FIRST_ARG(pstrx,integer);
-		pstrx->flags |= FLAG_INT_STREAM;
-	}
+	cell *tmp = alloc_heap(q, 1 + 1 + p1->num_cells + 1 + 1);
+	CHECKED(tmp);
+	pl_idx num_cells = 0;
+	make_instr(tmp+num_cells++, g_sys_stream_property_s, bif_sys_stream_property_3, 3, 1 + p1->num_cells + 1);
 
+	if (given < 0)
+		num_cells += dup_cells_by_ref(tmp+num_cells, pstr, pstr_ctx, 1);
+	else
+		tmp[num_cells++] = l[2];		// it may have been named by an alias
+
+	num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
+	make_indirect(tmp+num_cells, l, q->st.cur_ctx);
+	num_cells++;
+	q->noskip = true;
+	make_call(q, tmp+num_cells);
+	q->st.instr = tmp;
 	return true;
 }
 
@@ -1819,8 +1852,8 @@ void stream_unmap(void *addr, size_t len)
 #endif
 }
 
-// Takes the stream off what names it: the current streams, the user aliases it held and its properties. Aliases change
-// under the lock get_named_stream() reads every stream's under.
+// Takes the stream off what names it: the current streams and the user aliases it held. Aliases change under the lock
+// get_named_stream() reads every stream's under.
 
 static void stream_unname(query *q, int n)
 {
@@ -1853,7 +1886,6 @@ static void stream_unname(query *q, int n)
 	}
 
 	prolog_unlock(q->pl);
-	del_stream_properties(q, n);
 }
 
 // Closes the stream itself and frees what it holds, leaving the slot free: false if the close failed.
@@ -1998,12 +2030,19 @@ bool stream_close(query *q, int n)
 	}
 #endif
 
-	parser_destroy(str->p);
-	str->p = NULL;
+	const bool is_std = (str->fp == stdin) || (str->fp == stdout) || (str->fp == stderr);
 
-	if ((str->fp == stdin)
-		|| (str->fp == stdout)
-		|| (str->fp == stderr))
+	// Marked closed before any of it goes, for stream_property/2's listing; a file two threads close goes once.
+
+	prolog_lock(q->pl);
+	const bool done = str->close_pending && !str->torn;
+	str->close_pending = !is_std;
+	parser *p = str->p;
+	str->p = NULL;
+	prolog_unlock(q->pl);
+	parser_destroy(p);
+
+	if (is_std || done)
 		return true;
 
 	stream_unname(q, n);
@@ -9077,6 +9116,7 @@ builtins g_streams_bifs[] =
 	{"set_output", 1, bif_iso_set_output_1, "+stream", true, false, BLAH},
 	{"set_error", 1, bif_iso_set_output_1, "+stream", true, false, BLAH},
 	{"stream_property", 2, bif_iso_stream_property_2, "+stream,-compound", true, false, BLAH},
+	{"$stream_property", 3, bif_sys_stream_property_3, NULL, false, false, BLAH},
 
 
 	// Edinburgh...

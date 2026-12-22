@@ -1481,6 +1481,7 @@ prolog *pl_create()
 	sl_app(pl->streams[1].alias, TPL_strdup("user_output"), NULL);
 	pl->streams[1].eof_action = eof_action_reset;
 	pl->streams[1].timeout_ms = -1;
+	pl->streams[1].fd = 1;
 
 	pl->streams[2].fp_in = stderr;
 	pl->streams[2].fp_out = stderr;
@@ -1490,6 +1491,7 @@ prolog *pl_create()
 	sl_app(pl->streams[2].alias, TPL_strdup("user_error"), NULL);
 	pl->streams[2].eof_action = eof_action_reset;
 	pl->streams[2].timeout_ms = -1;
+	pl->streams[2].fd = 2;
 
 	init_lock(&pl->guard);
 	init_lock(&pl->live_guard);
@@ -1555,7 +1557,6 @@ prolog *pl_create()
 	set_dynamic_in_db(pl->user_m, "$op", 3);
 	set_dynamic_in_db(pl->user_m, "$predicate_property", 3);
 	set_dynamic_in_db(pl->user_m, "$current_prolog_flag", 2);
-	set_dynamic_in_db(pl->user_m, "$stream_property", 2);
 
 	pl->user_m->prebuilt = true;
 	const char *save_filename = pl->user_m->filename;
