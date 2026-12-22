@@ -2,12 +2,14 @@
 
 # See tests/run.sh: a test passes only if its output matches AND it
 # exited cleanly, so a crash after correct output cannot score as a pass.
+# What it writes to stderr is shown only if it fails.
 
 TPL=${TPL:-./tpl}
 
 TMP=tmp.out
+ERR=tmp.err
 
-trap "rm -f $TMP" EXIT
+trap "rm -f $TMP $ERR" EXIT
 
 . tests/locale.sh
 . tests/diff.sh
@@ -43,11 +45,16 @@ do
 	esac
 
 	echo "Running $source ..."
-	timeout 60 $cmd "$source" >$TMP
+	timeout 60 $cmd "$source" >$TMP 2>$ERR
 	run_rc=$?
 
 	$DIFF "${source%.*}.expected" $TMP
 	diff_rc=$?
+
+	if [ $diff_rc -ne 0 ] || [ $run_rc -ne 0 ] || grep -q 'runtime error:' $ERR
+	then
+		cat $ERR
+	fi
 
 	if [ $diff_rc -ne 0 ]
 	then

@@ -6,13 +6,17 @@
 # the program prints every expected line, then dies in shutdown, and
 # `diff` is perfectly happy. That is not hypothetical - a segfault in
 # test107 was invisible here for exactly this reason. Every test runs
-# under `-g halt`, so a clean run always exits 0 and this adds no noise.
+# under `-g halt`, so a clean run always exits 0 and no good test fails this.
+#
+# What a test writes to stderr is shown only if it fails: some load bad files on
+# purpose. Or if it has a sanitizer's "runtime error:", which needn't fail it.
 
 TPL=${TPL:-./tpl}
 
 TMP=tmp.out
+ERR=tmp.err
 
-trap "rm -f $TMP" EXIT
+trap "rm -f $TMP $ERR" EXIT
 
 . tests/locale.sh
 . tests/diff.sh
@@ -54,11 +58,16 @@ do
 	# 60s, not 30: test0107's million-iteration loops take 26 of them on the
 	# emulated s390x runner, which timed the suite out on a slow day.
 
-	timeout 60 $cmd "$source" >$TMP
+	timeout 60 $cmd "$source" >$TMP 2>$ERR
 	run_rc=$?
 
 	$DIFF "${source%.*}.expected" $TMP
 	diff_rc=$?
+
+	if [ $diff_rc -ne 0 ] || [ $run_rc -ne 0 ] || grep -q 'runtime error:' $ERR
+	then
+		cat $ERR
+	fi
 
 	if [ $diff_rc -ne 0 ]
 	then
