@@ -2184,6 +2184,7 @@ static bool bif_iso_univ_2(query *q)
 		bool found = false;
 
 		if (is_callable(tmp) && is_interned(tmp)) {	// bif_ptr shares a text atom's characters
+			tmp->flags = 0;							// the name's own: a builtin atom's mark isn't its arity-N namesake's
 			if ((tmp->bif_ptr = get_builtin_term(q->st.m, tmp, &found, NULL)), found) {
 				if (tmp->bif_ptr->evaluable)
 					tmp->flags |= FLAG_INTERNED_EVALUABLE;
