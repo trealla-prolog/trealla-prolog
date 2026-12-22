@@ -2577,6 +2577,9 @@ static bool bif_foreign_callback_4(query *q)
 	cell *g = p1;
 	pl_ctx g_ctx = p1_ctx;
 
+	if (is_cyclic_qualified(q, g, g_ctx))
+		return throw_error(q, g, g_ctx, "type_error", "acyclic_term");
+
 	while (is_compound(g) && (get_arity(g) == 2) && is_named(g, g_colon_s)) {
 		cell *cm = deref(q, g+1, g_ctx);
 		pl_ctx cm_ctx = q->latest_ctx;

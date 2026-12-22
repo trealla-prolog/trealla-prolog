@@ -340,6 +340,7 @@ predicate_property(P, A) :-
 	var(P), var(A), !,				% Logtalk's commons_predicate_property_2_16
 	throw(error(instantiation_error, predicate_property/2)).
 predicate_property(P, A) :-
+	strip_module(P, _, _),				% refuses P = m:P, which has no head to find
 	'$unbound_head'(P, M, H), !,
 	'$check_property'(A, M:H),
 	(	var(M) -> current_module(M) ; true ),

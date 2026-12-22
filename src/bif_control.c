@@ -169,6 +169,11 @@ bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status)
 	p = deref(q, p, p_ctx);
 	p_ctx = q->latest_ctx;
 
+	if (is_cyclic_qualified(q, p, p_ctx)) {
+		*status = throw_error(q, p, p_ctx, "type_error", "acyclic_term");
+		return false;
+	}
+
 	while (is_named(p, g_colon_s) && (get_arity(p) == 2)) {
 		p = deref(q, p + 1 + p[1].num_cells, p_ctx);
 		p_ctx = q->latest_ctx;
@@ -247,6 +252,9 @@ static bool bif_iso_call_n(query *q)
 {
 	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
+
+	if (is_cyclic_qualified(q, p1, p1_ctx))
+		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
 
 	// M1:M2:Goal names the innermost module, as an extra argument can't go on a ':'
 

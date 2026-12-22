@@ -898,6 +898,9 @@ static bool abolish_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool force)
 {
 	module *m = q->st.m;
 
+	if (is_cyclic_qualified(q, p1, p1_ctx))
+		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
+
 	// M: was skipped, so abolish(m:foo/1) abolished the calling module's foo/1, and abolish(_:foo/1) succeeded
 
 	while (is_interned(p1) && (p1->val_off == g_colon_s) && (get_arity(p1) == 2)) {

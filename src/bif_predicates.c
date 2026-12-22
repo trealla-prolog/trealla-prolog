@@ -8697,6 +8697,9 @@ bool bif_iso_qualify_2(query *q)
 	if (is_cstring(p2))
 		convert_owned_to_literal(m, p2);
 
+	if (is_cyclic_qualified(q, p2, p2_ctx))
+		return throw_error(q, p2, p2_ctx, "type_error", "acyclic_term");
+
 	if (is_atom(p1)) {
 		m = find_module(q->pl, C_STR(q, p1));
 
@@ -8951,13 +8954,21 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 	}
 }
 
+static bool decl_specs(query *q, cell *p1, pl_ctx p1_ctx, decl_kind kind)
+{
+	if (is_cyclic_term(q, p1, p1_ctx))
+		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
+
+	return decl_spec(q, q->st.m, p1, p1_ctx, kind, false);
+}
+
 // multifile/1 as a goal takes what the directive takes, where conjunctions, lists and N//A failed, a negative or
 // too large arity succeeded having made nothing, and every bad part was type_error(predicate_indicator, Spec).
 
 static bool bif_multifile_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_MULTIFILE, false);
+	return decl_specs(q, p1, p1_ctx, DECL_MULTIFILE);
 }
 
 // dynamic/1 as a goal, as in SWI and Ciao, where only the directive was known and a call raised existence_error.
@@ -8965,7 +8976,7 @@ static bool bif_multifile_1(query *q)
 static bool bif_dynamic_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_DYNAMIC, false);
+	return decl_specs(q, p1, p1_ctx, DECL_DYNAMIC);
 }
 
 // discontiguous/1 as a goal, as in SWI, where only the directive was known and a call raised existence_error.
@@ -8973,7 +8984,7 @@ static bool bif_dynamic_1(query *q)
 static bool bif_discontiguous_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return decl_spec(q, q->st.m, p1, p1_ctx, DECL_DISCONTIGUOUS, false);
+	return decl_specs(q, p1, p1_ctx, DECL_DISCONTIGUOUS);
 }
 
 // Each specifier is checked, and a conjunction is its specs: meta_predicate(foo(x)) was taken, and
@@ -9066,6 +9077,9 @@ static bool bif_strip_module_3(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,atom_or_var);
 	GET_NEXT_ARG(p3,any);
+
+	if (is_cyclic_qualified(q, p1, p1_ctx))
+		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1+1, p1_ctx);

@@ -1,5 +1,6 @@
 #include <stdlib.h>
 
+#include "prolog.h"
 #include "query.h"
 
 static const size_t INITIAL_VAR_TABLE_SIZE = 256;
@@ -367,6 +368,33 @@ bool is_cyclic_term(query *q, cell *p1, pl_ctx p1_ctx)
 bool is_acyclic_term(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	return !is_cyclic_term(q, p1, p1_ctx);
+}
+
+static bool next_qualified(query *q, cell **p, pl_ctx *p_ctx)
+{
+	if (!is_named(*p, g_colon_s) || (get_arity(*p) != 2))
+		return false;
+
+	*p = deref(q, *p + 1 + (*p)[1].num_cells, *p_ctx);
+	*p_ctx = q->latest_ctx;
+	return true;
+}
+
+// Whether p's module qualifiers have no goal at the end, as in X = m:X: following them would never stop
+
+bool is_cyclic_qualified(query *q, cell *p, pl_ctx p_ctx)
+{
+	cell *slow = p;
+	pl_ctx slow_ctx = p_ctx;
+
+	while (next_qualified(q, &p, &p_ctx) && next_qualified(q, &p, &p_ctx)) {
+		next_qualified(q, &slow, &slow_ctx);
+
+		if ((p == slow) && (p_ctx == slow_ctx))
+			return true;
+	}
+
+	return false;
 }
 
 cell *term_next(query *q, cell *c, pl_ctx *c_ctx, bool *done)
