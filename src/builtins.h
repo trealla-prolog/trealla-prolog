@@ -47,9 +47,9 @@ builtins *ffi_evaluable_twin(const builtins *bif_ptr);
 #define is_character_or_var(c) (is_in_character(c) || is_var(c))
 #define is_in_character(c) (is_iso_atom(c) && ((strlen_utf8(C_STR(q, c)) <= 1) || !CMP_STRING_TO_CSTR(q, c, "end_of_file")))
 #define is_in_character_or_var(c) (is_in_character(c) || is_var(c))
-#define is_in_byte(c) (is_integer(c) && (get_smallint(c) >= -1) && (get_smallint(c) < 256))
+#define is_in_byte(c) is_int_in(c, -1, 255)
 #define is_in_byte_or_var(c) (is_in_byte(c) || is_var(c))
-#define is_byte(c) (is_integer(c) && (get_smallint(c) >= 0) && (get_smallint(c) < 256))
+#define is_byte(c) is_int_in(c, 0, 255)
 #define is_chars(q,c,ctx) (is_nil(c) || is_string(c) || scan_is_chars_list(q, c, ctx, false) || (is_cstring(c) && !CMP_STRING_TO_CSTR(q, c, "[]")))
 #define is_sregex(c) (is_blob(c) && ((c)->flags & FLAG_BLOB_SREGEX))
 #define is_string_or_var(c) (is_string(c) || is_var(c))
@@ -357,6 +357,14 @@ inline static cell *get_nth_arg(cell *c, unsigned n)
 	cell *p = get_next_raw_arg(q); \
 	pl_ctx p##_ctx = q->latest_ctx; \
 	if (!is_##vt(p)) { return q->did_throw ? false : throw_error(q, p, p##_ctx, "type_error", #vt); }
+
+// The value v of integer argument p, from min to max: below raises the first error, above the second. Read one with this,
+// or with is_int_in() or clamp_int() where nothing is raised, so a bigint isn't taken for its pointer nor a value cut.
+
+#define GET_INT(v,p,min,max,below_type,below_what,above_type,above_what) \
+	if (int_below(p, min)) return throw_error(q, p, p##_ctx, below_type, below_what); \
+	if (int_above(p, max)) return throw_error(q, p, p##_ctx, above_type, above_what); \
+	const pl_int v = get_smallint(p)
 
 inline static cell *get_first_arg(query *q)
 {

@@ -1410,7 +1410,7 @@ static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
 	if (is_atom(k) && is_atom(v)) {
 		SB_sprintf(pr, "%s=%s", C_STR(q, k), C_STR(q, v));
 	} else if (is_atom(k) && is_smallint(v)) {
-		SB_sprintf(pr, "%s=%d", C_STR(q, k), (int)get_smallint(v));
+		SB_sprintf(pr, "%s=%lld", C_STR(q, k), (long long)get_smallint(v));
 	} else {
 		SB_free(pr);
 		return NULL;
@@ -1884,7 +1884,8 @@ static bool bif_process_wait_3(query *q)
 	// EINTR and failed the wait. As SWI does, a signal that throws abandons the wait and one that doesn't lets it
 	// go on. A slice starts at 20us and grows by a quarter to 10ms, so a quick process is seen soon after it ends.
 
-	int status = 0, pid = get_smalluint(p1);
+	GET_INT(pid, p1, 1, INT_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
+	int status = 0;
 	long slice_us = 20;
 	pid_t ok;
 
@@ -1924,11 +1925,15 @@ static bool bif_process_wait_3(query *q)
 	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 }
 
+// As SWI, only a process's own id: kill() takes 0 and below for groups, and -1 for every process there is, which an id
+// cut to an int could be.
+
 static bool bif_process_kill_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
-	int pid = get_smalluint(p1), sig = get_smallint(p2);
+	GET_INT(pid, p1, 1, INT_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
+	GET_INT(sig, p2, INT_MIN, INT_MAX, "representation_error", "int", "representation_error", "int");
 	kill(pid, sig);
 	return true;
 }
@@ -1936,7 +1941,7 @@ static bool bif_process_kill_2(query *q)
 static bool bif_process_kill_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	int pid = get_smalluint(p1);
+	GET_INT(pid, p1, 1, INT_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
 	kill(pid, SIGKILL);
 	return true;
 }
@@ -2472,7 +2477,8 @@ static bool bif_process_wait_3(query *q)
 
 	// Waits in slices as the POSIX version does, so Ctrl-C, thread_cancel/1 and thread_signal/2 are seen meanwhile.
 
-	DWORD pid = get_smalluint(p1), r, slice_ms = 1;
+	GET_INT(id, p1, 1, UINT32_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
+	DWORD pid = (DWORD)id, r, slice_ms = 1;
 	HANDLE h = win_proc_open(pid, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false);
 
 	if (!h)
@@ -2546,13 +2552,16 @@ static bool bif_process_kill_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
-	return win_process_kill(get_smalluint(p1), get_smallint(p2));
+	GET_INT(pid, p1, 1, UINT32_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
+	GET_INT(sig, p2, INT_MIN, INT_MAX, "representation_error", "int", "representation_error", "int");
+	return win_process_kill(pid, sig);
 }
 
 static bool bif_process_kill_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	return win_process_kill(get_smalluint(p1), 9);
+	GET_INT(pid, p1, 1, UINT32_MAX, "domain_error", "not_less_than_one", "representation_error", "int");
+	return win_process_kill(pid, 9);
 }
 #endif
 

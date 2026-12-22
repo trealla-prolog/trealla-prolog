@@ -3644,18 +3644,9 @@ static bool bif_iso_put_code_1(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
-	if (!is_integer(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "integer");
-
-	if (is_integer(p1) && is_le(p1,-1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
 	// Past Unicode nothing was written, and by strlen() a NUL wasn't either
 
-	if (get_smallint(p1) > 0x10FFFF)
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
-	int ch = (int)get_smallint(p1);
+	GET_INT(ch, p1, 0, MAX_CODEPOINT, "representation_error", "character_code", "representation_error", "character_code");
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t len = put_char_utf8(tmpbuf, ch);
 	stream_write(q, tmpbuf, len, str);
@@ -3682,18 +3673,9 @@ static bool bif_iso_put_code_2(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
-	if (!is_integer(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "integer");
-
-	if (is_integer(p1) && is_le(p1,-1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
 	// Past Unicode nothing was written, and by strlen() a NUL wasn't either
 
-	if (get_smallint(p1) > 0x10FFFF)
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
-	int ch = (int)get_smallint(p1);
+	GET_INT(ch, p1, 0, MAX_CODEPOINT, "representation_error", "character_code", "representation_error", "character_code");
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t len = put_char_utf8(tmpbuf, ch);
 	stream_write(q, tmpbuf, len, str);
@@ -3706,9 +3688,6 @@ static bool bif_iso_put_byte_1(query *q)
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
-
 	if (!str->binary) {
 		cell tmp;
 		make_int(&tmp, n);
@@ -3716,16 +3695,8 @@ static bool bif_iso_put_byte_1(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,text_stream");
 	}
 
-	if (!is_integer(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "integer");
-
-	if (is_integer(p1) && is_le(p1,-1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
-	int ch = (int)get_smallint(p1);
-	char tmpbuf[80];
-	snprintf(tmpbuf, sizeof(tmpbuf), "%c", ch);
-	stream_write(q, tmpbuf, 1, str);
+	const char byte = (char)get_smallint(p1);
+	stream_write(q, &byte, 1, str);
 	return true;
 }
 
@@ -3736,25 +3707,14 @@ static bool bif_iso_put_byte_2(query *q)
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,byte);
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
-
 	if (!strcmp(str->mode, "read"))
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,stream");
 
 	if (!str->binary)
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,text_stream");
 
-	if (!is_integer(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "integer");
-
-	if (is_integer(p1) && is_le(p1,-1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "character_code");
-
-	int ch = (int)get_smallint(p1);
-	char tmpbuf[80];
-	snprintf(tmpbuf, sizeof(tmpbuf), "%c", ch);
-	stream_write(q, tmpbuf, 1, str);
+	const char byte = (char)get_smallint(p1);
+	stream_write(q, &byte, 1, str);
 	return true;
 }
 
@@ -4379,11 +4339,7 @@ static bool bif_unget_code_1(query *q)
 	int n = q->pl->current_input;
 	stream *str = &q->pl->streams[n];
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
-
-	if (is_integer(p1) && (get_smallint(p1) < -1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "in_character_code");
+	GET_INT(ch, p1, -1, MAX_CODEPOINT, "representation_error", "in_character_code", "representation_error", "in_character_code");
 
 	if (str->binary) {
 		cell tmp;
@@ -4392,12 +4348,12 @@ static bool bif_unget_code_1(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
-	if (get_smallint(p1) == -1)		// the end restores nothing, as with unget_char/1's end_of_file
+	if (ch == -1)		// the end restores nothing, as with unget_char/1's end_of_file
 		return true;
 
 	str->did_getc = false;
 	str->at_end_of_file = false;
-	stream_unget(str, get_smallint(p1));
+	stream_unget(str, ch);
 	return true;
 }
 
@@ -4408,11 +4364,7 @@ static bool bif_unget_code_2(query *q)
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,integer);
 
-	if (is_bigint(p1))
-		return throw_error(q, p1, p1_ctx, "domain_error", "small_integer_range");
-
-	if (is_integer(p1) && (get_smallint(p1) < -1))
-		return throw_error(q, p1, p1_ctx, "representation_error", "in_character_code");
+	GET_INT(ch, p1, -1, MAX_CODEPOINT, "representation_error", "in_character_code", "representation_error", "in_character_code");
 
 	if (strcmp(str->mode, "read") && strcmp(str->mode, "update"))
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "input,stream");
@@ -4424,12 +4376,12 @@ static bool bif_unget_code_2(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
 	}
 
-	if (get_smallint(p1) == -1)		// the end restores nothing, as with unget_char/1's end_of_file
+	if (ch == -1)		// the end restores nothing, as with unget_char/1's end_of_file
 		return true;
 
 	str->did_getc = false;
 	str->at_end_of_file = false;
-	stream_unget(str, get_smallint(p1));
+	stream_unget(str, ch);
 	return true;
 }
 

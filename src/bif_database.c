@@ -676,15 +676,15 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 	if (!is_atom(name))
 		return throw_error(q, name, name_ctx, "type_error", "atom");
 
-	if (!is_smallint(arity))
+	if (!is_integer(arity))
 		return throw_error(q, arity, arity_ctx, "type_error", "integer");
 
-	if (get_smallint(arity) < 0)
+	if (is_negative(arity))
 		return throw_error(q, arity, arity_ctx, "domain_error", "not_less_than_zero");
 
 	// As dynamic/1 says: a key can't hold the arity, and the lookup ran out as a resource_error(memory)
 
-	if (get_smallint(arity) > MAX_PROCEDURE_ARITY)
+	if (int_above(arity, MAX_PROCEDURE_ARITY))
 		return throw_error(q, c, c_ctx, "representation_error", "max_procedure_arity");
 
 	const char *src = C_STR(q, name);
@@ -1688,14 +1688,9 @@ static bool do_listing(query *q, bool alt, bool dump)
 
 		// A bigint is no arity, and was read as a small integer; a negative one ran into -1, the any-arity mark.
 
-		if (is_bigint(p3))
-			return throw_error(q, p3, p3_ctx, "representation_error", "max_arity");
-
-		if (get_smallint(p3) < 0)
-			return throw_error(q, p3, p3_ctx, "domain_error", "not_less_than_zero");
-
+		GET_INT(n, p3, 0, INT_MAX - 2, "domain_error", "not_less_than_zero", "representation_error", "max_arity");
 		name = get_atom_idx(q->pl, p2);
-		arity = get_smallint(p3);
+		arity = (int)n;
 
 		if (!CMP_STRING_TO_CSTR(q, p1, "//"))
 			arity += 2;

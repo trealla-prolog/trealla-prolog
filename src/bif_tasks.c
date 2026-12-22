@@ -1743,6 +1743,13 @@ static bool bif_sys_actor_pid_2(query *q)
 }
 #endif
 
+// A task id or a timer's ref as given: 0, which names neither, for an integer that can't be one.
+
+static uint64_t get_task_id(const cell *c)
+{
+	return is_int_in(c, 0, PL_INT_MAX) ? (uint64_t)get_smallint(c) : 0;
+}
+
 // The task with this id, on any thread, with its owner's tasks_guard held; NULL, and no lock held, if there is none.
 
 static query *lock_task(query *q, uint64_t task_id, thread **owner)
@@ -1770,7 +1777,7 @@ static bool bif_sys_task_release_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	thread *owner;
-	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+	query *task = lock_task(q, get_task_id(p1), &owner);
 
 	if (!task)
 		return true;
@@ -2036,7 +2043,7 @@ static bool bif_sys_task_may_reach_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 
-	if (sandbox_bars(q, (uint64_t)get_smallint(p1)))
+	if (sandbox_bars(q, get_task_id(p1)))
 		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
 
 	return true;
@@ -2057,7 +2064,7 @@ static bool bif_sys_task_alive_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	thread *owner;
-	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+	query *task = lock_task(q, get_task_id(p1), &owner);
 
 	if (!task)
 		return false;
@@ -2073,7 +2080,7 @@ static bool bif_sys_task_actor_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	thread *owner;
-	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+	query *task = lock_task(q, get_task_id(p1), &owner);
 
 	if (!task)
 		return false;
@@ -2091,7 +2098,7 @@ static bool bif_sys_task_actor_facts_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	thread *owner;
-	query *task = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+	query *task = lock_task(q, get_task_id(p1), &owner);
 
 	if (task) {
 		task->actor_facts = true;
@@ -2108,7 +2115,7 @@ static bool bif_sys_task_mailbox_size_2(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,any);
 	thread *owner;
-	query *target = lock_task(q, (uint64_t)get_smallint(p1), &owner);
+	query *target = lock_task(q, get_task_id(p1), &owner);
 
 	if (!target)
 		return false;
@@ -2398,7 +2405,7 @@ static bool bif_sys_task_cancel_signal_0(query *q)
 static bool bif_task_cancel_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	uint64_t task_id = (uint64_t)get_smallint(p1);
+	uint64_t task_id = get_task_id(p1);
 
 	if (sandbox_bars(q, task_id))
 		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
@@ -2667,7 +2674,7 @@ static bool do_task_send(query *q, bool checked)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,nonvar);
-	uint64_t task_id = (uint64_t)get_smallint(p1);
+	uint64_t task_id = get_task_id(p1);
 
 	if (checked && sandbox_bars(q, task_id))
 		return throw_error(q, p1, p1_ctx, "permission_error", "access,actor");
@@ -2729,7 +2736,7 @@ static bool bif_sys_task_send_after_4(query *q)
 	GET_NEXT_ARG(p2,integer);
 	GET_NEXT_ARG(p3,nonvar);
 	GET_NEXT_ARG(p4,var);
-	uint64_t us = (uint64_t)get_smallint(p1), now = monotonic_time_in_usec();
+	uint64_t us = (uint64_t)clamp_int(p1, 0, PL_INT_MAX / 2), now = monotonic_time_in_usec();
 
 	if (is_smallint(p2) && sandbox_bars(q, (uint64_t)get_smallint(p2)))
 		return throw_error(q, p2, p2_ctx, "permission_error", "access,actor");
@@ -2811,7 +2818,7 @@ static bool may_cancel_timer(const query *q, const msg_timer *mt)
 static bool bif_sys_task_cancel_timer_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	uint64_t ref = (uint64_t)get_smallint(p1);
+	uint64_t ref = get_task_id(p1);
 	thread *owner = find_task_owner(q, ref);
 	scheduler *s = owner ? owner->sched : NULL;
 

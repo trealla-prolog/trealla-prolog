@@ -2855,13 +2855,7 @@ static bool tbl_directive_pred(query *q, predicate **prp)
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 
-	if (is_negative(p2) || is_bigint(p2))
-		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
-
-	unsigned arity = (unsigned)get_smallint(p2);
-
-	if (arity > MAX_PROCEDURE_ARITY)
-		return throw_error(q, p2, p2_ctx, "representation_error", "max_procedure_arity");
+	GET_INT(arity, p2, 0, MAX_PROCEDURE_ARITY, "domain_error", "not_less_than_zero", "representation_error", "max_procedure_arity");
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
@@ -3949,7 +3943,7 @@ static bool bif_tbl_answer_delays_3(query *q)
 
 	const tbl_dlist *dl = t->cond[aid]->dl;
 
-	for (pl_int i = get_smallint(p2); dl && i; i--)
+	for (pl_int i = clamp_int(p2, 0, PL_INT_MAX); dl && i; i--)
 		dl = dl->next;
 
 	if (!dl)
@@ -4558,10 +4552,11 @@ static bool bif_tbl_abolish_1(query *q)
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
 
 	const pl_idx functor = get_atom_idx(q->pl, p1);
-	const unsigned arity = (unsigned)get_smallint(p2);
 
-	if (functor == ERR_IDX)
-		return true;		// a name never interned names no tabled predicate
+	if ((functor == ERR_IDX) || !is_int_in(p2, 0, MAX_PROCEDURE_ARITY))
+		return true;		// a name never interned names no tabled predicate, nor does an arity none has
+
+	const unsigned arity = (unsigned)get_smallint(p2);
 
 	if (tbl_abolish(s, false, functor, arity))
 		s->generation++;

@@ -1901,7 +1901,7 @@ static bool get_import_pi(module *m, const cell *pi, cell *tmp)
 
 	const cell *c_name = pi + 1, *c_arity = c_name + c_name->num_cells;
 
-	if (!is_atom(c_name) || !is_smallint(c_arity))
+	if (!is_atom(c_name) || !is_int_in(c_arity, 0, MAX_PROCEDURE_ARITY - (dcg ? 2 : 0)))
 		return false;
 
 	// An atom read at run time is text, not interned: as a key it found nothing, and dummy/N was made

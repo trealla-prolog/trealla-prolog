@@ -347,8 +347,10 @@ bool bif_parse_csv_line_3(query *q)
 				use_strings = true;
 			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
-			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
-				arity = get_smallint(c);
+			else if (!strcmp("arity", C_STR(q, h)) && is_integer(c) && !is_int_in(c, 0, INT_MAX))
+				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
+			else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
+				arity = (int)get_smallint(c);
 			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
 				functor = C_STR(q, c);
 			else if (!strcmp("assert", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
@@ -411,8 +413,11 @@ bool bif_parse_csv_file_2(query *q)
 				use_strings = true;
 			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
-			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
-				arity = get_smallint(c);
+			else if (!strcmp("arity", C_STR(q, h)) && is_integer(c) && !is_int_in(c, 0, INT_MAX)) {
+				parser_destroy(p);
+				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
+			} else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
+				arity = (int)get_smallint(c);
 			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
 				functor = C_STR(q, c);
 			else if (!strcmp("comment", C_STR(q, h)) && is_atom(c) && (C_STRLEN_UTF8(c) == 1))
@@ -619,8 +624,11 @@ bool bif_write_csv_file_3(query *q)
 				use_strings = true;
 			else if (!strcmp("strings", C_STR(q, h)) && is_atom(c) && is_named(c, g_false_s))
 				use_strings = false;
-			else if (!strcmp("arity", C_STR(q, h)) && is_smallint(c))
-				arity = get_smallint(c);
+			else if (!strcmp("arity", C_STR(q, h)) && is_integer(c) && !is_int_in(c, 0, INT_MAX)) {
+				parser_destroy(p);
+				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
+			} else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
+				arity = (int)get_smallint(c);
 			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
 				functor = C_STR(q, c);
 			else if (!strcmp("comment", C_STR(q, h)) && is_atom(c) && (C_STRLEN_UTF8(c) == 1))

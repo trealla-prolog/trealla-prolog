@@ -619,6 +619,27 @@ char *relative_to(const char *basefile, const char *relfile)
 	return tmpbuf;
 }
 
+// The arity a directive gives, two more for a DCG's. False, with the load in error, if no predicate can have it: one cut
+// to fit named another predicate, and one too large ended the load with nothing said.
+
+static bool directive_arity(parser *p, const cell *c, bool dcg, unsigned *arity)
+{
+	const unsigned extra = dcg ? 2 : 0;
+
+	if (is_int_in(c, 0, MAX_PROCEDURE_ARITY - extra)) {
+		*arity = (unsigned)get_smallint(c) + extra;
+		return true;
+	}
+
+	if (!p->do_read_term)
+		fprintf(stderr, "Error: %s, %s:%d\n", !is_integer(c) ? "type error integer"
+			: is_negative(c) ? "domain error not_less_than_zero" : "representation error max_procedure_arity",
+			get_loaded(p->m, p->m->filename), p->line_num);
+
+	p->error = true;
+	return false;
+}
+
 static void do_op(parser *p, cell *c, bool make_public, bool exported)
 {
 	cell *p1 = c + 1, *p2 = c + 2, *p3 = c + 3;
@@ -628,6 +649,13 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 			fprintf(stderr, "Error: unknown op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
 		p->error = true;
+		return;
+	}
+
+	if (!is_int_in(p1, 0, 1200)) {
+		if (!p->do_read_term)
+			fprintf(stderr, "Error: domain error operator_priority, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+
 		return;
 	}
 
@@ -1924,7 +1952,11 @@ static bool directive_term(parser *p, cell *c)
 		if (is_named(arg, g_slash_s)) {
 			cell *f = arg;
 			char *name = C_STR(p->m, f+1);
-			unsigned arity = get_smallint(f+2);
+			unsigned arity;
+
+			if (!directive_arity(p, f+2, false, &arity))
+				return true;
+
 			module_duplicate(p->pl, p->m, name, arity);
 			return true;
 		}
@@ -1936,7 +1968,11 @@ static bool directive_term(parser *p, cell *c)
 				break;
 
 			char *name = C_STR(p->m, f+1);
-			unsigned arity = get_smallint(f+2);
+			unsigned arity;
+
+			if (!directive_arity(p, f+2, false, &arity))
+				return true;
+
 			module_duplicate(p->pl, p->m, name, arity);
 			arg += 4;
 		}
@@ -1947,8 +1983,11 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 
 		char *name = C_STR(p->m, f+1);
-		unsigned arity = get_smallint(f+2);
-		module_duplicate(p->pl, p->m, name, arity);
+		unsigned arity;
+
+		if (directive_arity(p, f+2, false, &arity))
+			module_duplicate(p->pl, p->m, name, arity);
+
 		return true;
 	}
 
@@ -2035,11 +2074,12 @@ static bool directive_term(parser *p, cell *c)
 					if (!is_interned(f)) return true;
 					if (!is_integer(a)) return true;
 					cell tmp = *f;
-	set_arity(&tmp, get_smallint(a));
+					unsigned arity;
 
-					if (!strcmp(C_STR(p, head), "//"))
-						set_arity(&tmp, get_arity(&tmp) + 2);
+					if (!directive_arity(p, a, !strcmp(C_STR(p, head), "//"), &arity))
+						return true;
 
+					set_arity(&tmp, arity);
 					predicate *pr = find_predicate(p->m, &tmp);
 
 					// Exporting an ISO builtin is let be, as SWI does: there is nothing to make, and callers
@@ -2057,9 +2097,7 @@ static bool directive_term(parser *p, cell *c)
 						if (!p->do_read_term)
 							fprintf(stderr, "Error: predicate creation failed, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
 
-						module_destroy(p->m);
-						p->m = NULL;
-						p->error = true;
+						p->error = true;		// the module is kept: destroyed, it was read by the error's own way out
 						return true;
 					}
 
@@ -2239,10 +2277,10 @@ static bool directive_term(parser *p, cell *c)
 					return true;
 				}
 
-				unsigned arity = get_smallint(c_arity);
+				unsigned arity;
 
-				if (!strcmp(C_STR(p, h), "//"))
-					arity += 2;
+				if (!directive_arity(p, c_arity, !strcmp(C_STR(p, h), "//"), &arity))
+					return true;
 
 				cell tmp = *c_name;
 				set_arity(&tmp, arity);
@@ -2289,10 +2327,9 @@ static bool directive_term(parser *p, cell *c)
 						cell *c_arity = c_slash + 2;			// FIXME: verify
 						const char *mod = C_STR(p, c_mod);
 						const char *name = C_STR(p, c_functor);
-						arity = get_smalluint(c_arity);
 
-						if (!strcmp(C_STR(p, c_slash), "//"))
-							arity += 2;
+						if (!directive_arity(p, c_arity, !strcmp(C_STR(p, c_slash), "//"), &arity))
+							return true;
 
 						if (!is_multifile_in_db(p->pl, mod, name, arity)) {
 							if (!p->do_read_term)
@@ -2382,13 +2419,13 @@ static bool directive_term(parser *p, cell *c)
 				return true;
 			}
 
-			unsigned arity = get_smallint(c_arity);
+			unsigned arity;
+
+			if (!directive_arity(p, c_arity, !strcmp(C_STR(p, c_id), "//"), &arity))
+				return true;
+
 			cell tmp = *c_name;
 			set_arity(&tmp, arity);
-
-
-			if (!strcmp(C_STR(p, c_id), "//"))
-				arity += 2;
 
 			if ((!strcmp(dirname, "dynamic") || !strcmp(dirname, "discontiguous") || !strcmp(dirname, "multifile"))
 				&& declares_iso_builtin(p, c_name, arity)) {

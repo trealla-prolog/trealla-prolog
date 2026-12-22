@@ -623,10 +623,7 @@ static bool bif_iso_char_code_2(query *q)
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	if (is_integer(p2) && is_negative(p2))
-		return throw_error(q, p2, p2_ctx, "representation_error", "character_code");
-
-	if (is_integer(p2) && (get_smallint(p2) > MAX_CODEPOINT))
+	if (!is_int_in(p2, 0, MAX_CODEPOINT))
 		return throw_error(q, p2, p2_ctx, "representation_error", "character_code");
 
 	if (is_var(p1)) {
@@ -994,21 +991,13 @@ static bool bif_iso_atom_codes_2(query *q)
 		while (is_list(p2)) {
 			cell *head = PROLOG_LIST_HEAD(p2);
 			head = deref(q, head, p2_ctx);
-			pl_int val;
 
-			if (is_bigint(head)) {
-				mp_small tmp;
-				mp_int_to_int(&head->val_bigint->ival, &tmp);
-				val = tmp;
-			} else {
-				val = get_smallint(head);
-			}
-
-			if ((val < 0) || (val > MAX_CODEPOINT)) {
+			if (!is_int_in(head, 0, MAX_CODEPOINT)) {
 				SB_free(pr);
 				return throw_error(q, head, q->latest_ctx, "representation_error", "character_code");
 			}
 
+			const int val = (int)get_smallint(head);
 			char ch[MAX_BYTES_PER_CODEPOINT+1];
 			int len;
 
@@ -1138,21 +1127,13 @@ static bool do_string_codes(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 		while (is_list(p2)) {
 			cell *head = PROLOG_LIST_HEAD(p2);
 			head = deref(q, head, p2_ctx);
-			pl_int val;
 
-			if (is_bigint(head)) {
-				mp_small tmp;
-				mp_int_to_int(&head->val_bigint->ival, &tmp);
-				val = tmp;
-			} else {
-				val = get_smallint(head);
-			}
-
-			if ((val < 0) || (val > MAX_CODEPOINT)) {
+			if (!is_int_in(head, 0, MAX_CODEPOINT)) {
 				SB_free(pr);
 				return throw_error(q, head, q->latest_ctx, "representation_error", "character_code");
 			}
 
+			const int val = (int)get_smallint(head);
 			char ch[MAX_BYTES_PER_CODEPOINT+1];
 			int len;
 
@@ -1464,21 +1445,13 @@ static bool bif_iso_number_codes_2(query *q)
 		while (is_list(p2)) {
 			cell *head = PROLOG_LIST_HEAD(p2);
 			head = deref(q, head, p2_ctx);
-			pl_int val;
 
-			if (is_bigint(head)) {
-				mp_small tmp;
-				mp_int_to_int(&head->val_bigint->ival, &tmp);
-				val = tmp;
-			} else {
-				val = get_smallint(head);
-			}
-
-			if ((val < 0) || (val > MAX_CODEPOINT)) {
+			if (!is_int_in(head, 0, MAX_CODEPOINT)) {
 				SB_free(pr);
 				return throw_error(q, head, q->latest_ctx, "representation_error", "character_code");
 			}
 
+			const int val = (int)get_smallint(head);
 			// NUL would end the text early, and alone left the parser's last number to be returned
 
 			if (!val) {
@@ -1659,6 +1632,9 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 	if (is_integer(p4) && is_negative(p4))
 		return throw_error(q, p4, p4_ctx, "domain_error", "not_less_than_zero");
+
+	if (is_bigint(p2) || is_bigint(p3) || is_bigint(p4))
+		return false;						// past the end of any atom
 
 	// A variable shared between two of these arguments is bound by the
 	// first of them, so the rest have to be dereferenced again for every
@@ -3577,7 +3553,7 @@ static bool bif_iso_op_3(query *q)
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,list_or_atom);
 
-	if (is_negative(p1) || is_gt(p1,1200))
+	if (!is_int_in(p1, 0, 1200))
 		return throw_error(q, p1, p1_ctx, "domain_error", "operator_priority");
 
 	// The whole list is checked before any of it is made, so [a|b] no longer makes b too, nor [a|f(x)] a alone.
@@ -5318,8 +5294,8 @@ static bool bif_sys_start_inference_limit_3(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,integer);
 	GET_NEXT_ARG(p3,var);
-	uint64_t limit = q->total_goals + (uint64_t)get_smallint(p1) + INFERENCE_LIMIT_TAIL;
-	uint64_t old = (uint64_t)get_smallint(p2);
+	uint64_t limit = q->total_goals + (uint64_t)clamp_int(p1, 0, PL_INT_MAX / 2) + INFERENCE_LIMIT_TAIL;
+	uint64_t old = (uint64_t)clamp_int(p2, 0, PL_INT_MAX);
 
 	if (old && (old < limit))
 		limit = old;
@@ -5431,11 +5407,7 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,list_or_var);
-	int n = get_smallint(p1);
-
-	if (n < 1)
-		return throw_error(q, p1, p1_ctx, "domain_error", "not_less_than_zero");
-
+	GET_INT(n, p1, 1, INT_MAX, "domain_error", "not_less_than_zero", "resource_error", "memory");
 	unsigned char *bytes = TPL_malloc(n);
 	CHECKED(bytes);
 
@@ -9209,10 +9181,8 @@ static bool bif_sys_det_length_rundown_2(query *q)
 	GET_FIRST_ARG(p1,list_or_var);
 	GET_NEXT_ARG(p2,integer);
 
-	if (is_bigint(p2) || (get_smallint(p2) > INT32_MAX))
-		return throw_error(q, p2, p2_ctx, "resource_error", "memory");
-
-	unsigned n = get_smalluint(p2);
+	GET_INT(len, p2, 0, INT32_MAX, "domain_error", "not_less_than_zero", "resource_error", "memory");
+	unsigned n = (unsigned)len;
 	int var_num = create_vars(q, n);
 	CHECKED(var_num != -1);
 	cell *l = alloc_heap(q, n*2+1);

@@ -162,21 +162,24 @@ enum { LIMIT_BUDGET = 1, LIMIT_STACK = 2 };		// why a sandbox's actor is ended: 
 #define is_iso_atomic(c) (is_iso_atom(c) || is_number(c))
 #define is_nonvar(c) !is_var(c)
 
-#define is_gt(c,n) (get_smallint(c) > (n))
-#define is_ge(c,n) (get_smallint(c) >= (n))
-#define is_eq(c,n) (get_smallint(c) == (n))
-#define is_ne(c,n) (get_smallint(c) != (n))
-#define is_le(c,n) (get_smallint(c) <= (n))
-#define is_lt(c,n) (get_smallint(c) < (n))
-
 #define get_list_head(c) ((c) + 1)
 #define get_list_tail(c) (get_list_head(c) + get_list_head(c)->num_cells)
 
 #define get_float(c) (c)->val_float
 #define set_float(c,v) (c)->val_float = (v)
-#define get_smallint(c) (c)->val_int
 #define set_smallint(c,v) (c)->val_int = (v)
+
+// Only for a cell known to be a small integer: a bigint's gives its pointer, which a DEBUG build stops at. A builtin
+// reads an argument with GET_INT(), see builtins.h.
+
+#ifdef DEBUG
+#define get_smallint(c) check_smallint(c, __FILE__, __LINE__)->val_int
+#define get_smalluint(c) check_smallint(c, __FILE__, __LINE__)->val_uint
+#else
+#define get_smallint(c) (c)->val_int
 #define get_smalluint(c) (c)->val_uint
+#endif
+
 #define set_smalluint(c,v) (c)->val_uint = (v)
 #define get_voidptr(c) (c)->val_voidptr
 #define get_arity(c) (is_interned(c) ? (c)->arity : (uint32_t)(c)->small_arity)
@@ -484,6 +487,39 @@ struct cell_ {
 		};
 	};
 };
+
+#ifdef DEBUG
+static inline const cell *check_smallint(const cell *c, const char *file, int line)
+{
+	if (is_smallint(c))
+		return c;
+
+	fprintf(stderr, "Error: not a small integer (tag %u), %s:%d\n", (unsigned)c->tag, file, line);
+	abort();
+}
+#endif
+
+// Integer c against bounds, a bigint being past any of them on its own side.
+
+static inline bool int_below(const cell *c, pl_int min)
+{
+	return is_bigint(c) ? is_negative(c) : get_smallint(c) < min;
+}
+
+static inline bool int_above(const cell *c, pl_int max)
+{
+	return is_bigint(c) ? !is_negative(c) : get_smallint(c) > max;
+}
+
+static inline bool is_int_in(const cell *c, pl_int min, pl_int max)
+{
+	return is_integer(c) && !int_below(c, min) && !int_above(c, max);
+}
+
+static inline pl_int clamp_int(const cell *c, pl_int min, pl_int max)
+{
+	return int_below(c, min) ? min : int_above(c, max) ? max : get_smallint(c);
+}
 
 typedef struct {
 	uint64_t u1, u2;					// TODO: proper uuid's

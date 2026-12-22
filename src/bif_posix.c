@@ -45,6 +45,25 @@
 #define localtime_r(p1,p2) (localtime_s((p2),(p1)) ? NULL : (p2))
 #endif
 
+// tm/9's arguments, looked up in the frame of the tm, into tm: NULL, or the first that isn't an integer an int holds, where one was cut.
+
+static cell *get_tm(query *q, cell *c, pl_ctx c_ctx, struct tm *tm)
+{
+	int *const to[] = {&tm->tm_sec, &tm->tm_min, &tm->tm_hour, &tm->tm_mday, &tm->tm_mon, &tm->tm_year, &tm->tm_wday, &tm->tm_yday, &tm->tm_isdst};
+	c++;
+
+	for (unsigned i = 0; i < 9; i++, c += c->num_cells) {
+		cell *arg = deref(q, c, c_ctx);
+
+		if (!is_int_in(arg, INT_MIN, INT_MAX))
+			return arg;
+
+		*to[i] = (int)get_smallint(arg);
+	}
+
+	return NULL;
+}
+
 static bool bif_posix_strftime_3(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
@@ -68,17 +87,10 @@ static bool bif_posix_strftime_3(query *q)
 	}
 
 	struct tm tm = {0};
-	cell *arg;
+	cell *bad = get_tm(q, p2, p2_ctx, &tm);
 
-	arg = deref(q, p2+1, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_sec = get_smallint(arg);
-	arg = deref(q, p2+2, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_min = get_smallint(arg);
-	arg = deref(q, p2+3, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_hour = get_smallint(arg);
-	arg = deref(q, p2+4, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_mday = get_smallint(arg);
-	arg = deref(q, p2+5, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_mon = get_smallint(arg);
-	arg = deref(q, p2+6, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_year = get_smallint(arg);
-	arg = deref(q, p2+7, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_wday = get_smallint(arg);
-	arg = deref(q, p2+8, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_yday = get_smallint(arg);
-	arg = deref(q, p2+9, p2_ctx); if (!is_smallint(arg)) return throw_error(q, arg, p2_ctx, "type_error", "integer"); tm.tm_isdst = get_smallint(arg);
+	if (bad)
+		return throw_error(q, bad, q->latest_ctx, is_integer(bad) ? "representation_error" : "type_error", is_integer(bad) ? "int" : "integer");
 
 	char *buffer = NULL;
 	int tries = 0;
@@ -145,19 +157,10 @@ static bool bif_posix_mktime_2(query *q)
 	}
 
 	struct tm tm = {0};
-	cell *arg;
+	cell *bad = get_tm(q, p1, p1_ctx, &tm);
 
-	// The arguments are p1's, not p2's: from another frame their bindings weren't seen
-
-	arg = deref(q, p1+1, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_sec = get_smallint(arg);
-	arg = deref(q, p1+2, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_min = get_smallint(arg);
-	arg = deref(q, p1+3, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_hour = get_smallint(arg);
-	arg = deref(q, p1+4, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_mday = get_smallint(arg);
-	arg = deref(q, p1+5, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_mon = get_smallint(arg);
-	arg = deref(q, p1+6, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_year = get_smallint(arg);
-	arg = deref(q, p1+7, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_wday = get_smallint(arg);
-	arg = deref(q, p1+8, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_yday = get_smallint(arg);
-	arg = deref(q, p1+9, p1_ctx); if (!is_smallint(arg)) return throw_error(q, arg, q->latest_ctx, "type_error", "integer"); tm.tm_isdst = get_smallint(arg);
+	if (bad)
+		return throw_error(q, bad, q->latest_ctx, is_integer(bad) ? "representation_error" : "type_error", is_integer(bad) ? "int" : "integer");
 
 	time_t now = mktime(&tm);
 	cell tmp;
@@ -725,7 +728,9 @@ static bool bif_posix_chmod_2(query *q)
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 #if USE_POSIX_FILES
-	if (chmod(C_STR(q, p1), (mode_t)(get_smallint(p2) & 07777)))
+	GET_INT(mode, p2, 0, 0177777, "domain_error", "file_mode", "domain_error", "file_mode");	// st_mode's type bits are let be
+
+	if (chmod(C_STR(q, p1), (mode_t)(mode & 07777)))
 		return posix_file_error(q, p1, p1_ctx, "chmod");
 
 	return true;

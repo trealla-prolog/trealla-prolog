@@ -243,13 +243,18 @@ static bool bif_sys_server_3(query *q)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "port")) {
 				c = deref(q, c + 1, c_ctx);
 
+				if (is_integer(c) && !is_int_in(c, 0, 65535)) {
+					TPL_free(filename);
+					return throw_error(q, c, q->latest_ctx, "domain_error", "port");
+				}
+
 				if (is_integer(c))
 					port = get_smallint(c);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "level")) {
 				c = deref(q, c + 1, c_ctx);
 
 				if (is_integer(c))
-					level = (int)get_smallint(c);
+					level = (int)clamp_int(c, 0, INT_MAX);
 			}
 		}
 
@@ -648,13 +653,18 @@ static bool bif_sys_client_5(query *q)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "port")) {
 				c = deref(q, c + 1, c_ctx);
 
+				if (is_integer(c) && !is_int_in(c, 0, 65535)) {
+					TPL_free(filename);
+					return throw_error(q, c, q->latest_ctx, "domain_error", "port");
+				}
+
 				if (is_integer(c))
 					port = (int)get_smallint(c);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "level")) {
 				c = deref(q, c + 1, c_ctx);
 
 				if (is_integer(c))
-					level = (int)get_smallint(c);
+					level = (int)clamp_int(c, 0, INT_MAX);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "timeout")) {
 				c = deref(q, c + 1, c_ctx);
 				double secs = is_smallint(c) ? (double)get_smallint(c) : is_float(c) ? get_float(c) : 0.0;
@@ -944,8 +954,8 @@ static bool bif_sys_udp_recv_5(query *q)
 			&& !CMP_STRING_TO_CSTR(q, c, "timeout")) {
 			cell *arg = deref(q, c+1, c_ctx);
 
-			if (is_smallint(arg) && (get_smallint(arg) >= 0))
-				timeout_ms = (int)get_smallint(arg);
+			if (is_integer(arg) && !is_negative(arg))
+				timeout_ms = (int)clamp_int(arg, 0, INT_MAX);
 		}
 
 		p4 = PROLOG_LIST_TAIL(p4);
@@ -1042,6 +1052,7 @@ static bool bif_sys_udp_send_5(query *q)
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,integer);
 	GET_NEXT_ARG(p4,list_or_nil);
+	GET_INT(port, p3, 0, 65535, "domain_error", "port", "domain_error", "port");
 	int n = get_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
 	bool octet = false;
@@ -1128,7 +1139,7 @@ static bool bif_sys_udp_send_5(query *q)
 	} else
 		return throw_error(q, p1, p1_ctx, "type_error", "text");
 
-	ssize_t sent = tpl_udp_send(str, src, len, C_STR(q, p2), (int)get_smallint(p3));
+	ssize_t sent = tpl_udp_send(str, src, len, C_STR(q, p2), (int)port);
 	int save_errno = errno;
 
 	if (tofree)

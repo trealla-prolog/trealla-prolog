@@ -1206,7 +1206,7 @@ static size_t scan_is_chars_list_internal(query *q, cell *l, pl_ctx l_ctx, bool 
 		if (!is_integer(h) && !is_iso_atom(h))
 			return 0;
 
-		if (is_integer(h) && !allow_codes)
+		if (is_integer(h) && (!allow_codes || !is_int_in(h, 0, MAX_CODEPOINT)))
 			return 0;
 
 		if (is_integer(h)) {

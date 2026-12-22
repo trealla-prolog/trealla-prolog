@@ -262,7 +262,8 @@ static bool bif_sys_dlopen_3(query *q)
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 	GET_NEXT_ARG(p3,var);
-	void *handle = do_dlopen(C_STR(q, p1), get_smallint(p2));
+	GET_INT(flags, p2, INT_MIN, INT_MAX, "representation_error", "int", "representation_error", "int");
+	void *handle = do_dlopen(C_STR(q, p1), (int)flags);
 	if (!handle) return false;
 	cell tmp;
 	make_uint(&tmp, (pl_int)(size_t)handle);
@@ -2697,7 +2698,7 @@ static bool bif_foreign_callback_4(query *q)
 
 static bool bif_foreign_callback_free_1(query *q)
 {
-	GET_FIRST_ARG(p1,integer);
+	GET_FIRST_ARG(p1,smallint);
 	void *code = (void*)(size_t)get_smalluint(p1);
 	ffi_callback *cb = NULL;
 	prolog_lock(q->pl);
@@ -2748,7 +2749,7 @@ static bool bif_sys_foreign_live_1(query *q)
 
 static bool bif_sys_foreign_wrap_3(query *q)
 {
-	GET_FIRST_ARG(p1,integer);
+	GET_FIRST_ARG(p1,smallint);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,var);
 	pl_idx type = new_atom(q->pl, C_STR(q, p2));
@@ -3105,15 +3106,10 @@ static bool bif_sys_pointer_to_array_4(query *q)
 
 	bool text = (tag == FFI_TAG_C_STR) || (tag == FFI_TAG_C_CSTR);
 
-	if (is_bigint(p3))
-		return throw_error(q, p3, p3_ctx, "representation_error", "max_array_length");
-
-	if (get_smallint(p3) < 0)
-		return throw_error(q, p3, p3_ctx, "domain_error", "not_less_than_zero");
-
+	GET_INT(len, p3, 0, PL_INT_MAX, "domain_error", "not_less_than_zero", "representation_error", "max_array_length");
 	const ffi_type *t = ffi_type_of(tag);
 	const uint8_t *src = cell_address(p2);
-	size_t n = get_smallint(p3);
+	size_t n = (size_t)len;
 	cell tmp;
 
 	if (!n) {
@@ -3297,14 +3293,9 @@ static bool bif_sys_pointer_to_text_3(query *q)
 	if (is_foreign(p1) && !foreign_usable(p1, 0))
 		return throw_foreign_error(q, p1, p1_ctx, 0);
 
-	if (is_bigint(p2))
-		return throw_error(q, p2, p2_ctx, "representation_error", "max_array_length");
-
-	if (get_smallint(p2) < 0)
-		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
-
+	GET_INT(len, p2, 0, PL_INT_MAX, "domain_error", "not_less_than_zero", "representation_error", "max_array_length");
 	const char *src = cell_address(p1);
-	size_t n = get_smallint(p2);
+	size_t n = (size_t)len;
 	cell tmp;
 
 	if (n && !src)
@@ -3324,7 +3315,7 @@ static bool bif_sys_pointer_to_text_3(query *q)
 
 static bool bif_sys_free_struct_pointer_1(query *q)
 {
-	GET_FIRST_ARG(p1,integer);
+	GET_FIRST_ARG(p1,smallint);
 	TPL_free((void*)(size_t)get_smalluint(p1));
 	return true;
 }
