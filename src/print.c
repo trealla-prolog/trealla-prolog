@@ -1429,6 +1429,7 @@ static void print_string_list(query *q, cell *c, bool cons, int running, unsigne
 }
 
 static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, visit *);
+static bool op_binds_looser(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned max_pri);
 
 // Element i of a list, or the tail after it, is i levels below the first, as in its '.'/2 chain. Recursion depth
 // grows by one only, for the stack guard, so max_depth moves instead: the first sits at depth-1, as a compound's argument would.
@@ -1687,9 +1688,7 @@ static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool co
 				me->c = tail;
 				me->c_ctx = tail_ctx;
 				visited = me;
-				unsigned specifier = 0;
-				unsigned priority = match_op(q->st.m, C_STR(q, tail), &specifier, get_arity(tail));
-				bool tail_parens = (is_infix(tail) || is_prefix(tail)) && (priority >= 1000);
+				bool tail_parens = op_binds_looser(q, tail, tail_ctx, running, 999);
 				if (tail_parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
 				print_list_part(q, tail, tail_ctx, running, true, depth+1, print_list, visited);
 				if (tail_parens) { emit(q, ")"); }
@@ -1798,7 +1797,7 @@ static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool runni
 	if ((get_arity(c) == 1) && is_interned(c) && !strcmp(src, "{}")) braces = 1;
 	cell *c1 = get_arity(c) && running ? deref(q, FIRST_ARG(c), c_ctx) : NULL;
 
-	if (running && is_interned(c) && get_arity(c)
+	if (running && is_interned(c) && (get_arity(c) == 1)
 		&& q->numbervars && (c->val_off == g_sys_var_s) && c1
 		&& is_integer(c1) && !is_negative(c1)) {
 		emit_varformat2(q, c1);
@@ -2055,11 +2054,12 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 		if (quote) {
 			if (!parens && (q->last_thing != WAS_SPACE)) emit(q, " ");
 			emit(q, quote?"'":"");
-		}
+		} else if (starts_with_symbol_char(src) && ends_in_symbol_char(q))
+			emit(q, " ");				// $ & and 1& &, not $& and 1&&
 
 		emit_n(q, src, srclen);
 		if (quote) { emit(q, quote?"'":""); }
-		q->last_thing = WAS_OTHER;		// after a closing quote too, or a quoted infix op next ran into it: 'x!''[]x'
+		q->last_thing = ends_in_symbol_char(q) ? WAS_SYMBOL : WAS_OTHER;		// so 1& ===> 2, not 1&===>2; not after a closing quote, or a quoted infix op next ran into it: 'x!''[]x'
 		return true;
 	}
 
@@ -2181,6 +2181,7 @@ static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsign
 	//if (lhs_postfix) lhs_parens = true;
 	if ((lhs_pri_1 == my_priority) && is_op_yfx) lhs_parens = false;
 	if ((get_arity(lhs) == 1) && (lhs_specifier == OP_FY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// fy 1 yfx 2 reads back as fy(yfx(1,2))
+	if ((get_arity(lhs) == 2) && (lhs_specifier == OP_XFY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// and 1 xfy 2 yfx 3 as xfy(1,yfx(2,3))
 	if (lhs_pri_2 > 0) lhs_parens = true;
 	if (is_atom_operand(lhs) && lhs_pri_1) lhs_parens = true;	// any operator atom as an operand, not only a prefix one
 	bool lhs_space = lhs_postfix;

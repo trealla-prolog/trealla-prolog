@@ -1,0 +1,30 @@
+'$VAR'(1,b)  ok
+'$VAR'(27,x,y)  ok
+f('$VAR'(0,[]))  ok
+'$VAR'(-1)  ok
+'$VAR'(x)  ok
+B
+(a@@b)/c  ok
+a@@b/c  ok
+(a@@b@@c)*d  ok
+a/(b@@c)  ok
+(a@@b)@@c  ok
+a@@b+c  ok
+- (a@@b)/c  ok
+$ &  ok
+(+)&  ok
+(&)&  ok
+ 1& ===>2  ok
+ 1& =2  ok
+ 1& ,2  ok
+[1&|x]  ok
+f(1&)  ok
+ 1& :-a  ok
+ 1& - -1  ok
+[a|(b isx)]  ok
+[a|(1+2 isx)]  ok
+[a|(b:-c)]  ok
+[a|(:- b)]  ok
+[a|(dynamic b)]  ok
+[a|dynamic(b,c)]  ok
+[(b isx)|c]  ok
