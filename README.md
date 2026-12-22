@@ -2541,7 +2541,9 @@ library(socket) says which addresses are public.
 ```
 
 A handler writes a CGI-style reply to current output: header lines, a
-blank line, then the body.
+blank line, then the body. One that fails or throws is answered with a
+500, and what it threw is printed on the server's *user_error*, not
+sent; throwing `http_reply(server_error(Why))` sends Why.
 
 ```prolog
 	:- use_module(library(http/http_server)).

@@ -199,7 +199,7 @@ serve_loop(Root, Options, Socket) :-
 	serve_loop(Root, Options, Socket).
 
 report(E, From) :-
-	format(user_error, "% tftp_serve: ~q from ~q~n", [E, From]).
+	catch(format(user_error, "% tftp_serve: ~q from ~q~n", [E, From]), error(_, _), true).	% it may be a pipe whose reader has gone
 
 % Each transfer gets its own socket, so the well-known port stays free and
 % the client has a TID to address. This is the one place a server needs

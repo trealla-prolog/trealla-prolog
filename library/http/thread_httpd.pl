@@ -50,7 +50,8 @@ it a 302. Goal may instead throw http_reply(Reply), Reply one of
 not_found(Path), forbidden(Path), moved(URL), moved_temporary(URL),
 see_other(URL), bad_request(Why), method_not_allowed(Method, Path),
 server_error(Why) or busy (a 503). Anything else thrown, or Goal
-failing, is a 500.
+failing, is a 500; what was thrown is printed on user_error and not
+sent, as it can name the server's files. server_error(Why) sends Why.
 
 http_spawn(:Goal, +Options), as in SWI-Prolog, moves the rest of the
 request to a thread of its own, so the server goes back to accepting at
@@ -345,8 +346,10 @@ serve(C, Peer, Goal, Scheme, Port, Max) :-
 quiet_or_report(error(timeout_error(read, _), _)) :- !.
 quiet_or_report(E) :- report(E).
 
+% An error output that can't be written, such as a pipe whose reader has gone, doesn't stop the server.
+
 report(E) :-
-	format(user_error, "% http_server: ~q~n", [E]).
+	catch(format(user_error, "% http_server: ~q~n", [E]), error(_, _), true).
 
 serve_(C, Peer, Goal, Scheme, Port, Max, Kept) :-
 	read_line(C, Line),
@@ -665,9 +668,8 @@ error_reply(http_reply(R), Reply) :-
 error_reply(error(existence_error(http_location, Path), _), Reply) :-
 	http_reply(not_found(Path), Reply),
 	!.
-error_reply(E, reply(500, [], Body)) :-
-	report(E),
-	format(string(Body), "Internal Server Error: ~q~n", [E]).
+error_reply(E, reply(500, [], "Internal Server Error\n")) :-
+	report(E).
 
 http_reply(not_found(Path), reply(404, [], Body)) :-
 	format(string(Body), "Not Found: ~s~n", [Path]).

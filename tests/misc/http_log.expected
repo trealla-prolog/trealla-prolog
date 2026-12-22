@@ -1,0 +1,20 @@
+/ok: 200 hello
+printed
+/print: 200
+% http_server: error(existence_error(source_sink,'/no/such/file'),open/4)
+/raise: 500 Internal Server Error
+% http_server: boom
+/spawn: 500 Internal Server Error
+/say: 500 Internal Server Error: said
+/fail: 500 Internal Server Error: goal failed
+/ok: 200 hello
+stopped: true
+error output unwritable:
+/ok: 200 hello
+/print: 500 Internal Server Error
+/raise: 500 Internal Server Error
+/spawn: 500 Internal Server Error
+/say: 500 Internal Server Error: said
+/fail: 500 Internal Server Error: goal failed
+/ok: 200 hello
+stopped: true
