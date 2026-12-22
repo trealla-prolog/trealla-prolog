@@ -190,7 +190,8 @@ Each task maps onto an actor:
 
 **What's there now:**
 - **`http_server/2` serves one request at a time,** unless a handler moves it to a thread of its own with `http_spawn/2`, or is registered with the handler option `spawn(Options)`. Both are SWI-Prolog's, built in v4.1.10.
-  - The server's `max_spawned(N)` option, 100 unless given, caps such requests. One more gets 503 with `Retry-After: 1`, after up to 1 MB of its body is read and dropped.
+  - The server's `max_spawned(N)` option, 100 unless given, caps such requests. One more gets 503 with `Retry-After: 1`, and up to 1 MB of its body is read and dropped, on a thread of its own and for 5 seconds at most.
+  - `http_spawn/2`'s `pool(Pool)` counts a request among Pool's, each pool having `max_spawned(N)` of its own.
   - `http_stream_reply(:Goal, +Options)` replies 200 at once, with `Connection: close` and no `Content-Length`, then calls `call(Goal, Out)` on the connection. Inside an `http_spawn/2` goal it streams from that thread. A client hanging up ends Goal quietly.
   - `workers(N)` is still accepted and ignored.
 - **Actors share their thread.** They are tasks by default, sharing a thread cooperatively. A thread blocked in an accept, in `thread_join/2` or in a blocking call runs none of its tasks.
@@ -204,7 +205,7 @@ Each task maps onto an actor:
 
 **The design:**
 - **The bridge actor** owns the task table and runs on a thread of its own (`thread(true)`), as `library(actors/webnodes)` keeps `'$node'` apart.
-- **Each task actor** also gets a thread of its own, since a model call or a tool can block. `max_tasks(N)` caps them.
+- **Each task actor** also gets a thread of its own, since a model call or a tool can block. `max_tasks(N)` caps them, for each caller (*Decisions*, 40).
 - **Only the card's GET is answered in the server's loop.**
 - **Every other request moves to a thread of its own with `http_spawn/2`, and its body is read there.** A body read in the loop held up every other request while it arrived, and a large one while it was parsed, the `GetTask` or `CancelTask` meant for that very task included.
   - `GetTask`, `ListTasks` and `CancelTask` are each an `actor_call/3` to the bridge, which answers from its table at once.
@@ -243,8 +244,9 @@ A request on a thread of its own waits for its task to change: a blocking `SendM
 
 - A task actor holds a thread from its first message until it ends, waits for a reply included.
 - A request holds a request thread while it is read and answered, and a blocking `SendMessage`, a stream or a subscription for as long as it waits. So a blocking client costs two threads, and one with `returnImmediately` one, and a request thread for a moment.
-- `max_tasks(N)` caps task actors. A `SendMessage` that would start one more is refused (*Decisions*, 11).
-- `max_spawned(N)` caps request threads, one more getting 503. `a2a_serve/3` passes it to `http_server/2`.
+- `max_tasks(N)` caps each caller's task actors. A `SendMessage` that would start one more is refused (*Decisions*, 11).
+- `max_spawned(N)` caps each caller's request threads, one more getting 503. `a2a_serve/3` passes it to `http_server/2`, and checks the token first, so that each caller's requests are a pool of their own.
+  - Requests with no valid token share one more pool. They are only refused, but reading a refused body can take 5 seconds.
 
 ### Cancelling
 
@@ -257,7 +259,7 @@ A request on a thread of its own waits for its task to change: a blocking `SendM
 
 ### Tasks waiting for a reply
 
-- A task in `input_required` holds its thread until the client answers, which may be never. Abandoned conversations would fill `max_tasks` for good.
+- A task in `input_required` holds its thread until the client answers, which may be never. Abandoned conversations would fill their caller's `max_tasks` for good.
 - So `a2a_ask/2` waits at most `ask_timeout(Secs)`, an hour unless given. Then the task ends `failed`, with a status message saying no reply came.
 - `keep(N, Secs)` doesn't cover this: it drops finished tasks and idle contexts, not tasks still running.
 
@@ -329,7 +331,7 @@ The entry point mirrors `mcp_serve/3`:
   - `max_body(Bytes)` (*Trust*);
   - `ask_timeout(Secs)` (*Tasks waiting for a reply*);
   - `member_timeout(Secs)`, how long a call to a group's member waits, 300 unless given (*Gateways from groups*);
-  - `keep(N, Secs)` for finished tasks and contexts, at most N of each;
+  - `keep(N, Secs)` for finished tasks and contexts, at most N of each for a caller;
   - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them;
   - `keep_alive(Secs)`, how long a stream may be quiet before it gets a comment, 15 unless given (*How a waiting request hears from its task*).
 
@@ -346,7 +348,7 @@ The entry point mirrors `mcp_serve/3`:
 - **Suggested:** a task per turn.
   - The history kept is the user and agent turns, not the tool calls.
   - It is capped at `turns(N)` turns, 20 unless given, and at a million characters, kept per caller, and dropped with the context by `keep/2`.
-  - `keep(N, _)` keeps at most N contexts, as it does finished tasks, those least recently used dropped first.
+  - `keep(N, _)` keeps at most N of a caller's contexts, as it does finished tasks, those least recently used dropped first.
 
 **A tool that needs a person.** An option `ask(true)` could give the model a built-in tool, `ask_user`. Calling it would move the task to `input_required`, and the next message's text would become the tool's result. That can come later.
 
@@ -436,7 +438,7 @@ The card is a Prolog term, made JSON when served:
   - Each POST checks again, through `http_open/3`'s `address_filter(Filter)`, at the address it connects to. So a name that resolves first to a public address and then to a private one, as in DNS rebinding, still gets nothing.
   - A POST follows no redirect, and the token and credentials can't hold a control character, so they can't add a header.
 - **Threads.** A sender holds a thread, and one more while a POST is on its way.
-  - There are at most `max_tasks(N)` senders, 100 unless given, so at most 200 threads with the defaults. A message with a config, or a config, that would start one more gets 503, as a message that would start one more task does.
+  - There are at most `max_tasks(N)` senders for each caller's tasks, 100 unless given, so at most 200 threads a caller with the defaults. A message with a config, or a config, that would start one more gets 503, as a message that would start one more task does.
   - A webhook that is slow to answer holds up its task's others. One that answers just within `timeout(Secs)` holds them up by that much on every change.
   - One that fails holds them up longest on the first change it fails after a success, which it is tried for again: `(1 + retries(N))` times `timeout(Secs)` and the waits between, 4 × 10 + 1 + 2 + 4 = 47 s with the defaults. On each of its next two failures, by up to `timeout(Secs)`; after that it is sent only the task's last change.
   - A finished task whose sender still runs is kept, and not counted against `keep(N, Secs)`. Once its sender ends it is counted again, and dropped first if there are too many, as the oldest.
@@ -538,14 +540,14 @@ One A2A endpoint in front of the actors of chosen process groups (gap 2 of `docs
 
 - **A gateway is a trust boundary,** as `library(mcp)` is. Its clients get whatever its agent does, on trusted nodes.
 - **What it binds.** It listens on loopback unless given a token. It wants HTTPS (`ssl(...)`) whenever it listens beyond loopback.
-- **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks.
+- **Task ids** are random and scoped to the caller. One token is one caller. Several tokens, `tokens([Token-Caller, ...])`, keep each caller's tasks and contexts apart, as the spec asks, and `max_tasks(N)`, `max_spawned(N)` and `keep(N, Secs)` count each caller's alone.
 - **Origin.** Requests with an `Origin` header are refused unless listed, against DNS rebinding, as in `library(mcp)`.
 - **Host.** A browser sends no `Origin` with a same-origin `GET`, so a page on a name rebound to loopback could read HTTP+JSON's `GET`s. A server with no token answers a `GET` or `HEAD` only when its `Host` is `localhost`, `127.0.0.1`, `[::1]` or the host of `url(URL)`, and gives the rest 403. A `POST` carries `Origin`, and the card is public.
 - **Request size.** File parts come base64 inside the JSON body, and `http_read_data/3` reads a body whole.
   - So the token is checked first, as `library(mcp)` does. Then a body whose `Content-Length` is over `max_body(Bytes)`, 1 MB unless given, gets 413, and a JSON-RPC call, `message:send` or `message:stream` without a `Content-Length`, or any chunked request, gets 411.
   - Parsing a 1 MB message and writing it back as JSON takes about a second, on the request's own thread.
   - Up to 1 MB of a refused body is read and dropped first, as `http_server/2` does before a 503, so a client still sending gets the 401, 404 or 413. One sending more may still see a reset.
-- **Memory.** Text kept in tasks and contexts, ids included, is held as packed strings, a byte or so a character, where a list of characters takes a hundred bytes or more a character. With the defaults, finished tasks keep at most about 100 MB of what clients sent, and contexts as much again.
+- **Memory.** Text kept in tasks and contexts, ids included, is held as packed strings, a byte or so a character, where a list of characters takes a hundred bytes or more a character. With the defaults, finished tasks keep at most about 100 MB of what each caller sent, and contexts as much again.
   - An artifact's parts are kept newest first, so appending a chunk costs only the chunk. Appending to the end of a list copied the whole artifact each time, and 20,000 chunks took 40 seconds.
   - `library(mcp)` has no such cap yet.
 - **Push notifications** let a client make the server POST to a URL of its choosing. So the server checks each address it connects to, and sends only to public ones unless told otherwise. The threads they take are bounded by `max_tasks(N)` (*Push notifications*).
@@ -617,6 +619,8 @@ Step 4's HTTP+JSON binding is in `tests/misc/a2a_rest.sh`, against servers with 
 - streams of bare events, subscriptions by `GET` and `POST`, errors before a stream, and an error event as the server writes it;
 - the `Host` rule, `Origin`, tokens, `max_body`, a missing length and `max_tasks`, and callers kept apart;
 - the calling side against an HTTP+JSON server: each predicate, the actor and the tool; the interface chosen in the card's order; the tenant and ids encoded in the path; and errors with a reason A2A doesn't name, plain HTTP errors, replies that aren't JSON, and stream errors, one with no code among them.
+
+The limits each caller has are in `tests/misc/a2a_limits.sh`: with one caller at its limit of running tasks, requests, push senders, finished tasks or contexts, another's are untouched, nor do requests with no valid token take a caller's place.
 
 Push notifications are in `tests/misc/a2a_push.sh`, against webhooks that `http_server/2` serves:
 - each config method over both bindings, their errors and length limits, and configs in a message, the inline config over the cap among them;
@@ -912,6 +916,12 @@ Member tools and live cards are in `tests/misc/a2a_member_tools.sh`, node A with
     - Option, for the member-tool builder of step 2: exported for goal agents and `mcp_serve/3`, or kept internal.
     - Built: `a2a_forward` in `library(a2a)`, which never loads webnodes: without it no node can have started, so a group has no members, and nothing is loaded from a task's thread. Answers and failover are A2A's.
     - Built, for step 2: internal. Member tools are made only from `tools(Model, Tools)`'s group entries.
+40. **Whose tasks a limit counts** (*Threads it takes*).
+    - Option: the server's, as first built. A caller with `max_tasks(N)` tasks waiting for input got every other caller 503, and N quick tasks dropped another's finished ones.
+    - Option: the server's, with a second, lower limit for each caller. A few callers together still shut out the rest, and it is one more number to choose.
+    - Option: each caller's. The server's total is then N for each caller, and the callers are a list the operator writes.
+    - Built: the third, for `max_tasks(N)`, its push senders, `keep(N, Secs)`'s tasks and contexts, and `max_spawned(N)`. A server without `tokens(...)` has one caller, so its limits are what they were, but for requests with no valid token, which `max_spawned(N)` counts apart.
+    - Refusing one request too many once held up all the others, as `http_server/2` read the refused body in its loop for as long as the client went on sending. It now does that on a thread, for 5 seconds at most.
 
 ## Spec points
 

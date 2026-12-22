@@ -421,7 +421,7 @@ callers :-
 	listed(3450, "{}", AH, a_lists),
 	send(3450, "hold k2", [now, A], J5), show(holding, J5),
 	ids(J5, Id5, _),
-	send(3450, "echo b", [B], J6), show(max_tasks, J6),
+	send(3450, "echo a", [A], J6), show(max_tasks, J6),
 	assertz(released(k2)),
 	until(state_is(3450, Id5, AH, 'COMPLETED'), 200),
 	send(3450, "echo b", [B], J7), show(after_release, J7),

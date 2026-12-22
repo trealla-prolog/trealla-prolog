@@ -87,14 +87,16 @@
 %			http_json; [jsonrpc, http_json] unless given
 %	token(Token)	every request but the card's must present Authorization: Bearer Token, and the server listens on
 %			every address, not 127.0.0.1 only; tokens([Token-Caller, ...]) gives each caller a token of its own, and
-%			tasks and contexts of its own
+%			tasks and contexts of its own, max_tasks(N), max_spawned(N) and keep(N, Secs) counting each caller's
+%			alone
 %	origins(Origins)	as for mcp_serve/3: a request whose Origin header is neither loopback nor listed gets 403
-%	max_tasks(N)	at most N tasks running, 100 unless given; a message that would start one more gets 503
+%	max_tasks(N)	at most N tasks running for a caller, 100 unless given; a message that would start one more gets
+%			503
 %	max_body(Bytes)	a larger request gets 413, and one with a body but no Content-Length 411; 1 MB unless given
 %	ask_timeout(Secs)	how long a2a_ask/2 waits, 3600 unless given, or infinite
 %	member_timeout(Secs)	how long a2a_forward/2 waits for a member, 300 unless given, or infinite
-%	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of them for at most Secs, and contexts
-%			likewise, the least recently used dropped first; keep(100, 3600) unless given
+%	keep(N, Secs)	finished tasks kept for GetTask and ListTasks, at most N of a caller's for at most Secs, and
+%			contexts likewise, the least recently used dropped first; keep(100, 3600) unless given
 %	turns(N)		the turns of a context that tools(Model, Tools) keeps as history, 20 unless given, and at most
 %			a million characters of them
 %	keep_alive(Secs)	how long a stream may be quiet before it gets a comment, 15 unless given
@@ -103,8 +105,8 @@
 %			made and at each connect; timeout(Secs) for each POST, 10 unless given, retries(N) after a failure
 %			another try may mend, 3 unless given, and cacert_file(File) for https. One sender for each task, a
 %			thread of its own, posts each change to the task's webhooks in turn, and the task is kept while it
-%			runs; at most max_tasks(N) senders, a message or config that would start one more getting 503. A
-%			webhook whose post failed is sent the next change, retried only once one succeeds, and after 3
+%			runs; at most max_tasks(N) senders for a caller's tasks, a message or config that would start one more
+%			getting 503. A webhook whose post failed is sent the next change, retried only once one succeeds, and after 3
 %			failures in a row only the task's last change
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
@@ -112,7 +114,8 @@
 % input modes don't name gets ContentTypeNotSupportedError, as the Python SDK's main branch has it. Each but the
 % card's GET moves to a thread of its own with http_spawn/2, its body read there, so a slow client, a large message,
 % a SendMessage that waits for its task, as it does unless configuration.returnImmediately, or a stream holds up no
-% other; max_spawned(N) bounds them, one more getting 503. A body refused is read and dropped first, up to 1 MB.
+% other; max_spawned(N) bounds them, 100 unless given, counting each caller's alone and those with no valid token
+% together, one more getting 503. A body refused is read and dropped first, up to 1 MB and for 5 seconds at most.
 % Without a token, a GET or HEAD but the card's whose Host is neither loopback nor url(URL)'s host gets 403, as a
 % browser sends no Origin with a same-origin GET.
 %
@@ -886,23 +889,25 @@ std_char(C, S) :- (C == (-) -> S = (+) ; C == '_' -> S = (/) ; S = C).
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % HTTP
 
-% The card's GET is answered in the server's loop, and every other request on a thread of its own.
+% The card's GET is answered in the server's loop, and every other request on a thread of its own, counted with its
+% caller's, or with those that have no valid token.
 
 http_request(Srv, Request) :-
 	memberchk(path(P0), Request),
 	memberchk(method(Method), Request),
 	(	mcp:text_chars(P0, "/.well-known/agent-card.json"), memberchk(Method, [get, head]) -> card_reply(Srv, Request)
-	;	http_spawn(serve(Srv, Request), [])
+	;	arg(3, Srv, Want),
+		(caller(Want, Request, C) -> Auth = ok(C) ; Auth = none),
+		http_spawn(serve(Srv, Auth, Request), [pool(Auth)])
 	).
 
 % The body comes as text, decoded already. A route is rpc, JSON-RPC's endpoint, or rest(Op), one of HTTP+JSON's.
 
-serve(Srv, Request) :-
+serve(Srv, Auth, Request) :-
 	Srv = srv(_, Path, Want, Origins, MaxBody, _, Url, _, _, Bs, _, _),
 	memberchk(path(P0), Request),
 	mcp:text_chars(P0, P),
 	memberchk(method(Method), Request),
-	(caller(Want, Request, C) -> Auth = ok(C) ; Auth = none),
 	(memberchk(content_length(L), Request), integer(L) -> Len = L ; Len = none),
 	(route(P, Path, Bs, Request, R) -> Route = R ; Route = none),
 	(	P == "/.well-known/agent-card.json" ->
@@ -1033,15 +1038,11 @@ url_host(Url, Host) :-
 authority([], []).
 authority([C|Cs], As) :- (memberchk(C, ['/', '?', '#']) -> As = [] ; As = [C|As1], authority(Cs, As1)).
 
-% Up to 1 MB of a body refused is read and dropped first, as http_server/2 does before a 503: a socket closed with
+% Up to 1 MB of a body refused is read and dropped first, as http_server/2 does after a 503: a socket closed with
 % input unread is reset, and the client could lose the reply to it.
 
 drain(Request, Len) :-
-	(	integer(Len), Len > 0, memberchk(input(S), Request) ->
-		N is min(Len, 1048576),
-		catch((set_stream(S, timeout(0.5)), '$bread'(S, N, _)), _, true)
-	;	true
-	).
+	(integer(Len), Len > 0, memberchk(input(S), Request) -> thread_httpd:drop_body(S, Len) ; true).
 
 caller(none, _, local) :- !.
 caller(Want, Request, Caller) :-
@@ -1634,8 +1635,8 @@ opt_id(Key, Ms, V) :-
 %	Live		live(Ref, Pid, Id), a task actor running, or sender(Ref, Pid, Id, V, New), the actor pushing a
 %			task's notifications to its configs, V counting changes to them and New the configs made since it
 %			last asked for them; a task actor whose task is terminal is ending, and doesn't count against
-%			max_tasks(N)
-%	Finished	End-Id, oldest first
+%			its caller's max_tasks(N)
+%	Finished	(End-Caller)-Id, oldest first
 
 bridge(init(Conf, st(Conf, Tasks, Ctxs, [], [], [], Next))) :-
 	empty_assoc(Tasks),
@@ -1662,15 +1663,15 @@ request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	!,
 	S0 = st(Conf, Tasks0, Ctxs0, W, Live, Fin, NP),
 	Conf = bc(ag(Agent, MT), Max, AskT, KeepN, _, _, _, _),
-	findall(x, (member(live(_, _, L), Live), get_assoc(L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
+	findall(x, (member(live(_, _, L), Live), caller_task(Caller, L, Tasks0, LT), arg(5, LT, LS), \+ terminal(LS)), Xs),
 	length(Xs, N),
 	(	N >= Max -> S = S0, Reply = busy
-	;	PC \== none, senders_full(S0) -> S = S0, Reply = busy
+	;	PC \== none, senders_full(Caller, S0) -> S = S0, Reply = busy
 	;	(Ctx0 == none -> new_id(Ctx) ; Ctx = Ctx0),
 		new_id(Id),
 		actor_self(B),
 		task_goal(Agent, B, Id, Ctx, Caller, MId, Parts, AskT, MT, Now, Ctxs0, Ctxs1, Goal),
-		cap_contexts(KeepN, Ctxs1, Ctxs),
+		cap_contexts(KeepN, Caller, Ctxs1, Ctxs),
 		(	catch(actor_spawn(Goal, Pid, [thread(true), monitor(Ref)]), E, (internal(E), fail)) ->
 			T = t(Id, Ctx, Caller, a(Pid, Ref), submitted, none, Now, [], [message(MId, user, Parts)], 1, false,
 				log(0, []), []),
@@ -1690,7 +1691,7 @@ request(send(Caller, msg(MId, Parts, Ctx0, TId, PC)), _, Now, S0, S, Reply) :-
 		;	terminal(State) -> S = S0, Reply = error(-32004, "The task has ended")
 		;	State \== input_required -> S = S0, Reply = error(-32004, "The task is not waiting for input")
 		;	PC \== none, push_full(PC, TId, Pcs, S0, E) -> S = S0, Reply = E
-		;	PC \== none, \+ sender_of(TId, S0, _), senders_full(S0) -> S = S0, Reply = busy
+		;	PC \== none, \+ sender_of(TId, S0, _), senders_full(Caller, S0) -> S = S0, Reply = busy
 		;	Actor = a(Pid, _),
 			maplist(user_part, Parts, UParts),
 			actor_send(Pid, '$a2a_input'(MId, UParts)),
@@ -1708,7 +1709,7 @@ request(push_set(Caller, TId, PC), _, _, S0, S, Reply) :-
 	(	\+ task_of(S0, Caller, TId, _) -> S = S0, Reply = error(-32001, "Task not found")
 	;	task_of(S0, Caller, TId, T), arg(13, T, Pcs), push_full(PC, TId, Pcs, S0, E) -> S = S0, Reply = E
 	;	task_of(S0, Caller, TId, T), arg(5, T, State), \+ terminal(State), \+ sender_of(TId, S0, _),
-		senders_full(S0) ->
+		senders_full(Caller, S0) ->
 		S = S0, Reply = busy
 	;	task_of(S0, Caller, TId, T), push_add(T, PC, S0, S, Reply)
 	).
@@ -1820,7 +1821,9 @@ hold(Kind, TId, From, Now, st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S) :-
 	D is Now + KA,
 	S = st(Conf, Tasks, Ctxs, [w(D, TId, From, Kind)|W], Live, Fin, NP).
 
-task_of(st(_, Tasks, _, _, _, _, _), Caller, Id, T) :-
+task_of(st(_, Tasks, _, _, _, _, _), Caller, Id, T) :- caller_task(Caller, Id, Tasks, T).
+
+caller_task(Caller, Id, Tasks, T) :-
 	get_assoc(Id, Tasks, T),
 	arg(3, T, Caller).
 
@@ -1914,7 +1917,7 @@ push_dropped(TId, CId, Pcs, S0, S) :-
 	(	select(sender(_, Pid, TId1, _, _), Live0, Live), TId1 == TId ->
 		(	Pcs == [] ->
 			catch(actor_exit(Pid, kill), _, true),
-			trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
+			trim_after(TId, st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
 		;	configs_changed(TId, [], CId, S0, S)
 		)
 	;	S = S0
@@ -1922,11 +1925,11 @@ push_dropped(TId, CId, Pcs, S0, S) :-
 
 sender_of(TId, st(_, _, _, _, Live, _, _), Pid) :- member(sender(_, Pid, TId1, _, _), Live), TId1 == TId, !.
 
-% No more senders than max_tasks(N).
+% No more senders for a caller's tasks than max_tasks(N).
 
-senders_full(st(Conf, _, _, _, Live, _, _)) :-
+senders_full(Caller, st(Conf, Tasks, _, _, Live, _, _)) :-
 	arg(2, Conf, Max),
-	findall(x, member(sender(_, _, _, _, _), Live), Xs),
+	findall(x, (member(sender(_, _, Id, _, _), Live), caller_task(Caller, Id, Tasks, _)), Xs),
 	length(Xs, N),
 	N >= Max.
 
@@ -1961,18 +1964,18 @@ info(down(Ref, _, Why), Now, S0, S) :-
 			;	Cancel == true ->
 				logged(status(canceled, none, Now), Seq, Log0, Seq1, Log),
 				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S1, S2),
-				finished(Id, Now, S2, S)
+				finished(Id, C, Now, S2, S)
 			;	format(chars(Cs), "The task ended without an answer: ~q", [Why]),
 				agent_message(Cs, Msg),
 				logged(status(failed, Msg, Now), Seq, Log0, Seq1, Log),
 				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel, Log, Pcs), S1, S2),
-				finished(Id, Now, S2, S)
+				finished(Id, C, Now, S2, S)
 			)
 		;	S = S1
 		)
 	;	select(sender(Ref, _, TId, _, _), Live0, Live) ->
 		(memberchk(Why, [true, killed]) -> true ; internal(push_sender(TId, Why))),
-		trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
+		trim_after(TId, st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S)
 	;	S = S0
 	).
 info(_, _, S, S).
@@ -2005,14 +2008,14 @@ event(turn(User, Reply), Now, t(_, Ctx, C, _, _, _, _, _, _, _, _, _, _), S0, S)
 	(get_assoc(C-Ctx, Ctxs0, cx(TurnsR0, _)) -> true ; TurnsR0 = []),
 	recent_turns([assistant-Reply, user-User|TurnsR0], Max, 1000000, TurnsR1),
 	put_assoc(C-Ctx, Ctxs0, cx(TurnsR1, Now), Ctxs1),
-	cap_contexts(KeepN, Ctxs1, Ctxs),
+	cap_contexts(KeepN, C, Ctxs1, Ctxs),
 	S = st(Conf, Tasks, Ctxs, W, Live, Fin, NP).
 event(done(State, Msg), Now, t(Id, Ctx, C, A, _, _, _, ArtsR, HistR0, Seq, Cancel, Log0, Pcs), S0, S) :-
 	!,
 	(Msg == none -> HistR = HistR0 ; HistR = [Msg|HistR0]),
 	logged(status(State, Msg, Now), Seq, Log0, Seq1, Log),
 	put_task(t(Id, Ctx, C, A, State, Msg, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S0, S1),
-	finished(Id, Now, S1, S).
+	finished(Id, C, Now, S1, S).
 event(_, _, _, S, S).
 
 % A change counted and logged, the log cut back to the latest 100 when it reaches 200.
@@ -2023,28 +2026,30 @@ logged(Ch, Seq0, log(N0, Chs0), Seq, log(N, Chs)) :-
 	;	N = 100, length(Chs, 100), append(Chs, _, [Seq-Ch|Chs0])
 	).
 
-% A task in a terminal state goes on the finished list, from which the oldest beyond keep(N, _) are dropped. One whose
-% sender still runs is kept and not counted, and is counted again once its sender ends.
+% A task in a terminal state goes on the finished list, from which its caller's oldest beyond keep(N, _) are dropped.
+% One whose sender still runs is kept and not counted, and is counted again once its sender ends.
 
-finished(Id, Now, st(Conf, Tasks, Ctxs, W, Live, Fin0, NP), S) :-
-	append(Fin0, [Now-Id], Fin),
-	trim_finished(st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S).
+finished(Id, Caller, Now, st(Conf, Tasks, Ctxs, W, Live, Fin0, NP), S) :-
+	append(Fin0, [(Now-Caller)-Id], Fin),
+	trim_finished(Caller, st(Conf, Tasks, Ctxs, W, Live, Fin, NP), S).
 
-trim_finished(st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
+trim_after(Id, S0, S) :- (task_of(S0, Caller, Id, _) -> trim_finished(Caller, S0, S) ; S = S0).
+
+trim_finished(Caller, st(Conf, Tasks0, Ctxs, W, Live, Fin0, NP), st(Conf, Tasks, Ctxs, W, Live, Fin, NP)) :-
 	Conf = bc(_, _, _, KeepN, _, _, _, _),
-	findall(x, (member(_-Id, Fin0), \+ pushing(Id, Live)), Idle),
+	findall(x, (member((_-Caller)-Id, Fin0), \+ pushing(Id, Live)), Idle),
 	length(Idle, N),
 	Drop is N - KeepN,
-	drop_oldest(Fin0, Drop, Live, Old, Fin),
+	drop_oldest(Fin0, Drop, Caller, Live, Old, Fin),
 	foldl(drop_task, Old, Tasks0, Tasks).
 
-drop_oldest(Fin0, D, Live, Old, Fin) :-
+drop_oldest(Fin0, D, Caller, Live, Old, Fin) :-
 	(	D =< 0 -> Old = [], Fin = Fin0
 	;	Fin0 = [] -> Old = [], Fin = []
 	;	Fin0 = [E|Es],
-		E = _-Id,
-		(	pushing(Id, Live) -> Fin = [E|Fin1], drop_oldest(Es, D, Live, Old, Fin1)
-		;	Old = [E|Old1], D1 is D - 1, drop_oldest(Es, D1, Live, Old1, Fin)
+		(	E = (_-Caller)-Id, \+ pushing(Id, Live) ->
+			Old = [E|Old1], D1 is D - 1, drop_oldest(Es, D1, Caller, Live, Old1, Fin)
+		;	Fin = [E|Fin1], drop_oldest(Es, D, Caller, Live, Old, Fin1)
 		)
 	).
 
@@ -2053,14 +2058,14 @@ pushing(Id, Live) :- member(sender(_, _, Id1, _, _), Live), Id1 == Id, !.
 drop_task(_-Id, Tasks0, Tasks) :-
 	(del_assoc(Id, Tasks0, _, Tasks1) -> Tasks = Tasks1 ; Tasks = Tasks0).
 
-% At most N contexts, those least recently used dropped first.
+% At most N of a caller's contexts, those least recently used dropped first.
 
-cap_contexts(N, Ctxs0, Ctxs) :-
+cap_contexts(N, Caller, Ctxs0, Ctxs) :-
 	assoc_to_list(Ctxs0, L),
-	length(L, Len),
+	findall(Last-(Caller-Ctx), member((Caller-Ctx)-cx(_, Last), L), Ks0),
+	length(Ks0, Len),
 	(	Len =< N -> Ctxs = Ctxs0
-	;	findall(Last-K, member(K-cx(_, Last), L), Ks0),
-		keysort(Ks0, Ks),
+	;	keysort(Ks0, Ks),
 		Drop is Len - N,
 		length(Old, Drop),
 		append(Old, _, Ks),
@@ -2105,7 +2110,7 @@ settle(Now, st(Conf, Tasks0, Ctxs0, W0, Live, Fin0, NP0), st(Conf, Tasks, Ctxs, 
 	T is max(0, D - Now).
 
 old_tasks([E|Es], Cut, Live, Old, Fin) :-
-	E = End-Id,
+	E = (End-_)-Id,
 	End < Cut,
 	!,
 	(	pushing(Id, Live) -> Fin = [E|Fin1], old_tasks(Es, Cut, Live, Old, Fin1)
@@ -2113,7 +2118,7 @@ old_tasks([E|Es], Cut, Live, Old, Fin) :-
 	).
 old_tasks(Fin, _, _, [], Fin).
 
-drop_log(Cut, Live, End-Id, Tasks0, Tasks) :-
+drop_log(Cut, Live, (End-_)-Id, Tasks0, Tasks) :-
 	(	End < Cut,
 		\+ pushing(Id, Live),
 		get_assoc(Id, Tasks0, t(Id, Ctx, C, A, St, Msg, Time, ArtsR, HistR, Seq, Cancel, log(N, _), Pcs)), N > 0 ->

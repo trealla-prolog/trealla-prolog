@@ -1,0 +1,31 @@
+a_first: task, -
+a_second: task, -
+a_third: http(503)
+a_by_another_token: http(503)
+b_first: task, -
+b_second: task, b
+a_once_released: task, a
+a's task after three of b's: TASK_STATE_COMPLETED
+b's three: [error(-32001),TASK_STATE_COMPLETED,TASK_STATE_COMPLETED]
+kept: 2 of a's, 2 of b's
+a_first_pushed: task, 1
+a_second_pushed: task, 2
+a_third_pushed: http(503)
+b_first_pushed: task, 4
+a's while its senders run: 4
+a's once they end: [TASK_STATE_COMPLETED,TASK_STATE_COMPLETED]
+b's: TASK_STATE_COMPLETED
+a_opens: task, saw 1
+b_opens: task, saw 1
+b_in_a_context_of_that_name: task, saw 1
+a_goes_on: task, saw 3
+a_opens_another: task, saw 1
+a_back_in_the_first: task, saw 1
+a_with_two_waiting: http(503)
+a_by_another_token_with_two_waiting: http(503)
+b_meanwhile: task, b
+no_valid_token_with_two_waiting: http(503)
+b_beside_them: task, b
+no_valid_token: http(401)
+a_once_they_end: task, a
+stopped: [true,true,true,true,true]

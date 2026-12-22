@@ -3282,7 +3282,9 @@ open. As with MCP it listens on 127.0.0.1 only unless given
 `token(Token)`, or
 `tokens([Token-Caller, ...])` to keep callers' tasks apart, and
 `max_tasks/1`, `max_body/1`, `ask_timeout/1` and `keep/2` bound what
-clients can hold.
+clients can hold. `max_tasks/1`, `keep/2` and `max_spawned/1`, the
+requests served at once, count each caller's alone, and requests with
+no valid token have a count of their own.
 
 `group(Group)` as the Agent puts a process group's members behind one
 endpoint: each task goes to one member on this node or a trusted peer,
@@ -3300,7 +3302,7 @@ With `push(Options)` it also serves push notifications: a client registers
 a webhook for a task, with `CreateTaskPushNotificationConfig` or inside
 its message, and is POSTed the task and then each change till it ends,
 with retries, from one sender for each task, at most `max_tasks/1` of
-them. Webhooks get requests only at public addresses, unless
+them for a caller. Webhooks get requests only at public addresses, unless
 `addresses/1` names other *ip_class/2* classes, checked at each connect
 through *http_open/3*'s `address_filter/1`.
 
