@@ -791,7 +791,7 @@ static bool list_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *
 	cell tmp[4];
 	make_instr(tmp, g_minus_s, NULL, 2, arg ? 3 : 2);
 	make_int(tmp+1, n);
-	tmp[1].flags |= FLAG_INT_STREAM;
+	tmp[1].flags |= FLAG_INT_STREAM | (q->pl->streams[n].is_engine ? FLAG_INT_ENGINE : 0);
 	make_atom(tmp+2, new_atom(q->pl, name));
 
 	if (arg) {
