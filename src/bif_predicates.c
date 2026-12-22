@@ -205,6 +205,11 @@ static bool bif_findnsols_4(query *q)
 		if (is_iso_list(p3) && !check_list(q, p3, p3_ctx, &is_partial, NULL) && !is_partial)
 			return throw_error(q, p3, p3_ctx, "type_error", "list");
 
+		// Checked before the copy, which would unroll it
+
+		if (is_cyclic_goal(q, p2, p2_ctx))
+			return throw_cyclic_goal(q, p2, p2_ctx);
+
 		// Rename template and goal together so the goal's bindings don't show between chunks.
 		// A variable bound to a ground compound is shared instead: the copy keeps an indirect as it is.
 
@@ -299,6 +304,11 @@ static bool bif_iso_findall_3(query *q)
 		CHECKED(init_tmp_heap(q));
 		cell *tmp2 = clone_term_to_tmp(q, p2, p2_ctx);
 		CHECKED(tmp2);
+
+		bool status;
+
+		if (!cyclic_goal_ok(q, p2, p2_ctx, &status))
+			return status;
 
 		if (check_body_callable(tmp2))
 			return throw_error(q, p2, p2_ctx, "type_error", "callable");
@@ -8735,6 +8745,10 @@ bool bif_iso_qualify_2(query *q)
 	const cell *raw = q->st.instr + 1;
 	raw += raw->num_cells;
 	const bool opaque = is_var(raw);
+
+	if (is_control_pair(p2) && (opaque || control_has_var(p2)) && is_cyclic_goal(q, p2, p2_ctx))
+		return throw_cyclic_goal(q, p2, p2_ctx);
+
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p2, p2_ctx, opaque ? 4 : 2);
 	CHECKED(tmp);
 	pl_idx num_cells = 0;

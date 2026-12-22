@@ -281,15 +281,16 @@ typedef struct {
 
 // A variable is marked q->vgen while its binding is walked and done after: met marked is a cycle, met done is skipped
 
-typedef enum { WALK_ALL, WALK_BODY, WALK_LIST } walk_kind;
+typedef enum { WALK_ALL, WALK_BODY, WALK_GOAL, WALK_LIST } walk_kind;
 
-// Whether the walk goes inside compound c: always, or only into a goal's control constructs, or a list's cells
+// Whether the walk goes inside compound c: always, or only into a body's control constructs, a goal's and its M:G, or a list's cells
 
 static inline bool walk_into(const cell *c, walk_kind kind)
 {
 	return (kind == WALK_ALL)
 		|| ((kind == WALK_LIST) ? is_iso_list(c)
-			: is_control_pair(c) || (is_named(c, g_negation_s) && (get_arity(c) == 1)));
+			: is_control_pair(c) || (is_named(c, g_negation_s) && (get_arity(c) == 1))
+				|| ((kind == WALK_GOAL) && is_named(c, g_colon_s) && (get_arity(c) == 2)));
 }
 
 static inline bool cyclic_walk(query *q, cell *p1, pl_ctx p1_ctx, walk_kind kind)
@@ -382,6 +383,14 @@ bool is_cyclic_body(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (++q->vgen == 0) q->vgen = 1;
 	return cyclic_walk(q, p1, p1_ctx, WALK_BODY);
+}
+
+// The same of p1 as a goal to call, which M:G doesn't hide
+
+bool is_cyclic_goal(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	if (++q->vgen == 0) q->vgen = 1;
+	return cyclic_walk(q, p1, p1_ctx, WALK_GOAL);
 }
 
 bool is_cyclic_list(query *q, cell *p1, pl_ctx p1_ctx)

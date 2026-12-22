@@ -80,7 +80,7 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 // variable dereferenced. One pass over the term's own cells, a construct's goals following it, without following
 // bindings, so it ends and uses no C stack however the constructs nest.
 
-static bool control_has_var(const cell *c)
+bool control_has_var(const cell *c)
 {
 	if (!is_control_pair(c))
 		return false;
@@ -160,6 +160,33 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 	return true;
 }
 
+// The error for a goal with no end: X = m:X has no goal in it, so that one is a type error, as in SWI. A goal run as a
+// variable is named as call/1's, its instruction being the variable.
+
+bool throw_cyclic_goal(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	cell call;
+	make_instr(&call, g_call_s, bif_iso_call_1, 1, 0);
+	cell *goal = is_var(q->st.instr) ? &call : q->st.instr;
+
+	if (is_cyclic_qualified(q, p1, p1_ctx))
+		return throw_error3(q, p1, p1_ctx, "type_error", "acyclic_term", goal);
+
+	return throw_error3(q, p1, p1_ctx, "representation_error", "cyclic_term", goal);
+}
+
+// Goal p1, just cloned: false, having raised, if it has no end, as X = (a,X), whose clone does. Only a clone that cut a
+// cycle can come of one, so an ordinary goal costs a test.
+
+bool cyclic_goal_ok(query *q, cell *p1, pl_ctx p1_ctx, bool *status)
+{
+	if (!q->cycle_dropped || !is_cyclic_goal(q, p1, p1_ctx))
+		return true;
+
+	*status = throw_cyclic_goal(q, p1, p1_ctx);
+	return false;
+}
+
 // A goal argument a builtin runs as a body, checked as call/1 checks one: forall((fail,1), true) succeeded, and
 // if/3, time/1, limit/2, offset/2 and reset/3 ran such a goal as far as it got. False when the caller returns *status.
 
@@ -188,6 +215,9 @@ bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status)
 		*status = throw_error(q, p, p_ctx, "resource_error", "memory");
 		return false;
 	}
+
+	if (!cyclic_goal_ok(q, p, p_ctx, status))
+		return false;
 
 	if (check_body_callable(clone)) {
 		*status = throw_error(q, p, p_ctx, "type_error", "callable");
@@ -222,6 +252,11 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		CHECKED(init_tmp_heap(q));
 		cell *p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
+		bool status;
+
+		if (!cyclic_goal_ok(q, p1, p1_ctx, &status))
+			return status;
+
 		tmp = prepare_call_body(q, CALL_SKIP, p1_clone, p1, p1_ctx, 3);
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;
@@ -339,6 +374,9 @@ static bool bif_iso_call_n(query *q)
 	if (!call_check(q, tmp2, &status, true))
 		return status;
 
+	if (is_control_pair(tmp2) && is_cyclic_goal(q, tmp2, q->st.cur_ctx))
+		return throw_cyclic_goal(q, tmp2, q->st.cur_ctx);
+
 	cell *tmp = prepare_call(q, CALL_NOSKIP, tmp2, q->st.cur_ctx, 3);
 	CHECKED(tmp);
 	tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
@@ -416,7 +454,7 @@ bool bif_iso_call_1(query *q)
 		CHECKED(p1_clone);
 		bool status;
 
-		if (!call_check(q, p1_clone, &status, false))
+		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
@@ -477,7 +515,7 @@ static bool bif_iso_once_1(query *q)
 		CHECKED(p1_clone);
 		bool status;
 
-		if (!call_check(q, p1_clone, &status, false))
+		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
@@ -537,7 +575,7 @@ static bool bif_ignore_1(query *q)
 		CHECKED(p1_clone);
 		bool status;
 
-		if (!call_check(q, p1_clone, &status, false))
+		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
 	}
 
@@ -691,6 +729,11 @@ static bool bif_iso_negation_1(query *q)
 {
 	GET_FIRST_ARG(p1,callable);
 
+	// X = \+ X is never cloned
+
+	if (is_named(p1, g_negation_s) && (get_arity(p1) == 1) && is_cyclic_goal(q, p1, p1_ctx))
+		return throw_cyclic_goal(q, p1, p1_ctx);
+
 	cell *p1_clone = NULL;
 
 	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
@@ -699,7 +742,7 @@ static bool bif_iso_negation_1(query *q)
 		CHECKED(p1_clone);
 		bool status;
 
-		if (!call_check(q, p1_clone, &status, false))
+		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
 	}
 

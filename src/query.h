@@ -174,6 +174,10 @@ cell *skip_max_list(query *q, cell *head, pl_ctx *head_ctx, pl_int max, pl_int *
 cell *term_next(query *q, cell *c, pl_ctx *c_ctx, bool *done);
 bool is_cyclic_term(query *q, cell *p1, pl_ctx p1_ctx);
 bool is_cyclic_body(query *q, cell *p1, pl_ctx p1_ctx);
+bool is_cyclic_goal(query *q, cell *p1, pl_ctx p1_ctx);
+bool control_has_var(const cell *c);
+bool throw_cyclic_goal(query *q, cell *p1, pl_ctx p1_ctx);
+bool cyclic_goal_ok(query *q, cell *p1, pl_ctx p1_ctx, bool *status);
 bool is_cyclic_list(query *q, cell *p1, pl_ctx p1_ctx);
 bool is_cyclic_qualified(query *q, cell *p, pl_ctx p_ctx);
 bool is_acyclic_term(query *q, cell *p1, pl_ctx p1_ctx);
