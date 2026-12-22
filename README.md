@@ -4162,6 +4162,11 @@ concurrent futures. Uses co-operative tasks.
 	future_done/1     # Check if a future finished.
 	await/2           # Wait for a Future.
 
+If the goal of a future throws, `await/2` throws the same term, as in
+Tau-Prolog, and if the goal fails or the future was cancelled, `await/2`
+fails. For `future_all/2` it is the first in the list that threw; for
+`future_any/2` a throw counts only if none of them succeeded.
+
 For example:
 
 ```prolog

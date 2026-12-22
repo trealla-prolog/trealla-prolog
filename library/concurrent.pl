@@ -29,11 +29,33 @@
 
 future(Template, Goal, F) :-
 	sig_atomic((retract('$concurrent_count'(N)), N1 is N + 1, assertz('$concurrent_count'(N1)))),
-	F = '$future'(N),
+	F = '$future'(N1),				% not from 0, which '$cancel_future'/1 takes any other task for
 	assertz(F),
-	Task0 = ((Goal -> (sig_atomic((retract(F), assertz('$future_result'(F,Template)))), task_end_wait) ; (retract(F), task_end_wait, fail))),
-	copy_term(Task0, Task),
-	task_call(callgoal_, Task, F).
+	copy_term(Template-Goal, Template1-Goal1),
+	task_call(future_goal_, Template1, Goal1, F).
+
+% The future's task. Its result is kept first, true(Template) or exception(Ball), and then it is done, by a cleanup as
+% the task may end with neither: its goal failed or called halt/0. One cancelled is done already, and if it hadn't
+% started it doesn't.
+
+future_goal_(Template, Goal, F) :-
+	clause(F, _),
+	!,
+	F = '$future'(N),
+	'$set_future'(N),
+	setup_call_cleanup(true, future_result_(Template, Goal, F), (ignore(retract(F)), task_end_wait)).
+future_goal_(_, _, _) :-
+	task_end_wait.
+
+future_result_(Template, Goal, F) :-
+	catch(
+		(Goal -> future_keep_(F, true(Template)) ; true),
+		E,
+		('$cut_cycles'(E, E1), future_keep_(F, exception(E1)))
+	).
+
+future_keep_(F, R) :-
+	( clause(F, _) -> assertz('$future_result'(F, R)) ; true ).
 
 :- meta_predicate(future(-,0,?)).
 :- help(future(+term,+callable,?list), [iso(false)]).
@@ -45,12 +67,10 @@ future_any(Fs, any(Fs)).
 :- help(future_any(+list,-term), [iso(false)]).
 
 % Each waiter runs task_wait/0 until what it wants shows up, or until the
-% futures it waits on are all finished - a future that failed never
-% records a result, and the old repeat/0 form hung on exactly that.
-%
-% A cancelled future still hangs a waiter, because '$cancel_future'/1
-% unwinds the task before its body can retract '$future'(N), so it never
-% reads as done. That was true of the message-queue version too.
+% futures it waits on are all done. One done with no result fails, and one
+% whose goal threw raises its ball, as in Tau Prolog. all/1 raises the first
+% of its list that threw; any/1 does only if none succeeded. Done is looked
+% at before the result: a slice between the two could otherwise bring both.
 
 await(all(Fs), Templates) :-
 	!,
@@ -66,20 +86,20 @@ await(F, Template) :-
 	await_one_(F, Template).
 
 await_one_(F, Template) :-
-	(	retract('$future_result'(F,Template))
-	->	true
-	;	future_done(F)
-	->	fail
+	(	future_done(F)
+	->	(	retract('$future_result'(F, true(Template))) -> true
+		;	retract('$future_result'(F, exception(E))) -> throw(E)
+		)
 	;	task_wait,
 		await_one_(F, Template)
 	).
 
 await_any_(Fs, Template) :-
-	(	member(F, Fs),
-		retract('$future_result'(F,Template))
+	( forall(member(F, Fs), future_done(F)) -> Done = true ; Done = false ),
+	(	member(F, Fs), retract('$future_result'(F, true(Template)))
 	->	true
-	;	forall(member(F,Fs), future_done(F))
-	->	fail
+	;	Done == true
+	->	( member(F, Fs), retract('$future_result'(F, exception(E))) -> throw(E) )
 	;	task_wait,
 		await_any_(Fs, Template)
 	).
@@ -90,8 +110,10 @@ future_cancel(all(Fs)) :-
 future_cancel(any(Fs)) :-
 	!,
 	forall(member(F, Fs), future_cancel(F)).
-future_cancel('$future'(N)) :-
-	'$cancel_future'(N).
+future_cancel(F) :-
+	F = '$future'(N),
+	'$cancel_future'(N),
+	ignore(retract(F)).
 
 future_done(all(Fs)) :-
 	!,
@@ -109,15 +131,3 @@ future_done(F) :-
 strip_prefix_([], L0, L) :- reverse(L0, L).
 strip_prefix_([_-V|Rest], Init, L) :-
 	strip_prefix_(Rest, [V|Init], L).
-
-% The goal goes to the task as a term. It used to be written out as an
-% atom and read back here, because task_call/N passed variable cells by
-% reference and a bound variable inside a compound reached the task
-% unbound - '$future'(N) among them, which is this predicate's second
-% argument. task_call/N clones and rebases now, so the round trip is
-% gone, and with it the requirement that a goal survive being written
-% and re-read.
-
-callgoal_(T, '$future'(N)) :-
-	'$set_future'(N),
-	T.
