@@ -183,6 +183,10 @@
 47 ?- number_chars(1,['.'|_]).
    false.
 
+92 ?- number_chars(-0.0,[-|L]).
+   false.
+   L = ..., unexpected.
+
 48 ?- number_chars(N,"+1").
    syntax_error(...).
 
