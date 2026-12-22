@@ -247,7 +247,7 @@ typedef struct {
 	gc_cand *cands;					// by address
 	size_t ncands, npend;
 	gc_cand **pend;					// lists a cell refers into, walked from the drain rather than by recursion
-	list *cand_list;
+	undo_list *cand_list;
 	const cell *cand_lo, *cand_hi;
 	uint64_t array_cells;			// in the malloc'd arrays marking walked
 	uint64_t freed_arrays, freed_bytes;
@@ -666,12 +666,12 @@ static void gc_roots(gc_state *m)
 	// bb_b_put/2 calls stored, found by their undo items, as the stores are shared with other queries.
 
 	for (pl_idx i = 0; i <= q->st.cp; i++) {
-		list *undo = i < q->st.cp ? GET_CHOICE(i)->undo : &q->undo;
+		undo_list *undo = i < q->st.cp ? GET_CHOICE(i)->undo : &q->undo;
 
 		if (!undo)
 			continue;
 
-		for (const undo_item *u = list_front(undo); u; u = list_next((void*)u)) {
+		for (const undo_item *u = list_front(&undo->items); u; u = list_next((void*)u)) {
 			if (u->is_cells && (undo != m->cand_list))
 				gc_array(m, u->c);
 			else if (u->is_gvar || u->is_bboard)
@@ -992,7 +992,7 @@ static int gc_cand_cmp(const void *a, const void *b)
 
 static void gc_cands(gc_state *m)
 {
-	list *l = m->cand_list;
+	list *l = m->cand_list ? &m->cand_list->items : NULL;
 	size_t n = 0;
 
 	for (const undo_item *u = l ? list_front(l) : NULL; u; u = list_next((void*)u))
@@ -1031,7 +1031,8 @@ static void gc_free_cands(gc_state *m)
 		if (k->qmark)
 			continue;
 
-		list_remove(m->cand_list, k->u);
+		list_remove(&m->cand_list->items, k->u);
+		m->cand_list->num_cells -= k->lo->num_cells;
 		m->freed_arrays++;
 		m->freed_bytes += sizeof(cell) * k->lo->num_cells + sizeof(undo_item);
 		unshare_cells(k->lo, k->lo->num_cells);
@@ -1240,10 +1241,10 @@ static uint64_t gc_region_cells(const query *q)
 	// And the newest undo list, whose cells a collection there can free, at their size: an attribute grown in a loop
 	// leaves big ones, which counted as items only never made a collection due.
 
-	list *undo = q->st.cp ? GET_CURR_CHOICE()->undo : (list*)&q->undo;
+	undo_list *undo = q->st.cp ? GET_CURR_CHOICE()->undo : (undo_list*)&q->undo;
 
-	for (const undo_item *u = undo ? list_front(undo) : NULL; u; u = list_next((void*)u))
-		n += GC_UNDO_CELLS + (u->is_cells ? u->c->num_cells : 0);
+	if (undo)
+		n += (uint64_t)list_count(&undo->items) * GC_UNDO_CELLS + undo->num_cells;
 
 	return n;
 }

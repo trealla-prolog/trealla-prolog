@@ -466,10 +466,10 @@ void check_pressure(query *q)
 
 // A choicepoint's undo list, allocated the first time one is needed and kept with the choicepoint slot for reuse.
 
-static list *choice_undo(choice *ch)
+static undo_list *choice_undo(choice *ch)
 {
-	if (!ch->undo && (ch->undo = TPL_calloc(1, sizeof(list))))
-		list_init(ch->undo);
+	if (!ch->undo)
+		ch->undo = TPL_calloc(1, sizeof(undo_list));
 
 	return ch->undo;
 }
@@ -821,13 +821,13 @@ trail *get_trail(query *q, pl_idx idx)
 // An item goes on the current choicepoint, or on the query when there is
 // none, and a cut promotes it outwards rather than dropping it.
 
-static undo_item *push_undo_item(query *q)
+static undo_item *push_undo_item(query *q, pl_idx num_cells)
 {
 	undo_item *u = TPL_calloc(1, sizeof(undo_item));
 	if (!u) return NULL;
 	u->m = q->st.m;
 
-	list *undo;
+	undo_list *undo;
 
 	if (q->st.cp) {
 		choice *ch = GET_CURR_CHOICE();
@@ -840,7 +840,8 @@ static undo_item *push_undo_item(query *q)
 	} else
 		undo = &q->undo;
 
-	list_push_back(undo, u);
+	list_push_back(&undo->items, u);
+	undo->num_cells += num_cells;
 	return u;
 }
 
@@ -849,7 +850,7 @@ static undo_item *push_undo_item(query *q)
 
 bool undo_on_backtrack(query *q, void *v, enum undo_item type)
 {
-	undo_item *u = push_undo_item(q);
+	undo_item *u = push_undo_item(q, type == UNDO_CELLS ? ((cell*)v)->num_cells : 0);
 	if (!u) return false;
 	u->c = v;
 
@@ -875,7 +876,7 @@ bool undo_gvar_on_backtrack(query *q, void *t, const char *key, uint64_t id)
 {
 	char *k = TPL_strdup(key);
 	if (!k) return false;
-	undo_item *u = push_undo_item(q);
+	undo_item *u = push_undo_item(q, 0);
 	if (!u) { TPL_free(k); return false; }
 	u->tptr = t;
 	u->key = k;
@@ -892,7 +893,7 @@ bool undo_bb_on_backtrack(query *q, module *m, const char *key, cell *val)
 {
 	char *k = TPL_strdup(key);
 	if (!k) return false;
-	undo_item *u = push_undo_item(q);
+	undo_item *u = push_undo_item(q, 0);
 	if (!u) { TPL_free(k); return false; }
 	u->m = m;
 	u->key = k;
@@ -907,7 +908,7 @@ bool undo_bb_on_backtrack(query *q, module *m, const char *key, cell *val)
 
 bool undo_mmap_on_backtrack(query *q, void *addr, size_t len)
 {
-	undo_item *u = push_undo_item(q);
+	undo_item *u = push_undo_item(q, 0);
 	if (!u) return false;
 	u->addr = addr;
 	u->mmap_len = len;
@@ -1455,10 +1456,10 @@ static void touch_rule(query *q, rule *r)
 // there undoes every one of them. With no live binding into it, the current choicepoint will do. Any
 // other case waits for the query to end, hand_off() having taken those another query holds.
 
-static list *reclaim_list(query *q, const rule *r)
+static undo_list *reclaim_list(query *q, const rule *r)
 {
 	const uint64_t me = q->qid + 1, t = r->touch_qid;
-	list *l = NULL;
+	undo_list *l = NULL;
 
 	if (t == me) {
 		pl_idx lo = 0, hi = q->st.cp;
@@ -1579,7 +1580,7 @@ static void reclaim_rule(query *q, predicate *pr, rule *r)
 	u->m = q->st.m;
 	u->r = r;
 	u->is_rule = true;
-	list_push_back(reclaim_list(q, r), u);
+	list_push_back(&reclaim_list(q, r)->items, u);
 }
 
 // No reader is left in pr, so its retracted clauses leave the chain; the caller holds pr's module lock under threads.
@@ -1756,11 +1757,11 @@ static void purge_reclaimed(query *q)
 
 	const bool mt = q->pl->is_multithreaded;
 
-	purge_undo_rules(q, &q->undo);
+	purge_undo_rules(q, &q->undo.items);
 
 	for (pl_idx i = 0; i < q->st.cp; i++)
 		if (GET_CHOICE(i)->undo)
-			purge_undo_rules(q, GET_CHOICE(i)->undo);
+			purge_undo_rules(q, &GET_CHOICE(i)->undo->items);
 
 	rule *r = list_front(&q->dirty);
 
@@ -2585,11 +2586,11 @@ static void commit_frame(query *q, bool head_has_vars)
 	q->st.iter = NULL;
 }
 
-static void undo_list_drain(list *l)
+static void undo_list_drain(undo_list *l)
 {
 	undo_item *u;
 
-	while ((u = list_pop_back(l)) != NULL) {
+	while ((u = list_pop_back(&l->items)) != NULL) {
 		if (u->is_gvar) {
 			gvar_undo(u->tptr, u->key, u->gvar_id);
 			TPL_free(u->key);
@@ -2610,6 +2611,8 @@ static void undo_list_drain(list *l)
 
 		TPL_free(u);
 	}
+
+	l->num_cells = 0;
 }
 
 // Release the prefetch a choicepoint owns.
@@ -2722,13 +2725,15 @@ void drop_choice(query *q)
 
 	// All at once, as a nest of choices each with items would otherwise move them all again at each level.
 
-	if (ch->undo && list_count(ch->undo)) {
-		list *undo = q->st.cp > 1 ? choice_undo(GET_PREV_CHOICE()) : &q->undo;
+	if (ch->undo && list_count(&ch->undo->items)) {
+		undo_list *undo = q->st.cp > 1 ? choice_undo(GET_PREV_CHOICE()) : &q->undo;
 
 		if (!undo)
 			undo = &q->undo;
 
-		list_append(undo, ch->undo);
+		list_append(&undo->items, &ch->undo->items);
+		undo->num_cells += ch->undo->num_cells;
+		ch->undo->num_cells = 0;
 	}
 
 	pop_choice(q);
@@ -2749,8 +2754,10 @@ bool push_choice(query *q)
 	if (q->st.cp > q->hw_choices)
 		q->hw_choices = q->st.cp;
 
-	if (ch->undo)
-		list_init(ch->undo);
+	if (ch->undo) {
+		list_init(&ch->undo->items);
+		ch->undo->num_cells = 0;
+	}
 
 	ch->dbgen = f->dbgen;
 	ch->chgen = ch->gen = f->chgen;

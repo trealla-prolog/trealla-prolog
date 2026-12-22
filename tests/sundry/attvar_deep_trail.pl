@@ -8,15 +8,22 @@
 plain(0, []) :- !.
 plain(N, [X|Xs]) :- M is N-1, freeze(X, true), plain(M, Xs), X = N.
 
+plain(N) :- plain(N, Xs), Xs = [N|_], last(Xs, 1).
+
 differ(0) :- !.
 differ(N) :- M is N-1, dif(X, a), differ(M), X = b.
 
 cleanup(0) :- !.
 cleanup(N) :- M is N-1, freeze(X, true), call_cleanup(cleanup(M), true), X = 1.
 
-t(Name, G) :- ( \+ \+ call(G) -> R = ok ; R = failed ), write(Name-R), nl.
+time(G, N, T) :- statistics(cputime, T0), \+ \+ call(G, N), statistics(cputime, T1), T is T1-T0.
+
+% Ten times as deep takes about ten times as long, not a hundred.
+t(G, N) :-
+	N10 is N*10, time(G, N, T1), time(G, N10, T2),
+	( T2 < 30*T1+0.5 -> R = ok ; R = slow(T1, T2) ), write(G-R), nl.
 
 main :-
-	t(plain, (plain(220000, Xs), Xs = [220000|_], last(Xs, 1))),
-	t(dif, differ(40000)),
-	t(call_cleanup, cleanup(20000)).
+	t(plain, 5500),
+	t(differ, 2000),
+	t(cleanup, 2000).

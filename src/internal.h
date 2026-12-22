@@ -805,9 +805,16 @@ typedef struct {
 	bool is_mmap:1;
 } undo_item;
 
+// The items of a choicepoint or a query, and the cells of the terms they hold, which the collector asks for often.
+
+typedef struct {
+	list items;
+	uint64_t num_cells;
+} undo_list;
+
 struct choice_ {
 	run_state st;
-	list *undo;							// allocated on first use, then kept with the slot (see choice_undo)
+	undo_list *undo;						// allocated on first use, then kept with the slot (see choice_undo)
 	uint64_t gen, chgen, dbgen;
 	uint64_t pushgen;					// the query's push clock when this was pushed, see reclaim_rule()
 	slot *slots, *ovf;
@@ -1247,7 +1254,8 @@ struct query_ {
 	void *tabling_state;				// an engine's own tables (see tbl_home())
 	var_item *tabs;
 	size_t tabs_size;
-	list dirty, undo;
+	list dirty;
+	undo_list undo;
 	list adopted;						// clauses other queries reclaimed that only this one touched, freed at its end
 	query *live_prev, *live_next;		// on pl->live_queries
 	uint32_t dirty_cnt;					// rules on dirty awaiting purge_reclaimed()
