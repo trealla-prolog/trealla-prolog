@@ -1,5 +1,5 @@
 % A ball goes to its catchers as a copy of its cells, where it was printed and read back: '$VAR'(1), a deep term and
-% a builtin's culprit come back whole (the text cut a culprit at depth 10), a cycle still at '...', and the write
+% a builtin's culprit come back whole (the text cut a culprit at depth 10), as do cycles (throw_cyclic.pl), and the write
 % options a throw cut short are still cleared, as printing the ball did.
 
 :- initialization(main).
@@ -24,7 +24,7 @@ main :-
 	t(long_culprit, (catch(atom_length(L5, _), error(type_error(atom, C5), _), true), C5 == L5)),
 	deep(100000, D6),
 	t(deep_ball, (catch(throw(D6), E6, true), E6 == D6)),
-	t(cyclic_ball, (X7 = f(X7), catch(throw(X7), E7, true), acyclic_term(E7), E7 == f('...'))),
+	t(cyclic_ball, (X7 = f(X7), catch(throw(X7), E7, true), cyclic_term(E7), E7 == X7)),
 	B8 is 2^100,
 	t(two_catchers, (catch(catch(throw(b(B8, "str")), nomatch, true), b(C8, S8), true), C8 == B8, '$string'(S8))),
 	F9 = 'ball_image_slice.tmp',

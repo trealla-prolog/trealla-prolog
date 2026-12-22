@@ -95,7 +95,7 @@ exit_cyclic: type_error(acyclic_term,f(...))
 exit_too_big: resource_error(max_message_size)
 after_refused_exits: true
 peer_heard_death: [down(pid@'ws://127.0.0.1:3461/node',boom),exit(pid@'ws://127.0.0.1:3461/node',boom)]
-peer_heard_cyclic_ball: [down(pid@'ws://127.0.0.1:3461/node',exception(f(...))),exit(pid@'ws://127.0.0.1:3461/node',exception(f(...)))]
+peer_heard_cyclic_ball: [down(pid@'ws://127.0.0.1:3461/node',exception(f(f(f(...))))),exit(pid@'ws://127.0.0.1:3461/node',exception(f(f(f(...)))))]
 peer_heard_too_big: [down(pid@'ws://127.0.0.1:3461/node',too_big),exit(pid@'ws://127.0.0.1:3461/node',too_big)]
 disconnect_link: exit(pid@'ws://127.0.0.1:3462/node',noconnection)
 disconnect_monitor: noconnection

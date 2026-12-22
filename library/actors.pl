@@ -409,7 +409,8 @@ actor_spawn(Goal, Pid, Opts) :-
 		->	( var(E) -> R = true ; R = exception(E) )
 		;	R = false
 		),
-		assertz('$actor_reason'(Me, R))
+		'$cut_cycles'(R, R1),
+		assertz('$actor_reason'(Me, R1))
 	;	true
 	).
 
@@ -442,11 +443,12 @@ actor_spawn(Goal, Pid, Opts) :-
 % has not waited since and so has not yet been cancelled. Links
 % come in pairs, so with no Me-Other fact there is nothing to do, and a link
 % or monitor made from now on finds Me down and answers noproc itself. With
-% no mark, no fact names Me.
+% no mark, no fact names Me. The reason may become a linked actor's fact, or
+% go to another node, so a cyclic ball is cut at its cycles.
 
 '$actor_died'(Me, R0) :-
 	'$task_actor_down'(Noted),
-	( Noted == true -> '$actor_died_facts'(Me, R0) ; true ).
+	( Noted == true -> '$cut_cycles'(R0, R), '$actor_died_facts'(Me, R) ; true ).
 
 '$actor_died_facts'(Me, R0) :-
 	(	'$node_name'(_), retract('$node_owed'(Me, Tag, From))		% before any link_exit or down from Me

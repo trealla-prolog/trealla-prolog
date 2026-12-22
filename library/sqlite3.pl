@@ -94,7 +94,7 @@ exec_message_(P, Msg) :-
 
 exec_row_(Closure, Key, N, Vs, Ns, Stop) :-
 	(	catch((row_text_(Vs, N, Values), row_text_(Ns, N, Names), call(Closure, Values, Names)), E, true)
-	->	(	var(E) -> Stop = 0 ; assertz(exec_stop_(Key, error(E))), Stop = 1 )
+	->	(	var(E) -> Stop = 0 ; '$cut_cycles'(E, E1), assertz(exec_stop_(Key, error(E1))), Stop = 1 )
 	;	assertz(exec_stop_(Key, failed)), Stop = 1
 	).
 

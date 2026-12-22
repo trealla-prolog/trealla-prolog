@@ -739,6 +739,126 @@ unsigned rebase_detached(cell *c)
 	return n;
 }
 
+// A cyclic term as an image, which has no slots to keep a cycle: '$cycles'(V0,T0,V1,T1,...), T0 the term's own cells and
+// the other Ti what its variables were bound to, each once, with Vj written for every variable bound to Tj. So a shared
+// subterm stays shared, and a term copied over and over, as a ball rethrown is, doesn't grow. NULL if out of memory.
+
+typedef struct { cell *c; pl_ctx c_ctx; } cycle_part;
+typedef struct { cycle_part *parts; size_t cnt, size; } cycle_parts;
+
+static int cycle_part_cmp(const void *k1, const void *k2, const void *p, void *l)
+{
+	(void)l;
+	const cycle_part *a = ((const cycle_parts*)p)->parts + (size_t)k1, *b = ((const cycle_parts*)p)->parts + (size_t)k2;
+	return a->c != b->c ? (a->c < b->c ? -1 : 1) : a->c_ctx < b->c_ctx ? -1 : a->c_ctx > b->c_ctx;
+}
+
+// The part c is, a new one if it hasn't been met. False if out of memory.
+
+static bool cycle_part_of(cycle_parts *l, skiplist *seen, cell *c, pl_ctx c_ctx, size_t *n)
+{
+	if (l->cnt == l->size) {
+		cycle_part *parts = TPL_realloc(l->parts, sizeof(cycle_part) * (l->size ? l->size*2 : 16));
+		if (!parts) return false;
+		l->parts = parts;
+		l->size = l->size ? l->size*2 : 16;
+	}
+
+	const void *v;
+	l->parts[*n = l->cnt] = (cycle_part){.c = c, .c_ctx = c_ctx};		// the key looked up is its place
+
+	if (sl_get(seen, (void*)*n, &v)) {
+		*n = (size_t)v;
+		return true;
+	}
+
+	l->cnt++;
+	return sl_app(seen, (void*)*n, (void*)*n);
+}
+
+cell *detach_cyclic_term(query *q, cell *c, pl_ctx c_ctx)
+{
+	cycle_parts l = {0};
+	skiplist *seen = sl_create(cycle_part_cmp, NULL, &l);
+	size_t used = 1, size = 0, n;
+	cell *img = NULL;
+	c = deref(q, c, c_ctx);
+	bool ok = seen && cycle_part_of(&l, seen, c, q->latest_ctx, &n);
+
+	for (size_t i = 0; ok && (i < l.cnt); i++) {
+		const cycle_part t = l.parts[i];
+
+		if ((used + 1 + t.c->num_cells) > size) {
+			size = (used + 1 + t.c->num_cells) * 2;
+			cell *grown = size <= UINT32_MAX ? TPL_realloc(img, sizeof(cell) * size) : NULL;
+			if (!(ok = grown != NULL)) break;
+			img = grown;
+		}
+
+		make_ref(img + used++, i, UINT32_MAX);			// no frame's, so none of the term's own variables
+
+		for (pl_idx j = 0; ok && (j < t.c->num_cells); j++) {
+			cell *v = deref(q, t.c + j, t.c_ctx), *dst = img + used++;
+			const pl_ctx v_ctx = q->latest_ctx;
+
+			if (is_var(t.c + j) && is_compound(v)) {
+				ok = cycle_part_of(&l, seen, v, v_ctx, &n);
+				make_ref(dst, n, UINT32_MAX);
+				continue;
+			}
+
+			*dst = *v;
+
+			if (is_var(v) && !is_ref(v)) {
+				dst->flags |= FLAG_VAR_REF;
+				dst->val_ctx = v_ctx;
+			}
+		}
+	}
+
+	if (seen) sl_destroy(seen);
+	TPL_free(l.parts);
+
+	if (ok) {
+		make_struct(img, g_sys_cycles_s, l.cnt*2, used-1);
+		img->flags = FLAG_INTERNED_CYCLES;
+		ok = rebase_detached(img) != UINT_MAX;
+	}
+
+	if (!ok) {
+		TPL_free(img);
+		return NULL;
+	}
+
+	share_cells(img, used);
+
+	if (!unslice_cells(img, used)) {
+		free_detached_term(img);
+		return NULL;
+	}
+
+	return img;
+}
+
+// The term a rebased heap copy of an image stands for: itself, or if detach_cyclic_term() made it, T0 with each Vj now
+// Tj, bound directly so the occurs check can't refuse it.
+
+cell *join_cycles(query *q, cell *c)
+{
+	if (!is_interned(c) || !(c->flags & FLAG_INTERNED_CYCLES))
+		return c;
+
+	for (cell *v = c + 1, *end = c + c->num_cells; v < end; v += 1 + v[1].num_cells) {
+		slot *e = get_slot(q, GET_CURR_FRAME(), v->var_num);
+		make_indirect(&e->c, v+1, q->st.cur_ctx);
+
+		if (!add_trail(q, q->st.cur_ctx, v->var_num, NULL))
+			return NULL;
+	}
+
+	return c + 2;
+}
+
 unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 {
 	q->vars = NULL;
@@ -1520,5 +1640,5 @@ cell *import_term_to_heap(query *q, cell *c, pl_ctx c_ctx)
 	dup_cells_by_ref(tmp, c, c_ctx, c->num_cells);
 	const frame *f = GET_CURR_FRAME();
 	rebase_term(q, tmp, f->actual_slots, false);
-	return tmp;
+	return join_cycles(q, tmp);
 }

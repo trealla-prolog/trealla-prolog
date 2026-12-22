@@ -325,6 +325,7 @@ enum {
 	FLAG_INTERNED_BUILTIN=1<<2,
 	FLAG_INTERNED_EVALUABLE=1<<3,
 	FLAG_INTERNED_GROUND=1<<4,
+	FLAG_INTERNED_CYCLES=1<<5,			// the image of a cyclic term, see detach_cyclic_term()
 
 	FLAG_LIVE=1<<10,					// used by bb_b_put/2
 	FLAG_MANAGED=1<<11,					// any ref-counted object
@@ -1193,8 +1194,9 @@ struct query_ {
 	struct pl_term_ **terms;			// arena for the embedding API
 	unsigned terms_used, terms_cap;
 	cell *tmp_heap, *last_arg, *variable_names, *ball, *cont, *suspect;
-	char *engine_ball;					// an engine's or callback's uncaught ball as throw/1 printed it, for its caller to rethrow
-	char *ffi_ball;						// a foreign callback's error, raised once the foreign call returns
+	cell *engine_ball;					// an engine's or callback's uncaught ball, an image as make_ball_image() makes, for its caller to rethrow
+	cell *ffi_image;					// that of a foreign callback, raised once the foreign call returns
+	char *ffi_ball;						// or an error in the callback's answer, as text
 	uint8_t ffi_pending;				// what a foreign callback left for the foreign call to raise: FFI_PENDING_*
 	cell *clone_root;					// the term copy_term/2 is copying, for cycles back to it
 	cell *clone_outer;					// a portray copy's whole printed term, a second root for cycles

@@ -1706,10 +1706,28 @@ static cell *parse_to_heap(query *q, const char *src)
 	return c;
 }
 
+// '$cut_cycles'(T, T1): T1 is T, each cycle cut at '...' as writeq/1 writes it, for a library to keep a caught ball as a
+// fact, which can't be cyclic.
+
+static bool bif_sys_cut_cycles_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+
+	if (!is_cyclic_term(q, p1, p1_ctx))
+		return unify(q, p2, p2_ctx, p1, p1_ctx);
+
+	char *text = print_ball_to_strbuf(q, p1, p1_ctx);
+	cell *tmp = text ? parse_to_heap(q, text) : NULL;
+	TPL_free(text);
+	CHECKED(tmp);
+	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+}
+
 // A ball as a detached image of cells, outliving the unwind for each catcher to copy: vars numbered from 0, refcounted
-// cells shared, slices owned. Built at the tmp heap's end, which is left as it was. A cyclic ball goes through text,
-// which cuts each cycle with '...' as writeq does. Write options are cleared, as printing the ball used to: a write a
-// throw cut short leaves its max_depth and the rest set, and the next write would take them.
+// cells shared, slices owned. Built at the tmp heap's end, which is left as it was. Write options are cleared, as
+// printing the ball used to: a write a throw cut short leaves its max_depth and the rest set, and the next write would
+// take them.
 
 cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx)
 {
@@ -1718,13 +1736,14 @@ cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx)
 	if (!q->tmp_heap && !init_tmp_heap(q))
 		return NULL;
 
+	if (is_cyclic_term(q, c, c_ctx))
+		return detach_cyclic_term(q, c, c_ctx);
+
 	pl_idx save = q->tmphp;
 	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
-	bool cyclic = q->cycle_error;
-	q->cycle_error = false;
 	cell *img = NULL;
 
-	if (tmp && !cyclic && (rebase_detached(tmp) != UINT_MAX)) {
+	if (tmp && (rebase_detached(tmp) != UINT_MAX)) {
 		img = TPL_malloc(sizeof(cell) * tmp->num_cells);
 
 		if (img) {
@@ -1738,14 +1757,6 @@ cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx)
 	}
 
 	q->tmphp = save;
-
-	if (cyclic) {
-		char *text = print_ball_to_strbuf(q, c, c_ctx);
-		cell *acyclic = text ? parse_to_heap(q, text) : NULL;
-		TPL_free(text);
-		img = acyclic ? make_ball_image(q, acyclic, q->st.cur_ctx) : NULL;
-	}
-
 	return img;
 }
 
@@ -1771,7 +1782,7 @@ static cell *ball_to_heap_(query *q, const cell *img)
 	if (!tmp) return NULL;
 	dup_cells_by_ref(tmp, img, q->st.cur_ctx, img->num_cells);
 	unsigned end = rebase_term(q, tmp, GET_CURR_FRAME()->actual_slots, false);
-	return GET_CURR_FRAME()->actual_slots >= end ? tmp : NULL;
+	return GET_CURR_FRAME()->actual_slots >= end ? join_cycles(q, tmp) : NULL;
 }
 
 // As parse_to_heap(): the throw may be a memory error, so a copy that fails spends a block of the reserve and tries again.
@@ -1933,18 +1944,18 @@ bool find_exception_handler_(query *q, cell *ball)
 		q->abort = true;
 		return false;
 	} else {
-		q->ball = clone_term_to_heap(q, e, e_ctx);
+		q->ball = alloc_heap(q, ball->num_cells);		// still an image, for a thread's status
 		if (!q->ball)
 			return false;
+		dup_cells(q->ball, ball, ball->num_cells);
 		q->ball_ctx = q->st.cur_ctx;
-		rebase_term(q, q->ball, 0, false);
 	}
 
 	// An engine keeps the ball for engine_next/2 to rethrow in its caller, printing it only if it can't, and a
 	// foreign callback for its foreign call to.
 
-	TPL_free(q->engine_ball);
-	q->engine_ball = q->is_engine || q->is_callback ? print_ball_to_strbuf(q, e, e_ctx) : NULL;
+	free_ball_image(q->engine_ball);
+	q->engine_ball = q->is_engine || q->is_callback ? copy_ball_image(ball) : NULL;
 
 	// A created thread's goal leaves its ball to its status; main's queries print it even once thread_self/1 set
 	// thread_ptr.
@@ -2531,6 +2542,7 @@ builtins g_control_bifs[] =
 	{"$succeed_on_retry", 3, bif_sys_succeed_on_retry_1, NULL, false, false, BLAH},
 	{"$succeed_on_retry", 4, bif_sys_succeed_on_retry_2, NULL, false, false, BLAH},
 	{"$jump", 1, bif_sys_jump_1, NULL, false, false, BLAH},
+	{"$cut_cycles", 2, bif_sys_cut_cycles_2, "+term,-term", false, false, BLAH},
 	{"$jump_if_nil", 2, bif_sys_jump_if_nil_2, "+term,+integer", false, false, BLAH},
 	{"$member", 3, bif_sys_member_3, "?term,?term,-var", false, false, BLAH},
 	{"$abort", 0, bif_sys_abort_0, NULL, false, false, BLAH},

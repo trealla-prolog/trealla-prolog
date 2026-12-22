@@ -2465,7 +2465,8 @@ load_one(T, Name, L) :-
 		(	Held == true -> true
 		;	catch(load_as(L, M, Text), E, true),
 			(	var(E) -> locked((assertz(code_text(M, H, Text, peer(Name))), retractall(loading_code(M))))
-			;	locked((assertz(code_broken(M, E)), retractall(loading_code(M)))),
+			;	'$cut_cycles'(E, E1),
+				locked((assertz(code_broken(M, E1)), retractall(loading_code(M)))),
 				throw(E)
 			)
 		)

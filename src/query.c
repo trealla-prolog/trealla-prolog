@@ -5228,7 +5228,8 @@ void query_destroy(query *q)
 
 	release_pl_terms(q);			// the embedding API's term handles
 	TPL_free(q->terms);
-	TPL_free(q->engine_ball);
+	free_ball_image(q->engine_ball);
+	free_ball_image(q->ffi_image);
 	TPL_free(q->ffi_ball);
 	free_ball_image(q->cleanup_ball);
 

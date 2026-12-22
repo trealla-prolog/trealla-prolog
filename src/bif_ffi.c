@@ -1324,11 +1324,14 @@ static bool ffi_raise_pending(query *q)
 
 	switch (pending) {
 	case FFI_PENDING_BALL: {
-		char *ball = q->ffi_ball;
+		char *text = q->ffi_ball;
+		cell *image = q->ffi_image;
 		q->ffi_ball = NULL;
+		q->ffi_image = NULL;
 		q->did_throw = true;
-		bool ok = find_exception_handler_text(q, ball);
-		TPL_free(ball);
+		bool ok = image ? find_exception_handler(q, image) : find_exception_handler_text(q, text);
+		free_ball_image(image);
+		TPL_free(text);
 		return ok;
 	}
 	case FFI_PENDING_HALT:
@@ -2361,7 +2364,7 @@ static void ffi_callback_answer(query *q, const ffi_callback *cb, query *subq, v
 	}
 
 	if (subq->engine_ball) {
-		q->ffi_ball = subq->engine_ball;
+		q->ffi_image = subq->engine_ball;
 		subq->engine_ball = NULL;
 		q->ffi_pending = FFI_PENDING_BALL;
 		return;
