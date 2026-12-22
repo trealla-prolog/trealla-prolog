@@ -3,6 +3,9 @@ error: domain_error(mcp_transport,tcp)
 error: type_error(tool,bad)
 error: type_error(list,nope)
 error: type_error(integer,x)
+error: domain_error(mcp_option,tokn([x]))
+error: domain_error(mcp_option,token)
+error: instantiation_error
 after stdio: ok
 init: 200 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"tpl","version":"2.0"}}}
 notification: 202 

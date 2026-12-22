@@ -72,9 +72,10 @@ show(Label, U, Opts) :-
 main :-
 	forall(
 		member(G, [mcp_serve(_, [], []), mcp_serve(tcp, [], []), mcp_serve(stdio, [bad], []), mcp_serve(stdio, [], nope),
-			mcp_serve(http(x), [], [])]),
+			mcp_serve(http(x), [], []), mcp_serve(http(1), [], [tokn("x")]), mcp_serve(http(1), [], [token]),
+			mcp_serve(http(1), [], [name(a), _])]),
 		(catch(G, error(E, _), true), format("error: ~q~n", [E]))),
-	mcp_serve(stdio, [], []),
+	mcp_serve(stdio, [], [path('/rpc'), token("x")]),
 	format("after stdio: ok~n"),
 	tools(Ts0),
 	region_schema(RS),

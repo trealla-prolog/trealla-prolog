@@ -39,7 +39,8 @@
 % run where the tools are.
 %
 % Other options: name(Name) and version(Version) for serverInfo, tpl and its version by default, and
-% instructions(Text) for the host.
+% instructions(Text) for the host. Any not named here raises domain_error(mcp_option, Option); over stdio, those for
+% HTTP have no effect.
 
 :- use_module(library(lists)).
 :- use_module(library(json)).
@@ -65,6 +66,8 @@ supported(Vs) :- findall(string(V), protocol_version(V), Vs).
 mcp_serve(Transport, MTools, Options) :-
 	Ctx = mcp_serve/3,
 	must_be(list, Options),
+	maplist(known_option(Ctx, mcp_option, [instructions/1, max_spawned/1, name/1, origins/1, path/1, ssl/1, started/1,
+		timeout/1, token/1, version/1]), Options),
 	strip_module(MTools, M0, Tools),
 	(atom(M0) -> M = M0 ; M = user),
 	must_be(list, Tools),
@@ -75,6 +78,14 @@ mcp_serve(Transport, MTools, Options) :-
 	;	Transport == stdio -> serve_stdio(S)
 	;	Transport = http(Port) -> serve_http(Port, S, Options, Ctx)
 	;	throw(error(domain_error(mcp_transport, Transport), Ctx))
+	).
+
+% Any option but Known's is an error: a misspelt token(Token) would leave the server open. library(a2a) uses it too.
+
+known_option(Ctx, Type, Known, O) :-
+	(	var(O) -> throw(error(instantiation_error, Ctx))
+	;	callable(O), functor(O, N, A), memberchk(N/A, Known) -> true
+	;	throw(error(domain_error(Type, O), Ctx))
 	).
 
 % A tool as tools/list gives it, checked as llm_agent/4 checks it.

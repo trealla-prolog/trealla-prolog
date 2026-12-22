@@ -111,6 +111,8 @@
 %			failures in a row only the task's last change
 %	ssl(SSL), timeout(Secs), max_spawned(N) and started(Goal) go to http_server/2, Goal run where the agent is.
 %
+% Any other option raises domain_error(a2a_option, Option).
+%
 % A request needs A2A-Version: 1.0, or gets VersionNotSupportedError, and a message part whose mediaType the card's
 % input modes don't name gets ContentTypeNotSupportedError, as the Python SDK's main branch has it. Each but the
 % card's GET moves to a thread of its own with http_spawn/2, its body read there, so a slow client, a large message,
@@ -242,6 +244,9 @@
 a2a_serve(Transport, MAgent, Options) :-
 	Ctx = a2a_serve/3,
 	must_be(list, Options),
+	maplist(mcp:known_option(Ctx, a2a_option, [ask_timeout/1, bindings/1, card/1, extended_card/1, keep/2, keep_alive/1,
+		max_body/1, max_spawned/1, max_tasks/1, member_timeout/1, origins/1, path/1, push/1, sign/2, ssl/1,
+		started/1, timeout/1, token/1, tokens/1, turns/1, url/1]), Options),
 	(	var(Transport) -> throw(error(instantiation_error, Ctx))
 	;	Transport = http(Port) -> must_be(integer, Port)
 	;	throw(error(domain_error(a2a_transport, Transport), Ctx))

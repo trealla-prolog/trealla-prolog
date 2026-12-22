@@ -335,6 +335,8 @@ The entry point mirrors `mcp_serve/3`:
   - `turns(N)`, the turns of a context kept as history (*Conversations*), and at most a million characters of them;
   - `keep_alive(Secs)`, how long a stream may be quiet before it gets a comment, 15 unless given (*How a waiting request hears from its task*).
 
+  Any other option raises `domain_error(a2a_option, Option)`, as a misspelt `token(Token)` would leave the server open.
+
 ### Conversations
 
 **The goal form** handles several turns with `a2a_ask/2`: the task stays open in `input_required` between turns. A context is only an id it can read with `a2a_task/2`, and `a2a_message_id/1` gives the id of the message it last took, the first or an answer's; see decision 25.

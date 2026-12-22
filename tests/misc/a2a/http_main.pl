@@ -212,7 +212,8 @@ main :-
 	forall(
 		member(G, [a2a_serve(_, goal(agent), []), a2a_serve(tcp, goal(agent), []), a2a_serve(http(x), goal(agent), []),
 			a2a_serve(http(1), nope, []), a2a_serve(http(1), goal(agent), nope),
-			a2a_serve(http(1), goal(agent), [max_tasks(0)]), a2a_serve(http(1), goal(agent), [card(nope)]),
+			a2a_serve(http(1), goal(agent), [max_tasks(0)]), a2a_serve(http(1), goal(agent), [max_taks(1)]),
+			a2a_serve(http(1), goal(agent), [keep(1)]), a2a_serve(http(1), goal(agent), [_]), a2a_serve(http(1), goal(agent), [card(nope)]),
 			a2a_serve(http(1), goal(agent), [tokens([nope])]), a2a_serve(http(1), tools([], [bad]), [])]),
 		(catch(G, error(E, _), true), format("error: ~q~n", [E]))),
 	catch(a2a_status("x"), error(E1, _), true),
