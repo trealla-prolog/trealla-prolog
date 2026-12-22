@@ -6382,10 +6382,12 @@ next_token:
 			continue;
 		}
 
+		// A quoted bar is an atom, [1+'|'(2)], and only a bare one ends the elements
+
 		if (!p->quote_char &&
 			((st.is_arg_processing && !SB_strcmp(p->token, ",")) ||
 			(st.is_consing && !p->was_consing && !p->start_term
-				&& (!SB_strcmp(p->token, ",") || !SB_strcmp(p->token, "|")))
+				&& (!SB_strcmp(p->token, ",") || (!p->is_quoted && !SB_strcmp(p->token, "|"))))
 			)) {
 			if ((st.arg_idx == p->cl->cidx) || !p->cl->cidx) {
 				if (!p->do_read_term)
