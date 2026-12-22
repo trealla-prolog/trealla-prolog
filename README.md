@@ -3269,9 +3269,11 @@ the answer:
 Parts are `text(String)`, `data(JSON)`, `url(URL, Opts)` and
 `raw(Bytes, Opts)`. Goal reports with *a2a_status/1*, *a2a_artifact/2,3*
 and *a2a_reply/1*, refuses with *a2a_reject/1*, and fails the task if it
-fails or raises; *a2a_task/2* gives its ids and *a2a_message_id/1* the
-id of the message it last took. A part whose media type the card's input
-modes don't name is refused, as the Python SDK's main branch refuses it.
+fails or raises, what it raised being printed on the server with the
+task's id and not sent; *a2a_task/2* gives its ids and
+*a2a_message_id/1* the id of the message it last took. A part whose
+media type the card's input modes don't name is refused, as the Python
+SDK's main branch refuses it.
 Each request but the card's is read and answered on a thread of its own,
 so a slow client, a SendMessage waiting for its task, or a stream, holds
 up no other, and *CancelTask* kills the task's actor. A stream carries

@@ -1,0 +1,4 @@
+raise: failed, The task's goal raised an error
+raise: failed, The task's goal raised an error
+hello: completed, hello
+stopped: true

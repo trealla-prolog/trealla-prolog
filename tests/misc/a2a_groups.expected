@@ -13,7 +13,8 @@ no_members: failed No member could take the task
 local: completed a1: hello
 info_names_task: yes
 reject: rejected no thanks
-error: failed The member failed: oops
+% a2a: task ID: a2a_member(workers,error(oops))
+error: failed The member failed
 bad_answer: failed The member's answer could not be read
 remote: completed b1: hi
 busy_then_idle: completed a2: x, 10 times

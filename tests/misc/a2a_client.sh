@@ -15,4 +15,8 @@ then
 fi
 
 export SSL_CERT_FILE=tests/misc/tls_socket_cert.pem
-exec timeout 60 $TPL -q -f tests/misc/a2a/client_main.pl -g "main, halt" </dev/null 2>&1
+
+# What a failed task raised is printed by the server while the client goes on, so those lines come at no fixed place.
+
+exec 3>&1
+timeout 60 $TPL -q -f tests/misc/a2a/client_main.pl -g "main, halt" </dev/null 2>&1 >&3 | sed '/^% a2a: task /d' >&3

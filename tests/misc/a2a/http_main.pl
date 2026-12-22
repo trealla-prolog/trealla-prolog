@@ -4,6 +4,7 @@
 % read through http_open/3.
 
 :- use_module(library(a2a)).
+:- use_module(library(actors)).
 :- use_module(library(json)).
 :- use_module(library(lists)).
 :- use_module(library(sockets)).
@@ -231,7 +232,7 @@ main :-
 	wait_up(3450),
 	wait_up(3451),
 	wait_up(3452),
-	maplist(phase, [card, protocol, tasks, turns, waiting, list_tasks, callers, tools, streams, subscribe, gone, log]),
+	maplist(phase, [card, protocol, tasks, turns, waiting, list_tasks, callers, tools, streams, subscribe, gone, log, failing_bridge]),
 	forall(member(P, [3449, 3450, 3451, 3452]), http_stop_server(P, [])),
 	forall(member(P, [3449, 3450, 3451]), (url(P, U), catch(http_get(U, _, [status_code(_)]), _, true))),
 	catch(http_get('http://127.0.0.1:3452/stop', _, [status_code(_)]), _, true),
@@ -378,6 +379,29 @@ working(Id) :-
 	memberchk(string("result")-pairs(Rs), Ps),
 	memberchk(string("tasks")-list([pairs(T)]), Rs),
 	memberchk(string("id")-string(Id), T).
+
+% The bridge failing a request, here a stand-in for it, is an internal error over both bindings, ListTasks' too.
+
+failing_bridge :-
+	actor_spawn(stub_bridge, B, [thread(true)]),
+	Srv = srv(B, _, _, _, _, _, _, _, 1, _, none, none),
+	R = [a2a_version("1.0")],
+	forall(member(M-Op, ["GetTask"-get("t"), "ListTasks"-list]), (
+		format(chars(Body), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"~s\",\"params\":{\"id\":\"t\"}}", [M]),
+		stub_answer(a2a:rpc(Srv, local, R, Body), M),
+		stub_answer(a2a:rest(Srv, local, R, Op, []), M)
+	)),
+	actor_exit(B, kill).
+
+stub_bridge :-
+	actor_recv(M),
+	(M = '$call'(From, _) -> actor_reply(From, error(-32603, "Internal error")) ; true),
+	stub_bridge.
+
+stub_answer(G, M) :-
+	(with_output_to(chars(Cs), G) -> true ; Cs = "no answer\n"),
+	(append(_, ['\n', '\n'|Js], Cs) -> true ; Js = Cs),
+	format("~s with the bridge failing: ~s~n", [M, Js]).
 
 list_tasks :-
 	listed(3449, "{}", [], all),

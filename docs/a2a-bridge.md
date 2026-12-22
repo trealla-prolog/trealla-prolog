@@ -169,7 +169,7 @@ Each task maps onto an actor:
 | `TASK_STATE_WORKING` | the actor is running |
 | `TASK_STATE_INPUT_REQUIRED` | the actor asked a question and waits for the reply |
 | `TASK_STATE_COMPLETED` | the goal succeeded, with its final message |
-| `TASK_STATE_FAILED` | the goal failed or raised, with the error as text, or no reply came in time |
+| `TASK_STATE_FAILED` | the goal failed or raised, or no reply came in time |
 | `TASK_STATE_CANCELED` | `CancelTask` ended the actor (*Cancelling*) |
 | `TASK_STATE_REJECTED` | the goal called `a2a_reject/1` |
 | an artifact | a result the actor emitted while running |
@@ -311,7 +311,7 @@ There are three forms, all served by one predicate.
 
 How the task ends:
 - The goal succeeds: `completed`, with the message from `a2a_reply/1`, if it called it.
-- It fails or raises: `failed`, with the error as text.
+- It fails or raises: `failed`, with a message saying which. What it raised is printed on the server's `user_error` with the task's id, and not sent, as it can name files and hosts of the server. A goal with something to tell the caller uses `a2a_reject/1`.
 
 The entry point mirrors `mcp_serve/3`:
 
@@ -506,7 +506,7 @@ One A2A endpoint in front of the actors of chosen process groups (gap 2 of `docs
 - It answers `reply(Parts)`, `reject(Parts)` or `error(E)`, `error(busy)` passing the call on.
 - It can't yet ask, or send status or artifacts. Options: `ask(Parts, Cont)`, and events sent to the task's Pid.
 
-**Errors** (decision 36) are `error(a2a_member(Group, Why), _)`, Why being `none`, `busy`, `too_big`, `timeout`, `ended`, `bad_answer` or `error(E)`. A task failing with one says why in plain text, naming no Pid, node or group: "No member could take the task", "Every member is busy", "The task is too large for any member", "No member answered in time", "The member ended before it answered", "The member's answer could not be read", or "The member failed: " and E.
+**Errors** (decision 36) are `error(a2a_member(Group, Why), _)`, Why being `none`, `busy`, `too_big`, `timeout`, `ended`, `bad_answer` or `error(E)`. A task failing with one says why in plain text, naming no Pid, node or group: "No member could take the task", "Every member is busy", "The task is too large for any member", "No member answered in time", "The member ended before it answered", "The member's answer could not be read", or "The member failed", E being printed on the server with the task's id.
 
 **The card.** The pool's default card is the goal form's, one skill `agent`, so no group name is published. It is built and signed once, as for the other forms, and keeps its ETag as members come and go. A card whose skills name a group is live; see *Member tools*.
 
@@ -591,7 +591,8 @@ One A2A endpoint in front of the actors of chosen process groups (gap 2 of `docs
   - a `SendMessage` past `max_tasks`, a body over `max_body`, a large body refused, and an `a2a_ask/2` that times out;
   - parts with fields of the wrong type, and text kept as it was sent; a media type the card's input modes don't name, and one with parameters and other case that they do;
   - the ids of a task's messages, through `a2a_message_id/1`;
-  - a crashing goal, which must end `failed`;
+  - a crashing goal, which must end `failed`, what it raised printed on the server and not sent;
+  - a request the bridge fails, an internal error over both bindings;
   - tasks kept apart per caller;
   - `GetTask` answered while a blocking `SendMessage` waits;
   - streams read to their end: one that completes, one that asks and its answer, one cancelled, and subscriptions, one to a task waiting for input kept open till its answer ends it.
@@ -893,7 +894,7 @@ Member tools and live cards are in `tests/misc/a2a_member_tools.sh`, node A with
 36. **Member errors as clients and models see them.**
     - Option: as `actor_call/4` raises them, naming the Pid as `Id@Node`.
     - Option: mapped to `a2a_member(Group, Why)`, Why being `none`, `busy`, `too_big`, `timeout`, `ended`, `bad_answer` or `error(E)`, with a failed task's text naming none of these.
-    - Built: mapped. A Pid leaks the cluster's layout, which is why task ids aren't Pids. The text for `error(E)` repeats E, the member's own term.
+    - Built: mapped. A Pid leaks the cluster's layout, which is why task ids aren't Pids. The text for `error(E)` first repeated E, but a member's E is often an error it caught, so now E is only printed on the server.
 37. **No member to take a task.**
     - Option: fail the task at once.
     - Option: wait up to `wait(Secs)`, reading the groups again.

@@ -22,4 +22,4 @@ B=$($TPL -q -f tests/misc/a2a/groups_peer.pl -g "peer(b)" </dev/null >/dev/null 
 C=$($TPL -q -f tests/misc/a2a/groups_peer.pl -g "peer(c)" </dev/null >/dev/null 2>&1 & echo $!)
 D=$($TPL -q -f tests/misc/a2a/groups_peer.pl -g "peer(d)" </dev/null >/dev/null 2>&1 & echo $!)
 
-timeout 90 $TPL -q -f tests/misc/a2a/groups_main.pl -g "main($B)" </dev/null 2>&1
+timeout 90 $TPL -q -f tests/misc/a2a/groups_main.pl -g "main($B)" </dev/null 2>&1 | sed 's/^% a2a: task [0-9a-f]*:/% a2a: task ID:/'

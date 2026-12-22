@@ -17,7 +17,8 @@
 % thread of its own, so it needs threads. Agent is one of:
 %
 %	goal(Goal)		call(Goal, Parts) runs each task, Parts the first message's. Goal succeeding completes the
-%				task, with the message given to a2a_reply/1 if any; failing or raising fails it, the error as text.
+%				task, with the message given to a2a_reply/1 if any; failing or raising fails it, an error printed
+%				on user_error with the task's id, not sent.
 %	tools(Model, Tools)	llm_agent/4 with Tools, as mcp_serve/3 takes them, and Model its options, where system(Text)
 %				is a system prompt. Each message is a task of its own: its text and data parts are the user's
 %				turn, the model's reply the task's message, and the turns before it in its context the history.
@@ -1252,7 +1253,8 @@ method("ListTasks", Srv, Caller, Id, Ps) :-
 		(I = boolean(Arts) -> true ; bad("includeArtifacts must be a boolean"))
 	;	Arts = false
 	),
-	bridge(Srv, list(Caller, Ctx, State, After, Off, Size, Arts), tasks(Total, Snaps)),
+	bridge(Srv, list(Caller, Ctx, State, After, Off, Size, Arts), R),
+	(R = error(Code, M) -> throw(a2a_error(Code, M)) ; R = tasks(Total, Snaps)),
 	maplist(task_json(HL), Snaps, Js),
 	Next is Off + Size,
 	(Next < Total -> number_chars(Next, NTok) ; NTok = []),
@@ -1657,7 +1659,13 @@ bridge(info(Msg, S0, noreply(S, T))) :-
 bridge(terminate(_, st(_, _, _, _, Live, _, _))) :-
 	forall((member(L, Live), (L = live(_, Pid, _) ; L = sender(_, Pid, _, _, _))), catch(actor_exit(Pid, kill), _, true)).
 
-internal(E) :- format(user_error, "% a2a: ~q~n", [E]).
+% An error output that can't be written, such as a pipe whose reader has gone, stops neither a task nor the bridge.
+
+internal(E) :- log_line("% a2a: ~q~n", [E]).
+
+task_error(Id, E) :- log_line("% a2a: task ~s: ~q~n", [Id, E]).
+
+log_line(F, As) :- catch(format(user_error, F, As), error(_, _), true).
 
 request(send(Caller, msg(MId, Parts, Ctx0, none, PC)), _, Now, S0, S, Reply) :-
 	!,
@@ -1965,8 +1973,8 @@ info(down(Ref, _, Why), Now, S0, S) :-
 				logged(status(canceled, none, Now), Seq, Log0, Seq1, Log),
 				put_task(t(Id, Ctx, C, none, canceled, none, Now, ArtsR, HistR, Seq1, Cancel, Log, Pcs), S1, S2),
 				finished(Id, C, Now, S2, S)
-			;	format(chars(Cs), "The task ended without an answer: ~q", [Why]),
-				agent_message(Cs, Msg),
+			;	task_error(Id, Why),
+				agent_message("The task ended without an answer", Msg),
 				logged(status(failed, Msg, Now), Seq, Log0, Seq1, Log),
 				put_task(t(Id, Ctx, C, none, failed, Msg, Now, ArtsR, [Msg|HistR], Seq1, Cancel, Log, Pcs), S1, S2),
 				finished(Id, C, Now, S2, S)
@@ -2422,27 +2430,29 @@ task_run(B, Id, Ctx, AskT, MId, In, Goal) :-
 	nb_setval('$a2a_names', []),
 	actor_send(B, '$a2a'(Id, status(working, none))),
 	(catch(Goal, E, true) -> true ; E = '$a2a_failed'),
-	outcome(E, AskT, Done),
+	outcome(E, Id, AskT, Done),
 	actor_send(B, '$a2a'(Id, Done)).
 
-% A cancel unwinds the task, so it is thrown on.
+% A cancel unwinds the task, so it is thrown on. What the goal or a member raised is printed here and not sent: it can
+% name the server's files.
 
-outcome(E, _, done(completed, R)) :- var(E), !, nb_getval('$a2a_reply', R).
-outcome(E, _, _) :- cancel_ball(E), !, throw(E).
-outcome('$a2a_reject'(Msg), _, done(rejected, Msg)) :- !.
-outcome(error(a2a_member(_, Why), _), _, done(failed, Msg)) :-
+outcome(E, _, _, done(completed, R)) :- var(E), !, nb_getval('$a2a_reply', R).
+outcome(E, _, _, _) :- cancel_ball(E), !, throw(E).
+outcome('$a2a_reject'(Msg), _, _, done(rejected, Msg)) :- !.
+outcome(error(a2a_member(G, Why), _), Id, _, done(failed, Msg)) :-
 	nonvar(Why),
 	why_text(Why, Cs),
 	!,
+	(Why = error(_) -> task_error(Id, a2a_member(G, Why)) ; true),
 	agent_message(Cs, Msg).
-outcome('$a2a_failed', _, done(failed, Msg)) :- !, agent_message("The task's goal failed", Msg).
-outcome('$a2a_no_reply', AskT, done(failed, Msg)) :-
+outcome('$a2a_failed', _, _, done(failed, Msg)) :- !, agent_message("The task's goal failed", Msg).
+outcome('$a2a_no_reply', _, AskT, done(failed, Msg)) :-
 	!,
 	format(chars(Cs), "No reply came within ~w seconds", [AskT]),
 	agent_message(Cs, Msg).
-outcome(E, _, done(failed, Msg)) :-
-	format(chars(Cs), "~q", [E]),
-	agent_message(Cs, Msg).
+outcome(E, Id, _, done(failed, Msg)) :-
+	task_error(Id, E),
+	agent_message("The task's goal raised an error", Msg).
 
 tools_turn(B, Id, M, Opts, System, Tools0, Turns, Text) :-
 	turn_tools(Tools0, Tools),
@@ -2695,7 +2705,7 @@ why_text(too_big, "The task is too large for any member").
 why_text(timeout, "No member answered in time").
 why_text(ended, "The member ended before it answered").
 why_text(bad_answer, "The member's answer could not be read").
-why_text(error(E), Cs) :- format(chars(Cs), "The member failed: ~q", [E]).
+why_text(error(_), "The member failed").
 
 parts_message(P, Ctx, message(MId, agent, Parts)) :-
 	parts_(P, Parts, Ctx),

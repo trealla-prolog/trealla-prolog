@@ -46,10 +46,12 @@ timestamp: ok
 ids: COMPLETED "ids of 32 and 32", history 2, artifacts none
 return_immediately: SUBMITTED "-", history 1, artifacts none
 later: COMPLETED "later", history 2, artifacts none
-crash: FAILED "boom", history 2, artifacts none
+% a2a: task ID: boom
+crash: FAILED "The task's goal raised an error", history 2, artifacts none
 fail: FAILED "The task's goal failed", history 2, artifacts none
 reject: REJECTED "Not today", history 2, artifacts none
-bad_reply: FAILED "error(type_error(text,foo(bar)),a2a_reply/1)", history 2, artifacts none
+% a2a: task ID: error(type_error(text,foo(bar)),a2a_reply/1)
+bad_reply: FAILED "The task's goal raised an error", history 2, artifacts none
 artifacts: COMPLETED "done", history 3, artifacts report (A report): part 1, part 2; numbers: data [1,2]
 data: COMPLETED "{"x":[1,true]}", history 2, artifacts none
 media_type_refused: error -32005 Media type image/png is not supported (CONTENT_TYPE_NOT_SUPPORTED)
@@ -57,7 +59,8 @@ media_type_parameters: COMPLETED "typed", history 2, artifacts none
 raw: COMPLETED "4 bytes", history 2, artifacts copy: raw AP+AQQ==
 history_length_1: COMPLETED "history", history 1, artifacts none
 text_as_sent: COMPLETED "Ã©", history 2, artifacts none
-bad_artifact_option: FAILED "error(domain_error(a2a_artifact_option,index(1)),a2a_artifact/3)", history 2, artifacts none
+% a2a: task ID: error(domain_error(a2a_artifact_option,index(1)),a2a_artifact/3)
+bad_artifact_option: FAILED "The task's goal raised an error", history 2, artifacts none
 ask: INPUT_REQUIRED "Your name?", history 2, artifacts none
 answer: COMPLETED "Hello, Ada", history 4, artifacts none
 after_end: error -32004 The task has ended (UNSUPPORTED_OPERATION)
@@ -184,4 +187,8 @@ caught up: waits
 event: error
 data: {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"Task not found","data":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND","domain":"a2a-protocol.org","metadata":{}}]}}
 
+GetTask with the bridge failing: {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}
+GetTask with the bridge failing: {"error":{"code":500,"status":"INTERNAL","message":"Internal error","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"INTERNAL_ERROR","domain":"a2a-protocol.org","metadata":{}}]}}
+ListTasks with the bridge failing: {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}
+ListTasks with the bridge failing: {"error":{"code":500,"status":"INTERNAL","message":"Internal error","details":[{"@type":"type.googleapis.com\/google.rpc.ErrorInfo","reason":"INTERNAL_ERROR","domain":"a2a-protocol.org","metadata":{}}]}}
 stopped: [true,true,true,true]

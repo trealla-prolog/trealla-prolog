@@ -68,7 +68,7 @@ task completed: hello history 2
 task completed: two
 task completed: {"k":[true,null]}
 task completed: done artifacts report=part 1|, part 2 numbers=[1,2]
-task failed: boom
+task failed: The task's goal raised an error
 task rejected: Not today
 task completed: copied artifacts copy=url https://example.org/x media_type text/html filename x.html|t metadata {"k":2}|[] media_type application/json
 task completed: 256 bytes artifacts copy=256 bytes media_type application/octet-stream filename all.bin
@@ -124,7 +124,7 @@ ask:
 crash:
   task submitted
   status working
-  status failed: boom
+  status failed: The task's goal raised an error
 answering:
   task working
   status completed: Hello, Bea
@@ -229,7 +229,7 @@ ok: files
 https://example.org/f
 (2 bytes)
 ok: The agent asks: Sure?
-error: Error: a2a_error(failed,boom)
+error: Error: a2a_error(failed,'The task\'s goal raised an error')
 error: Error: a2a_error(rejected,'Not today')
 the tool's ask cancelled
 bad_args: Error: the arguments don't fit the tool's schema: message: missing
