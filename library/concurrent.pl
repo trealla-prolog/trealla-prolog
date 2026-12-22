@@ -85,30 +85,22 @@ await_any_(Fs, Template) :-
 	).
 
 future_cancel(all(Fs)) :-
-	Fs = [F|Rest],
-	future_cancel(F),
-	future_cancel(Rest).
-
+	!,
+	forall(member(F, Fs), future_cancel(F)).
 future_cancel(any(Fs)) :-
-	Fs = [F|Rest],
-	future_cancel(F) -> true
-	; future_cancel(any(Rest)).
-
-future_cancel([]).
+	!,
+	forall(member(F, Fs), future_cancel(F)).
 future_cancel('$future'(N)) :-
 	'$cancel_future'(N).
 
 future_done(all(Fs)) :-
-	Fs = [F|Rest],
-	future_done(F),
-	future_done(Rest).
-
+	!,
+	forall(member(F, Fs), future_done(F)).
 future_done(any(Fs)) :-
-	Fs = [F|Rest],
-	future_done(F) -> true
-	; future_done(any(Rest)).
-
-future_done([]).
+	!,
+	member(F, Fs),
+	future_done(F),
+	!.
 future_done(F) :-
 	\+ clause(F, _).
 
