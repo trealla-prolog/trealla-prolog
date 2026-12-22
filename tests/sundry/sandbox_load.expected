@@ -12,7 +12,7 @@ permission_error(modify,sandboxed_procedure,sandbox:safe_primitive/1)
 permission_error(modify,sandboxed_procedure,user:term_expansion/2)
 permission_error(modify,sandboxed_procedure,term_expansion/2)
 permission_error(modify,static_procedure,atom_length/2)
-ok([~~> / 2])
+ok([~~> /2])
 ok([p/0])
 user_eq_ok
 ok([s/1])

@@ -13,8 +13,8 @@ dif_tail-true
 frozen_tail-true
 det-true
 
-[]-([x,x], ...@)-not_at_end
-[reposition(false)]-([x,x], ...@)-not_at_end
-[]-([x,x], ...)-at_end
-[reposition(false)]-([x,x], ...)-at_end
-[]-([x,y], ...@)-failed
+[]-([x,x],...@)-not_at_end
+[reposition(false)]-([x,x],...@)-not_at_end
+[]-([x,x],...)-at_end
+[reposition(false)]-([x,x],...)-at_end
+[]-([x,y],...@)-failed

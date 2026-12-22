@@ -215,7 +215,7 @@ s#251..s#300 are in `tests/issues/test1099g.pl`, but for s#270 and s#271,
 which `test1099.pl` has, and s#273, which the page does not. Trealla
 passes all 47 after four fixes in the writer: `writeq/1` no longer
 escapes `` ` `` or, inside single quotes, `"` (s#264, and s#40 now writes
-the page's own example); it writes `+(1^2)` as `+ 1^2` without brackets
+the page's own example); it writes `+(1^2)` as `+1^2` without brackets
 (s#277); a list is written `[1]` without brackets when `.` is an operator
 (s#278, s#283); and `'$VAR'(0)` is written `A` under `numbervars` even
 when `'$VAR'` is a postfix operator (s#279, s#296).

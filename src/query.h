@@ -163,7 +163,7 @@ bool throw_foreign_error(query *q, cell *c, pl_ctx c_ctx, pl_idx type);
 bool throw_error3(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 bool throw_error2(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 
-size_t scan_is_chars_list2(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial, cell **);
+size_t scan_is_chars_list2(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial);
 size_t scan_is_chars_list(query *q, cell *l, pl_ctx l_ctx, bool allow_codes);
 char *chars_list_to_string(query *q, cell *p_chars, pl_ctx p_chars_ctx);
 cell *string_to_chars_list(query *q, cell *p);
@@ -272,7 +272,6 @@ parser *query_parser(query *q);
 // cost is a generated name that could collide with a source one, which is
 // cosmetic, and varunformat() cannot reach that far anyway.
 void ignore_name(query *q, unsigned n);
-bool name_is_ignored(const query *q, unsigned n);
 void partial_clear_write_options(query *q);
 
 bool print_canonical(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running);

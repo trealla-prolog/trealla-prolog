@@ -917,8 +917,6 @@ static bool bif_iso_number_chars_2(query *q)
 
 	q->ignore_ops = true;
 	q->quoted = 1;
-	q->last_thing = WAS_OTHER;
-	q->did_quote = false;
 	char *buf = print_term_to_strbuf(q, p1, p1_ctx, 1);
 	q->ignore_ops = false;
 	q->quoted = 0;
@@ -1047,7 +1045,7 @@ static bool bif_iso_atom_codes_2(query *q)
 static bool text_list_string(query *q, cell *p, pl_ctx p_ctx, const char *type, cell *tmp)
 {
 	bool has_var = false, is_partial = false;
-	size_t n = is_cyclic_term(q, p, p_ctx) ? 0 : scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial, NULL);
+	size_t n = is_cyclic_term(q, p, p_ctx) ? 0 : scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial);
 
 	if (has_var)
 		return throw_error(q, p, p_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
@@ -1514,8 +1512,6 @@ static bool bif_iso_number_codes_2(query *q)
 
 	q->ignore_ops = true;
 	q->quoted = 1;
-	q->last_thing = WAS_OTHER;
-	q->did_quote = false;
 	char *buf = print_term_to_strbuf(q, p1, p1_ctx, 1);
 	q->ignore_ops = false;
 	q->quoted = 0;
@@ -4481,7 +4477,7 @@ static bool bif_sys_is_partial_string_1(query *q)
 		return false;
 
 	bool has_var, is_partial;
-	scan_is_chars_list2(q, p1, p1_ctx, true, &has_var, &is_partial, NULL);
+	scan_is_chars_list2(q, p1, p1_ctx, true, &has_var, &is_partial);
 	return is_partial;
 }
 
@@ -7714,9 +7710,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 
 		// By length throughout: an element or the separator may hold a NUL.
 		size_t n;
-		q->parens = true;
 		char *dst = concat_text(q, h, q->latest_ctx, &n);
-		q->parens = false;
 		CHECKED(dst, SB_free(pr));
 		SB_strcatn(pr, dst, n);
 		TPL_free(dst);
@@ -7726,9 +7720,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 		p1_ctx = q->latest_ctx;
 
 		if (is_list(p1)) {
-			q->parens = true;
 			dst = concat_text(q, p2, p2_ctx, &n);
-			q->parens = false;
 			CHECKED(dst, SB_free(pr));
 			SB_strcatn(pr, dst, n);
 			TPL_free(dst);
@@ -8628,7 +8620,7 @@ static bool bif_string_length_2(query *q)
 
 	if (q->st.m->flags.double_quote_chars
 		&& !is_cyclic_term(q, p1, p1_ctx)
-		&& scan_is_chars_list2(q, p1, p1_ctx, true, &has_var, &is_partial, NULL)
+		&& scan_is_chars_list2(q, p1, p1_ctx, true, &has_var, &is_partial)
 		&& !is_partial) {
 		size_t n = 0;		// the scan gives the length of the text in UTF-8 bytes
 		PROLOG_LIST_HANDLER(p1);
@@ -9271,7 +9263,7 @@ bool bif_sys_make_string_2(query *q)
 	GET_FIRST_ARG(p1,iso_list);
 	GET_NEXT_ARG(p2,var);
 	bool has_vars, is_partial;
-	size_t len = scan_is_chars_list2(q, p1, p1_ctx, true, &has_vars, &is_partial, NULL);
+	size_t len = scan_is_chars_list2(q, p1, p1_ctx, true, &has_vars, &is_partial);
 
 	if (has_vars || !len)
 		return false;
@@ -9513,7 +9505,7 @@ void format_property(module *m, char *tmpbuf, size_t buflen, const char *name, u
 	// Canonical '/'(Name,Arity), because the first properties are pushed before the module
 	// has an op table, and an operator may not be an operand anyway, as in (\)/1.
 
-	char *dst2 = formatted(name, strlen(name), false, false);
+	char *dst2 = formatted(name, strlen(name));
 	snprintf(tmpbuf, buflen, "'$predicate_property'('/'('%s',%u), %s, (%s)).\n", dst2, arity, function?"function":"predicate", type);
 	TPL_free(dst2);
 }
@@ -9529,10 +9521,10 @@ void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, u
 		return;
 
 	char *dst = tmpbuf;
-	bool quote = needs_quoting(m, name, strlen(name));
+	bool quote = needs_quoting(name, strlen(name));
 
 	{
-		char *dst2 = formatted(name, strlen(name), false, false);
+		char *dst2 = formatted(name, strlen(name));
 		dst += snprintf(dst, buflen-(dst-tmpbuf), "'$predicate_property'('/'('%s',%u)", dst2, arity);
 		TPL_free(dst2);
 	}

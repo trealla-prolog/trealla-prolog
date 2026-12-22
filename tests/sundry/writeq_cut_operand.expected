@@ -1,7 +1,7 @@
 slash: !/2
 minus: !-a
 eq: !=a
-is: !is a
+is: ! is a
 conj: !,a
 bar: [!|a]
 nil_brace: [[]/2,{}/2]

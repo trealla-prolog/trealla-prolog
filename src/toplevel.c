@@ -552,13 +552,7 @@ void dump_vars(query *q, bool partial)
 		q->max_depth = q->pl->def_max_depth;
 		q->double_quotes = q->pl->def_double_quotes;
 		q->quoted = q->pl->def_quoted ? 1 : 0;
-		q->parens = parens;
-		q->dump_var_num = i;
 		q->numbervars = true;
-		q->dump_var_cell = c;
-		q->dump_var_cell_ctx = c_ctx;
-		if (++q->vgen == 0) q->vgen = 1;
-		set_vgen(q, e, q->vgen);
 
 		// An answer too big to print throws (issue #801): stop here
 		// rather than carry on with half a binding written.
@@ -569,8 +563,8 @@ void dump_vars(query *q, bool partial)
 		}
 
 		if (parens) fputc(')', stdout);
-		if (q->last_thing == WAS_SYMBOL) want_space = true;
-		if (q->did_quote) want_space = false;
+		if (q->ends_in_symbol) want_space = true;
+		if (q->ends_in_quote) want_space = false;
 		any = true;
 	}
 
@@ -598,12 +592,7 @@ void dump_vars(query *q, bool partial)
 		q->max_depth = q->pl->def_max_depth;
 		q->double_quotes = q->pl->def_double_quotes;
 		q->quoted = q->pl->def_quoted ? 1 : 0;
-		q->parens = false;
 		q->numbervars = true;
-		q->dump_var_cell = cc;
-		q->dump_var_cell_ctx = cc_ctx;
-		if (++q->vgen == 0) q->vgen = 1;
-		set_vgen(q, ce, q->vgen);
 
 		if (!print_term(q, stdout, cc, cc_ctx, 1)) {
 			end_dump(q);
@@ -663,7 +652,7 @@ void dump_vars(query *q, bool partial)
 	q->is_input = false;
 
 	if (any && !partial) {
-		if (want_space && (q->last_thing != WAS_SPACE)) fprintf(stdout, " ");
+		if (want_space) fprintf(stdout, " ");
 		fprintf(stdout, ".\n");
 	}
 

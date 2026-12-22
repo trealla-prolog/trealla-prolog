@@ -30,7 +30,7 @@ quads: FAILED ellipsis_3, quads.pl:225
    expected: X=f(...)
 quads: FAILED more_3, quads.pl:240
    ?- member(X,[1,2,3]).
-   expected: X=9, ...
+   expected: X=9,...
 quads: FAILED maybe_3, quads.pl:258
    ?- X=1.
    expected: X=1,maybe

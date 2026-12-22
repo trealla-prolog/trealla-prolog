@@ -1180,7 +1180,7 @@ const char *dump_id(const void *k, const void *v, const void *p)
 	return tmpbuf;
 }
 
-static size_t scan_is_chars_list_internal(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial, cell **cptr)
+static size_t scan_is_chars_list_internal(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial)
 {
 	*is_partial = *has_var = false;
 	size_t is_chars_list = 0;
@@ -1251,28 +1251,26 @@ static size_t scan_is_chars_list_internal(query *q, cell *l, pl_ctx l_ctx, bool 
 		}
 	}
 
-	if (is_var(l)) {
+	if (is_var(l))
 		*has_var = *is_partial = true;
-		if (cptr) *cptr = l;
-	} else if ((is_interned(l) || is_string(l) || is_number(l)) && !is_nil(l)) {
+	else if ((is_interned(l) || is_string(l) || is_number(l)) && !is_nil(l))
 		*is_partial = true;
-		if (cptr) *cptr = save_l;
-	} else if (!is_interned(l) || !is_nil(l))
+	else if (!is_interned(l) || !is_nil(l))
 		is_chars_list = 0;
 
 	return is_chars_list;
 }
 
-size_t scan_is_chars_list2(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial, cell **cptr)
+size_t scan_is_chars_list2(query *q, cell *l, pl_ctx l_ctx, bool allow_codes, bool *has_var, bool *is_partial)
 {
 	if (++q->vgen == 0) q->vgen = 1;
-	return scan_is_chars_list_internal(q, l, l_ctx, allow_codes, has_var, is_partial, cptr);
+	return scan_is_chars_list_internal(q, l, l_ctx, allow_codes, has_var, is_partial);
 }
 
 size_t scan_is_chars_list(query *q, cell *l, pl_ctx l_ctx, bool allow_codes)
 {
 	bool has_var, is_partial;
-	return scan_is_chars_list2(q, l, l_ctx, allow_codes, &has_var, &is_partial, NULL);
+	return scan_is_chars_list2(q, l, l_ctx, allow_codes, &has_var, &is_partial);
 }
 
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n)
@@ -5172,10 +5170,7 @@ void query_destroy(query *q)
 		release_task_locks(q);
 #endif
 
-	TPL_free(q->tab1);
-	TPL_free(q->tab2);
-	TPL_free(q->tab_ctx);
-	TPL_free(q->tab_var);
+	TPL_free(q->names);
 	TPL_free(q->ignores);
 	mp_int_clear(&q->tmp_ival);
 	mp_rat_clear(&q->tmp_irat);

@@ -1,284 +1,298 @@
 /*
- * Term printing (ISO/IEC 13211-1 Cor.3 §7.10.4–7.10.5).
+ * The term writer (ISO/IEC 13211-1 Cor.3 7.10.4-7.10.5): write/1, writeq/1, print/1, write_canonical/1, write_term/2,
+ * format/2's ~w ~q ~k ~p, listing/1 and the toplevel's answers.
  *
- * Frozen public API (query.h / module.h / internal.h):
- *   print_term, print_term_to_stream, print_term_to_strbuf
- *   print_canonical, print_canonical_to_stream, print_canonical_to_strbuf
- *   clear_write_options, partial_clear_write_options
- *   needs_quoting, formatted
- *   chars_list_to_string, string_to_chars_list
+ * Text is built in q->sb and then handed over or written out. A writer carries what one call needs, and three rules
+ * decide everything about the layout:
  *
- * Write-option flags on query (set by bif_streams parse_write_params):
- *   quoted, ignore_ops, numbervars, variable_names(+ctx), max_depth
- *   Trealla: json, double_quotes, varnames, nl, fullstop, portrayed
- * Dump/listing: portray_vars, is_dump_vars, do_dump_vars, dump_var_num/ctx
- * Spacing state: last_thing (WAS_OTHER|SPACE|COMMA|SYMBOL)
+ * Spaces.   w->end says what was written last, and a token puts a space before itself only if it would run into that:
+ *           a+b, a= \b, $ =b, a,-1. An operator that is a word, or quoted, is spaced off its operands: a mod b.
+ * Brackets. form_of() gives an operator term's priority and the most its operands may have, looked up once, and
+ *           write_operand() compares the two.
+ * Cuts.     Where a parent comes to a subterm cut_short() decides if ... or a name stands for it: past max_depth,
+ *           or where a cyclic term comes back to one it is in.
  *
- * Dispatch order mirrors ISO writing a1→a2→e1→e2→e3→f→h.
- * Extensions: json escapes, double_quotes chars strings, dump "ab"||I spines.
- *
- * File layout: visit/cycle → atoms/escapes → variables → lists/chars →
- * compounds (canonical / operators) → print_term_dispatch → sinks/options.
+ * In order: output, atoms, numbers, variables, cycles, operators, compounds, lists, terms, entry points.
  */
 
 #include <ctype.h>
-#include <stdarg.h>
 #include <float.h>
-#include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "module.h"
 #include "network.h"
 #include "parser.h"
 #include "query.h"
 
-typedef struct visit_ visit;
-
-struct visit_ {
-	visit *next;
+typedef struct {
 	cell *c;
-	pl_ctx c_ctx;
+	pl_ctx ctx;
+} term;
+
+typedef struct ancestor_ ancestor;
+
+struct ancestor_ {
+	const ancestor *up;
+	term t;
 };
 
-// Append to q->sb.
-//
-// These replace SB_sprintf(q->sb, "%s", x), which ran the argument
-// through snprintf twice -- once to measure, once to write -- so any
-// expression passed to it was evaluated twice. That was a live leak
-// where the argument allocated: formatted() returns a strdup'd buffer
-// and only the second copy was ever freed. It also made the SB_ macros'
-// brace-block expansion visible at every call site, hence the stray
-// `if (x) SB_putchar(...)` lines with no semicolon. These are plain
-// functions: one evaluation, ordinary statement syntax.
-//
-// An append that finds no memory flags q->sb rather than aborting; the
-// sinks below turn that into resource_error(memory), re issue #801.
+// What the text ends in, for the token that comes next
 
-static void emit_n(query *q, const char *src, size_t len)
+typedef enum {
+	END_OTHER,				// nothing that a token could run into
+	END_BRACKET,			// an operand in brackets, which a postfix operator goes straight after: (fy 1)yf (UWN #150)
+	END_SYMBOL,				// a symbol character, which another would join
+	END_PREFIX				// a prefix operator: with a ( straight after it, -(a) would be functional notation
+} ending;
+
+typedef struct {
+	query *q;
+	const ancestor *path;	// the terms being written, innermost first
+	unsigned level;			// how many operators, compounds and lists deep
+	ending end;
+	bool deref;				// variables have bindings to follow, as a clause's own cells don't
+	bool quote;				// what needs quotes to read back gets them
+	bool strings;			// lists of chars are written "..."
+	bool answer;			// for the toplevel, which names variables and cycles
+	bool cyclic;			// the term is
+	bool cut_cycles;		// and stops where it comes back to itself, not at max_depth
+	bool cut;				// it was too deep for the stack
+} writer;
+
+// An operator term's priority, 0 for a term not written as one, and the most each operand may have
+
+typedef struct {
+	unsigned pri, spec, left, right;
+} op_form;
+
+// What a look along a list finds before any of it is written
+
+typedef struct {
+	term loop;				// the cell a cyclic one comes back to
+	term chars;				// the cell from which on every element is a char
+	bool ends;				// in [], not a variable or another term
+} spine;
+
+// The functions marked noinline have buffers, kept out of the stack frames that a deep term repeats
+
+static void write_term(writer *w, term t, unsigned max_pri, unsigned depth);
+
+static bool same(term a, term b)
 {
-	SB_try_strcatn(q->sb, src, len);
+	return (a.c == b.c) && (a.ctx == b.ctx);
 }
 
-static void emit(query *q, const char *src)
+static term resolve(const writer *w, term t)
 {
-	emit_n(q, src, strlen(src));
+	if (!w->deref)
+		return t;
+
+	t.c = deref(w->q, t.c, t.ctx);
+	t.ctx = w->q->latest_ctx;
+	return t;
 }
 
-static void emit_char(query *q, int ch)
+// OUTPUT. An append that finds no memory flags the buffer, which the entry points turn into resource_error(memory) (#801).
+
+static void put_n(writer *w, const char *src, size_t len)
 {
-	SB_try_putchar(q->sb, ch);
+	sb_try_strcatn(&w->q->sb_buf, src, len);
+	w->end = END_OTHER;
 }
 
-// Small fixed-width renderings, so only the append can fail.
-
-static void emit_sprintf(query *q, const char *fmt, ...)
+static void put(writer *w, const char *src)
 {
-	char tmpbuf[128];
-	va_list args;
-	va_start(args, fmt);
-	int len = vsnprintf(tmpbuf, sizeof(tmpbuf), fmt, args);
-	va_end(args);
-
-	if (len > 0)
-		emit_n(q, tmpbuf, (size_t)len < sizeof(tmpbuf) ? (size_t)len : sizeof(tmpbuf)-1);
+	put_n(w, src, strlen(src));
 }
 
-// A bignum needs a buffer of its own, and converting into it allocates
-// too; either failing used to drop the number or write through a null.
+// Before a token that starts with a symbol character: - -1, a= \b
 
-static bool emit_bigint(query *q, mp_int n, int radix)
+static void put_gap(writer *w)
 {
-	size_t len = mp_int_string_len(n, radix) - 1;
-	char *dst = TPL_malloc(len+1);
-
-	if (!dst) {
-		q->sb_buf.oom = true;
-		return false;
-	}
-
-	if (mp_int_to_string(n, radix, dst, len+1) != MP_OK) {
-		TPL_free(dst);
-		q->sb_buf.oom = true;
-		return false;
-	}
-
-	emit(q, dst);				// mp_int_string_len() is an upper bound
-	TPL_free(dst);
-	return true;
+	if (w->end >= END_SYMBOL)
+		put(w, " ");
 }
 
-static void emit_unget(query *q)
+static void put_open(writer *w)
 {
-	SB_unget(q->sb);
+	if (w->end == END_PREFIX)
+		put(w, " ");
+
+	put(w, "(");
 }
 
-// Resolve c against ctx when running, leaving both alone otherwise.
-// Replaces the `if (running) x = deref(...); if (running) x_ctx =
-// q->latest_ctx;` couplet that appeared at 21 sites.
-static cell *deref_if(query *q, int running, cell *c, pl_ctx *ctx)
+static void put_ellipsis(writer *w)
 {
-	if (!running)
-		return c;
-
-	c = deref(q, c, *ctx);
-	*ctx = q->latest_ctx;
-	return c;
+	put_gap(w);
+	put(w, "...");
+	w->end = END_SYMBOL;
 }
 
-// May this packed string be written in "..." notation? (#1103)
-//
-// The answer must depend only on the *content* of the list and the
-// double_quotes flag in force at print time -- never on how the term
-// was built. Otherwise two terms that are == print differently, eg
-//
-//   ?- atom_codes(A,[0]), atom_codes(A,Cs), Ds = [0], Cs = Ds.
-//
-// where Cs is a packed string and Ds a cons list, yet Cs == Ds.
-//
-// A codes list is always written in list form: that matches what the
-// cons-list path does for the same content, and it is what the default
-// double_quotes=codes already did for packed strings.
-
-static bool dq_string_ok(const query *q, const cell *c)
-{
-	if (!q->st.m->flags.double_quote_chars && !q->ball_strings)
-		return false;
-
-	if (is_string(c) && (c->flags & FLAG_CSTR_CODES))
-		return false;
-
-	return true;
-}
-
-static bool has_visited(visit *visited, cell *c, pl_ctx c_ctx)
-{
-	while (visited) {
-		if ((visited->c == c) && (visited->c_ctx == c_ctx))
-			return true;
-
-		visited = visited->next;
-	}
-
-	return false;
-}
-
-// Whether a token of symbol characters written next would join the one just written
+// ATOMS
 
 #define SYMBOL_CHARS "#$&*+-./:<=>?@^~\\"
 
-static bool ends_in_symbol_char(query *q)
+typedef enum {
+	ATOM_NAME,				// a letter other than a capital, then letters, digits and _
+	ATOM_SYMBOL,			// symbol characters only
+	ATOM_SOLO,				// [] {} ! ;
+	ATOM_QUOTED				// anything else, which has to be quoted
+} atom_kind;
+
+static bool is_symbol_char(int ch)
 {
-	return SB_strlen(q->sb) && strchr(SYMBOL_CHARS, q->sb_buf.dst[-1]);
+	return (ch > 0) && (ch < 0x80) && strchr(SYMBOL_CHARS, ch);
 }
 
-static bool starts_with_symbol_char(const char *src)
+static bool is_text(const char *src, size_t len, const char *text)
 {
-	return *src && strchr(SYMBOL_CHARS, *src);
+	return (len == strlen(text)) && !memcmp(src, text, len);
 }
 
-// Whether the last character is a letter, digit or _, which an alphanumeric operand would run into
-
-static bool ends_alnum(const char *src, size_t len)
+static atom_kind kind_of(const char *src, size_t len)
 {
+	const char *s = src, *end = src + len;
+
 	if (!len)
-		return false;
+		return ATOM_QUOTED;
 
-	const char *s = src + len - 1;
+	int ch = get_char_utf8(&s);
 
-	while ((s > src) && ((*s & 0xC0) == 0x80))
-		s--;
+	if (is_symbol_char(ch)) {
+		while ((s < end) && is_symbol_char((unsigned char)*s))
+			s++;
 
-	int ch = peek_char_utf8(s);
-	return uni_isidcont(ch);
-}
+		// . alone could end the clause, and /* would open a comment
 
-// portray(true): offer c to portray/1, and if it takes c write what it wrote. The hook may make atoms, so the pool
-// is pinned under C_STR()s held up the stack, and other threads aren't kept waiting on the lock while it runs.
-
-static bool portray_subterm(query *q, cell *c, pl_ctx c_ctx, const visit *visited)
-{
-	while (visited && visited->next)
-		visited = visited->next;
-
-	char *text;
-	size_t len;
-	pl_ctx save_ctx = q->latest_ctx;
-	g_atom_pins++;
-	prolog_unlock(q->pl);
-	bool ok = portray_hook(q, c, c_ctx, visited ? visited->c : NULL, visited ? visited->c_ctx : 0, &text, &len);
-	prolog_lock(q->pl);
-	g_atom_pins--;
-	q->latest_ctx = save_ctx;
-
-	if (!ok)
-		return false;
-
-	emit_n(q, text, len);
-	TPL_free(text);
-
-	if (len)
-		q->last_thing = ends_in_symbol_char(q) ? WAS_SYMBOL : WAS_OTHER;
-
-	return true;
-}
-
-// A prefix operator straight before ( reads as functional notation, \+(^)**a as (\+(^))**a, so once its operand
-// is out, a ( at at, where that operand began, is spaced off the operator.
-
-static void space_prefix_paren(query *q, size_t at)
-{
-	stringbuf *sb = &q->sb_buf;
-
-	if (!at || ((size_t)SB_strlen(q->sb) <= at) || (sb->buf[at] != '(') || (sb->buf[at-1] == ' '))
-		return;
-
-	if (!sb_try_grow(sb, 1))
-		return;
-
-	char *p = sb->buf + at;
-	memmove(p+1, p, (size_t)(sb->dst - p) + 1);
-	*p = ' ';
-	sb->dst++;
-}
-
-// An operand past max_depth, spaced off a symbolic operator so the two don't read as one token
-
-static void emit_operand_cut(query *q)
-{
-	if (ends_in_symbol_char(q))
-		emit(q, " ");
-
-	emit(q, "...");
-	q->last_thing = WAS_SYMBOL;
-}
-
-// Outside an answer, ... where a cyclic term comes back to an ancestor, rather than unrolling it to the depth limit, which for a term with two such references doubles at every level
-
-static bool cut_cycle(query *q, visit *visited, cell *c, pl_ctx c_ctx)
-{
-	if (!q->print_cycles || q->is_dump_vars || !has_visited(visited, c, c_ctx))
-		return false;
-
-	if (ends_in_symbol_char(q))
-		emit(q, " ");
-
-	emit(q, "...");
-	q->last_thing = WAS_SYMBOL;
-	return true;
-}
-
-static void clear_visited(visit *visited, visit *save_visited)
-{
-	while (visited != save_visited) {
-		visit *tmp = visited;
-		visited = visited->next;
-		TPL_free(tmp);
+		return (s < end) || is_text(src, len, ".") || ((len > 1) && !memcmp(src, "/*", 2)) ? ATOM_QUOTED : ATOM_SYMBOL;
 	}
+
+	if (is_text(src, len, "[]") || is_text(src, len, "{}") || is_text(src, len, "!") || is_text(src, len, ";"))
+		return ATOM_SOLO;
+
+	// As the reader has it, a name can't start with a capital, a digit (١ too) or a combining mark
+
+	if (!uni_isalpha(ch) || uni_isupper(ch))
+		return ATOM_QUOTED;
+
+	while (s < end) {
+		if (!uni_isidcont(get_char_utf8(&s)))
+			return ATOM_QUOTED;
+	}
+
+	return ATOM_NAME;
 }
+
+bool needs_quoting(const char *src, size_t len)
+{
+	return kind_of(src, len) == ATOM_QUOTED;
+}
+
+// What stands for ch between quotes, false if it does itself. White space and control characters show as \x..\, as in
+// SWI and Scryer. JSON has escapes of its own.
+
+static bool escape(char dst[16], int ch, char quote, bool json)
+{
+	static const char chars[] = "\b\f\n\r\t\a\v\x7F", names[] = "bfnrtavd";
+	const char *s;
+
+	if ((ch >= ' ') && (ch < 0x7F) && (ch != quote) && (ch != '\\'))
+		return false;
+
+	if ((ch == quote) || (ch == '\\'))
+		snprintf(dst, 16, "\\%c", ch);
+	else if (ch && (ch < 0x80) && (s = memchr(chars, ch, json ? 5 : 8)))
+		snprintf(dst, 16, "\\%c", names[s-chars]);
+	else if (json && (ch < ' '))
+		snprintf(dst, 16, "\\u%04X", ch);
+	else if (json && (ch > 0xFFFF))
+		snprintf(dst, 16, "\\u%04X\\u%04X", 0xD800 + ((ch - 0x10000) >> 10), 0xDC00 + ((ch - 0x10000) & 0x3FF));
+	else if (!json && ((ch < ' ') || ((ch >= 0x80) && (ch <= 0xA0)) || (ch == 0x2007) || (ch == 0x202F) || is_space_utf8(ch)))
+		snprintf(dst, 16, "\\x%x\\", ch);
+	else
+		return false;
+
+	return true;
+}
+
+static bool append_escaped(stringbuf *sb, const char *src, size_t len, char quote, bool json)
+{
+	const char *end = src + len, *plain = src;		// nothing since plain has needed an escape
+
+	while (src < end) {
+		const char *at = src;
+		char esc[16];
+
+		if (!escape(esc, get_char_utf8(&src), quote, json))
+			continue;
+
+		if (!sb_try_strcatn(sb, plain, at - plain) || !sb_try_strcat(sb, esc))
+			return false;
+
+		plain = src;
+	}
+
+	return (plain >= end) || sb_try_strcatn(sb, plain, end - plain);
+}
+
+// An atom's text as it goes between single quotes, to be freed, or NULL when out of memory
+
+char *formatted(const char *src, size_t len)
+{
+	SB(sb);
+	char *dst = append_escaped(&sb_buf, src, len, '\'', false) ? TPL_strdup(SB_cstr(sb)) : NULL;
+	SB_free(sb);
+	return dst;
+}
+
+static void put_escaped(writer *w, const cell *c, char quote)
+{
+	append_escaped(&w->q->sb_buf, C_STR(w->q, c), C_STRLEN(w->q, c), quote, w->q->json);
+}
+
+static void put_quoted(writer *w, const cell *c)
+{
+	put(w, "'");
+	put_escaped(w, c, '\'');
+	put(w, "'");
+}
+
+static void put_atom(writer *w, const cell *c)
+{
+	const char *src = C_STR(w->q, c);
+	const size_t len = C_STRLEN(w->q, c);
+	const atom_kind kind = kind_of(src, len);
+
+	if (kind == ATOM_SYMBOL)
+		put_gap(w);
+
+	if ((kind == ATOM_QUOTED) && w->quote)
+		put_quoted(w, c);
+	else
+		put_n(w, src, len);
+
+	if (kind == ATOM_SYMBOL)
+		w->end = END_SYMBOL;
+}
+
+// The chars of l, a list of them that ends in [], as they go in "..."
+
+static void put_chars(writer *w, term l)
+{
+	while (is_iso_list(l.c)) {
+		put_escaped(w, resolve(w, (term){get_list_head(l.c), l.ctx}).c, '"');
+		l = resolve(w, (term){get_list_tail(l.c), l.ctx});
+	}
+
+	if (is_string(l.c))
+		put_escaped(w, l.c, '"');
+}
+
+// Lists of chars and packed strings, one as the other
 
 cell *string_to_chars_list(query *q, cell *p)
 {
@@ -286,306 +300,95 @@ cell *string_to_chars_list(query *q, cell *p)
 	init_tmp_heap(q);
 
 	while (is_list(p)) {
-		cell *h = PROLOG_LIST_HEAD(p);
-		append_list(q, h);
+		append_list(q, PROLOG_LIST_HEAD(p));
 		p = PROLOG_LIST_TAIL(p);
 	}
 
 	return end_list(q);
 }
 
-char *chars_list_to_string(query *q, cell *p_chars, pl_ctx p_chars_ctx)
+char *chars_list_to_string(query *q, cell *p, pl_ctx p_ctx)
 {
-	PROLOG_LIST_HANDLER(p_chars);
+	PROLOG_LIST_HANDLER(p);
 	SB(pr);
 
-	while (is_list(p_chars)) {
-		cell *h = PROLOG_LIST_HEAD(p_chars);
-		h = deref(q, h, p_chars_ctx);
-
-		if (is_integer(h)) {
-			int ch = get_smallint(h);
-			SB_putchar(pr, ch);
-		} else {
-			const char *p = C_STR(q, h);
-			int ch = peek_char_utf8(p);
-			SB_putchar(pr, ch);
-		}
-
-		p_chars = PROLOG_LIST_TAIL(p_chars);
-		p_chars = deref(q, p_chars, p_chars_ctx);
-		p_chars_ctx = q->latest_ctx;
+	while (is_list(p)) {
+		const cell *h = deref(q, PROLOG_LIST_HEAD(p), p_ctx);
+		SB_putchar(pr, is_integer(h) ? (int)get_smallint(h) : peek_char_utf8(C_STR(q, h)));
+		p = deref(q, PROLOG_LIST_TAIL(p), p_ctx);
+		p_ctx = q->latest_ctx;
 	}
 
-	char *tmp = TPL_malloc(SB_strlen(pr)+2+1);	// Allow for "\n." at end, plus null
-	check_error(tmp, SB_free(pr));
-	memcpy(tmp, SB_cstr(pr), SB_strlen(pr)+1);
-	SB_free(pr);							// a list over SB_LEN long leaked it
-	return tmp;
-}
-
-bool needs_quoting(module *m, const char *src, int srclen)
-{
-	if (!*src)
-		return true;
-
-	if (!strcmp(src, ",") || !strcmp(src, ".") || !strcmp(src, "|"))
-		return true;
-
-	if ((src[0] == '/') && (src[1] == '*'))
-		return true;
-
-	int first_ch = peek_char_utf8(src);
-
-	if (!uni_isalnum(first_ch) && strchr(src, '_'))
-		return true;
-
-	// A name can't start with a capital, a digit (١ too) or a combining mark, as the reader has it
-
-	if (uni_isupper(first_ch) || uni_isdigit(first_ch) || (uni_class(first_ch) == UNI_MARK) || (first_ch == '_'))
-		return true;
-
-	if (!strcmp(src, "{}") || !strcmp(src, "[]")
-		|| !strcmp(src, "!") || !strcmp(src, ";")
-		|| !strcmp(src, "\\")
-		)
-		return false;
-
-	const char *s = src;
-	int slen = srclen;
-
-	while (slen > 0) {
-		slen -= len_char_utf8(s);
-		int ch = get_char_utf8(&s);
-
-		if (((ch < 256) && strchr(g_solo, ch)) || is_space_utf8(ch))
-			return true;
-
-		// Only ASCII symbol chars go unquoted: the reader joins × or → with - into one token, so -(×) must be -'×'
-
-		if (!uni_isidcont(ch) && !is_ascii_graph(ch))
-			return true;
-	}
-
-	int cnt = 0, alphas = 0, graphs = 0;
-
-	while (srclen > 0) {
-		srclen -= len_char_utf8(src);
-		int ch = get_char_utf8(&src);
-		cnt++;
-
-		if (uni_isidcont(ch))
-			alphas++;
-		else if (is_ascii_graph(ch) && (ch != '%'))
-			graphs++;
-	}
-
-	if (cnt == alphas)
-		return false;
-
-	if (cnt == graphs)
-		return false;
-
-	return true;
-}
-
-static bool op_needs_quoting(module *m, const char *src, int srclen)
-{
-	if (!strcmp(src, "{}") || !strcmp(src, "[]") || !strcmp(src, "!"))
-		return false;
-
-	if (!srclen)
-		return true;
-
-	int first_ch = peek_char_utf8(src);
-
-	if (uni_isupper(first_ch) || uni_isdigit(first_ch) || (uni_class(first_ch) == UNI_MARK) || (first_ch == '_'))
-		return true;
-
-	if (match_op(m, src, NULL, false))
-		return strchr(src, ' ')
-			|| strchr(src, '\'')
-			|| strchr(src, '\"')
-			|| !strcmp(src, "(")
-			|| !strcmp(src, ")")
-			|| !strcmp(src, "[")
-			|| !strcmp(src, "]")
-			|| !strcmp(src, "{")
-			|| !strcmp(src, "}");
-
-	if (!uni_islower(first_ch)) { // NO %/
-		static const char *s_symbols = "+-*<>=@#^~\\:$.";
-		int quote = false;
-
-		while (srclen--) {
-			if (!strchr(s_symbols, *src)) {
-				quote = true;
-				break;
-			}
-
-			src++;
-		}
-
-		return quote;
-	}
-
-	while (srclen > 0) {
-		int lench = len_char_utf8(src);
-		int ch = get_char_utf8(&src);
-		srclen -= lench;
-
-		if (!uni_isidcont(ch))
-			return true;
-	}
-
-	return false;
-}
-
-static bool has_spaces(const char *src, int srclen)
-{
-	if (!*src)
-		return true;
-
-	while (srclen > 0) {
-		int lench = len_char_utf8(src);
-		int ch = get_char_utf8(&src);
-		srclen -= lench;
-
-		// A codepoint, so the wide form: isspace() is undefined past
-		// unsigned char and overruns its table on some libcs.
-		if (is_space_utf8(ch))
-			return true;
-	}
-
-	return false;
-}
-
-// Escape src into sb. False means it ran out of memory part-way.
-
-static bool format_into(stringbuf *sb, const char *src, int srclen, bool dq, bool json)
-{
-	char tmpbuf[16];
-
-	while (srclen > 0) {
-		int lench = len_char_utf8(src);
-		int ch = get_char_utf8(&src);
-		srclen -= lench;
-		const char *ptr = (lench == 1) && (ch != ' ') && (ch != '\e') ? strchr(g_escapes, ch) : NULL;
-
-		if ((ch == '\'') && dq)
-			ptr = 0;
-
-		// " needs no escape between single quotes, and ` none anywhere
-		if (((ch == '"') && !dq && !json) || (ch == '`'))
-			ptr = 0;
-
-		if (ch && ptr) {
-			if (!sb_try_putchar(sb, '\\')) return false;
-			if (!sb_try_putchar(sb, g_anti_escapes[ptr-g_escapes])) return false;
-		} else if (!json && !dq && (ch == '\'')) {
-			if (!sb_try_putchar(sb, '\'')) return false;
-			if (!sb_try_putchar(sb, ch)) return false;
-		} else if (ch == (dq?'"':'\'')) {
-			if (!sb_try_putchar(sb, '\\')) return false;
-			if (!sb_try_putchar(sb, ch)) return false;
-		} else if ((!json && (ch > 127) && is_space_utf8(ch))	// C0 and C1 controls too, as SWI and Scryer
-			|| (!json && ((ch == 0xA0) || (ch == 0x2007) || (ch == 0x202f)))
-			|| (!json && ((ch < ' ') || ((ch >= 0x80) && (ch <= 0x9F))))) {
-			snprintf(tmpbuf, sizeof(tmpbuf), "\\x%x\\", ch);
-			if (!sb_try_strcat(sb, tmpbuf)) return false;
-		} else if (json && (ch < ' ')) {
-			if (!sb_try_putchar(sb, '\\')) return false;
-
-			switch (ch) {
-			case '\b': if (!sb_try_putchar(sb, 'b')) return false; break;
-			case '\n': if (!sb_try_putchar(sb, 'n')) return false; break;
-			case '\f': if (!sb_try_putchar(sb, 'f')) return false; break;
-			case '\r': if (!sb_try_putchar(sb, 'r')) return false; break;
-			case '\t': if (!sb_try_putchar(sb, 't')) return false; break;
-			default:
-				snprintf(tmpbuf, sizeof(tmpbuf), "u%04X", ch);
-				if (!sb_try_strcat(sb, tmpbuf)) return false;
-			}
-		} else if (((unsigned)ch > 0x10000) && json) {
-			unsigned ch1 = (ch - 0x10000) / 0x400 + 0xd800;
-			unsigned ch2 = (ch - 0x10000) % 0x400 + 0xdc00;
-			snprintf(tmpbuf, sizeof(tmpbuf), "\\u%04X", ch1);
-			if (!sb_try_strcat(sb, tmpbuf)) return false;
-			snprintf(tmpbuf, sizeof(tmpbuf), "\\u%04X", ch2);
-			if (!sb_try_strcat(sb, tmpbuf)) return false;
-		} else if (ch == '\\') {
-			if (!sb_try_putchar(sb, '\\')) return false;
-			if (!sb_try_putchar(sb, ch)) return false;
-		} else {
-			if (!sb_try_putchar(sb, ch)) return false;
-		}
-	}
-
-	return true;
-}
-
-char *formatted(const char *src, int srclen, bool dq, bool json)
-{
-	SB(sb);
-
-	if (!format_into(&sb_buf, src, srclen, dq, json)) {
-		SB_free(sb);
-		return NULL;
-	}
-
-	char *dst = TPL_strdup(SB_cstr(sb));
-	SB_free(sb);
+	const size_t len = SB_strlen(pr);
+	char *dst = TPL_malloc(len+2+1);				// room for the "\n." a reparse appends
+	check_error(dst, SB_free(pr));
+	memcpy(dst, SB_cstr(pr), len);
+	dst[len] = '\0';
+	SB_free(pr);
 	return dst;
 }
 
-// Escaped text straight into q->sb: the copy formatted() hands back
-// doubles the peak, and was the first allocation to fail on a long one.
+// NUMBERS
 
-static void emit_formatted(query *q, const char *src, int srclen, bool dq, bool json)
+// n in the base given, with capitals for digits past 9 when it is negative
+
+size_t sprint_uint(char *dst, size_t size, pl_uint n, int base)
 {
-	format_into(&q->sb_buf, src, srclen, dq, json);
+	const char *digits = base < 0 ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789abcdefghijklmnopqrstuvwxyz";
+	const unsigned radix = abs(base);
+	char tmp[sizeof(n)*CHAR_BIT];
+	size_t len = 0;
+
+	do
+		tmp[len++] = digits[n % radix];
+	while (n /= radix);
+
+	if (size) {
+		char *s = dst;
+
+		for (size_t i = len; i && (s < (dst + size - 1)); )
+			*s++ = tmp[--i];
+
+		*s = '\0';
+	}
+
+	return len;
 }
 
-static size_t sprint_uint_(char *dst, size_t dstlen, pl_uint n, int pbase)
+// The digits of a double being rounded to fewer, the first of them before the point
+
+typedef struct {
+	char d[24];
+	int n, exp10;
+} decimal;
+
+static void round_up(decimal *x)
 {
-	pl_uint base = abs(pbase);
-	const char *save_dst = dst;
+	int i = x->n - 1;
 
-	if ((n / base) > 0)
-		dst += sprint_uint_(dst, dstlen, n / base, pbase);
+	while ((i >= 0) && (x->d[i] == '9'))
+		x->d[i--] = '0';
 
-	int n2 = n % base;
-
-	if (n2 > 9) {
-		n2 -= 10;
-		n2 += pbase < 0 ? 'A' : 'a';
-	} else
-		n2 += '0';
-
-	if (dstlen)
-		*dst++ = n2;
-	else
-		dst++;
-
-	return dst - save_dst;
+	if (i >= 0)
+		x->d[i]++;
+	else {
+		x->d[0] = '1';
+		x->exp10++;
+	}
 }
 
-size_t sprint_uint(char *dst, size_t dstlen, pl_uint n, int base)
+// Write x as %g does in exponent form, with num's sign: true if it reads back as num
+
+static bool decimal_reads_as(const decimal *x, double num, char *res, size_t reslen)
 {
-	const char *save_dst = dst;
+	int n = x->n;
 
-	if (n == 0) {
-		if (dstlen)
-			*dst++ = '0';
-		else
-			dst++;
-	} else
-		dst += sprint_uint_(dst, dstlen, n, base);
+	while ((n > 1) && (x->d[n-1] == '0'))
+		n--;
 
-	if (dstlen)
-		*dst = '\0';
-
-	return dst - save_dst;
+	snprintf(res, reslen, "%s%c%s%.*se%c%02d", num < 0 ? "-" : "", x->d[0], n > 1 ? "." : "", n-1, x->d+1,
+		x->exp10 < 0 ? '-' : '+', abs(x->exp10));
+	return strtod(res, NULL) == num;
 }
 
 // For a C library that misprints a double outright, as mingw-w64's printf on aarch64 does subnormals: the same
@@ -617,42 +420,18 @@ static void format_double_exact(double num, char *res, size_t reslen)
 	const int len = strlen(digits);
 
 	for (int prec = 1; prec <= 17; prec++) {
-		char d[17];
-		int exp10 = e + len - 1;
+		decimal x = {.n = prec, .exp10 = e + len - 1};
 
 		for (int i = 0; i < prec; i++)
-			d[i] = i < len ? digits[i] : '0';
+			x.d[i] = i < len ? digits[i] : '0';
 
 		// To nearest, ties to even: a 5 followed by anything but zeros is past halfway.
 
-		bool up = false;
+		if ((prec < len) && (digits[prec] >= '5')
+			&& ((digits[prec] > '5') || ((int)strspn(digits+prec+1, "0") < (len-prec-1)) || ((x.d[prec-1] - '0') & 1)))
+			round_up(&x);
 
-		if ((prec < len) && (digits[prec] >= '5'))
-			up = (digits[prec] > '5') || ((int)strspn(digits+prec+1, "0") < (len-prec-1)) || ((d[prec-1] - '0') & 1);
-
-		if (up) {
-			int i = prec - 1;
-
-			while ((i >= 0) && (d[i] == '9'))
-				d[i--] = '0';
-
-			if (i >= 0)
-				d[i]++;
-			else {
-				d[0] = '1';
-				exp10++;
-			}
-		}
-
-		int n = prec;
-
-		while ((n > 1) && (d[n-1] == '0'))
-			n--;
-
-		snprintf(res, reslen, "%s%c%s%.*se%c%02d", num < 0 ? "-" : "", d[0], n > 1 ? "." : "", n-1, d+1,
-			exp10 < 0 ? '-' : '+', abs(exp10));
-
-		if (strtod(res, NULL) == num)
+		if (decimal_reads_as(&x, num, res, reslen))
 			return;
 	}
 }
@@ -662,38 +441,22 @@ static void format_double_exact(double num, char *res, size_t reslen)
 
 static bool format_double_up(double num, int prec, char *res, size_t reslen)
 {
-	char tmp[64], d[24];
+	char tmp[64];
 	snprintf(tmp, sizeof(tmp), "%.*e", prec-1, fabs(num));
 	const char *e = strchr(tmp, 'e');
 
 	if (!e)
 		return false;
 
-	int exp10 = atoi(e+1), n = 0;
+	decimal x = {.exp10 = atoi(e+1)};
 
-	for (const char *s = tmp; (s < e) && (n < (int)sizeof(d)); s++) {
+	for (const char *s = tmp; (s < e) && (x.n < (int)sizeof(x.d)); s++) {
 		if (isdigit((unsigned char)*s))
-			d[n++] = *s;
+			x.d[x.n++] = *s;
 	}
 
-	int i = n - 1;
-
-	while ((i >= 0) && (d[i] == '9'))
-		d[i--] = '0';
-
-	if (i >= 0)
-		d[i]++;
-	else {
-		d[0] = '1';
-		exp10++;
-	}
-
-	while ((n > 1) && (d[n-1] == '0'))
-		n--;
-
-	snprintf(res, reslen, "%s%c%s%.*se%c%02d", num < 0 ? "-" : "", d[0], n > 1 ? "." : "", n-1, d+1,
-		exp10 < 0 ? '-' : '+', abs(exp10));
-	return strtod(res, NULL) == num;
+	round_up(&x);
+	return decimal_reads_as(&x, num, res, reslen);
 }
 
 // The fewest significant digits that read back as the same double: 1.0e-20, not 9.999999999999999e-21.
@@ -719,2076 +482,1042 @@ void format_double(double num, char *res, size_t reslen)
 	format_double_exact(num, res, reslen);
 }
 
-// Make sure we have a trailing dot if needed, and a bare exponent if concise...
+// With a point, and with an exponent as Scryer writes it, 1.0e15 and 1.0e-5, or in full as C does, 1.0e+15 and 1.0e-05
 
-static void reformat_float(char *tmpbuf, size_t tmplen, pl_flt v, bool concise)
+static void put_float(writer *w, double num)
 {
-	format_double(v, tmpbuf, tmplen);
-	char tmpbuf2[256];
-	snprintf(tmpbuf2, sizeof(tmpbuf2), "%s", tmpbuf);
-	const char *src = tmpbuf2;
-	char *dst = tmpbuf;
+	char tmp[256];
 
-	if (*src == '-')
-		*dst++ = *src++;
-
-	while (isdigit((unsigned char)*src))
-		*dst++ = *src++;
-
-	if ((*src != '.') && (*src != ',')) {
-		*dst++ = '.';
-		*dst++ = '0';
-	} else if (*src == ',') {
-		*dst++ = '.';
-		src++;
+	if (w->q->json || isnan(num) || isinf(num)) {
+		snprintf(tmp, sizeof(tmp), "%.17g", num);
+		put(w, tmp);
+		return;
 	}
 
-	while (*src && (*src != 'e'))
-		*dst++ = *src++;
+	format_double(num, tmp, sizeof(tmp));
+	const char *s = tmp + strspn(tmp, "-0123456789");
+	put_n(w, tmp, s - tmp);
 
-	// Exponent as 1.0e15 and 1.0e-5, as Scryer writes it, without %g's plus sign and zero padding.
+	if ((*s == '.') || (*s == ',')) {				// a comma in some locales
+		const size_t len = strcspn(s, "e");
+		put(w, ".");
+		put_n(w, s+1, len-1);
+		s += len;
+	} else
+		put(w, ".0");
 
-	if ((*src == 'e') && concise) {
-		*dst++ = *src++;
-
-		if (*src == '+')
-			src++;
-		else if (*src == '-')
-			*dst++ = *src++;
-
-		while ((src[0] == '0') && isdigit((unsigned char)src[1]))
-			src++;
+	if ((*s == 'e') && w->q->pl->float_concise) {
+		put(w, s[1] == '-' ? "e-" : "e");
+		s += 1 + strspn(s+1, "+-");
+		s += strspn(s, "0");
 	}
 
-	while (*src)
-		*dst++ = *src++;
-
-	*dst = '\0';
+	put(w, s);
 }
 
-// '$VAR'(N) as a name: a letter, then N//26 when not zero, its digits as many as a bigint needs
-
-static void emit_varformat2(query *q, cell *c)
+static void put_bigint(writer *w, mp_int n)
 {
-	mpz_t tmp;
+	const size_t size = mp_int_string_len(n, 10);
+	char *tmp = TPL_malloc(size);
 
-	if (is_smallint(c))
-		mp_int_init_value(&tmp, c->val_int);
+	if (tmp && (mp_int_to_string(n, 10, tmp, size) == MP_OK))
+		put(w, tmp);
 	else
-		mp_int_init_copy(&tmp, &c->val_bigint->ival);
+		w->q->sb_buf.oom = true;
 
-	mp_small num;
-	mp_int_mod_value(&tmp, 26, &num);
-	char letter[2] = {'A'+(char)num, '\0'};
-	emit(q, letter);
-	mp_int_div_value(&tmp, 26, &tmp, NULL);
+	TPL_free(tmp);
+}
 
-	if (mp_int_compare_zero(&tmp) > 0) {
-		size_t len = mp_int_string_len(&tmp, 10);
-		char *dst = TPL_malloc(len);
+static void put_smallint(writer *w, pl_int n)
+{
+	char tmp[80] = "-";
+	sprint_uint(tmp+1, sizeof(tmp)-1, n < 0 ? -(pl_uint)n : (pl_uint)n, 10);
+	put(w, n < 0 ? tmp : tmp+1);
+}
 
-		if (dst) {
-			mp_int_to_string(&tmp, 10, dst, len);
-			emit(q, dst);
-			TPL_free(dst);
-		}
+// is_negative() leaves out rationals
+
+static bool is_signed(const cell *c)
+{
+	return is_rational(c) ? c->val_bigint->irat.num.sign == MP_NEG : is_negative(c);
+}
+
+__attribute__((noinline)) static void put_number(writer *w, const cell *c)
+{
+	if (is_signed(c))
+		put_gap(w);
+
+	if (is_rational(c)) {
+		put_bigint(w, &c->val_bigint->irat.num);
+		put(w, w->q->st.m->flags.strict_iso ? " rdiv " : "r");
+		put_bigint(w, &c->val_bigint->irat.den);
+	} else if (is_float(c))
+		put_float(w, c->val_float == 0.0 ? 0.0 : c->val_float);	// -0.0 is written 0.0
+	else if (is_bigint(c))
+		put_bigint(w, &c->val_bigint->ival);
+	else
+		put_smallint(w, get_smallint(c));
+}
+
+// Streams, threads and such, which are integers to the program, and blobs
+
+static bool is_handle(const cell *c)
+{
+	return is_blob(c) || (is_integer(c) && (c->flags & (FLAG_INT_THREAD | FLAG_INT_ENGINE | FLAG_INT_STREAM)));
+}
+
+__attribute__((noinline)) static void put_handle(writer *w, const cell *c)
+{
+	query *q = w->q;
+	const char *kind = "stream";
+	char tmp[160];
+
+	if (is_blob(c)) {
+		snprintf(tmp, sizeof(tmp), "'$%s'(%p)", is_foreign(c) ? GET_POOL(q, c->val_blob->type) : "blob",
+			is_foreign(c) ? (void*)c->val_blob->ptr : (void*)c->val_ptr);
+	} else {
+		if (c->flags & FLAG_INT_THREAD) {
+			const thread *t = find_thread_by_id(q->pl, (int)get_smallint(c));	// none once it is gone
+			kind = t && t->is_queue_only ? "queue" : t && t->is_mutex_only ? "mutex" : "thread";
+		} else if (c->flags & FLAG_INT_ENGINE)
+			kind = "engine";
+
+		snprintf(tmp, sizeof(tmp), "'$%s'(%d)", kind, (int)get_smallint(c));
 	}
 
-	mp_int_clear(&tmp);
+	put(w, tmp);
 }
 
-static const char *varformat(char *tmpbuf, size_t tmplen, unsigned long long num, bool listing)
+// VARIABLES. A name made up for one is a number: _A is 0, _Z 25 and _A1 26. In a listing it goes without the _.
+
+static void name_text(const query *q, char *dst, size_t size, unsigned long long n)
 {
-	char *dst = tmpbuf;
+	const int len = snprintf(dst, size, "%s%c", q->listing || q->portray_vars ? "" : "_", 'A' + (int)(n % 26));
 
-	dst += snprintf(dst, tmplen, "%s%c", listing?"":"_", 'A'+(unsigned)(num%26));
-	if ((num/26) > 0) snprintf(dst, tmplen - (dst - tmpbuf), "%"PRIu64"", (uint64_t)(num/26));
-
-	return tmpbuf;
+	if (n >= 26)
+		snprintf(dst+len, size-len, "%llu", n / 26);
 }
 
-// Map a slot to a stable printed name, generating one on first sight.
-//
-// q->ignores[] marks name numbers that are already spoken for by
-// variables the user wrote as _A, _B1 and so on, so a generated name
-// never collides with a source one. Numbers are taken and never
-// released within one print, so the search for a free one only ever
-// moves forward: q->name_idx is that cursor, reset alongside print_idx.
-//
-// Past MAX_IGNORES the cursor keeps counting with nothing to record,
-// which is safe because varunformat() rejects anything above _Z26 - no
-// source name can reserve a number that high. It used to stop dead at
-// MAX_IGNORES and hand every later variable that same number, so a term
-// with more than 8192 distinct variables printed them all as _C315
-// (= varformat(8192)). That is issue #1108.
-
-// Same growth idiom as the name tables below, for the set of numbers that
-// are already taken. Growing to fit rather than doubling blindly, because
-// the caller may reserve a number well past the current end: a source
-// variable named _Z26 asks for 701 on its own.
-
-static bool ignore_grow(query *q, unsigned n)
-{
-	if (n < q->ignores_alloc)
-		return true;
-
-	if (n >= MAX_IGNORES)
-		return false;
-
-	unsigned wanted = q->ignores_alloc ? q->ignores_alloc : 64;
-
-	while (wanted <= n)
-		wanted *= 2;
-
-	if (wanted > MAX_IGNORES)
-		wanted = MAX_IGNORES;
-
-	bool *ignores = TPL_realloc(q->ignores, wanted * sizeof(bool));
-
-	if (!ignores)
-		return false;
-
-	memset(ignores + q->ignores_alloc, 0,
-		(wanted - q->ignores_alloc) * sizeof(bool));
-	q->ignores = ignores;
-	q->ignores_alloc = wanted;
-	return true;
-}
+// q->ignores[] marks the numbers of names the user wrote, as _A and _B1, for ones made up to pass over. It grows to fit,
+// up to MAX_IGNORES: varunformat() gives no number past that, so there is nothing to mark there.
 
 void ignore_name(query *q, unsigned n)
 {
-	if (ignore_grow(q, n))
-		q->ignores[n] = true;
-}
+	if (n >= MAX_IGNORES)
+		return;
 
-bool name_is_ignored(const query *q, unsigned n)
-{
-	return (n < q->ignores_alloc) && q->ignores[n];
-}
+	if (n >= q->ignores_alloc) {
+		unsigned wanted = q->ignores_alloc ? q->ignores_alloc : 64;
 
-// Room for one more name. The tables start empty and double from small,
-// so a query that prints no variables - which is most of them - allocates
-// nothing, and one that prints a handful pays for a handful. MAX_TABS is
-// still the ceiling, so the fallback below stays reachable and a
-// pathological term cannot grow these without bound.
-//
-// Failing to grow is not fatal: the caller falls back to naming from the
-// slot, exactly as it does past the ceiling.
+		while (wanted <= n)
+			wanted *= 2;
 
-static bool grow_slot_names(query *q)
-{
-	if (q->print_idx < q->tabs_alloc)
-		return true;
+		bool *ignores = TPL_realloc(q->ignores, wanted * sizeof(bool));
 
-	unsigned wanted = q->tabs_alloc ? q->tabs_alloc * 2 : 64;
+		if (!ignores)
+			return;
 
-	if (wanted > MAX_TABS)
-		wanted = MAX_TABS;
+		memset(ignores + q->ignores_alloc, 0, (wanted - q->ignores_alloc) * sizeof(bool));
+		q->ignores = ignores;
+		q->ignores_alloc = wanted;
+	}
 
-	pl_idx *tab1 = TPL_realloc(q->tab1, wanted * sizeof(pl_idx));
-
-	if (!tab1)
-		return false;
-
-	q->tab1 = tab1;
-	pl_idx *tab2 = TPL_realloc(q->tab2, wanted * sizeof(pl_idx));
-
-	if (!tab2)
-		return false;
-
-	q->tab2 = tab2;
-	pl_ctx *tab_ctx = TPL_realloc(q->tab_ctx, wanted * sizeof(pl_ctx));
-
-	if (!tab_ctx)
-		return false;
-
-	q->tab_ctx = tab_ctx;
-	unsigned *tab_var = TPL_realloc(q->tab_var, wanted * sizeof(unsigned));
-
-	if (!tab_var)
-		return false;
-
-	q->tab_var = tab_var;
-	q->tabs_alloc = wanted;
-	return true;
+	q->ignores[n] = true;
 }
 
 // A residual goal's hook can move an answer's variable to a global slot: the slot named in the answer leads to it.
 
-static int moved_name(query *q, pl_ctx ctx, unsigned var_num)
+static const named_var *named_before_move(query *q, pl_ctx ctx, unsigned var_num)
 {
 	if (!q->in_attvar_print || (ctx == NO_NAME_CTX))
-		return -1;
+		return NULL;
 
 	const slot *target = get_slot(q, GET_FRAME(ctx), var_num);
 
-	for (unsigned i = 0; i < q->print_idx; i++) {
-		pl_ctx e_ctx = q->tab_ctx[i];
-		unsigned e_var = q->tab_var[i];
+	for (const named_var *v = q->names; v < (q->names + q->print_idx); v++) {
+		pl_ctx at = v->ctx;
+		unsigned num = v->var_num;
 
-		if ((e_ctx == NO_NAME_CTX) || (e_ctx >= q->st.fp) || (e_var >= GET_FRAME(e_ctx)->actual_slots))
-			continue;
-
-		const slot *e = get_slot(q, GET_FRAME(e_ctx), e_var);
-
-		for (unsigned k = 0; is_ref(&e->c) && (k < 64); k++) {
-			if ((e->c.val_ctx >= q->st.fp) || (e->c.var_num >= GET_FRAME(e->c.val_ctx)->actual_slots))
+		for (unsigned hops = 0; hops <= 64; hops++) {
+			if ((at == NO_NAME_CTX) || (at >= q->st.fp) || (num >= GET_FRAME(at)->actual_slots))
 				break;
 
-			e = get_slot(q, GET_FRAME(e->c.val_ctx), e->c.var_num);
+			const slot *e = get_slot(q, GET_FRAME(at), num);
+
+			if (e == target)
+				return v;
+
+			if (!is_ref(&e->c))
+				break;
+
+			at = e->c.val_ctx;
+			num = e->c.var_num;
 		}
-
-		if (e == target)
-			return (int)i;
-	}
-
-	return -1;
-}
-
-static const char *get_slot_name(query *q, pl_idx slot_nbr, pl_ctx ctx, unsigned var_num, bool listing,
-	char tmpbuf[256])
-{
-	for (unsigned i = 0; i < q->print_idx; i++) {
-		if (q->tab1[i] == slot_nbr) {
-			return varformat(tmpbuf, 256, q->tab2[i], listing);
-		}
-	}
-
-	int moved = moved_name(q, ctx, var_num);
-
-	// tab1/tab2 were fixed at MAX_TABS and written without a bound
-	// check, so a term with more distinct variables than that corrupted
-	// whatever followed - silently just above the limit, fatally a
-	// little further out. Beyond it, derive the name from the slot
-	// instead: still stable across occurrences of the same variable,
-	// and offset past every number the cursor above can reach so it
-	// cannot collide with a recorded one.
-
-	if ((q->print_idx >= MAX_TABS) || !grow_slot_names(q))
-		return varformat(tmpbuf, 256,
-			(unsigned long long)MAX_IGNORES + MAX_TABS + slot_nbr, listing);
-
-	unsigned i = q->print_idx++;
-	q->tab1[i] = slot_nbr;
-	q->tab_ctx[i] = ctx;
-	q->tab_var[i] = var_num;
-
-	if (moved >= 0) {
-		q->tab2[i] = q->tab2[moved];
-		return varformat(tmpbuf, 256, q->tab2[i], listing);
-	}
-
-	while ((q->name_idx < MAX_IGNORES) && name_is_ignored(q, q->name_idx))
-		q->name_idx++;
-
-	unsigned j = q->name_idx++;
-	ignore_name(q, j);
-
-	q->tab2[i] = j;
-	return varformat(tmpbuf, 256, j, listing);
-}
-
-static void print_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
-{
-	const frame *f = GET_FRAME(running ? c_ctx : 0);
-	pl_idx slot_nbr = running ?
-		(pl_idx)(get_actual_slot_num(q, f, c->var_num))
-		: c->var_num;
-
-	if (running && !c_ctx && (c->var_num < q->num_copy_names))
-		slot_nbr = q->copy_names[c->var_num];
-
-	char tmpbuf[256];
-	const pl_ctx n_ctx = running ? c_ctx : NO_NAME_CTX;
-
-	if (q->varnames && !is_anon(c) && running && !q->cycle_error && (c_ctx == 0)) {
-		if (vartab_off(q->top, c->var_num)) {
-			emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
-		} else {
-			emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
-		}
-	} else if (q->portray_vars || (q->is_dump_vars && q->cycle_error)) {
-		emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
-	} else if (q->is_dump_vars) {
-		if ((c_ctx == 0) && (c->var_num < q->top->num_vars) && !is_anon(c)
-			&& (strcmp(GET_POOL(q, vartab_off(q->top, c->var_num)), "_"))) {
-			emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
-		} else {
-			emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
-		}
-	} else if (q->listing && is_anon(c)) {
-		emit(q, "_");			// one from functor/3 has no name
-	} else if (q->listing) {
-		emit(q, get_slot_name(q, slot_nbr, n_ctx, c->var_num, q->listing||q->portray_vars, tmpbuf));
-	} else if (!running && !is_ref(c)) {
-		emit(q, C_STR(q, c));
-	} else if (slot_nbr >= GLOBAL_NAME_BASE) {
-		emit_sprintf(q, "_G%u", (unsigned)(slot_nbr - GLOBAL_NAME_BASE));
-	} else {
-		emit_sprintf(q, "_%u", (unsigned)slot_nbr);
-	}
-
-#if 0
-	if (is_global(c)) {
-		emit(q, "g");
-	} else if (is_void(c)) {
-		emit(q, "v");
-	} else if (is_temporary(c)) {
-		emit(q, "t");
-	}
-#endif
-}
-
-// A cyclic term whose cycle begins below the variable being reported
-// cannot close on that variable: S = [z|T], T = "abcdef"||T is not
-// S = "zabcdef"||S, which repeats the z. The entry needs a name of its
-// own, so register it here and emit _S1, _S2, ... for it; dump_vars()
-// then prints an equation for each. Two answers sharing one cycle find
-// it already registered and so share the name (issue #1138).
-
-// The reported variable standing for this very term, if any. A cycle
-// closing on it is named by it - X in X = [X|_A], or T when the query
-// itself mentions T - rather than by a name we invent (issue #1138).
-
-static const char *reported_var_of(query *q, const cell *c, pl_ctx c_ctx)
-{
-	if (!q->top)
-		return NULL;
-
-	const frame *f0 = GET_FRAME(0);
-
-	for (unsigned i = 0; i < q->top->num_vars; i++) {
-		slot *e0 = get_slot(q, f0, i);
-
-		if (is_empty(&e0->c))
-			continue;
-
-		cell *v = deref(q, &e0->c, 0);
-
-		if ((v != c) || (q->latest_ctx != c_ctx))
-			continue;
-
-		const char *name = GET_POOL(q, vartab_off(q->top, i));
-
-		if (name && name[0] && strcmp(name, "_") && strcmp(name, "__G_"))
-			return name;
 	}
 
 	return NULL;
 }
 
-static unsigned find_cycle_slot(query *q, uint32_t var_num, pl_ctx ctx)
+static bool room_for_name(query *q)
 {
-	if (!q->is_dump_vars)
-		return 0;
+	if (q->print_idx < q->names_alloc)
+		return true;
 
+	if (q->names_alloc >= MAX_TABS)
+		return false;
+
+	const unsigned wanted = q->names_alloc ? MIN_OF(q->names_alloc * 2, MAX_TABS) : 64;
+	named_var *names = TPL_realloc(q->names, wanted * sizeof(named_var));
+
+	if (!names)
+		return false;
+
+	q->names = names;
+	q->names_alloc = wanted;
+	return true;
+}
+
+// The name made up for the variable in a slot, a new one at first sight. With no room to keep it the name comes from the
+// slot itself, past every other (#1108).
+
+static void made_up_name(query *q, char *dst, size_t size, pl_idx slot_num, pl_ctx ctx, unsigned var_num)
+{
+	for (unsigned i = 0; i < q->print_idx; i++) {
+		if (q->names[i].slot_num == slot_num) {
+			name_text(q, dst, size, q->names[i].name);
+			return;
+		}
+	}
+
+	if (!room_for_name(q)) {
+		name_text(q, dst, size, (unsigned long long)MAX_IGNORES + MAX_TABS + slot_num);
+		return;
+	}
+
+	const named_var *moved = named_before_move(q, ctx, var_num);
+	unsigned name;
+
+	if (moved)
+		name = moved->name;
+	else {
+		while ((q->name_idx < q->ignores_alloc) && q->ignores[q->name_idx])
+			q->name_idx++;
+
+		name = q->name_idx++;
+	}
+
+	q->names[q->print_idx++] = (named_var){.slot_num = slot_num, .ctx = ctx, .var_num = var_num, .name = name};
+	name_text(q, dst, size, name);
+}
+
+// The variable that t, a variable, leads to by way of others. Not deref(), which would go on into what that is bound to.
+
+static bool root_var(query *q, term t, unsigned *var_num, pl_ctx *ctx)
+{
+	if (!is_var(t.c))
+		return false;
+
+	*var_num = t.c->var_num;
+	*ctx = is_ref(t.c) ? t.c->val_ctx : t.ctx;
+
+	for (;;) {
+		const cell *c = &get_slot(q, GET_FRAME(*ctx), *var_num)->c;
+
+		if (!is_var(c) || ((c->var_num == *var_num) && (c->val_ctx == *ctx)))
+			return true;
+
+		*var_num = c->var_num;
+		*ctx = c->val_ctx;
+	}
+}
+
+// What variable n is called in the text of the query, NULL if nothing or _
+
+static const char *source_name(const query *q, unsigned n)
+{
+	if (!q->top || (n >= q->top->num_vars) || !vartab_off(q->top, n))
+		return NULL;
+
+	const char *name = GET_POOL(q, vartab_off(q->top, n));
+	return *name && strcmp(name, "_") && strcmp(name, "__G_") ? name : NULL;
+}
+
+// What variable_names(Vs) calls t, a Name = Var there naming whatever its Var has been aliased to
+
+static const char *given_name(const writer *w, term t)
+{
+	query *q = w->q;
+	unsigned num, v_num;
+	pl_ctx ctx, v_ctx;
+
+	if (!q->variable_names || !w->deref || !root_var(q, t, &num, &ctx))
+		return NULL;
+
+	for (term l = {q->variable_names, q->variable_names_ctx}; is_iso_list(l.c); l = resolve(w, (term){get_list_tail(l.c), l.ctx})) {
+		const term eq = resolve(w, (term){get_list_head(l.c), l.ctx});
+
+		if (!is_anon(eq.c+2) && root_var(q, (term){eq.c+2, eq.ctx}, &v_num, &v_ctx) && (v_num == num) && (v_ctx == ctx))
+			return C_STR(q, resolve(w, (term){eq.c+1, eq.ctx}).c);
+	}
+
+	return w->answer && !ctx ? source_name(q, num) : NULL;
+}
+
+__attribute__((noinline)) static void put_var(writer *w, term t)
+{
+	query *q = w->q;
+	const cell *c = t.c;
+	const char *name = given_name(w, t);
+	const bool own = !t.ctx && !is_anon(c) && ((q->varnames && w->deref) || (w->answer && !q->portray_vars));
+
+	if (!name && own)
+		name = source_name(q, c->var_num);
+
+	if (!name && q->listing && is_anon(c))
+		name = "_";
+
+	if (!name && !own && !w->answer && !q->portray_vars && !q->listing && !w->deref && !is_ref(c))
+		name = C_STR(q, c);
+
+	if (name) {
+		put(w, name);
+		return;
+	}
+
+	char tmp[80];
+	const pl_idx n = !w->deref ? c->var_num
+		: !t.ctx && (c->var_num < q->num_copy_names) ? q->copy_names[c->var_num]
+		: get_actual_slot_num(q, GET_FRAME(t.ctx), c->var_num);
+
+	if (own || w->answer || q->portray_vars || q->listing)
+		made_up_name(q, tmp, sizeof(tmp), n, w->deref ? t.ctx : NO_NAME_CTX, c->var_num);
+	else if (n >= GLOBAL_NAME_BASE)
+		snprintf(tmp, sizeof(tmp), "_G%u", (unsigned)(n - GLOBAL_NAME_BASE));
+	else
+		snprintf(tmp, sizeof(tmp), "_%u", (unsigned)n);
+
+	put(w, tmp);
+}
+
+// The N of a '$VAR'(N) to be written as a variable's name
+
+static const cell *var_number(const writer *w, term t)
+{
+	if (!w->q->numbervars || !w->deref || (t.c->val_off != g_sys_var_s) || (get_arity(t.c) != 1))
+		return NULL;
+
+	const cell *n = resolve(w, (term){t.c+1, t.ctx}).c;
+	return is_integer(n) && !is_negative(n) ? n : NULL;
+}
+
+// A letter, then N//26 unless that is 0
+
+static void put_numbered_var(writer *w, const cell *n)
+{
+	mpz_t rest;
+	mp_small letter = 0;
+
+	if (is_smallint(n)) {
+		put_n(w, (char[]){'A' + (char)(get_smallint(n) % 26)}, 1);
+
+		if (get_smallint(n) >= 26)
+			put_smallint(w, get_smallint(n) / 26);
+
+		return;
+	}
+
+	mp_int_init(&rest);
+
+	if (mp_int_div_value(&n->val_bigint->ival, 26, &rest, &letter) == MP_OK) {
+		put_n(w, (char[]){'A' + (char)letter}, 1);
+		put_bigint(w, &rest);
+	} else
+		w->q->sb_buf.oom = true;
+
+	mp_int_clear(&rest);
+}
+
+// CYCLES. An answer says X = f(X), and gives a cycle no variable of the query stands for a name and an equation of its
+// own: S = "z"||_A, _A = "abc"||_A (#1138). Elsewhere ... stands where the term comes back to one it is in.
+
+static bool on_path(const writer *w, term t)
+{
+	// The rest of a packed string, and the [] it ends in, is a cell on the stack, used again for the next
+
+	if (!w->cut_cycles || !is_compound(t.c) || is_string(t.c))
+		return false;
+
+	for (const ancestor *a = w->path; a; a = a->up) {
+		if (same(a->t, t))
+			return true;
+	}
+
+	return false;
+}
+
+// A name for the n'th cycle of an answer, from 1
+
+const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256])
+{
+	const unsigned var_num = q->cycle_vars[n-1].var_num;
+	const pl_ctx ctx = q->cycle_vars[n-1].ctx;
+	made_up_name(q, tmpbuf, 256, get_actual_slot_num(q, GET_FRAME(ctx), var_num), ctx, var_num);
+	return tmpbuf;
+}
+
+static unsigned find_cycle(const query *q, unsigned var_num, pl_ctx ctx)
+{
 	for (unsigned i = 0; i < q->num_cycle_vars; i++) {
-		if ((q->cycle_vars[i].var_num == var_num)
-			&& (q->cycle_vars[i].ctx == ctx))
+		if ((q->cycle_vars[i].var_num == var_num) && (q->cycle_vars[i].ctx == ctx))
 			return i + 1;
 	}
 
 	return 0;
 }
 
-static unsigned name_cycle_slot(query *q, uint32_t var_num, pl_ctx ctx)
+// Variable n's name if the answer says what it is bound to
+
+static const char *reported_name(const query *q, unsigned n)
 {
-	unsigned n = find_cycle_slot(q, var_num, ctx);
-
-	if (n || !q->is_dump_vars || (q->num_cycle_vars >= MAX_CYCLE_VARS))
-		return n;
-
-	q->cycle_vars[q->num_cycle_vars].var_num = var_num;
-	q->cycle_vars[q->num_cycle_vars].ctx = ctx;
-	return ++q->num_cycle_vars;
+	const char *name = source_name(q, n);
+	return name && !(q->pl->quiet && (*name == '_')) ? name : NULL;
 }
 
-// Name of the n'th cycle entry (1-based). Drawn from the same generated
-// -name space as every other unnamed variable in the answer, so it reads
-// as _A, _B like the rest and cannot collide with a source name.
-// get_slot_name() keys on the slot, so every occurrence of one entry -
-// and every answer sharing it - gets the same name.
+// A name in an answer for what from is bound to: its own if reported, else that of any variable bound to the same
 
-const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256])
+static const char *cycle_name(const writer *w, term from, term to, char tmpbuf[256])
 {
-	const frame *f = GET_FRAME(q->cycle_vars[n-1].ctx);
-	pl_idx slot_nbr = (pl_idx)get_actual_slot_num(q, f, q->cycle_vars[n-1].var_num);
-	return get_slot_name(q, slot_nbr, q->cycle_vars[n-1].ctx, q->cycle_vars[n-1].var_num,
-		q->listing||q->portray_vars, tmpbuf);
+	query *q = w->q;
+	unsigned var_num;
+	pl_ctx ctx;
+	const bool is_bound = root_var(q, from, &var_num, &ctx);
+
+	if (is_bound && !ctx && reported_name(q, var_num))
+		return reported_name(q, var_num);
+
+	for (unsigned i = 0; q->top && (i < q->top->num_vars); i++) {
+		cell *c = &get_slot(q, GET_FRAME(0), i)->c;
+
+		if (!is_empty(c) && same(resolve(w, (term){c, 0}), to) && reported_name(q, i))
+			return reported_name(q, i);
+	}
+
+	if (!is_bound)
+		return NULL;
+
+	unsigned n = find_cycle(q, var_num, ctx);
+
+	if (!n) {
+		if (q->num_cycle_vars == MAX_CYCLE_VARS)
+			return NULL;
+
+		q->cycle_vars[q->num_cycle_vars].var_num = var_num;
+		q->cycle_vars[q->num_cycle_vars].ctx = ctx;
+		n = ++q->num_cycle_vars;
+	}
+
+	return cycle_slot_name(q, n, tmpbuf);
 }
 
-static void emit_cycle_slot(query *q, unsigned n)
+__attribute__((noinline)) static void put_cycle(writer *w, term from, term to)
 {
 	char tmpbuf[256];
-	emit(q, cycle_slot_name(q, n, tmpbuf));
-	q->last_thing = WAS_OTHER;
+	const char *name = w->answer ? cycle_name(w, from, to, tmpbuf) : NULL;
+
+	if (name)
+		put(w, name);
+	else
+		put_ellipsis(w);
 }
 
-static unsigned find_cycle_var(query *q, const cell *c, pl_ctx c_ctx)
+// Whether ... or a name is all there is to write for the subterm from, which is bound to to
+
+static bool cut_short(writer *w, term from, term to, bool past_limit)
 {
-	if (!is_var(c))
-		return 0;
-
-	return find_cycle_slot(q, c->var_num, is_ref(c) ? c->val_ctx : c_ctx);
-}
-
-// Emit the name of the cycle entry c, registering it if new. False when
-// there is no such name to give, leaving the caller its old behaviour.
-
-static bool emit_cycle_var(query *q, const cell *c, pl_ctx c_ctx)
-{
-	if (!q->is_dump_vars || !is_var(c))
+	if (on_path(w, to))
+		put_cycle(w, from, to);
+	else if (past_limit)
+		put_ellipsis(w);
+	else
 		return false;
 
-	unsigned n = name_cycle_slot(q, c->var_num, is_ref(c) ? c->val_ctx : c_ctx);
-
-	if (!n)
-		return false;
-
-	emit_cycle_slot(q, n);
 	return true;
 }
 
-// True when c is a top-level query var in the unreified spine — a
-// rightslicing cut-point. Named vars print as themselves; anons as `_`.
-static bool is_dump_spine_var(query *q, cell *c, pl_ctx c_ctx)
+static bool at_limit(const writer *w, unsigned depth)
 {
-	if (!q->is_dump_vars || !is_var(c))
-		return false;
+	return w->q->max_depth && (depth >= w->q->max_depth);
+}
 
-	// A cycle entry already named is a cut-point too, so its own
-	// equation stops at it rather than going round again (#1138).
-	if (find_cycle_var(q, c, c_ctx))
-		return true;
+// OPERATORS
 
-	// So is a tail that leads straight back to the term being dumped:
-	// the loop closes here, and walking on would go round it once more
-	// before saying so. is_cyclic_term() cannot be used to spot this -
-	// it bumps q->vgen, which is the very counter this walk's own cycle
-	// marks are compared against, and wiping those hangs the printer.
-	if (q->dump_var_cell) {
-		cell *d = deref(q, c, c_ctx);
+static op_form form_of(const writer *w, term t)
+{
+	op_form f = {0};
+	const unsigned arity = is_compound(t.c) ? get_arity(t.c) : 0;
 
-		if ((d == q->dump_var_cell) && (q->latest_ctx == q->dump_var_cell_ctx))
-			return true;
+	if (!arity || (arity > 2) || w->q->ignore_ops || is_iso_list(t.c) || var_number(w, t))
+		return f;
+
+	f.pri = match_op(w->q->st.m, C_STR(w->q, t.c), &f.spec, arity);
+
+	if (f.pri) {
+		f.left = f.pri - ((f.spec != OP_YFX) && (f.spec != OP_YF));
+		f.right = IS_POSTFIX(f.spec) ? 0 : f.pri - ((f.spec != OP_XFY) && (f.spec != OP_FY));
 	}
 
-	pl_ctx ctx = is_ref(c) ? c->val_ctx : c_ctx;
-
-	if (ctx != 0)
-		return false;
-
-	if (is_anon(c))
-		return true;
-
-	if (c->var_num >= q->top->num_vars)
-		return false;
-
-	const char *name = GET_POOL(q, vartab_off(q->top, c->var_num));
-
-	if (!name || !name[0] || !strcmp(name, "__G_"))
-		return false;
-
-	if (!strcmp(name, "_"))
-		return true;
-
-	if (q->pl->quiet && (name[0] == '_'))
-		return false;
-
-	return true;
+	return f;
 }
 
-// Follow var-to-var aliases only. Full deref would walk into a binding
-// like Y = -Y and lose the variable identity needed for naming (test0842);
-// skipping deref entirely misses Cor.3 leftmost-alias selection (#1091).
-// A '_' is followed too: it may be bound to a variable the list names.
-static bool var_root_slot(query *q, cell *c, pl_ctx c_ctx, uint32_t *var_num, pl_ctx *out_ctx)
+static bool is_op_atom(const writer *w, const cell *c)
 {
-	if (!is_var(c))
-		return false;
-
-	if (is_ref(c))
-		c_ctx = c->val_ctx;
-
-	const frame *f = GET_FRAME(c_ctx);
-	slot *e = get_slot(q, f, c->var_num);
-	uint32_t vn = c->var_num;
-
-	while (is_var(&e->c)) {
-		c_ctx = e->c.val_ctx;
-		vn = e->c.var_num;
-		cell *next = &e->c;
-
-		if (is_ref(next))
-			c_ctx = next->val_ctx;
-
-		f = GET_FRAME(c_ctx);
-		slot *e2 = get_slot(q, f, vn);
-
-		if (e == e2)
-			break;
-
-		e = e2;
-	}
-
-	*var_num = vn;
-	*out_ctx = c_ctx;
-	return true;
+	return is_iso_atom(c) && match_op(w->q->st.m, C_STR(w->q, c), NULL, 0);
 }
 
-static bool dump_variable(query *q, cell *c, pl_ctx c_ctx, bool running)
+// Whether t is written starting with a number, which a - before it would negate. A term whose left operands come back
+// to where they were has no start: second follows t at half the speed.
+
+static bool starts_with_number(const writer *w, term t)
 {
-	if (!q->variable_names)
-		return false;
+	term second = t;
 
-	uint32_t c_vn;
-	pl_ctx c_root_ctx;
+	for (bool follow = false; !is_number(t.c); follow = !follow) {
+		const op_form f = form_of(w, t);
 
-	if (running) {
-		if (!var_root_slot(q, c, c_ctx, &c_vn, &c_root_ctx))
+		if (!f.pri || IS_PREFIX(f.spec))
 			return false;
-	} else {
-		if (!is_var(c) || is_anon(c))
+
+		t = resolve(w, (term){t.c+1, t.ctx});
+
+		if (follow)
+			second = resolve(w, (term){second.c+1, second.ctx});
+
+		if (same(t, second))
 			return false;
-		c_vn = c->var_num;
-		c_root_ctx = is_ref(c) ? c->val_ctx : c_ctx;
 	}
 
-	cell *l = q->variable_names;
-	pl_ctx l_ctx = q->variable_names_ctx;
-	PROLOG_LIST_HANDLER(l);
-
-	while (is_iso_list(l)) {
-		cell *h = PROLOG_LIST_HEAD(l);
-		h = running ? deref(q, h, l_ctx) : h;
-		pl_ctx h_ctx = running ? q->latest_ctx : l_ctx;
-		cell *name = running ? deref(q, h+1, h_ctx) : h+1;
-		cell *v = h+2;
-		pl_ctx v_ctx = h_ctx;
-		uint32_t v_vn;
-		pl_ctx v_root_ctx;
-		bool v_ok;
-
-		if (!is_var(v) || is_anon(v))
-			v_ok = false;
-		else if (running)
-			v_ok = var_root_slot(q, v, v_ctx, &v_vn, &v_root_ctx);
-		else {
-			v_ok = true;
-			v_vn = v->var_num;
-			v_root_ctx = is_ref(v) ? v->val_ctx : v_ctx;
-		}
-
-		if (v_ok && (v_vn == c_vn) && (v_root_ctx == c_root_ctx)) {
-			emit(q, C_STR(q, name));
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-
-		l = PROLOG_LIST_TAIL(l);
-		l = running ? deref(q, l, l_ctx) : l;
-		l_ctx = running ? q->latest_ctx : 0;
-	}
-
-	// Prefer the var's own top-level name over dump_var_num (issue #890).
-	if ((c_root_ctx == 0) && (c_vn < q->top->num_vars)) {
-		const char *name = GET_POOL(q, vartab_off(q->top, c_vn));
-
-		if (name && name[0] && strcmp(name, "_") && strcmp(name, "__G_")) {
-			emit(q, name);
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-	}
-
-	c = deref(q, c, c_ctx);
-	c_ctx = q->latest_ctx;
-
-	if (q->do_dump_vars && is_cyclic_term(q, c, c_ctx)) {
-		// Where the loop closes. On the variable being dumped it prints
-		// as that variable (X = [X|_A]); anywhere else naming it after
-		// that one would turn S = [9|T], T = [1,2|T] into S = [9,1,2|S],
-		// a different term - so the entry gets a name of its own and
-		// dump_vars() defines it (issue #1138).
-		// A reported variable standing for this very term already names
-		// it; only invent a name when none does.
-		const char *name = reported_var_of(q, c, c_ctx);
-
-		if (name) {
-			emit(q, name);
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-
-		unsigned n = name_cycle_slot(q, c_vn, c_root_ctx);
-
-		if (n) {
-			emit_cycle_slot(q, n);
-			return true;
-		}
-
-		emit(q, GET_POOL(q, vartab_off(q->top, q->dump_var_num)));
-		return true;
-	}
-
-	return false;
+	return !is_signed(t.c);
 }
 
-// The i'th '.'/2 has its arguments at depth+i, as print_iso_list_canonical() has it.
+static void write_nonvar(writer *w, term t, const op_form *f, bool brackets, unsigned depth);
 
-static void print_string_canonical(query *q, cell *c, unsigned depth)
+// The operand of op, of form f, left or right of it. As well as one that binds looser, it is bracketed if it
+// - is itself an operator, - (-)
+// - could take op into its right side: (fy 1)yfx 2, as fy 1 yfx 2 reads as fy(yfx(1,2))
+// - would turn a - before it into a sign, - (1), or is an infix term of that -'s priority, - (a^2) (UWN #183, #260)
+
+static void write_operand(writer *w, term from, const cell *op, const op_form *f, bool left, unsigned depth)
 {
-	int cnt = 1;
-	bool quote = q->quoted > 0;		// '.' and the elements are quoted only when quoting is on
-	PROLOG_LIST_HANDLER(c);
+	const term t = resolve(w, from);
 
-	emit(q, quote ? "'.'(" : ".(");
+	if (cut_short(w, from, t, at_limit(w, depth) && !is_var(t.c)))
+		return;
 
-	for (unsigned i = 0; is_list(c); i++) {
-		cell *h = PROLOG_LIST_HEAD(c);
-
-		if (q->max_depth && ((depth + i) >= q->max_depth)) {
-			emit(q, "...,...");
-			break;
-		}
-
-		if (is_number(h)) {
-			emit_sprintf(q, "%d", (int)h->val_int);
-		} else if (quote && needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
-			emit(q, "'");
-			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
-			emit(q, "'");
-		} else
-			emit(q, C_STR(q, h));
-
-		c = PROLOG_LIST_TAIL(c);
-
-		if (!is_list(c)) {
-			emit(q, ",[]");
-			break;
-		}
-
-		emit(q, quote ? ",'.'(" : ",.(");
-		cnt++;
-	}
-
-	while (cnt--) {
-		emit(q, ")");
-	}
-}
-
-// Elements quoted as an atom would be: when quoting is on, or not running as for listing/1. The first is at depth, as print_iso_list() has it.
-
-static void print_string_list(query *q, cell *c, bool cons, int running, unsigned depth)
-{
-	bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0);
-	PROLOG_LIST_HANDLER(c);
-
-	if (!cons && q->max_depth && (depth > q->max_depth)) {
-		emit(q, "...");
-		q->last_thing = WAS_SYMBOL;
+	if (is_var(t.c)) {
+		put_var(w, t);
 		return;
 	}
 
-	if (!cons) { emit(q, "["); }
-	unsigned print_list = 0;
+	const op_form g = form_of(w, t);
+	bool brackets = is_op_atom(w, t.c) || (left ? (g.pri > f->left) || (g.right >= f->pri) : g.pri > f->right);
 
-	while (is_list(c)) {
-		cell *h = PROLOG_LIST_HEAD(c);
+	if (!brackets && IS_PREFIX(f->spec) && is_named(op, g_minus_s))
+		brackets = ((g.pri == f->pri) && IS_INFIX(g.spec)) || starts_with_number(w, t);
 
-		if (q->max_depth && ((depth + print_list) > q->max_depth)) {
-			emit_unget(q);
-			emit(q, "|...");
-			q->last_thing = WAS_OTHER;
-			//q->cycle_error = true;
-			break;
-		}
-
-		if (q->portrayed && portray_subterm(q, h, 0, NULL)) {
-			// an element of "...", as of any list, goes to portray/1 first
-		} else if (is_number(h)) {
-			emit_sprintf(q, "%d", (int)h->val_int);
-		} else if (quote && needs_quoting(q->st.m, C_STR(q, h), C_STRLEN(q, h))) {
-			emit(q, "'");
-			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), false, false);
-			emit(q, "'");
-		} else {
-			emit_n(q, C_STR(q, h), C_STRLEN(q, h));		// as is, as a char atom unquoted: escaped, "a\nb" wrote [a,\n,b]
-		}
-
-		c = PROLOG_LIST_TAIL(c);
-
-		if (!is_list(c))
-			break;
-
-		emit(q, ",");
-		print_list++;
-	}
-
-	if (!cons) { emit(q, "]"); }
+	write_nonvar(w, t, &g, brackets, depth);
 }
 
-static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, visit *);
-static bool op_binds_looser(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned max_pri);
-
-// Element i of a list, or the tail after it, is i levels below the first, as in its '.'/2 chain. Recursion depth
-// grows by one only, for the stack guard, so max_depth moves instead: the first sits at depth-1, as a compound's argument would.
-
-static bool print_list_part(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, unsigned i, visit *visited)
+static void put_operator(writer *w, const cell *c, const op_form *f)
 {
-	const unsigned save = q->max_depth;
+	const char *src = C_STR(w->q, c);
+	const size_t len = C_STRLEN(w->q, c);
+	const bool prefix = IS_PREFIX(f->spec), infix = IS_INFIX(f->spec);
+	const bool attached = IS_POSTFIX(f->spec) && (w->end == END_BRACKET);
+	const bool bare = infix && (is_text(src, len, ",") || is_text(src, len, "|"));
+	const atom_kind kind = bare ? ATOM_SOLO : kind_of(src, len);
+	const bool word = (kind == ATOM_NAME) || (kind == ATOM_QUOTED);
 
-	if (save)
-		q->max_depth = save + 1 - i;		// never 0, which would lift the limit: element i is only written within it
-
-	bool ok = print_term_dispatch(q, c, c_ctx, running, cons, depth, visited);
-	q->max_depth = save;
-	return ok;
-}
-
-static void print_iso_list(query *q, cell *c, pl_ctx c_ctx, int running, bool cons, unsigned depth, visit *visited)
-{
-	visit *save_visited = visited;
-	pl_ctx orig_c_ctx = c_ctx;
-	unsigned print_list = 0;
-
-	// Tortoise-and-hare (issue #1121), via the same term_next() used by
-	// skip_max_list()'s Brent's-algorithm walk. has_visited() below only
-	// catches a cycle back to a node still on the C call stack (nested
-	// compounds), and the single-hop check just below only catches the
-	// spine looping back to *this* iteration's start. Neither sees a
-	// spine that takes 2+ hops to return to an earlier node it already
-	// passed - eg. A=[c|D], D=[D|A], which just cycles A,D,A,D,... here.
-	cell *tortoise = c;
-	pl_ctx tortoise_ctx = c_ctx;
-	cell *cycle_link = NULL;
-	pl_ctx cycle_link_ctx = 0;
-	unsigned hops = 0;
-	bool tortoise_done = false;
-	const bool unroll = q->max_depth && !q->is_dump_vars;	// a max_depth given unrolls a cyclic spine down to it, as print_to_sb() does a compound
-
-	while (is_iso_list(c)) {
-		CHECK_INTERRUPT();
-		cell *save_c = c;
-		pl_ctx save_c_ctx = c_ctx;
-
-		if (running && !unroll) {
-			if (hops && (c == tortoise) && (c_ctx == tortoise_ctx)) {
-				emit_unget(q);
-				emit(q, "|");
-
-				if (!cycle_link || !q->do_dump_vars
-					|| !dump_variable(q, cycle_link, cycle_link_ctx, running)) {
-					if (!cycle_link
-						|| !emit_cycle_var(q, cycle_link, cycle_link_ctx))
-						emit(q, "...");
-				}
-
-				emit(q, "]");
-				q->last_thing = WAS_OTHER;
-				break;
-			}
-
-			if ((hops & 1) && !tortoise_done)
-				tortoise = term_next(q, tortoise, &tortoise_ctx, &tortoise_done);
-
-			hops++;
-		}
-
-		// Element i of a list at depth-1 is at depth+i, so max_depth-depth+1 of them are written
-		if (q->max_depth && ((depth + print_list) > q->max_depth)) {
-			if (!print_list && !cons) {
-				emit(q, "...");				// the list itself is past the limit, as {}/1's argument can be
-				q->last_thing = WAS_SYMBOL;
-				break;
-			}
-
-			emit_unget(q);
-			emit(q, "|...]");
-			q->last_thing = WAS_OTHER;
-			//q->cycle_error = true;
-			break;
-		}
-
-		if (!cons) {
-			emit(q, "[");
-			q->last_thing = WAS_OTHER;
-		}
-
-		cell *save_head = c + 1;
-		pl_ctx save_head_ctx = c_ctx;
-		cell *head = save_head;
-		pl_ctx head_ctx = save_head_ctx;
-		head = deref_if(q, running, head, &head_ctx);
-		int parens = 0;
-
-		if (!unroll && (has_visited(visited, head, head_ctx)
-			|| ((head == save_c) && (head_ctx == save_c_ctx)))) {
-			// A cycle through the head closes on the variable being
-			// dumped (X = [X|_A]), unlike one along the spine - see
-			// the tail case below and issue #1138.
-			if (!q->do_dump_vars
-				|| !dump_variable(q, save_head, save_head_ctx, running)) {
-				if ((q->portray_vars || q->do_dump_vars) && ((unsigned)q->dump_var_num != (unsigned)-1))
-					emit(q, GET_POOL(q, vartab_off(q->top, q->dump_var_num)));
-				else
-					emit(q, "...");
-			}
-		} else if (q->max_depth && (is_compound(head) || is_string(head)) && ((depth + print_list) >= q->max_depth)) {
-			emit(q, "...");					// as a compound's argument at the limit, which also cuts a cycle through the head
-			q->last_thing = WAS_SYMBOL;
-		} else {
-			bool special_op = false;
-
-			if (is_interned(head)) {
-				unsigned specifier = 0;
-				unsigned priority = match_op(q->st.m, C_STR(q, head), &specifier, get_arity(head));
-				special_op = (priority >= 1000);
-			}
-
-			visit me = {.next = visited, .c = head, .c_ctx = head_ctx};
-			parens = is_compound(head) && special_op;
-			if (parens) {  emit(q, "("); q->last_thing = WAS_OTHER; }
-			q->parens = parens;
-			print_list_part(q, head, head_ctx, running, -1, depth+1, print_list, &me);
-			q->parens = false;
-		}
-
-		q->cycle_error = false;
-		if (parens) { emit(q, ")"); }
-
-		cell *tail = c + 1; tail += tail->num_cells;
-		pl_ctx tail_ctx = c_ctx;
-		cell *save_tail = tail;
-		pl_ctx save_tail_ctx = tail_ctx;
-		tail = deref_if(q, running, tail, &tail_ctx);
-
-		if (!unroll && (has_visited(visited, tail, tail_ctx)
-			|| ((tail == save_c) && (tail_ctx == save_c_ctx)))
-			) {
-			emit(q, "|");
-			cell v = *(c+1);
-
-			if ((q->portray_vars || q->do_dump_vars) && (orig_c_ctx == 0) && q->is_dump_vars) {
-				if (q->do_dump_vars) {
-					if (!dump_variable(q, save_tail, save_tail_ctx, running))
-						print_variable(q, save_tail, save_tail_ctx, running);
-				} else
-					emit(q, GET_POOL(q, vartab_off(q->top, v.var_num)));
-			} else if (q->is_dump_vars && q->do_dump_vars
-				&& dump_variable(q, save_tail, save_tail_ctx, running)) {
-				// A reported variable closes the loop under its own name
-			} else if (emit_cycle_var(q, save_tail, save_tail_ctx)) {
-				// The spine loops back here: name the entry rather than
-				// give up with '...' (issue #1138). Only when dumping an
-				// answer - write_term/2 keeps its ellipsis.
-			} else {
-				emit(q, "...");
-			}
-
-			emit(q, "]");
-			q->last_thing = WAS_OTHER;
-			q->cycle_error = true;
-			break;
-		}
-
-		bool has_vars = false, is_partial = false;
-
-		if (is_interned(tail) && !is_compound(tail)) {
-			const char *src = C_STR(q, tail);
-
-			if (strcmp(src, "[]")) {
-				emit(q, "|");
-				print_list_part(q, tail, tail_ctx, running, true, depth+1, print_list, visited);
-			}
-		} else if (q->st.m->flags.double_quote_chars && running
-			&& !q->ignore_ops && q->double_quotes
-			&& (scan_is_chars_list2(q, tail, tail_ctx, false, &has_vars, &is_partial, NULL) > 0)
-			&& !is_partial)
-			{
-			char *tmp_src = chars_list_to_string(q, tail, tail_ctx);
-			size_t tmp_len = strlen(tmp_src);
-
-			// A one-char tail joins the list as another element;
-			// anything longer splices on as a "..." string. A lone
-			// quote is the exception - it splices, so that the
-			// element form never has to escape it.
-
-			if ((tmp_len == 1) && (*tmp_src != '\'')) {
-				emit(q, ",");
-
-				if (needs_quoting(q->st.m, tmp_src, 1)) {
-					emit(q, "'");
-					emit_n(q, tmp_src, tmp_len);
-					emit(q, "'");
-				} else
-					emit_n(q, tmp_src, tmp_len);
-			} else {
-				// Escaped as in any "...": as needs_quoting() saw it, two backslashes went out as one, and three ran on past the quote
-
-				emit(q, "|\"");
-				emit_formatted(q, tmp_src, tmp_len, true, false);
-				emit(q, "\"");
-			}
-
-			TPL_free(tmp_src);
-			print_list++;
-		} else if (is_string(tail) && (!q->double_quotes || !dq_string_ok(q, tail))) {
-			emit(q, ",");
-			print_string_list(q, tail, true, running, depth + print_list + 1);
-			emit(q, "]");
-			q->last_thing = WAS_OTHER;
-			//q->cycle_error = true;
-			break;
-		} else if (is_iso_list(tail)) {
-			if ((tail == save_c) && (tail_ctx == save_c_ctx) && running && !unroll) {
-				emit(q, "|");
-				//q->cycle_error = true;
-
-				if (q->is_dump_vars) {
-					if (!dump_variable(q, save_tail, save_tail_ctx, running))
-						print_variable(q, save_tail, save_tail_ctx, 0);
-				} else
-					print_variable(q, save_tail, save_tail_ctx, 1);
-			} else {
-				emit(q, ",");
-				q->last_thing = WAS_COMMA;
-				cycle_link = save_tail;
-				cycle_link_ctx = save_tail_ctx;
-				c = tail;
-				c_ctx = tail_ctx;
-				print_list++;
-				cons = true;
-				continue;
-			}
-		} else if (is_string(tail) && q->double_quotes) {
-			emit(q, "|\"");
-			emit_formatted(q, C_STR(q, tail), C_STRLEN(q, tail), true, false);
-			emit(q, "\"");
-			print_list++;
-			q->last_thing = WAS_OTHER;
-		} else {
-			emit(q, "|");
-
-			if (is_var(tail)) {
-				if (!dump_variable(q, tail, tail_ctx, running))
-					print_variable(q, tail, tail_ctx, running);
-			} else if (q->max_depth && is_compound(tail) && ((depth + print_list) >= q->max_depth)) {
-				emit(q, "...");				// as an element there would be
-				q->last_thing = WAS_SYMBOL;
-			} else {
-				visit *me = TPL_malloc(sizeof(visit));
-
-				if (!me) {
-					q->sb_buf.oom = true;
-					break;
-				}
-
-				me->next = visited;
-				me->c = tail;
-				me->c_ctx = tail_ctx;
-				visited = me;
-				bool tail_parens = op_binds_looser(q, tail, tail_ctx, running, 999);
-				if (tail_parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-				print_list_part(q, tail, tail_ctx, running, true, depth+1, print_list, visited);
-				if (tail_parens) { emit(q, ")"); }
-			}
-		}
-
-		if (!cons || print_list) {
-			emit(q, "]");
-			q->last_thing = WAS_OTHER;
-		}
-
-		break;
+	if (infix && w->q->listing && (w->level == 1) && is_named(c, g_neck_s)) {
+		put(w, " :-\n   ");
+		return;
 	}
 
-	clear_visited(visited, save_visited);
-}
+	if (word && !prefix && !attached)
+		put(w, " ");
+	else if (kind == ATOM_SYMBOL)
+		put_gap(w);
 
-static void print_iso_list_canonical(query *q, cell *c, pl_ctx c_ctx, int running, unsigned depth, visit *visited)
-{
-	cell *save_c = c;
-	pl_ctx save_ctx = c_ctx;
-	cell *tortoise = c;					// a spine that loops back past its first cell, as print_iso_list() finds it
-	pl_ctx tortoise_ctx = c_ctx;
-	unsigned hops = 0;
-	bool tortoise_done = false;
-	unsigned print_list = 0;
-	int cnt = 1;
-	bool quote = (q->quoted > 0) || ((running <= 0) && !q->quoted);	// as print_canonical_compound quotes a functor
-	const bool unroll = q->max_depth && !q->is_dump_vars;			// as print_iso_list()
-	PROLOG_LIST_HANDLER(c);
-
-	emit(q, quote ? "'.'(" : ".(");
-
-	while (is_list(c)) {
-		CHECK_INTERRUPT();
-
-		// The i'th '.'/2 is i below the first, at depth-1, so its arguments are at depth+i
-		if (q->max_depth && ((depth + print_list) >= q->max_depth)) {
-			emit(q, "...,...");				// straight after a '.'(, so both its arguments, as GNU and Scryer
-			q->last_thing = WAS_OTHER;
-			break;
-		}
-
-		cell *head = PROLOG_LIST_HEAD(c);
-		pl_ctx head_ctx = c_ctx;
-		head = deref_if(q, running, head, &head_ctx);
-
-		// Written without operators, an element needs no parentheses: '.'(','(1,2),[]), not '.'((','(1,2)),[]).
-
-		if (!cut_cycle(q, visited, head, head_ctx)) {
-			visit me = {.next = visited, .c = head, .c_ctx = head_ctx};
-			print_list_part(q, head, head_ctx, running, -1, depth+1, print_list, &me);
-		}
-
-		c = PROLOG_LIST_TAIL(c);
-		c = deref_if(q, running, c, &c_ctx);
-
-		if (!is_list(c)) {
-			emit(q, ",");
-
-			if (!cut_cycle(q, visited, c, c_ctx)) {
-				visit me = {.next = visited, .c = c, .c_ctx = c_ctx};
-				print_list_part(q, c, c_ctx, running, -1, depth+1, print_list, &me);
-			}
-
-			break;
-		}
-
-		if (running && (hops++ & 1) && !tortoise_done)
-			tortoise = term_next(q, tortoise, &tortoise_ctx, &tortoise_done);
-
-		if (!unroll && (((c == save_c) && (c_ctx == save_ctx)) || (running && (c == tortoise) && (c_ctx == tortoise_ctx)))) {
-			emit(q, ",...");
-			q->last_thing = WAS_OTHER;
-			break;
-		}
-
-		emit(q, quote ? ",'.'(" : ",.(");
-		print_list++;
-		cnt++;
-	}
-
-	while (cnt--) {
-		emit(q, ")");
-	}
-}
-
-static void print_list(query *q, cell *c, pl_ctx c_ctx, int running, bool cons, unsigned depth, visit *visited)
-{
-	/* ISO e2: list notation when !ignore_ops; else canonical '.'/2 */
-	if (q->ignore_ops)
-		print_iso_list_canonical(q, c, c_ctx, running, depth, visited);
+	if ((kind == ATOM_QUOTED) && w->quote)
+		put_quoted(w, c);
 	else
-		print_iso_list(q, c, c_ctx, running, cons, depth, visited);
+		put_n(w, src, len);
+
+	if (prefix ? word || is_text(src, len, ":-") || is_text(src, len, "?-") : infix && word)
+		put(w, " ");
+	else if (prefix)
+		w->end = END_PREFIX;
+	else if (kind == ATOM_SYMBOL)
+		w->end = END_SYMBOL;
 }
 
-static bool print_canonical_compound(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned depth, visit *visited,
-	const char *src, size_t src_len)
+static void write_operator(writer *w, term t, const op_form *f, unsigned depth)
 {
-	/* ISO e1 numbervars / e3 {} / f canonical / atoms */
-	bool is_needs_quoting = needs_quoting(q->st.m, src, src_len);
-	int quote = ((running <= 0) || q->quoted) && !is_var(c) && is_needs_quoting;
-	int dq = 0, braces = 0;
-	if (is_string(c) && q->double_quotes && dq_string_ok(q, c)) dq = quote = 1;
-	if (q->quoted < 0) quote = 0;
-	if ((get_arity(c) == 1) && is_interned(c) && !strcmp(src, "{}")) braces = 1;
-	cell *c1 = get_arity(c) && running ? deref(q, FIRST_ARG(c), c_ctx) : NULL;
+	cell *arg = t.c + 1;
 
-	if (running && is_interned(c) && (get_arity(c) == 1)
-		&& q->numbervars && (c->val_off == g_sys_var_s) && c1
-		&& is_integer(c1) && !is_negative(c1)) {
-		emit_varformat2(q, c1);
-		q->last_thing = WAS_OTHER;
-		return true;
+	if (!IS_PREFIX(f->spec)) {
+		write_operand(w, (term){arg, t.ctx}, t.c, f, true, depth+1);
+		arg += arg->num_cells;
 	}
 
-	emit(q, !braces&&quote?dq?"\"":"'":"");
+	put_operator(w, t.c, f);
 
-	unsigned len_str = src_len;
-
-	if (braces && !q->ignore_ops)
-		;
-	else if (quote) {
-		if (is_blob(c) && q->max_depth && (len_str >= q->max_depth) && (src_len > 128))
-			len_str = q->max_depth;
-
-		emit_formatted(q, src, len_str, dq, q->json);
-
-		if (is_blob(c) && q->max_depth && (len_str > q->max_depth) && (src_len > 128)) {
-			emit_unget(q);
-			emit(q, "...");
-			q->last_thing = WAS_SYMBOL;
-		} else
-			q->last_thing = WAS_OTHER;
-	} else {
-		int ch = peek_char_utf8(src);
-		bool is_symbol = !needs_quoting(q->st.m, src, src_len) && !uni_isalpha(ch)
-			&& strcmp(src, "\\") && strcmp(src, ",") && strcmp(src, ";")
-			&& strcmp(src, "[]") && strcmp(src, "{}") && !q->parens;
-
-		// Two symbol-char tokens side by side read as one, a:-$,b as a :-$ ,b, wherever the first came from
-		if (((q->last_thing == WAS_SYMBOL) && is_symbol && !q->parens && !quote
-			&& (get_arity(c) == 1)) // Only if prefix
-			|| (starts_with_symbol_char(src) && ends_in_symbol_char(q))) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-
-		emit_n(q, src, len_str);
-		q->last_thing = is_symbol ? WAS_SYMBOL : WAS_OTHER;
-	}
-
-	emit(q, !braces&&quote?dq?"\"":"'":"");
-	q->did_quote = !braces&&quote;
-
-	if (is_compound(c) && !is_string(c)) {
-		uint32_t arity = get_arity(c);
-		emit(q, braces&&!q->ignore_ops?"{":"(");
-		q->last_thing = WAS_OTHER;
-		q->parens = true;
-
-		for (c++; arity--; c += c->num_cells) {
-			cell *tmp = c;
-			pl_ctx tmp_ctx = c_ctx;
-			tmp = deref_if(q, running, tmp, &tmp_ctx);
-
-			if (cut_cycle(q, visited, tmp, tmp_ctx)) {
-				if (arity) { emit(q, ","); q->last_thing = WAS_OTHER; }
-				continue;
-			}
-
-			// Only dumping names the cycle, so only then walk the ancestors
-			if (q->is_dump_vars && has_visited(visited, tmp, tmp_ctx)) {
-				// Where the cycle closes. '...' was the only answer for
-				// an entry no query variable named, which reads as a
-				// depth elision even when no max_depth is set (issue
-				// #1138) - name it instead, as the list spine does.
-				// has_visited() already established the cycle, so no
-				// is_cyclic_term() call here: it bumps q->vgen, which
-				// an enclosing list walk is using to spot its own.
-				const char *nm;
-
-				if (c_ctx == 0) {
-					emit(q, GET_POOL(q, vartab_off(q->top, c->var_num)));
-				} else if ((nm = reported_var_of(q, tmp, tmp_ctx)) != NULL) {
-					emit(q, nm);
-				} else if (emit_cycle_var(q, c, c_ctx)) {
-					;
-				} else {
-					emit(q, "...");
-				}
-				if (arity) { emit(q, ","); }
-				q->last_thing = WAS_OTHER;
-				continue;
-			}
-
-			// Past the depth limit every argument is ..., as in SWI and SICStus (#993): a raw is_var(c) here printed a bound or cyclic one by name
-			if (q->max_depth && ((depth+!braces) >= q->max_depth)) {
-				emit(q, "...");
-				q->last_thing = WAS_SYMBOL;
-
-				if (arity) {
-					emit(q, ",");
-					q->last_thing = WAS_OTHER;
-				}
-				continue;
-			}
-
-			bool parens = false;
-
-			if (!braces && is_interned(tmp) && !q->ignore_ops) {
-				unsigned tmp_priority = match_op(q->st.m, C_STR(q, tmp), NULL, get_arity(tmp));
-
-				if ((tmp_priority >= 1000) && get_arity(tmp))
-					q->parens = parens = true;
-			}
-
-			if (parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-
-			visit me = {.next = visited, .c = tmp, .c_ctx = tmp_ctx};
-			q->parens = parens;
-			print_term_dispatch(q, tmp, tmp_ctx, running, 0, depth+1, &me);
-			q->parens = false;
-			if (parens) {emit(q, ")"); }
-			if (arity) {emit(q, ","); }
-		}
-
-		emit(q, braces&&!q->ignore_ops?"}":")");
-		q->last_thing = WAS_OTHER;			// a closing bracket, whatever the last argument ended with
-		q->parens = false;
-	} else if (q->last_thing != WAS_SYMBOL)
-		q->last_thing = WAS_OTHER;
-
-	return true;
+	if (!IS_POSTFIX(f->spec))
+		write_operand(w, (term){arg, t.ctx}, t.c, f, false, depth+1);
 }
 
-// An atom as an operand, interned or built at runtime (a TAG_CSTR that is not a string), so
-// '\' from atom_codes/2 is bracketed as an operator atom just as one read from source is.
+// COMPOUNDS
 
-static bool is_atom_operand(const cell *c)
+// '()'(foo) is foo() to a reader with the empty_args flag, and only to one
+
+static bool write_empty_args(writer *w, term t)
 {
-	return is_iso_atom(c);
-}
-
-// is_negative() leaves out rationals, which need the same spacing when written
-
-static bool is_negative_number(const cell *c)
-{
-	if (is_rational(c))
-		return c->val_bigint->irat.num.sign == MP_NEG;
-
-	return is_number(c) && is_negative(c);
-}
-
-// Whether an operator term is written starting with a non-negative number, which a - before it would negate
-
-static bool starts_with_number(query *q, cell *c, pl_ctx c_ctx, bool running)
-{
-	for (;;) {
-		if (is_number(c))
-			return !is_negative_number(c);
-
-		if (is_iso_list(c))		// written [...] even when . is an operator
-			return false;
-
-		if (q->numbervars && is_interned(c) && (c->val_off == g_sys_var_s) && (get_arity(c) == 1)) {
-			pl_ctx a_ctx = c_ctx;
-			cell *a = deref_if(q, running, c + 1, &a_ctx);
-
-			if (is_integer(a) && !is_negative(a))	// written as a variable name
-				return false;
-		}
-
-		unsigned arity = get_arity(c), spec = 0;
-
-		if (!is_interned(c) || !arity || !match_op(q->st.m, C_STR(q, c), &spec, arity))
-			return false;
-
-		if (!((arity == 2) && IS_INFIX(spec)) && !((arity == 1) && IS_POSTFIX(spec)))
-			return false;
-
-		c = deref_if(q, running, c + 1, &c_ctx);
-	}
-}
-
-static bool print_operator(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned depth, visit *visited,
-	const char *src, size_t src_len, unsigned my_specifier, unsigned my_priority)
-{
-	/* ISO h — operator form; last_thing tracks spacing to avoid ambiguity */
-	bool is_op_infix = IS_INFIX(my_specifier);
-	bool is_op_prefix = IS_PREFIX(my_specifier);
-	bool is_op_postfix = IS_POSTFIX(my_specifier);
-	bool is_op_yfx = is_op_infix && (my_specifier == OP_YFX);
-	bool is_op_xfy = is_op_infix && (my_specifier == OP_XFY);
-	size_t srclen = src_len;
-
-	if (is_op_postfix) {
-		cell *lhs = c + 1;
-		cell *save_lhs = lhs;
-		pl_ctx lhs_ctx = c_ctx;
-		lhs = deref_if(q, running, lhs, &lhs_ctx);
-		unsigned lhs_specifier = false;
-		unsigned lhs_pri = is_atom_operand(lhs) || is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
-		bool is_lhs_xf = IS_XF(lhs_specifier);
-		bool is_lhs_yf = IS_YF(lhs_specifier);
-		bool is_op_lhs = lhs_pri;
-		bool parens = is_lhs_xf;
-		bool space = (is_named(c, g_minus_s)) && (is_number(lhs) || is_op_lhs);
-		if (is_named(c, g_plus_s) && is_op_lhs) space = true;
-		int ch = peek_char_utf8(src);
-		if (uni_isalpha(ch)) space = true;
-		if (lhs_pri > my_priority) { parens = true; space = false; }
-		if ((lhs_pri == my_priority) && IS_XF(my_specifier)) { parens = true; space = false; }	// xf takes only a lower one: (a**b)xf
-
-		// An operand whose own operator could take the postfix one into its right side, so fy 1 yf reads back as fy(yf(1)) and 1 xfy 2 yf as xfy(1,yf(2))
-		if (((get_arity(lhs) == 1) && IS_PREFIX(lhs_specifier)) || ((get_arity(lhs) == 2) && IS_INFIX(lhs_specifier))) {
-			unsigned right_max = ((lhs_specifier == OP_FY) || (lhs_specifier == OP_XFY)) ? lhs_pri : lhs_pri - 1;
-			if (right_max >= my_priority) { parens = true; space = false; }
-		}
-
-		// Any operator atom as the operand
-		if (is_atom_operand(lhs) && lhs_pri) { parens = true; space = false; }
-
-		if (!is_var(lhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-			emit_operand_cut(q);
-			return true;
-		} else if (cut_cycle(q, visited, lhs, lhs_ctx)) {
-			;
-		} else {
-			visit me = {.next = visited, .c = lhs, .c_ctx = lhs_ctx};
-
-			// FIXME: this shadows the lhs_ctx deref'd above, so the
-			// visit record and the recursive call below disagree
-			// about the context, and when !running the shadow is a
-			// hard 0 rather than c_ctx. Left as-is: it is the only
-			// postfix path and no test distinguishes the two, so
-			// which one is intended needs deciding, not guessing.
-
-			pl_ctx lhs_ctx = running ? q->latest_ctx : 0;
-
-			if (parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-			print_term_dispatch(q, lhs, lhs_ctx, running, 0, depth+1, &me);
-			if (parens) { emit(q, ")"); q->last_thing = WAS_OTHER; }
-			q->last_thing = WAS_OTHER;
-		}
-
-		if (q->is_dump_vars && has_visited(visited, lhs, lhs_ctx)) {
-			if (q->is_dump_vars) {
-				emit(q, !is_ref(save_lhs) ? C_STR(q, save_lhs) : "_");
-			} else
-				print_variable(q, save_lhs, lhs_ctx, 1);
-
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-
-		if ((q->last_thing != WAS_SPACE) && (space || (is_lhs_yf && !parens))) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-
-		int quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
-		if (quote) {
-			if (!parens && (q->last_thing != WAS_SPACE)) emit(q, " ");
-			emit(q, quote?"'":"");
-		} else if (starts_with_symbol_char(src) && ends_in_symbol_char(q))
-			emit(q, " ");				// $ & and 1& &, not $& and 1&&
-
-		emit_n(q, src, srclen);
-		if (quote) { emit(q, quote?"'":""); }
-		q->last_thing = ends_in_symbol_char(q) ? WAS_SYMBOL : WAS_OTHER;		// so 1& ===> 2, not 1&===>2; not after a closing quote, or a quoted infix op next ran into it: 'x!''[]x'
-		return true;
-	}
-
-	if (is_op_prefix) {
-		if (q->last_thing == WAS_SYMBOL) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-
-		cell *rhs = c + 1;
-		cell *save_rhs = rhs;
-		pl_ctx rhs_ctx = c_ctx;
-		rhs = deref_if(q, running, rhs, &rhs_ctx);
-		const char *rhs_src = C_STR(q, rhs);	// taken after deref, or a bound variable's own name is read
-		unsigned rhs_pri = is_atom_operand(rhs) || is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
-		bool is_op_rhs = rhs_pri;
-
-		if ((q->last_thing == WAS_SYMBOL) && !strcmp(src, "\\+")) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-
-		bool space = (is_named(c, g_minus_s)) && (is_number(rhs) || is_op_rhs);
-		if (is_named(c, g_plus_s) && is_op_rhs) space = true;
-		int ch = peek_char_utf8(src);
-		if (uni_isalpha(ch) || ends_alnum(src, src_len)) space = true;	// !neg a, not !nega
-		if (/*is_op_rhs ||*/ is_negative_number(rhs) || is_float(rhs)) space = true;
-		bool rhs_quoted = is_atom_operand(rhs) && (q->quoted > 0) && needs_quoting(q->st.m, rhs_src, C_STRLEN(q, rhs));	// -'' as ''-a
-		bool rhs_solo = is_iso_list(rhs) || (is_named(rhs, g_braces_s) && (get_arity(rhs) <= 1)) || (!get_arity(rhs) && (is_named(rhs, g_nil_s) || is_named(rhs, g_cut_s)));	// -[], -[a], -{a}, -!
-		if ((is_interned(rhs) || is_atom_operand(rhs)) && !uni_isalpha(peek_char_utf8(rhs_src)) && !is_op(rhs) && !rhs_quoted && !rhs_solo) space = true;
-
-		bool parens = false;
-		if ((!strcmp(src, ":-") || !strcmp(src, "?-")) && (rhs_pri >= my_priority)) parens = true;
-		if (rhs_pri > my_priority) parens = true;
-		if ((my_specifier == OP_FX) && (rhs_pri >= my_priority)) parens = true;	// dynamic (dynamic a), not dynamic dynamic a
-		if ((rhs_pri > 0) && !get_arity(rhs)) parens = true;
-		//if (my_priority && (rhs_pri == my_priority) && strcmp(src, "-") && strcmp(src, "+")) parens = true;
-		if (!strcmp(src, "-") && (rhs_pri == my_priority) && (get_arity(rhs) > 1)) parens = true;
-		if (is_named(c, g_minus_s) && starts_with_number(q, rhs, rhs_ctx, running)) parens = true;
-		if (is_named(c, g_minus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
-		if (is_named(c, g_plus_s) && match_op(q->st.m, C_STR(q, rhs), NULL, true) && !get_arity(rhs)) parens = true;
-
-		if (!strcmp(src, "?-") || !strcmp(src, ":-")) space = 1;
-
-		bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && needs_quoting(q->st.m, src, src_len);	// listing quotes too
-
-		if (is_atom_operand(rhs) && !parens && !rhs_quoted) {
-			if (!uni_isalnum(peek_char_utf8(rhs_src)) && !rhs_solo)
-				space = 1;
-		}
-
-		if (quote) { emit(q, quote?"'":""); }
-		emit_n(q, src, srclen);
-		if (quote)
-			{ emit(q, quote?"' ":""); q->last_thing = WAS_SPACE; }
-		else if (!uni_isalpha(peek_char_utf8(src)))
-			q->last_thing = WAS_SYMBOL;
-		else
-			q->last_thing = WAS_OTHER;
-
-		if (cut_cycle(q, visited, rhs, rhs_ctx))
-			return true;
-
-		if (q->is_dump_vars && has_visited(visited, rhs, rhs_ctx)) {
-			if (!dump_variable(q, save_rhs, rhs_ctx, 1))
-				print_variable(q, save_rhs, rhs_ctx, 1);
-
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-
-		if ((q->last_thing != WAS_SPACE) && (space || parens)) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-
-		if (!is_var(rhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-			emit_operand_cut(q);
-			return true;
-		}
-
-		visit me = {.next = visited, .c = rhs, .c_ctx = rhs_ctx};
-		const size_t at = SB_strlen(q->sb);
-
-		if (parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-		q->parens = parens;
-		print_term_dispatch(q, rhs, rhs_ctx, running, 0, depth+1, &me);
-		q->parens = false;
-		if (parens) { emit(q, ")"); q->last_thing = WAS_OTHER; }
-		space_prefix_paren(q, at);
-		return true;
-	}
-
-	// Is infix
-
-	cell *lhs = c + 1;
-	cell *save_lhs = lhs;
-	pl_ctx lhs_ctx = c_ctx;
-	cell *rhs = lhs + lhs->num_cells;
-	cell *save_rhs = rhs;
-	pl_ctx rhs_ctx = c_ctx;
-	lhs = deref_if(q, running, lhs, &lhs_ctx);
-	rhs = deref_if(q, running, rhs, &rhs_ctx);
-	const char *lhs_src = C_STR(q, lhs);
-	const char *rhs_src = C_STR(q, rhs);
-
-	// Quoted when an atom would be ('!leq', '[]x'; listing quotes too), but never , or |, and never by write/1
-	bool quote = ((running <= 0) || q->quoted) && (q->quoted >= 0) && strcmp(src, ",") && strcmp(src, "|")
-		&& (needs_quoting(q->st.m, src, src_len) || op_needs_quoting(q->st.m, src, src_len));
-
-	// Print LHS..
-
-	unsigned lhs_specifier = 0;
-	unsigned lhs_pri_1 = is_atom_operand(lhs) || is_interned(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, get_arity(lhs)) : 0;
-	unsigned lhs_pri_2 = is_atom_operand(lhs) ? match_op(q->st.m, C_STR(q, lhs), &lhs_specifier, true) : 0;
-	bool lhs_postfix = (get_arity(lhs) == 1) && IS_POSTFIX(lhs_specifier);
-
-	bool lhs_parens = lhs_pri_1 >= my_priority;
-	//if (lhs_postfix) lhs_parens = true;
-	if ((lhs_pri_1 == my_priority) && is_op_yfx) lhs_parens = false;
-	if ((get_arity(lhs) == 1) && (lhs_specifier == OP_FY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// fy 1 yfx 2 reads back as fy(yfx(1,2))
-	if ((get_arity(lhs) == 2) && (lhs_specifier == OP_XFY) && (lhs_pri_1 >= my_priority)) lhs_parens = true;	// and 1 xfy 2 yfx 3 as xfy(1,yfx(2,3))
-	if (lhs_pri_2 > 0) lhs_parens = true;
-	if (is_atom_operand(lhs) && lhs_pri_1) lhs_parens = true;	// any operator atom as an operand, not only a prefix one
-	bool lhs_space = lhs_postfix;
-
-	if ((q->last_thing != WAS_SPACE) && lhs_space) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-	}
-
-	if (!is_var(lhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-		emit_operand_cut(q);
-	} else if (cut_cycle(q, visited, lhs, lhs_ctx)) {
-		;
-	} else if (q->is_dump_vars && has_visited(visited, lhs, lhs_ctx)) {
-		if (q->is_dump_vars) {
-			emit(q, !is_ref(save_lhs) ? C_STR(q, save_lhs) : "_");
-		} else
-			print_variable(q, save_lhs, lhs_ctx, 1);
-
-		q->last_thing = WAS_OTHER;
-	} else {
-		visit me = {.next = visited, .c = lhs, .c_ctx = lhs_ctx};
-		if (lhs_parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-		q->parens = lhs_parens;
-		print_term_dispatch(q, lhs, lhs_ctx, running, 0, depth+1, &me);
-		q->parens = false;
-		if (lhs_parens) { emit(q, ")"); q->last_thing = WAS_OTHER; }
-	}
-
-	bool space = false;
-
-	// A quoted atom's closing quote already ends it, so '' - ab and '_Z' = X need no space: ''-ab, '_Z'=X.
-
-	if (is_atom_operand(lhs) && !lhs_parens && !((q->quoted > 0) && needs_quoting(q->st.m, lhs_src, C_STRLEN(q, lhs)))) {
-		if (!uni_isalpha(peek_char_utf8(lhs_src)) && !uni_isdigit(peek_char_utf8(lhs_src)) && (peek_char_utf8(lhs_src) != '$')
-			&& strcmp(src, ",") && strcmp(src, ";")
-			&& strcmp(lhs_src, "[]") && strcmp(lhs_src, "{}") && !((C_STRLEN(q, lhs) == 1) && (*lhs_src == '!'))
-			)
-			space = true;
-	}
-
-	bool extra_space = false;
-
-	if ((q->last_thing != WAS_SPACE) && (space || lhs_space) && !quote) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-		if (!lhs_space) extra_space = true;
-	}
-
-	int ch = peek_char_utf8(src);
-	bool is_symbol = !needs_quoting(q->st.m, src, src_len)
-		&& !uni_isalpha(ch) && strcmp(src, ",") && strcmp(src, ";")
-		&& strcmp(src, "[]") && strcmp(src, "{}") && !q->parens;
-
-	if (!*src || ((q->last_thing == WAS_SYMBOL) && is_symbol && !lhs_parens && !q->parens))
-		space = true;
-
-	if ((q->last_thing != WAS_SPACE) && !is_symbol && space && !quote) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-	}
-
-	// Print OP..
-
-	//q->last_thing_was_symbol += is_symbol;
-	space = uni_isalpha(peek_char_utf8(src)) || ((q->last_thing == WAS_SYMBOL) && strcmp(src, ","));	// a solo , never joins a symbol
-
-	if (!strcmp(lhs_src, "!"))
-		space = false;
-
-	if (q->listing && !depth && !strcmp(src, ":-"))
-		space = true;
-
-	if ((q->last_thing != WAS_SPACE) && space && !quote) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-	}
-
-	// A quoted operator is spaced off both operands, as GNU does: 0'!leq'1 would read as 0'! and 'A''x''B' as one atom
-
-	if (quote) {
-		if (q->last_thing != WAS_SPACE) emit(q, " ");
-		emit(q, "'");
-	}
-
-	emit_n(q, src, srclen);
-
-	if (quote) {
-		emit(q, "' ");
-		q->last_thing = WAS_SPACE;
-	} else
-		q->last_thing = strcmp(src, "|") ? WAS_SYMBOL : WAS_OTHER;
-
-	if (q->listing && !depth && !strcmp(src, ":-")) {
-		emit(q, "\n  ");
-	}
-
-	if (extra_space)
-		space = true;
-
-	if (!quote && ends_alnum(src, src_len))		// v!leq w, not v!leqw
-		space = true;
-
-	if ((q->last_thing != WAS_SPACE) && space && !quote) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-	}
-
-	// Print RHS..
-
-	unsigned rhs_pri_1 = is_atom_operand(rhs) || is_interned(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, get_arity(rhs)) : 0;
-	unsigned rhs_pri_2 = is_atom_operand(rhs) ? match_op(q->st.m, C_STR(q, rhs), NULL, true) : 0;
-	bool rhs_parens = rhs_pri_1 >= my_priority;
-	space = is_negative_number(rhs);
-
-	if (!rhs_parens && is_prefix(rhs) && strcmp(src, "|"))
-		space = true;
-
-	bool rhs_is_symbol = is_atom_operand(rhs)
-		&& !uni_isalpha(peek_char_utf8(rhs_src))
-		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs))
-		&& strcmp(C_STR(q, rhs), "[]") && strcmp(C_STR(q, rhs), "{}")
-		&& !rhs_parens;
-
-	if (rhs_is_symbol && strcmp(C_STR(q, rhs), "[]") && strcmp(C_STR(q, rhs), "{}") && strcmp(C_STR(q, rhs), "!"))
-		space = true;
-
-	// A symbolic functor in functional notation, as a:(>>)(b,c,d) prints,
-	// would otherwise run into the operator: a:>>(b,c,d) reads as a :>> ...
-
-	if (is_interned(rhs) && get_arity(rhs) && ((get_arity(rhs) > 2) || !is_op(rhs)) && !is_iso_list(rhs)
-		&& !uni_isalpha(peek_char_utf8(rhs_src)) && (peek_char_utf8(rhs_src) != '{')
-		&& (peek_char_utf8(rhs_src) != '[')
-		&& !needs_quoting(q->st.m, C_STR(q, rhs), C_STRLEN(q, rhs)))
-		space = true;
-
-	if ((rhs_pri_1 == my_priority) && is_op_xfy)
-		rhs_parens = false;
-
-	if ((rhs_pri_2 > 0) || (is_atom_operand(rhs) && rhs_pri_1))
-		rhs_parens = true;
-
-	if ((q->last_thing != WAS_SPACE) && space && !rhs_parens && !quote) {
-		emit(q, " ");
-		q->last_thing = WAS_SPACE;
-	}
-
-	if (!is_var(rhs) && q->max_depth && ((depth+1) >= q->max_depth)) {
-		emit_operand_cut(q);
-	} else if (cut_cycle(q, visited, rhs, rhs_ctx)) {
-		;
-	} else if (q->is_dump_vars && has_visited(visited, rhs, rhs_ctx)) {
-		if (q->is_dump_vars) {
-			emit(q, !is_ref(save_rhs) ? C_STR(q, save_rhs) : "_");
-		} else
-			print_variable(q, save_rhs, rhs_ctx, 1);
-
-		q->last_thing = WAS_OTHER;
-	} else {
-		visit me = {.next = visited, .c = rhs, .c_ctx = rhs_ctx};
-		if (rhs_parens) { emit(q, "("); q->last_thing = WAS_OTHER; }
-		q->parens = rhs_parens || space;
-		print_term_dispatch(q, rhs, rhs_ctx, running, 0, depth+1, &me);
-		q->parens = false;
-		if (rhs_parens) { emit(q, ")"); q->last_thing = WAS_OTHER; }
-		else if (rhs_is_symbol) { q->last_thing = WAS_SYMBOL; }
-	}
-
-	return true;
-
-}
-
-// c's operator priority as written, or 0 for canonical form.
-
-static unsigned written_op_priority(query *q, cell *c, pl_ctx c_ctx, bool running, const char *src, unsigned *specifier)
-{
-	if (q->ignore_ops || !get_arity(c))
-		return 0;
-
-	unsigned my_specifier = 0;
-	unsigned my_priority = match_op(q->st.m, src, &my_specifier, get_arity(c));
-
-	if (!my_priority
-		|| ((IS_PREFIX(my_specifier) || IS_POSTFIX(my_specifier)) && (get_arity(c) != 1))
-		|| (IS_INFIX(my_specifier) && (get_arity(c) != 2))
-		) {
-		my_priority = 0;
-	}
-
-	unsigned pri = 0, spec = 0;
-
-	if (!my_priority && !is_var(c) && (get_arity(c) == 1)
-		&& (pri = match_op(q->st.m, src, &spec, get_arity(c)))) {
-		if (IS_PREFIX(spec)) {
-			my_specifier = spec;
-			my_priority = pri;
-		}
-	}
-
-	// '$VAR'(N) is written as a variable under numbervars even when '$VAR' is an operator
-
-	if (my_priority && running && q->numbervars && is_named(c, g_sys_var_s) && (get_arity(c) == 1)) {
-		cell *c1 = deref(q, FIRST_ARG(c), c_ctx);
-
-		if (is_integer(c1) && !is_negative(c1))
-			return 0;
-	}
-
-	*specifier = my_specifier;
-	return my_priority;
-}
-
-// Whether c is written as an operator term binding looser than max_pri, so needs brackets there
-
-static bool op_binds_looser(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned max_pri)
-{
-	unsigned spec = 0;
-	return is_interned(c) && !is_iso_list(c)
-		&& (written_op_priority(q, c, c_ctx, running, C_STR(q, c), &spec) > max_pri);
-}
-
-static bool print_interned(query *q, cell *c, pl_ctx c_ctx, bool running, unsigned depth, visit *visited)
-{
-	// ATOM / COMPOUND — choose ISO f/e3 vs h
-	const char *src = !is_ref(c) ? C_STR(q, c) : "_";
-	size_t src_len = !is_ref(c) ? C_STRLEN(q, c) : 1;
-
-	// '()'(foo) writes as foo(), so a term read under the empty_args
-	// flag reads back as itself. Only under the flag: with it off, foo()
-	// would not read back at all, and '()'(foo) - which always does - is
-	// the honest output. The argument has to be an atom for the same
-	// reason; '()'(1) would print as 1(), which reads back as nothing.
-
-	if ((get_arity(c) == 1) && is_interned(c) && (src_len == 2)
-		&& !strcmp(src, "()") && q->st.m->flags.empty_args) {
-		cell *arg = FIRST_ARG(c);
-		pl_ctx arg_ctx = c_ctx;
-		arg = deref_if(q, running, arg, &arg_ctx);
-
-		if (is_interned(arg) && !get_arity(arg)) {
-			print_term_dispatch(q, arg, arg_ctx, running, 0, depth+1, visited);
-			emit(q, "()");
-			q->last_thing = WAS_OTHER;
-			return true;
-		}
-	}
-	unsigned my_specifier = 0;
-	unsigned my_priority = written_op_priority(q, c, c_ctx, running, src, &my_specifier);
-
-	if (!my_priority)
-		return print_canonical_compound(q, c, c_ctx, running, depth, visited, src, src_len);
-
-	return print_operator(q, c, c_ctx, running, depth, visited, src, src_len, my_specifier, my_priority);
-}
-
-
-static bool print_chars_quoted(query *q, cell *c, pl_ctx c_ctx, int running, unsigned depth, visit *visited)
-{
-	/* Trealla double_quotes / #890 rightsplice chars printing */
-	int is_chars_list = is_string(c) && q->double_quotes && dq_string_ok(q, c);
-	bool possible_chars = false, has_var = false, is_partial = false;
-	cell *v = NULL;
-
-	if (is_interned(c) && (C_STRLEN_UTF8(c) == 1) && !q->ignore_ops && q->double_quotes)
-		possible_chars = true;
-
-	if (!is_chars_list && running && possible_chars
-		&& (scan_is_chars_list2(q, c, c_ctx, false, &has_var, &is_partial, &v) > 0))
-		is_chars_list += q->st.m->flags.double_quote_chars && scan_is_chars_list2(q, c, c_ctx, false, &has_var, &is_partial, &v);
-
-	if (!is_chars_list)
+	if (!w->q->st.m->flags.empty_args || (get_arity(t.c) != 1) || strcmp(C_STR(w->q, t.c), "()"))
 		return false;
 
-	// Outside an answer a spine that loops is written as a list, [a|...]: "a"||A would read back as a partial string.
-	// Under max_depth too, which print_iso_list() unrolls, where "aa"||L named a variable.
+	const cell *name = resolve(w, (term){t.c+1, t.ctx}).c;
 
-	if (is_partial && !has_var && (q->print_cycles || q->max_depth) && !q->is_dump_vars) {
-		pl_int skip = 0;
-		pl_ctx t_ctx = c_ctx;
-		cell tmp = {0};
-		cell *t = skip_max_list(q, c, &t_ctx, PL_INT_MAX, &skip, &tmp);
-		const bool loops = t && is_list(t);
-		unshare_cell(&tmp);
+	if (!is_interned(name) || get_arity(name))
+		return false;
 
-		if (loops)
-			return false;
-	}
-
-	if (q->max_depth && (depth >= q->max_depth)) {
-		emit(q, "...");						// past the limit, as print_iso_list() has it
-		q->last_thing = WAS_SYMBOL;
-		return true;
-	}
-
-	cell *l = c;
-	pl_ctx l_ctx = c_ctx;
-	emit(q, "\"");
-	unsigned cnt = 0;
-	PROLOG_LIST_HANDLER(l);
-	bool closing_quote = true;
-	bool any = false, done = false;
-	cell *cut_var = NULL;
-	pl_ctx cut_var_ctx = 0;
-	cell *cycle_entry = NULL;		// the node the spine loops back to
-	pl_ctx cycle_entry_ctx = 0;
-	cell *tail_entry = c;			// the last tail as written, before deref
-	pl_ctx tail_entry_ctx = c_ctx;
-
-	// Fresh visit gen so marks left by scan_is_chars_list2 do not
-	// make the print walk think it has already hit a cycle (#890).
-	if (running) {
-		if (++q->vgen == 0) q->vgen = 1;
-	}
-
-	while (is_list(l)) {
-		if (q->max_depth && ((depth + cnt++) >= q->max_depth)) {	// element i at depth+i+1, as in a list
-			emit(q, "\"||... ");
-			closing_quote = false;
-			done = true;
-			break;
-		}
-
-		cell *h = PROLOG_LIST_HEAD(l);
-		pl_ctx h_ctx = l_ctx;
-		slot *e = NULL;
-		uint32_t save_vgen = 0;
-		int both = 0;
-
-		if (running) {
-			DEREF_VAR(any, both, save_vgen, e, h, h_ctx, q->vgen);
-			if (e) set_vgen(q, e, save_vgen);
-		}
-
-		if (!both && (c->flags & FLAG_CSTR_CODES) && (h->val_uint < ' ')) {
-			char tmpbuf[2];
-			tmpbuf[0] = h->val_uint;
-			tmpbuf[1] = 0;
-			emit_formatted(q, tmpbuf, 1, true, q->json);
-		} else if (is_smallint(h) && !both) {
-			emit_char(q, h->val_uint);
-		} else {
-			emit_formatted(q, C_STR(q, h), C_STRLEN(q, h), true, q->json);
-		}
-
-		cell *tail_cell = PROLOG_LIST_TAIL(l);
-
-		// Rightslicing: stop at a query var in the unreified
-		// spine so mutual cycles print as L="ab"||I, I="cd"||L (#890).
-		if (is_dump_spine_var(q, tail_cell, l_ctx)) {
-			cut_var = tail_cell;
-			cut_var_ctx = l_ctx;
-			is_partial = true;
-			break;
-		}
-
-		l = tail_cell;
-		e = NULL;
-		both = 0;
-		any = false;
-
-		// Keep the undereferenced tail: if it turns out to close the
-		// cycle it is the node to name, not the term it derefs to.
-		cell *entry = l;
-		pl_ctx entry_ctx = l_ctx;
-		tail_entry = entry;
-		tail_entry_ctx = entry_ctx;
-
-		if (running) DEREF_VAR(any, both, save_vgen, e, l, l_ctx, q->vgen);
-
-		if (both) {
-			q->cycle_error = true;
-			cycle_entry = entry;
-			cycle_entry_ctx = entry_ctx;
-			break;
-		}
-	}
-
-	if (closing_quote) emit(q, "\"");
-
-	if (is_partial && !done) {
-		emit(q, "||");
-		if (cut_var) {
-			if (find_cycle_var(q, cut_var, cut_var_ctx)) {
-				emit_cycle_var(q, cut_var, cut_var_ctx);
-			} else if (is_anon(cut_var)) {
-				emit(q, "_");
-			} else if (!dump_variable(q, cut_var, cut_var_ctx, 0)) {
-				print_variable(q, cut_var, cut_var_ctx, 0);
-			}
-		} else if (q->cycle_error) {
-			// The loop closes on cycle_entry, which is the reported
-			// variable only when the cycle starts at the very top; any
-			// prefix before it makes closing on the root a different
-			// term (issue #1138). Prefer that variable's own name and
-			// only name the entry separately when it has none.
-			if (cycle_entry
-				&& dump_variable(q, cycle_entry, cycle_entry_ctx, running))
-				;
-			else if (emit_cycle_var(q, cycle_entry, cycle_entry_ctx))
-				;
-			else if (!dump_variable(q, v?v:c, c_ctx, !v))
-				print_variable(q, v?v:c, c_ctx, !v);
-		} else if (has_visited(visited, l, l_ctx)) {
-			// The tail comes back to an enclosing term: name it in an answer, else ..., as print_list() does
-			if (!(q->is_dump_vars && q->do_dump_vars && dump_variable(q, tail_entry, tail_entry_ctx, running))
-				&& !emit_cycle_var(q, tail_entry, tail_entry_ctx))
-				emit(q, "...");
-
-			q->cycle_error = true;
-		} else {
-			// The tail has priority 0: bracket any operator term or operator atom, however it was built
-			bool parens = op_binds_looser(q, l, l_ctx, running, 0)
-				|| (!q->ignore_ops && is_atom_operand(l) && match_op(q->st.m, C_STR(q, l), NULL, 0));
-
-			if (parens) {
-				emit_char(q, '(');
-				q->last_thing = WAS_OTHER;
-			}
-			visit me = {.next = visited, .c = l, .c_ctx = l_ctx};	// so a cycle back through the tail is cut
-			print_term_dispatch(q, l, l_ctx, running, 0, depth+1, &me);
-			if (parens) {
-				emit_char(q, ')');
-			} else if (q->last_thing) {
-				emit_char(q, ' ');
-			}
-		}
-	}
-
-	q->last_thing = WAS_OTHER;
+	put_atom(w, name);
+	put(w, "()");
 	return true;
 }
 
-// Where the outermost print_to_sb() began on this thread's stack
+static void write_compound(writer *w, term t, unsigned depth)
+{
+	const cell *n = var_number(w, t);
+	unsigned arity = get_arity(t.c);
+
+	if (n) {
+		put_numbered_var(w, n);
+		return;
+	}
+
+	if (write_empty_args(w, t))
+		return;
+
+	// The argument of {} is no deeper than that is
+
+	if ((arity == 1) && (t.c->val_off == g_braces_s) && !w->q->ignore_ops) {
+		const term from = {t.c+1, t.ctx}, arg = resolve(w, from);
+		put(w, "{");
+
+		if (!cut_short(w, from, arg, at_limit(w, depth)))
+			write_term(w, arg, 1200, depth+1);
+
+		put(w, "}");
+		return;
+	}
+
+	put_atom(w, t.c);
+	put(w, "(");
+
+	for (cell *c = t.c + 1; arity--; c += c->num_cells) {
+		const term from = {c, t.ctx}, arg = resolve(w, from);
+
+		if (!cut_short(w, from, arg, at_limit(w, depth+1)))
+			write_term(w, arg, 999, depth+1);
+
+		if (arity)
+			put(w, ",");
+	}
+
+	put(w, ")");
+}
+
+// LISTS. An element is as deep as the '.'/2 it is the head of.
+
+static term next_cell(const writer *w, term l)
+{
+	return is_iso_list(l.c) ? resolve(w, (term){get_list_tail(l.c), l.ctx}) : l;
+}
+
+// The cell that a list's spine comes back to, by Floyd's algorithm, or none
+
+static term loop_start(const writer *w, term l)
+{
+	term slow = l, fast = l;
+
+	do {
+		slow = next_cell(w, slow);
+		fast = next_cell(w, next_cell(w, fast));
+
+		if (!is_iso_list(fast.c))
+			return (term){0};
+	} while (!same(slow, fast));
+
+	for (slow = l; !same(slow, fast); slow = next_cell(w, slow))
+		fast = next_cell(w, fast);
+
+	return slow;
+}
+
+static bool is_char(const query *q, const cell *c)
+{
+	const size_t len = is_iso_atom(c) ? C_STRLEN(q, c) : 0;
+	return len && (len_char_utf8(C_STR(q, c)) == len);
+}
+
+static spine look_along(const writer *w, term l)
+{
+	spine s = {0};
+	bool looped = false;
+	term t = l;
+
+	if (w->cyclic)
+		s.loop = loop_start(w, l);
+
+	if (!w->strings)
+		return s;
+
+	for (; is_iso_list(t.c); t = next_cell(w, t)) {
+		if (same(t, s.loop)) {
+			if (looped)
+				return s;
+
+			looped = true;
+		}
+
+		if (!is_char(w->q, resolve(w, (term){get_list_head(t.c), t.ctx}).c))
+			s.chars = (term){0};
+		else if (!s.chars.c)
+			s.chars = t;
+	}
+
+	s.ends = is_nil(t.c) || (is_string(t.c) && !is_codes(t.c));
+
+	if (is_string(t.c) && (!s.ends || !s.chars.c))
+		s.chars = s.ends ? t : (term){0};
+
+	return s;
+}
+
+static void write_element(writer *w, term from, unsigned depth)
+{
+	const term t = resolve(w, from);
+
+	if (!cut_short(w, from, t, at_limit(w, depth) && is_structure(t.c)))
+		write_term(w, t, 999, depth);
+}
+
+static void write_list(writer *w, term l, const spine *s, unsigned depth)
+{
+	query *q = w->q;
+	ancestor here = {w->path, l};					// the cell got to, with the first already on the path
+	bool looped = false;
+	cell head, tail;
+
+	if (at_limit(w, depth)) {
+		put_ellipsis(w);
+		return;
+	}
+
+	w->path = &here;
+	put(w, "[");
+
+	for (;;) {
+		CHECK_INTERRUPT();
+		here.t = l;
+		looped |= same(l, s->loop);
+		write_element(w, (term){list_head(l.c, &head), l.ctx}, ++depth);
+		const term from = {list_tail(l.c, &tail), l.ctx}, next = resolve(w, from);
+
+		if (is_nil(next.c))
+			break;
+
+		if (on_path(w, next) || (w->cut_cycles && looped && same(next, s->loop))) {
+			put(w, "|");
+			put_cycle(w, from, next);
+			break;
+		}
+
+		if (!is_list(next.c)) {
+			put(w, "|");
+			write_element(w, from, depth);
+			break;
+		}
+
+		if (at_limit(w, depth)) {
+			put(w, "|...");
+			break;
+		}
+
+		// The rest as a string, unless it is only one char
+
+		if (s->ends && same(next, s->chars) && !is_nil(resolve(w, (term){list_tail(next.c, &head), next.ctx}).c)) {
+			put(w, "|\"");
+			put_chars(w, next);
+			put(w, "\"");
+			break;
+		}
+
+		put(w, ",");
+		l = next;
+	}
+
+	put(w, "]");
+	w->path = here.up;
+}
+
+// '.'(a,'.'(b,[])), a loop as it can be long
+
+static void write_list_canonical(writer *w, term l, unsigned depth)
+{
+	query *q = w->q;
+	const term loop = w->cut_cycles ? loop_start(w, l) : (term){0};
+	ancestor here = {w->path, l};
+	bool looped = false;
+	unsigned open = 0;
+	cell head, tail;
+
+	w->path = &here;
+
+	for (;;) {
+		CHECK_INTERRUPT();
+		here.t = l;
+		put(w, w->quote ? "'.'(" : ".(");
+		open++;
+
+		if (at_limit(w, ++depth)) {
+			put(w, "...,...");
+			break;
+		}
+
+		looped |= same(l, loop);
+		write_element(w, (term){list_head(l.c, &head), l.ctx}, depth);
+		put(w, ",");
+		const term from = {list_tail(l.c, &tail), l.ctx}, next = resolve(w, from);
+
+		if (looped && same(next, loop)) {
+			put_cycle(w, from, next);
+			break;
+		}
+
+		if (!is_list(next.c) || on_path(w, next)) {
+			write_element(w, from, depth);
+			break;
+		}
+
+		l = next;
+	}
+
+	while (open--)
+		put(w, ")");
+
+	w->path = here.up;
+}
+
+// Where a string stops in an answer, at a variable that has the rest of it: L = "ab"||I, I = "cd"||L (#890). One that
+// is _ in the query is written so if there is nothing more to say of it, or no end to it.
+
+static const char *rest_name(const writer *w, term from, term rest, char tmpbuf[256])
+{
+	unsigned var_num, n;
+	pl_ctx ctx;
+
+	if (!w->answer || !root_var(w->q, from, &var_num, &ctx))
+		return NULL;
+
+	if ((n = find_cycle(w->q, var_num, ctx)))
+		return cycle_slot_name(w->q, n, tmpbuf);
+
+	if (is_ref(from.c) ? from.c->val_ctx : from.ctx)
+		return NULL;
+
+	return is_anon(from.c) && (w->cyclic || is_var(rest.c)) ? "_" : reported_name(w->q, from.c->var_num);
+}
+
+// "abc", or "abc"||T with a tail of another kind
+
+__attribute__((noinline)) static void write_string(writer *w, term l, const spine *s, unsigned depth)
+{
+	query *q = w->q;
+	term from = l, next = l;
+	bool looped = false, cycle = false;
+	const char *name = NULL;
+	char tmpbuf[256];
+	cell head, tail;
+
+	if (at_limit(w, depth)) {
+		put_ellipsis(w);
+		return;
+	}
+
+	put(w, "\"");
+
+	if (is_string(l.c) && !q->max_depth) {
+		put_chars(w, l);
+		put(w, "\"");
+		return;
+	}
+
+	while (is_list(next.c) && !name && !cycle) {
+		if ((next.c != l.c) && at_limit(w, depth)) {
+			put(w, "\"||...");
+			w->end = END_SYMBOL;
+			return;
+		}
+
+		if (interrupt_pending(q) && check_interrupt(q))
+			return;
+
+		looped |= same(next, s->loop);
+		put_escaped(w, resolve(w, (term){list_head(next.c, &head), next.ctx}).c, '"');
+		from = (term){list_tail(next.c, &tail), next.ctx};
+		next = resolve(w, from);
+		name = rest_name(w, from, next, tmpbuf);
+		cycle = on_path(w, next) || (looped && same(next, s->loop));
+		depth++;
+	}
+
+	put(w, "\"");
+
+	if (name) {
+		put(w, "||");
+		put(w, name);
+	} else if (cycle) {
+		put(w, "||");
+		put_cycle(w, from, next);
+	} else if (is_var(next.c)) {
+		put(w, "||");
+		put_var(w, next);
+	} else if (!is_nil(next.c)) {
+		const op_form f = form_of(w, next);
+		put(w, "||");
+
+		if (!cut_short(w, from, next, at_limit(w, depth) && is_compound(next.c)))
+			write_nonvar(w, next, &f, f.pri || is_op_atom(w, next.c), depth);
+	}
+}
+
+// TERMS
+
+// Where the outermost write on this thread's stack began: one can come inside another, from portray/1
+
 static pl_thread_local char *g_print_base;
 
-// The writer recurses: stop at the depth limit or half the stack, which -O0 and ASan frames reach far sooner
-static bool print_too_deep(query *q, unsigned depth)
+// Past the depth limit, or half the stack, which -O0 and ASan frames reach far sooner
+
+static bool too_deep(const writer *w)
 {
-	uintptr_t base = (uintptr_t)g_print_base, here = (uintptr_t)__builtin_frame_address(0);
-	return (depth > q->depth_limit) || ((here < base) && ((base - here) / 512 > q->depth_limit));
+	const uintptr_t base = (uintptr_t)g_print_base, here = (uintptr_t)__builtin_frame_address(0);
+	const size_t limit = w->q->depth_limit;
+	return (w->level > limit) || ((here < base) && ((base - here) / 512 > limit));
 }
 
-static bool print_term_dispatch(query *q, cell *c, pl_ctx c_ctx, int running, int cons, unsigned depth, visit *visited)
-{
-	/* ISO/Cor.3 7.10.5 write_term decision tree (plus Trealla specials). */
+// Offer t to portray/1, and if it takes that write what it wrote. The hook may make atoms, so the pool is pinned under
+// C_STR()s held up the stack, and other threads aren't kept waiting on the lock while it runs.
 
-	if (print_too_deep(q, depth)) {
-		emit(q, "...");
-		q->cycle_error = q->print_cut = true;
-		q->last_thing = WAS_OTHER;
+static bool portrayed(writer *w, term t)
+{
+	query *q = w->q;
+	const ancestor *root = w->path;
+	const pl_ctx save_ctx = q->latest_ctx;
+	char *text;
+	size_t len;
+
+	while (root->up)
+		root = root->up;
+
+	g_atom_pins++;
+	prolog_unlock(q->pl);
+	const bool ok = portray_hook(q, t.c, t.ctx, root->t.c, root->t.ctx, &text, &len);
+	prolog_lock(q->pl);
+	g_atom_pins--;
+	q->latest_ctx = save_ctx;
+
+	if (!ok)
 		return false;
+
+	if (len) {
+		put_n(w, text, len);
+		w->end = is_symbol_char((unsigned char)text[len-1]) ? END_SYMBOL : END_OTHER;
 	}
 
-	// a1 / a2 — variables (variable_names leftmost; else _…)
-	if (is_var(c)) {
-		if (!dump_variable(q, c, c_ctx, running))
-			print_variable(q, c, c_ctx, running);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// Each nonvar subterm goes to portray/1 first, as in SWI, a list's elements and odd tail but not its spine
-	if (q->portrayed && portray_subterm(q, c, c_ctx, visited))
-		return true;
-
-	// THREAD OBJECTS
-
-	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_THREAD)) {
-		int n = get_smallint(c);
-		thread *t = find_thread_by_id(q->pl, n);
-
-		// A retired id has no entry any more. It still prints, as a
-		// thread - there is nothing left to say which kind it was.
-
-		if (!t) {
-			emit_sprintf(q, "'$thread'(%d)", (int)get_smallint(c));
-		} else if (t->is_queue_only) {
-			emit_sprintf(q, "'$queue'(%d)", (int)get_smallint(c));
-		} else if (t->is_mutex_only) {
-			emit_sprintf(q, "'$mutex'(%d)", (int)get_smallint(c));
-		} else {
-			emit_sprintf(q, "'$thread'(%d)", (int)get_smallint(c));
-		}
-
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// MAP
-
-	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_ENGINE)) {
-		emit_sprintf(q, "'$engine'(%d)", (int)get_smallint(c));
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// STREAM
-
-	if ((c->tag == TAG_INT) && (c->flags & FLAG_INT_STREAM)) {
-		emit_sprintf(q, "'$stream'(%d)", (int)get_smallint(c));
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// BLOB
-
-	if (is_foreign(c)) {
-		emit_sprintf(q, "'$%s'(%p)", GET_POOL(q, c->val_blob->type), (void*)c->val_blob->ptr);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	if (is_blob(c)) {
-		emit_sprintf(q, "'$blob'(%p)", c->val_ptr);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// NEGATIVE
-
-	if (is_negative_number(c)) {
-		if (q->last_thing == WAS_SYMBOL) {
-			emit(q, " ");
-			q->last_thing = WAS_SPACE;
-		}
-	}
-
-	// numbers
-	// RATIONAL
-
-	if (is_rational(c)) {
-		if (!emit_bigint(q, &c->val_bigint->irat.num, 10))
-			return false;
-
-		emit(q, q->st.m->flags.strict_iso ? " rdiv " : "r");
-
-		if (!emit_bigint(q, &c->val_bigint->irat.den, 10))
-			return false;
-
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// BIG INTEGER
-
-	if (is_bigint(c)) {
-		if (!emit_bigint(q, &c->val_bigint->ival, 10))
-			return false;
-
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// SMALL INTEGER
-
-	if (is_smallint(c)) {
-		emit_sprintf(q, "%lld", (long long)c->val_int);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// FLOAT
-
-	if (is_float(c)) {
-		// -0.0 prints as 0.0, but the term keeps its sign for copysign/2 and ~e
-		double f = c->val_float == 0.0 ? 0.0 : c->val_float;
-		char tmpbuf[256];
-
-		if (!q->json && !isnan(f) && !isinf(f))
-			reformat_float(tmpbuf, sizeof(tmpbuf), f, q->pl->float_concise);
-		else
-			snprintf(tmpbuf, sizeof(tmpbuf), "%.*g", 17, f);
-
-		emit(q, tmpbuf);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// strings (canonical / list / double_quotes)
-	if (is_string(c) && q->ignore_ops) {
-		print_string_canonical(q, c, depth + 1);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	if (is_string(c) && (!q->double_quotes || !dq_string_ok(q, c))) {
-		print_string_list(q, c, cons > 0, running, depth + 1);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// STRING / CHARS (Trealla double_quotes + #890)
-	if (print_chars_quoted(q, c, c_ctx, running, depth, visited))
-		return true;
-
-	// e2 — lists (ISO when !ignore_ops; canonical when ignore_ops)
-	if (is_iso_list(c)) {
-		print_list(q, c, c_ctx, running, cons > 0, depth+1, visited);
-		q->last_thing = WAS_OTHER;
-		return true;
-	}
-
-	// e1 $VAR / e3 {} / f canonical / h operators / atoms
-	return print_interned(q, c, c_ctx, running, depth, visited);
+	TPL_free(text);
+	return true;
 }
 
-// Whether user:portray/1 has clauses to offer subterms to
+static void write_any_list(writer *w, term t, unsigned depth)
+{
+	if (w->q->ignore_ops) {
+		write_list_canonical(w, t, depth);
+		return;
+	}
+
+	const spine s = is_string(t.c) ? (spine){0} : look_along(w, t);
+
+	// A string that loops would read back as one with a variable for its tail, so only an answer has those
+
+	if (is_string(t.c) ? w->strings && !is_codes(t.c) : s.chars.c && same(s.chars, t) && (w->answer || !s.loop.c))
+		write_string(w, t, &s, depth);
+	else
+		write_list(w, t, &s, depth);
+}
+
+static void write_nonvar(writer *w, term t, const op_form *f, bool brackets, unsigned depth)
+{
+	const ancestor me = {w->path, t};
+	const cell *c = t.c;
+
+	if (brackets)
+		put_open(w);
+
+	w->path = &me;
+	w->level++;
+
+	if (too_deep(w)) {
+		put_ellipsis(w);
+		w->cut = true;
+	} else if (w->q->portrayed && portrayed(w, t))
+		;
+	else if (is_handle(c))
+		put_handle(w, c);
+	else if (is_number(c))
+		put_number(w, c);
+	else if (is_list(c))
+		write_any_list(w, t, depth);
+	else if (!is_compound(c))
+		put_atom(w, c);
+	else if (f->pri)
+		write_operator(w, t, f, depth);
+	else
+		write_compound(w, t, depth);
+
+	w->level--;
+	w->path = me.up;
+
+	if (brackets) {
+		put(w, ")");
+		w->end = END_BRACKET;
+	}
+}
+
+// Bracketed if it is an operator term that binds looser than max_pri
+
+static void write_term(writer *w, term t, unsigned max_pri, unsigned depth)
+{
+	if (is_var(t.c)) {
+		put_var(w, t);
+		return;
+	}
+
+	const op_form f = form_of(w, t);
+	write_nonvar(w, t, &f, f.pri > max_pri, depth);
+}
+
+// ENTRY POINTS
 
 static bool has_portray(query *q)
 {
@@ -2799,73 +1528,73 @@ static bool has_portray(query *q)
 	return pr && pr->cnt;
 }
 
-// Render c into q->sb under the given options. Shared spine of the six
-// public entry points below, which differ only in these two flags, the
-// initial spacing state, and where the finished bytes go.
-//
-// The initial spacing state is not uniform and is preserved as it was:
-// the two plain-term writers that target an output sink start from
-// WAS_SPACE, the other four from WAS_OTHER. Making it uniform changes
-// output, so it stays a parameter.
+// c as text in q->sb: running is 0 for a clause's own cells, -1 for the tracer. False when it ran out of memory.
 
-static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canonical, int initial)
+static bool print_to_sb(query *q, cell *c, pl_ctx c_ctx, int running, bool canonical)
 {
 	if (canonical) {
 		q->ignore_ops = true;
 		q->quoted = 1;
 	}
 
-	q->last_thing = initial;
-	q->did_quote = false;
+	writer w = {
+		.q = q,
+		.deref = running,
+		.quote = (q->quoted > 0) || (!q->quoted && (running <= 0)),
+		.strings = q->double_quotes && (q->st.m->flags.double_quote_chars || q->ball_strings),
+		.answer = q->is_dump_vars,
+		.cyclic = running && is_compound(c) && is_cyclic_term(q, c, c_ctx)
+	};
+
+	w.cut_cycles = w.cyclic && (w.answer || !q->max_depth);		// SWI and Scryer unroll a cycle down to a max_depth given too
 	SB_init(q->sb);
 	const bool save_portrayed = q->portrayed;
-	if (q->portrayed && (!running || !has_portray(q))) q->portrayed = false;	// a copy for the hook needs real contexts
-
-	// priority(P): bracket a term whose operator binds looser than P
-
-	bool bracket = q->has_priority && op_binds_looser(q, c, c_ctx, running, q->write_priority);
-
-	if (bracket) { emit(q, "("); q->last_thing = WAS_OTHER; }
-	visit me = {.next = NULL, .c = c, .c_ctx = c_ctx};
-	bool save_cut = q->print_cut, save_cycles = q->print_cycles;
-	q->print_cut = false;
-	const bool cyclic = running && is_compound(c) && !q->is_dump_vars && is_cyclic_term(q, c, c_ctx);
-	q->print_cycles = cyclic && !q->max_depth;			// a max_depth given unrolls a cycle down to it, as SWI and Scryer do
+	q->portrayed = q->portrayed && running && has_portray(q);		// a copy for the hook needs real contexts
 	char *save_base = g_print_base;
-	if (!save_base) g_print_base = __builtin_frame_address(0);
+
+	if (!save_base)
+		g_print_base = __builtin_frame_address(0);
+
 	prolog_lock(q->pl);
-	print_term_dispatch(q, c, c_ctx, running, false, 0, &me);
+	write_term(&w, (term){c, c_ctx}, q->has_priority ? q->write_priority : 1200, 0);
 	prolog_unlock(q->pl);
 	g_print_base = save_base;
-	if (bracket) { emit(q, ")"); q->last_thing = WAS_OTHER; }
-
-	// Only a cycle or an answer dump may be cut off with ... silently
-	q->print_deep = q->print_cut && !q->is_dump_vars && !cyclic;
-	if (cyclic) q->cycle_error = true;
-	q->print_cut = save_cut;
-	q->print_cycles = save_cycles;
-
-	if (q->fullstop) { if (ends_in_symbol_char(q)) emit_char(q, ' '); emit_char(q, '.'); }	// + . and a= ... . read back, +. would not
-	if (q->nl) emit_char(q, '\n');
-	else if (q->fullstop) emit_char(q, ' ');			// a full stop ends in layout, as SWI and ECLiPSe, or a.b. follows
 	q->portrayed = save_portrayed;
+	stringbuf *sb = &q->sb_buf;
+	const int last = sb->dst > sb->buf ? (unsigned char)sb->dst[-1] : 0;
+	q->ends_in_symbol = is_symbol_char(last);
+	q->ends_in_quote = last == '\'';
+
+	// Only a cycle or an answer may be cut off with ... and nothing said
+
+	q->print_deep = w.cut && !w.answer && !w.cyclic;
+
+	if (w.cut || w.cyclic)
+		q->cycle_error = true;
+
+	// A full stop needs layout after it, or a.b. follows, and before it if +. would be another atom
+
+	if (q->fullstop)
+		sb_try_strcat(sb, q->ends_in_symbol ? " ." : ".");
+
+	if (q->nl || q->fullstop)
+		sb_try_putchar(sb, q->nl ? '\n' : ' ');
 
 	if (canonical) {
 		q->ignore_ops = false;
 		q->quoted = 0;
 	}
 
-	return !SB_oom(q->sb);
+	return !sb->oom;
 }
 
-// Hand q->sb over as a fresh allocation (a spare byte for dcg_expansion), or NULL when out of memory for the caller to report
-
-// Copied by length, not strcpy: the text holds a NUL wherever an atom it printed does.
+// Hand q->sb over as a fresh allocation, or NULL when out of memory for the caller to report. By length, as an atom
+// printed can hold a NUL.
 
 static char *sb_take(query *q, bool ok, size_t *len)
 {
-	size_t n = SB_strlen(q->sb);
-	char *buf = ok ? TPL_malloc(n+2+1) : NULL;	// room for the "\n." a reparse appends
+	const size_t n = SB_strlen(q->sb);
+	char *buf = ok ? TPL_malloc(n+2+1) : NULL;		// room for the "\n." a reparse appends
 
 	if (buf) {
 		memcpy(buf, SB_cstr(q->sb), n);
@@ -2879,9 +1608,8 @@ static char *sb_take(query *q, bool ok, size_t *len)
 	return buf;
 }
 
-// Write q->sb out and release it. Writes through str when given one,
-// else straight to fp; the two report a write error differently, a
-// stream being closed and named in the error term.
+// Write q->sb out and release it, through str when given one, else straight to fp. The two report a write error
+// differently, a stream being closed and named in the error term.
 
 static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 {
@@ -2891,17 +1619,15 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	}
 
 	const char *src = SB_cstr(q->sb);
-	ssize_t len = SB_strlen(q->sb);
+	size_t len = SB_strlen(q->sb);
 
 	while (len) {
-		size_t nbytes = str ? stream_write(q, src, len, str) : fwrite(src, 1, len, fp);
+		const size_t nbytes = str ? stream_write(q, src, len, str) : fwrite(src, 1, len, fp);
+
+		// A non-task socket is non-blocking (see bif_net.c), so writing nothing is routinely EAGAIN, the peer's
+		// receive window being full: wait for room, where an error closes the stream.
 
 		if (!nbytes && str && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)) && ferror(fp)) {
-			// A non-task socket is non-blocking now (see bif_net.c), so a
-			// zero-progress write here is routinely just EAGAIN - the
-			// peer's receive window is full, not a real error. Waiting
-			// for room is far cheaper than the alternative below, which
-			// closes the stream outright.
 			clearerr(fp);
 
 			if (tpl_wait_fd_writable(q, fileno(str->fp_out)))
@@ -2919,11 +1645,11 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 			if (!str)
 				return throw_error(q, q->st.instr, q->st.cur_ctx, "existence_error", "stream");
 
-			cell tmp_err;
-			make_int(&tmp_err, str->idx);
-			tmp_err.flags |= FLAG_INT_STREAM;
+			cell tmp;
+			make_int(&tmp, str->idx);
+			tmp.flags |= FLAG_INT_STREAM;
 			stream_close(q, str->idx);
-			return throw_error(q, &tmp_err, q->st.cur_ctx, "existence_error", "stream");
+			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "stream");
 		}
 
 		len -= nbytes;
@@ -2931,6 +1657,7 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	}
 
 	// A regular file flushes as its buffer fills and on close, as in SWI; flushing every term was 17% of LPTP's time
+
 	if (!str || !str->is_file)
 		fflush(fp);
 
@@ -2938,46 +1665,53 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	return true;
 }
 
-char *print_canonical_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
+static bool to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running, bool canonical)
 {
-	bool ok = print_to_sb(q, c, c_ctx, running, true, WAS_OTHER);
-	return sb_take(q, ok, NULL);
-}
+	const bool ok = print_to_sb(q, c, c_ctx, running, canonical);
 
-static bool throw_print_deep(query *q)
-{
-	SB_free(q->sb);
-	return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
-}
-
-bool print_canonical_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
-{
-	bool ok = print_to_sb(q, c, c_ctx, running, true, WAS_OTHER);
-
-	if (q->print_deep)
-		return throw_print_deep(q);
+	if (q->print_deep) {
+		SB_free(q->sb);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+	}
 
 	return sb_flush(q, str, str->fp_out, ok);
 }
 
+bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
+{
+	return to_stream(q, str, c, c_ctx, running, false);
+}
+
+bool print_canonical_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
+{
+	return to_stream(q, str, c, c_ctx, running, true);
+}
+
+bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running)
+{
+	return sb_flush(q, NULL, fp, print_to_sb(q, c, c_ctx, running, false));
+}
+
 bool print_canonical(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running)
 {
-	bool ok = print_to_sb(q, c, c_ctx, running, true, WAS_OTHER);
-	return sb_flush(q, NULL, fp, ok);
+	return sb_flush(q, NULL, fp, print_to_sb(q, c, c_ctx, running, true));
+}
+
+// With its length in bytes, for a caller that keeps a NUL the text may hold
+
+char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t *len)
+{
+	return sb_take(q, print_to_sb(q, c, c_ctx, running, false), len);
 }
 
 char *print_term_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 {
-	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_OTHER);
-	return sb_take(q, ok, NULL);
+	return print_term_to_strbufn(q, c, c_ctx, running, NULL);
 }
 
-// The same, with the length in bytes, for a caller that keeps a NUL the text may hold.
-
-char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t *len)
+char *print_canonical_to_strbuf(query *q, cell *c, pl_ctx c_ctx, int running)
 {
-	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_OTHER);
-	return sb_take(q, ok, len);
+	return sb_take(q, print_to_sb(q, c, c_ctx, running, true), NULL);
 }
 
 // A ball as text, for an engine or callback to hand on, which parse_to_heap() reads back: quoted, and its strings in
@@ -2987,28 +1721,12 @@ char *print_term_to_strbufn(query *q, cell *c, pl_ctx c_ctx, int running, size_t
 char *print_ball_to_strbuf(query *q, cell *c, pl_ctx c_ctx)
 {
 	q->fullstop = q->nl = false;
-	q->parens = q->numbervars = true;
-	q->quoted = true;
+	q->numbervars = true;
+	q->quoted = 1;
 	q->double_quotes = q->ball_strings = true;
 	char *s = print_term_to_strbuf(q, c, c_ctx, 1);
 	clear_write_options(q);
 	return s;
-}
-
-bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)
-{
-	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_SPACE);
-
-	if (q->print_deep)
-		return throw_print_deep(q);
-
-	return sb_flush(q, str, str->fp_out, ok);
-}
-
-bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running)
-{
-	bool ok = print_to_sb(q, c, c_ctx, running, false, WAS_SPACE);
-	return sb_flush(q, NULL, fp, ok);
 }
 
 void partial_clear_write_options(query *q)
@@ -3016,9 +1734,7 @@ void partial_clear_write_options(query *q)
 	q->max_depth = q->pl->def_max_depth;
 	q->quoted = 0;
 	q->nl = q->fullstop = q->varnames = q->ignore_ops = q->has_priority = false;
-	q->parens = q->numbervars = q->json = q->double_quotes = q->ball_strings = false;
-	q->portrayed = false;
-	q->last_thing = WAS_OTHER;
+	q->numbervars = q->json = q->double_quotes = q->ball_strings = q->portrayed = false;
 	q->variable_names = NULL;
 	q->cycle_error = false;
 }
@@ -3028,7 +1744,6 @@ void clear_write_options(query *q)
 	partial_clear_write_options(q);
 	q->print_idx = q->name_idx = 0;
 
-	// Only what was actually handed out, not a fixed 8KB.
 	if (q->ignores)
 		memset(q->ignores, 0, q->ignores_alloc * sizeof(bool));
 }

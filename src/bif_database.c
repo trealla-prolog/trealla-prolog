@@ -1399,7 +1399,7 @@ void save_db(stream *str, query *q)
 			clear_write_options(q);
 			print_term_to_stream(q, str, r->cl.cells, 0, 0);
 
-			if (q->last_thing == WAS_SYMBOL)
+			if (q->ends_in_symbol)
 				stream_write(q, " ", 1, str);
 
 			stream_write(q, ".\n", 2, str);

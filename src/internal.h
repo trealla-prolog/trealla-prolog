@@ -1154,6 +1154,13 @@ typedef struct {
 	uint32_t gen;
 } unify_seen_pair;
 
+// A name the writer made up for a variable, _A being 0, and where that was when named: NO_NAME_CTX if not a running one.
+typedef struct {
+	pl_idx slot_num;
+	pl_ctx ctx;
+	unsigned var_num, name;
+} named_var;
+
 // A variable's visit stamp for the walk in progress, beside its slot rather than in it (see get_vgen).
 typedef struct {
 	const slot *e;
@@ -1255,7 +1262,7 @@ struct query_ {
 
 	// Name numbers already spoken for by variables the user wrote as _A,
 	// _B1 and so on, so a generated name never collides with a source
-	// one - see get_slot_name(). Was a flat bool[MAX_IGNORES]: 8KB per
+	// one - see made_up_name(). Was a flat bool[MAX_IGNORES]: 8KB per
 	// query, and an 8KB memset every time the write options were
 	// cleared, for a set that is usually a few dozen entries. Grown on
 	// demand through ignore_name(), and freed with the query.
@@ -1271,9 +1278,6 @@ struct query_ {
 
 	struct { uint32_t var_num; pl_ctx ctx; } cycle_vars[MAX_CYCLE_VARS];
 	unsigned num_cycle_vars;
-
-	const cell *dump_var_cell;
-	pl_ctx dump_var_cell_ctx;
 
 	uint64_t total_goals, total_backtracks, total_retries, total_matches, total_inferences;
 	uint64_t inference_limit;				// call_with_inference_limit/3's, against total_goals; 0 for none
@@ -1305,14 +1309,12 @@ struct query_ {
 	uint64_t cpu_time;					// time/1 baseline, kept out of st so it survives backtracking
 	uint64_t time_cpu_last_started, future;
 	unsigned max_depth, eval_depth, print_idx, tab_idx, dump_var_num;
-	unsigned name_idx;		// next free generated-name number, see get_slot_name()
+	unsigned name_idx;		// next free generated-name number, see made_up_name()
 	unsigned write_priority;	// priority(P), when has_priority
 	unsigned depth_limit;	// g_max_depth for the stack it runs on, copied as reading a thread local costs a call on macOS
 	uintptr_t eval_floor;	// how far down the stack the current is/2 or comparison may go (DEBUG builds)
-	pl_idx *tab1, *tab2;
-	pl_ctx *tab_ctx;		// where each named variable was when named, NO_NAME_CTX if not a running one
-	unsigned *tab_var;
-	unsigned tabs_alloc;
+	named_var *names;		// those made up so far, print_idx of them
+	unsigned names_alloc;
 	unsigned varno, tab0_varno, cur_engine, cur_chan, my_chan;
 
 	// A task's own mailbox: list of task_msg nodes (bif_tasks.c),
@@ -1369,12 +1371,10 @@ struct query_ {
 	bool deferred_frees;					// an unwind kept bigints back, or a builtin holds streams, for the run loop to release
 	int held_streams[4];					// the streams the builtin running holds, see stream_hold()
 	unsigned held_cnt;
-	enum { WAS_OTHER, WAS_SPACE, WAS_COMMA, WAS_SYMBOL } last_thing;
 	bool oom:1;
 	bool in_throw:1;
 	bool done:1;
 	bool noskip:1;
-	bool parens:1;
 	bool in_attvar_print:1;
 	bool lists_ok:1;
 	bool fail_on_retry:1;
@@ -1389,9 +1389,9 @@ struct query_ {
 	bool do_dump_vars:1;
 	bool is_dump_vars:1;
 	bool portray_vars:1;
-	bool print_cut:1;					// the writer stopped at its depth limit
-	bool print_deep:1;					// on an acyclic term, so the user-facing writers raise resource_error(stack)
-	bool print_cycles:1;				// the term being written is cyclic: ... closes each cycle where it starts again
+	bool print_deep:1;					// the last term written was cut short by the stack, which the user-facing writers raise resource_error(stack) for
+	bool ends_in_symbol:1;				// and its text ends in a symbol character, which a full stop would join
+	bool ends_in_quote:1;				// or in a quote
 	bool status:1;
 	bool no_recov:1;
 	bool no_tco:1;						// the last unification refers into the current frame: a tail call may not reuse it
@@ -1423,7 +1423,6 @@ struct query_ {
 	bool run_init:1;
 	bool varnames:1;
 	bool listing:1;
-	bool did_quote:1;
 	bool is_input:1;
 	bool is_engine:1;
 	bool is_callback:1;					// runs a foreign callback's goal: an uncaught ball is kept in engine_ball, not printed
@@ -1823,7 +1822,7 @@ cell *list_tail(cell *l, cell *tmp);
 
 enum clause_type { DO_CLAUSE, DO_CLAUSE_STATIC, DO_RETRACT, DO_RETRACTALL };
 
-char *formatted(const char *src, int srclen, bool dq, bool json);
+char *formatted(const char *src, size_t len);
 char *slicedup(const char *s, size_t n);
 int slicecmp(const char *s1, size_t len1, const char *s2, size_t len2);
 uint64_t wall_time_in_usec(void);

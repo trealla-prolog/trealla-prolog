@@ -4943,7 +4943,7 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 		srclen = C_STRLEN(q, p_chars);
 	} else if (!check_list(q, p_chars, p_chars_ctx, &is_partial, NULL)) {
 		return throw_error(q, p_chars, p_chars_ctx, "type_error", "list");
-	} else if ((srclen = scan_is_chars_list2(q, p_chars, p_chars_ctx, false, &has_var, &is_partial, NULL)) > 0) {
+	} else if ((srclen = scan_is_chars_list2(q, p_chars, p_chars_ctx, false, &has_var, &is_partial)) > 0) {
 		if (!srclen)
 			return throw_error(q, p_chars, p_chars_ctx, "type_error", "character");
 
@@ -5076,7 +5076,7 @@ static bool bif_read_term_from_chars_3(query *q)
 		src[len] = '\0';
 	} else if (!check_list(q, p_chars, p_chars_ctx, &is_partial, NULL)) {
 		return throw_error(q, p_chars, p_chars_ctx, "type_error", "list");
-	} else if ((len = scan_is_chars_list2(q, p_chars, p_chars_ctx, false, &has_var, &is_partial, NULL)) > 0) {
+	} else if ((len = scan_is_chars_list2(q, p_chars, p_chars_ctx, false, &has_var, &is_partial)) > 0) {
 		if (!len)
 			return throw_error(q, p_chars, p_chars_ctx, "type_error", "character");
 
@@ -7726,7 +7726,7 @@ static bool rs_char_set(query *q, cell *p, pl_ctx p_ctx, char **buf, size_t *len
 
 	if (is_list(p) && !is_cyclic_term(q, p, p_ctx)) {
 		bool has_var = false, is_partial = false;
-		size_t n = scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial, NULL);
+		size_t n = scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial);
 
 		if (has_var || is_partial)
 			return throw_error(q, p, p_ctx, "instantiation_error", "args_not_sufficiently_instantiated");

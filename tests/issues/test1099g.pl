@@ -87,13 +87,13 @@
    inputs("writeq(0xamod 2)."), peeks("\n"), outputs("10 mod 2"), G_0 = writeq(10 mod 2).
 
 ?- read(G_0), G_0.
-   inputs("writeq(+1^2)."), peeks("\n"), outputs("+ 1^2"), G_0 = writeq(+(1^2)).
+   inputs("writeq(+1^2)."), peeks("\n"), outputs("+1^2"), G_0 = writeq(+(1^2)).
 
 ?- setup_call_cleanup(true, (read(G_0), G_0), op(0,xfy,'.')).
-   inputs("op(9,xfy,.), writeq(-[1])."), peeks("\n"), outputs("- [1]"), G_0 = (op(9,xfy,'.'),writeq(-[1])).
+   inputs("op(9,xfy,.), writeq(-[1])."), peeks("\n"), outputs("-[1]"), G_0 = (op(9,xfy,'.'),writeq(-[1])).
 
 ?- setup_call_cleanup(true, (read(G_0), G_0), op(0,xf,'$VAR')).
-   inputs("op(9,xf,'$VAR'), writeq(- '$VAR'(0))."), peeks("\n"), outputs("- A"), G_0 = (op(9,xf,'$VAR'),writeq(-('$VAR'(0)))).
+   inputs("op(9,xf,'$VAR'), writeq(- '$VAR'(0))."), peeks("\n"), outputs("-A"), G_0 = (op(9,xf,'$VAR'),writeq(-('$VAR'(0)))).
 
 ?- read(G_0), G_0.
    inputs("writeq(00'+'1)."), peeks("\n"), outputs("0+1"), G_0 = writeq(0+1).
@@ -105,7 +105,7 @@
    inputs("writeq(//*.*/)."), peeks("\n"), outputs("//*.*/"), G_0 = writeq('//*.*/').
 
 ?- setup_call_cleanup(op(100,xfy,'.'), (read(G_0), G_0), op(0,xfy,'.')).
-   inputs("/**/ writeq(-[1])."), peeks("\n"), outputs("- [1]"), G_0 = writeq(-[1]).
+   inputs("/**/ writeq(-[1])."), peeks("\n"), outputs("-[1]"), G_0 = writeq(-[1]).
 
 ?- read(G_0), G_0.
    inputs("writeq('\\^J').\n"), syntax_error(...).

@@ -17,13 +17,13 @@ a|b    same
 (a^b)xf    same
 (a xf)xf    same
 (1**2)'x!'    same
-v!leq w
-1!leq 2
+v !leq w
+1 !leq 2
 1 a b 2
 !neg a
 !neg A
 b x!
-1 2
+1  2
 c(v '!leq' w).
 c('!neg' a).
 c(b 'x!').

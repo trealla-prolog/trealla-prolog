@@ -58,7 +58,7 @@ bool find_goal_expansion(module *m, cell *c);
 bool find_goal_expansion_specific(module *m, cell *c);
 bool search_goal_expansion(module *m, cell *c);
 void create_goal_expansion(module *m, cell *c);
-bool needs_quoting(module *m, const char *src, int srclen);
+bool needs_quoting(const char *src, size_t len);
 void process_clause(module *m, clause *cl);
 void process_module(module *m);
 void mark_tail_positions(cell *body);

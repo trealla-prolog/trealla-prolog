@@ -1864,7 +1864,7 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 		return true;
 
 	SB(pr);
-	char *qname = formatted(C_STR(m, as), C_STRLEN(m, as), false, false);
+	char *qname = formatted(C_STR(m, as), C_STRLEN(m, as));
 	SB_sprintf(pr, "meta_predicate('%s'(", qname);		// quoted, or 't not' reads as an operator
 	TPL_free(qname);
 	cell *key = pr->meta_args + 1;
@@ -2150,7 +2150,7 @@ static void note_op_name(prolog *pl, const char *name)
 	pl_publish_barrier();		// the bits before the entry they describe
 }
 
-// The tokenizer asks this of nearly every token, and nearly no token is an operator.
+// The tokenizer asks this of nearly every token, and the writer of nearly every term, and nearly none is an operator.
 
 static bool any_op_name(const prolog *pl, const char *name)
 {
@@ -2532,6 +2532,11 @@ static unsigned match_op_internal(const module *m, const char *name, unsigned *s
 
 unsigned match_op(module *m, const char *name, unsigned *specifier, unsigned arity)
 {
+	if (!any_op_name(m->pl, name)) {
+		if (specifier) *specifier = 0;
+		return 0;
+	}
+
 	module *user_m = m->pl->user_m;
 
 	if (!user_m || (m == user_m))
