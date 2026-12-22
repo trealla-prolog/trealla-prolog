@@ -141,7 +141,7 @@ race(Op) :-
 	thread_create((socket_server_accept(S, _, X, []), catch(read_term(X, _, []), _, true), catch(close(X), _, true)), A, []),
 	socket_client_open('127.0.0.1':Port, C, []),
 	thread_create(catch((repeat, op(Op, C), fail), error(E, _), (functor(E, N, _), thread_exit(N))), T, []),
-	close(C),
+	catch(close(C), _, true),	% gone already if Op is close
 	thread_join(T, St),
 	thread_join(A, _),
 	close(S),

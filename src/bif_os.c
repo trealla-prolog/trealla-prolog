@@ -1063,6 +1063,7 @@ static bool bif_popen_4(query *q)
 		sl_app(str->alias, DUP_STRING(q, alias), NULL);
 
 	str->fp_out = str->fp;
+	stream_ready(str);
 	cell tmp;
 	make_int(&tmp, n);
 	tmp.flags |= FLAG_INT_STREAM;
@@ -1497,6 +1498,7 @@ static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actio
 	q->pl->streams[n].is_pipe = true;
 	q->pl->streams[n].binary = binary;
 	CHECKED(q->pl->streams[n].mode = TPL_strdup(to_child ? "write" : "read"));
+	stream_ready(&q->pl->streams[n]);
 	*out_n = n;
 	return true;
 }
@@ -2401,11 +2403,14 @@ done:
 
 	// Our ends of pipes go too when there is no child to talk to.
 
-	if (!created) {
-		for (int i = 0; i < 3; i++) {
-			if (our_n[i] >= 0)
-				unwind_stream(q, our_n[i]);
-		}
+	for (int i = 0; i < 3; i++) {
+		if (our_n[i] < 0)
+			continue;
+
+		if (created)
+			stream_ready(&q->pl->streams[our_n[i]]);
+		else
+			unwind_stream(q, our_n[i]);
 	}
 
 	if (!attempted)

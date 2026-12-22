@@ -859,13 +859,14 @@ struct stream_ {
 	size_t str_pos;						// an open_string/2 stream's read offset into sb
 	int unget_ch, srclen, chan, idx, port;	// unget_ch only while has_unget, see stream_unget()
 	bool has_unget;						// a plain bool, not a bitfield sharing a word with flags other code writes
-	unsigned gen;						// bumped each time the slot is opened, see stream_write()
+	pl_atomic unsigned gen;				// bumped each time the slot is opened, see stream_write()
 	unsigned rows, cols;
 	uint8_t level, eof_action;
 	pl_atomic bool is_closing;			// set before a socket's shutdown, for an accept it wakes
 	int busy;							// builtins holding it, see stream_hold(): changed by __atomic builtins alone
 	pl_atomic bool close_pending;		// closed, perhaps while another thread's builtin held it, see stream_close()
 	bool torn;							// ... and freed now, or claimed for that by the last to let go
+	pl_atomic bool building;			// given out by new_stream() and not yet a whole stream, see stream_ready()
 	bool is_active:1;
 	bool at_end_of_file:1;
 	bool bom:1;

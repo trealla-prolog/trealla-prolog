@@ -340,6 +340,7 @@ static bool bif_sys_server_3(query *q)
 	if (!str->ssl && q->is_task)
 		tpl_set_nonblocking(str);
 
+	stream_ready(str);
 	cell tmp;
 	make_int(&tmp, n);
 	tmp.flags |= FLAG_INT_STREAM;
@@ -488,6 +489,7 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	// retry, which a non-task read handles inline instead (see
 	// tpl_getline()/retry_getc() in network.c/bif_streams.c).
 	tpl_set_nonblocking(str2);
+	stream_ready(str2);
 
 	if (!str->ssl && q->is_task) {
 		CHECKED(push_choice(q));
@@ -770,6 +772,7 @@ static bool bif_sys_client_5(query *q)
 	// Always non-blocking now, TLS too, not just for a task - see the
 	// matching comment in bif_sys_accept_2() above.
 	tpl_set_nonblocking(str);
+	stream_ready(str);
 
 	cell tmp;
 	make_string(&tmp, hostname);

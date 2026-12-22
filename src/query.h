@@ -176,6 +176,7 @@ bool is_acyclic_term(query *q, cell *p1, pl_ctx p1_ctx);
 bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx);
 size_t slicecpy(char *dst, size_t dstlen, const char *src, size_t len);
 int new_stream(prolog *pl);
+void stream_ready(stream *str);
 int get_stream(query *q, cell *p1);
 int get_stream_or_engine(query *q, cell *p1);
 int get_input_stream(query *q, cell *p1);

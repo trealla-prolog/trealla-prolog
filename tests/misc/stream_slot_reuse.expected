@@ -1,0 +1,4 @@
+flush_output on a handle closed, its slot reused: ok
+write on a handle closed, its slot reused: ok
+close on a handle closed, its slot reused: ok
+a name looked up as files close: ok

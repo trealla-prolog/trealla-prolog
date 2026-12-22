@@ -370,7 +370,7 @@ int get_named_stream(prolog *pl, const char *name, size_t len)
 	for (int i = 0; i < MAX_STREAMS; i++) {
 		stream *str = &pl->streams[i];
 
-		if (!str->fp || !str->alias || str->close_pending)
+		if (str->building || !str->fp || !str->alias || str->close_pending)
 			continue;
 
 		if (sl_get(str->alias, name, NULL)) {
@@ -403,15 +403,22 @@ static bool stream_held(const query *q, int n)
 
 // A socket or a pipe, which a builtin may wait on, is held till the builtin returns; held first and then looked at,
 // so a close by another thread either sees the hold or is seen here. One this builtin held already stays its own,
-// though closed since, as its type check looked it up first.
+// though closed since, as its type check looked it up first. A slot is reused at once, so a handle another thread
+// closed can name one being built, or built since the lookup began: closed too, as it isn't the stream asked for.
 
 static int held_stream(query *q, int n)
 {
 	if (stream_held(q, n))
 		return n;
 
+	const stream *str = &q->pl->streams[n];
+	unsigned gen = str->gen;
+
+	if (str->building)
+		return -1;
+
 	stream_hold(q, n);
-	return q->pl->streams[n].close_pending ? -1 : n;
+	return !str->fp || str->close_pending || str->building || (str->gen != gen) ? -1 : n;
 }
 
 // An engine's slot too, for the engine builtins and stream_property/2
@@ -551,6 +558,8 @@ int new_stream(prolog *pl)
 		if (str->is_active || __atomic_load_n(&str->busy, __ATOMIC_SEQ_CST))
 			continue;
 
+		str->building = true;			// first, and then gen: see held_stream()
+		str->gen++;
 		str->timeout_ms = -1;
 		str->timed_out = false;
 		str->is_closing = false;
@@ -579,13 +588,20 @@ int new_stream(prolog *pl)
 		str->invalid_pending = false;
 		str->fp = str->fp_in = str->fp_out = NULL;
 		str->is_active = true;
-		str->gen++;
 		prolog_unlock(pl);
 		return i;
 	}
 
 	prolog_unlock(pl);
 	return -1;
+}
+
+// The stream in a slot new_stream() gave out is whole, so handles and names may find it. One given up on before that
+// needs no call.
+
+void stream_ready(stream *str)
+{
+	str->building = false;
 }
 
 // isatty() is a syscall, and it was on the path of every line read. It only decides whether to write an
@@ -742,7 +758,7 @@ bool is_closed_stream(prolog *pl, cell *p1)
 
 	stream *str = &pl->streams[get_smallint(p1)];
 
-	if (str->fp && !str->close_pending)
+	if (str->fp && !str->close_pending && !str->building)
 		return false;
 
 	return true;
@@ -1130,7 +1146,7 @@ static bool bif_iso_stream_property_2(query *q)
 	GET_NEXT_ARG(p1,any);
 
 	if (!is_var(pstr) && (get_stream_or_engine(q, pstr) < 0)) {
-		if (is_closed_stream(q->pl, pstr))
+		if ((pstr->tag == TAG_INT) && (pstr->flags & FLAG_INT_STREAM))
 			return throw_error(q, pstr, q->st.cur_ctx, "existence_error", "stream");
 		else
 			return throw_error(q, pstr, q->st.cur_ctx, "domain_error", "stream");
@@ -1146,7 +1162,7 @@ static bool bif_iso_stream_property_2(query *q)
 		clear_streams_properties(q);
 
 		for (int i = 0; i < MAX_STREAMS; i++) {
-			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending)
+			if (!q->pl->streams[i].fp || q->pl->streams[i].close_pending || q->pl->streams[i].building)
 				continue;
 
 			add_stream_properties(q, i);
@@ -1780,6 +1796,8 @@ static bool bif_iso_open_4(query *q)
 	else if (alias)
 		sl_app(str->alias, DUP_STRING(q, alias), NULL);
 
+	stream_ready(str);
+
 	if (!is_alias) {
 		cell tmp ;
 		make_int(&tmp, n);
@@ -1801,7 +1819,8 @@ void stream_unmap(void *addr, size_t len)
 #endif
 }
 
-// Takes the stream off what names it: the current streams, the user aliases it held and its properties.
+// Takes the stream off what names it: the current streams, the user aliases it held and its properties. Aliases change
+// under the lock get_named_stream() reads every stream's under.
 
 static void stream_unname(query *q, int n)
 {
@@ -1815,6 +1834,8 @@ static void stream_unname(query *q, int n)
 
 	if ((int)q->pl->current_error == n)
 		q->pl->current_error = 2;
+
+	prolog_lock(q->pl);
 
 	if (sl_get(str->alias, "user_input", NULL)) {
 		stream *str2 = &q->pl->streams[0];
@@ -1831,12 +1852,13 @@ static void stream_unname(query *q, int n)
 		sl_app(str2->alias, TPL_strdup("user_error"), NULL);
 	}
 
+	prolog_unlock(q->pl);
 	del_stream_properties(q, n);
 }
 
 // Closes the stream itself and frees what it holds, leaving the slot free: false if the close failed.
 
-static bool stream_shut(stream *str)
+static bool stream_shut(query *q, stream *str)
 {
 	bool ok = true;
 
@@ -1848,13 +1870,19 @@ static bool stream_shut(stream *str)
 	} else
 		ok = !tpl_close(str);
 
-	sl_destroy(str->alias);
+	// Taken off the stream under the lock, as a lookup by name in another thread may be reading them.
+
+	prolog_lock(q->pl);
+	skiplist *alias = str->alias;
+	char *filename = str->filename;
 	str->alias = NULL;
+	str->filename = NULL;
 	str->fp_in = str->fp_out = NULL;
+	prolog_unlock(q->pl);
+	sl_destroy(alias);
+	TPL_free(filename);
 	TPL_free(str->mode);
 	str->mode = NULL;
-	TPL_free(str->filename);
-	str->filename = NULL;
 	TPL_free(str->addr);
 	str->addr = NULL;
 	TPL_free(str->data);
@@ -1870,7 +1898,9 @@ static bool stream_shut(stream *str)
 	str->wbuf_owner = NULL;
 	str->wbuf_len = str->wbuf_pos = 0;
 	str->at_end_of_file = true;
+	prolog_lock(q->pl);				// last, and under new_stream()'s lock, so it finds all of the above done
 	str->is_active = false;
+	prolog_unlock(q->pl);
 	return ok;
 }
 
@@ -1881,7 +1911,7 @@ static void stream_free(query *q, int n)
 	stream *str = &q->pl->streams[n];
 	parser_destroy(str->p);
 	str->p = NULL;
-	stream_shut(str);
+	stream_shut(q, str);
 }
 
 #if USE_THREADS
@@ -1979,7 +2009,7 @@ bool stream_close(query *q, int n)
 	stream_unname(q, n);
 	ws_detach(q->pl, str);
 
-	if (!stream_shut(str))
+	if (!stream_shut(q, str))
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "system_error", strerror(errno));
 
 	return true;
@@ -2041,6 +2071,7 @@ static bool bif_open_string_2(query *q)
 	CHECKED(str->mode = TPL_strdup("read"));
 	str->eof_action = eof_action_eof_code;
 	str->srclen = 0;
+	stream_ready(str);
 	cell c;
 	make_int(&c, n);
 	c.flags |= FLAG_INT_STREAM;
@@ -8822,7 +8853,9 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 		} else if (!CMP_STRING_TO_CSTR(q, name, "current_error")) {
 			q->pl->current_error = n;
 		} else {
+			prolog_lock(q->pl);
 			int n2 = get_named_stream(q->pl, C_STR(q, name), C_STRLEN(q, name));
+			bool refused = false;
 
 			// The three standard aliases move to the new stream, as in SWI:
 			// pointing user_output or user_error at a stream of one's own is
@@ -8845,6 +8878,11 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 				sl_del(q->pl->streams[n2].alias, C_STR(q, name));
 				sl_app(str->alias, DUP_STRING(q, name), NULL);
 			} else
+				refused = true;
+
+			prolog_unlock(q->pl);
+
+			if (refused)
 				return throw_error(q, c, c_ctx, "permission_error", "modify,stream_alias");
 		}
 	} else if (!CMP_STRING_TO_CSTR(q, c, "type")) {

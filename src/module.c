@@ -4248,7 +4248,11 @@ static module *load_source(module *m, const char *filename, bool including, bool
 			snprintf(tmpbuf, sizeof(tmpbuf), "user");
 			filename = set_loaded(m, tmpbuf, orig_filename, 0);
 
-			if (!sl_get(str->alias, "user_input", NULL))
+			prolog_lock(m->pl);
+			bool is_input = sl_get(str->alias, "user_input", NULL);
+			prolog_unlock(m->pl);
+
+			if (!is_input)
 				continue;
 
 			for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr))

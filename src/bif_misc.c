@@ -152,6 +152,7 @@ static bool bif_engine_create_4(query *q)
 	dup_cells(str->pattern, xp1, xp1->num_cells);
 	CHECKED(push_fail_on_retry_with_barrier(q));
 	q->st.instr = tmp;
+	stream_ready(str);
 	return true;
 }
 
