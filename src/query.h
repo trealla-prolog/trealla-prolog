@@ -85,6 +85,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enu
 void call_attrs(query *q, cell *attrs);
 bool check_redo(query *q);
 const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256]);
+const char *answer_name(query *q, cell *c, pl_ctx c_ctx);
 void dump_vars(query *q, bool partial);
 int check_interrupt(query *q);
 bool has_expired_alarm(query *q);

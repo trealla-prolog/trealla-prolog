@@ -441,16 +441,24 @@ void dump_vars(query *q, bool partial)
 			ignore_name(q, j);
 	}
 
-	// Build the var-names list for dumping vars...
+	// Name = Var for each variable, which also names one of a predicate's that it is bound to: first those reported,
+	// then under -q the ones with a _
 
 	init_tmp_heap(q);
 
-	for (unsigned i = 0; i < p->num_vars; i++) {
-		cell tmp[3];
-		make_instr(tmp, g_eq_s, NULL, 2, 2);
-		make_atom(tmp+1, vartab_off(p, i));
-		make_var(tmp+2, g_anon_s, i);
-		append_list(q, tmp);
+	for (int hidden = 0; hidden <= 1; hidden++) {
+		for (unsigned i = 0; i < p->num_vars; i++) {
+			const char *name = GET_POOL(q, vartab_off(p, i));
+
+			if (!strcmp(name, "_") || !strcmp(name, "__G_") || ((q->pl->quiet && (*name == '_')) != hidden))
+				continue;
+
+			cell tmp[3];
+			make_instr(tmp, g_eq_s, NULL, 2, 2);
+			make_atom(tmp+1, vartab_off(p, i));
+			make_var(tmp+2, vartab_off(p, i), i);
+			append_list(q, tmp);
+		}
 	}
 
 	// Now go through the variables (slots actually) and
@@ -482,14 +490,11 @@ void dump_vars(query *q, bool partial)
 		cell *c = deref(q, &e->c, 0);
 		pl_ctx c_ctx = q->latest_ctx;
 
-		if (is_var(c) && is_anon(c))
-			continue;
+		if (is_var(c)) {
+			const char *name = answer_name(q, c, c_ctx);
 
-		if (is_ref(c)) {
-#if 0
-			if (GET_POOL(q, vartab_off(p, c->var_num))[0] == '_')
+			if (is_anon(c) || (name && !strcmp(name, GET_POOL(q, vartab_off(p, i)))))
 				continue;
-#endif
 		}
 
 		if (any)

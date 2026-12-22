@@ -742,7 +742,8 @@ static const char *source_name(const query *q, unsigned n)
 	return *name && strcmp(name, "_") && strcmp(name, "__G_") ? name : NULL;
 }
 
-// What variable_names(Vs) calls t, a Name = Var there naming whatever its Var has been aliased to
+// What variable_names(Vs) calls t, a Name = Var there naming whatever its Var has been aliased to. An answer's own list
+// comes second to the name t has as a variable of the query.
 
 static const char *given_name(const writer *w, term t)
 {
@@ -753,6 +754,11 @@ static const char *given_name(const writer *w, term t)
 	if (!q->variable_names || !w->deref || !root_var(q, t, &num, &ctx))
 		return NULL;
 
+	const char *own = w->answer && !ctx ? source_name(q, num) : NULL;
+
+	if (own)
+		return own;
+
 	for (term l = {q->variable_names, q->variable_names_ctx}; is_iso_list(l.c); l = resolve(w, (term){get_list_tail(l.c), l.ctx})) {
 		const term eq = resolve(w, (term){get_list_head(l.c), l.ctx});
 
@@ -760,7 +766,15 @@ static const char *given_name(const writer *w, term t)
 			return C_STR(q, resolve(w, (term){eq.c+1, eq.ctx}).c);
 	}
 
-	return w->answer && !ctx ? source_name(q, num) : NULL;
+	return NULL;
+}
+
+// What an answer calls a variable
+
+const char *answer_name(query *q, cell *c, pl_ctx c_ctx)
+{
+	const writer w = {.q = q, .deref = true, .answer = true};
+	return given_name(&w, (term){c, c_ctx});
 }
 
 __attribute__((noinline)) static void put_var(writer *w, term t)
