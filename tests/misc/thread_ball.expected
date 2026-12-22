@@ -1,0 +1,8 @@
+status: ok
+status_unifies: ok
+status_enumerated: ok
+join: ok
+exited: ok
+cyclic_status: ok
+cyclic_join: ok
+untouched: ok

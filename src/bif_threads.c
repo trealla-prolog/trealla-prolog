@@ -2343,19 +2343,22 @@ static cell *make_thread_status(query *q, thread *t)
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
 		make_atom(tmp+1, new_atom(q->pl, "running"));
 	} else if (t->is_exception && t->ball) {
-		if (!(tmp = alloc_heap(q, 2+t->ball->num_cells))) return NULL;
-		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+t->ball->num_cells);
-		make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, t->ball->num_cells);
-		dup_cells(tmp+2, t->ball, t->ball->num_cells);
+		// Imported, as thread_join/2 does: the ball's variables are numbered from 0, which are this frame's own.
+		cell *ball = import_term_to_heap(q, t->ball, q->st.cur_ctx);
+		if (!ball || !(tmp = alloc_heap(q, 2+ball->num_cells))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+ball->num_cells);
+		make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, ball->num_cells);
+		dup_cells(tmp+2, ball, ball->num_cells);
 	} else if (t->exit_code) {
 		// thread_exit/1 stores its argument already wrapped as
 		// exited/1, so hand that back whole - this reported a bare
 		// `false` for it. And a goal that merely failed is is_failed,
 		// not exit_code, which made it report `true`; thread_join/2 has
 		// always read the right flag, so the two disagreed.
-		if (!(tmp = alloc_heap(q, 1+t->exit_code->num_cells))) return NULL;
-		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, t->exit_code->num_cells);
-		dup_cells(tmp+1, t->exit_code, t->exit_code->num_cells);
+		cell *exited = import_term_to_heap(q, t->exit_code, q->st.cur_ctx);
+		if (!exited || !(tmp = alloc_heap(q, 1+exited->num_cells))) return NULL;
+		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, exited->num_cells);
+		dup_cells(tmp+1, exited, exited->num_cells);
 	} else {
 		if (!(tmp = alloc_heap(q, 2))) return NULL;
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
