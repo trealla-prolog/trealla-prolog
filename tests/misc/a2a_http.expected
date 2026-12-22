@@ -104,9 +104,12 @@ wrong_token: HTTP 401 unauthorized
 
 no token, large body: 401
 caller_a: COMPLETED "a", history 2, artifacts none
+scheme_any_case: COMPLETED "a", history 2, artifacts none
+token_exact_case: HTTP 401 unauthorized
+
 b_gets_a: error -32001 Task not found (TASK_NOT_FOUND)
 b_lists: 0 of 0, page 50, next "": []
-a_lists: 1 of 1, page 50, next "": [COMPLETED]
+a_lists: 2 of 2, page 50, next "": [COMPLETED,COMPLETED]
 holding: SUBMITTED "-", history 1, artifacts none
 max_tasks: HTTP 503 Too many tasks
 

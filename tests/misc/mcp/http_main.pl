@@ -146,6 +146,8 @@ main :-
 	json(3448, no_token, Ping, []),
 	json(3448, wrong_token, Ping, ['Authorization'='Bearer nope']),
 	json(3448, token, Ping, ['Authorization'='Bearer s3cret']),
+	json(3448, scheme_any_case, Ping, ['Authorization'='bEARER s3cret']),
+	json(3448, token_exact_case, Ping, ['Authorization'='Bearer S3CRET']),
 	json(3448, token_bad_version, Ping, ['Authorization'='Bearer s3cret', 'MCP-Protocol-Version'='x']),
 
 	http_stop_server(3447, []),

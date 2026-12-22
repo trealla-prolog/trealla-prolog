@@ -316,7 +316,7 @@ http_request(S, Path, Want, Origins, Request) :-
 		throw(http_reply(forbidden(P)))
 	;	true
 	),
-	(	Want \== none, \+ (memberchk(authorization(A), Request), text_chars(A, Got), same_chars(Got, Want)) ->
+	(	Want \== none, \+ (memberchk(authorization(A), Request), text_chars(A, Got0), bearer(Got0, Got), same_chars(Got, Want)) ->
 		format("Status: 401 Unauthorized~nWWW-Authenticate: Bearer~nContent-type: text/plain~n~nunauthorized~n")
 	;	memberchk(method(post), Request) -> http_spawn(post_reply(S, Request), [])
 	;	format("Status: 405 Method Not Allowed~nAllow: POST~nContent-type: text/plain~n~nPOST only~n")
@@ -443,6 +443,14 @@ base64_char(C) :- (C @>= 'A', C @=< 'Z' ; C @>= 'a', C @=< 'z' ; digit(C) ; memb
 mismatch(Fmt, Args) :-
 	format(chars(Msg), Fmt, Args),
 	throw(mcp_error(-32020, Msg, none, 400)).
+
+% An Authorization header with its scheme, which may be in any case, as "Bearer" if it is that one.
+
+bearer(Cs, ['B', e, a, r, e, r, ' '|T]) :-
+	Cs = [C1, C2, C3, C4, C5, C6, ' '|T],
+	maplist(lower_char, [C1, C2, C3, C4, C5, C6], "bearer"),
+	!.
+bearer(Cs, Cs).
 
 % Compares two texts in time that doesn't depend on where they differ.
 

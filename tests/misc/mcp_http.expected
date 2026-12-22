@@ -59,5 +59,8 @@ no_token: 401 unauthorized
 wrong_token: 401 unauthorized
 
 token: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+scheme_any_case: 200 {"jsonrpc":"2.0","id":2,"result":{}}
+token_exact_case: 401 unauthorized
+
 token_bad_version: 400 {"jsonrpc":"2.0","id":2,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"x"}}}
 stopped: true true true

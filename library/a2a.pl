@@ -1053,7 +1053,8 @@ drain(Request, Len) :-
 caller(none, _, local) :- !.
 caller(Want, Request, Caller) :-
 	memberchk(authorization(A), Request),
-	mcp:text_chars(A, Got),
+	mcp:text_chars(A, Got0),
+	mcp:bearer(Got0, Got),
 	member(W-Caller, Want),
 	mcp:same_chars(Got, W),
 	!.

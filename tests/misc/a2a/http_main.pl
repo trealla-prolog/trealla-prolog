@@ -438,6 +438,8 @@ callers :-
 	post(3450, Large, ['A2A-Version'='1.0'], C2b, _),
 	format("no token, large body: ~w~n", [C2b]),
 	send(3450, "echo a", [A], J3), show(caller_a, J3),
+	send(3450, "echo a", [headers(['Authorization'='bEARER tok-a'])], J3a), show(scheme_any_case, J3a),
+	send(3450, "echo a", [headers(['Authorization'='Bearer TOK-A'])], J3b), show(token_exact_case, J3b),
 	ids(J3, Id, _),
 	A = headers(AH),
 	B = headers(BH),
