@@ -3059,6 +3059,20 @@ static void drop_cut_frames(query *q)
 	free_frames_from(q, lo);
 }
 
+// Whether frame g holds an attributed variable.
+
+static bool frame_attributed(query *q, const frame *g)
+{
+	for (unsigned j = 0; j < g->actual_slots; j++) {
+		const cell *c = &get_slot(q, g, j)->c;
+
+		if (is_empty(c) && c->val_attrs)
+			return true;
+	}
+
+	return false;
+}
+
 // A call that left a choice for later clauses took a frame of its own though it ended its caller's (push_frame() sets it
 // to return past them): with the choice cut, nothing resumes the frames in between. Move this one down over them, as
 // reuse_frame() does for a tail call, once what its slots refer to in them or on the heap since is copied out. Not
@@ -3076,17 +3090,28 @@ static void collapse_cut_frame(query *q)
 		return;
 	}
 
-	if (q->st.fp != (cur + 1))
+	if ((q->st.fp != (cur + 1)) || f->no_recov || q->run_hook || q->hook_tp || q->residue_depth || q->residue_sticky)
 		return;
+
+	// Not with an attributed variable in this frame, nor past a frame holding one: attributes name variables by frame,
+	// and get_atts/2's values point into them. Looked at first, so a loop keeping one a turn has each cut give up at
+	// once rather than walk every frame kept. A cut run off the heap tries again as calls return, as below.
+
+	if (frame_attributed(q, f)) {
+		if (is_on_heap(q, q->st.instr))
+			q->collapse_ctx = cur;
+
+		return;
+	}
 
 	const pl_ctx floor_ctx = q->st.cp ? GET_CURR_CHOICE()->st.fp : FIRST_STACK_FRAME;
 	pl_ctx lo = cur;
 
 	while (((lo - 1) > f->prev) && ((lo - 1) >= floor_ctx) && ((lo - 1) >= FIRST_STACK_FRAME)
-		&& !GET_FRAME(lo - 1)->no_recov)
+		&& !GET_FRAME(lo - 1)->no_recov && !frame_attributed(q, GET_FRAME(lo - 1)))
 		lo--;
 
-	if ((lo == cur) || f->no_recov || q->run_hook || q->hook_tp || q->residue_depth || q->residue_sticky)
+	if (lo == cur)
 		return;
 
 	frame *f_lo = GET_FRAME(lo);
@@ -3105,19 +3130,6 @@ static void collapse_cut_frame(query *q)
 	if (is_heap_since(q, f_lo, q->st.instr)) {
 		q->collapse_ctx = cur;
 		return;
-	}
-
-	// The copy would pin the frame of an attributed variable it met, for good: give up before it can.
-
-	for (pl_ctx i = lo; i <= cur; i++) {
-		const frame *g = GET_FRAME(i);
-
-		for (unsigned j = 0; j < g->actual_slots; j++) {
-			const cell *c = &get_slot(q, g, j)->c;
-
-			if (is_empty(c) && c->val_attrs)
-				return;
-		}
 	}
 
 	if (!globalize_collapse(q, lo))
