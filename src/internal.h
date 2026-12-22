@@ -325,7 +325,7 @@ enum {
 	FLAG_INTERNED_BUILTIN=1<<2,
 	FLAG_INTERNED_EVALUABLE=1<<3,
 	FLAG_INTERNED_GROUND=1<<4,
-	FLAG_INTERNED_CYCLES=1<<5,			// the image of a cyclic term, see detach_cyclic_term()
+	FLAG_INTERNED_CYCLES=1<<5,			// the image of a cyclic term, see cyclic_to_tmp()
 
 	FLAG_LIVE=1<<10,					// used by bb_b_put/2
 	FLAG_MANAGED=1<<11,					// any ref-counted object
@@ -399,17 +399,9 @@ struct pl_term_ {
 	pl_ctx ctx;
 };
 
-// A back-edge in queued answer 'soln', which a queue has no slot to hold: a placeholder sits at offset 'at' until the
-// answers are drained into a list, where it becomes a variable bound to the subterm at offset 'def'.
-
-typedef struct {
-	pl_idx soln, at, def;
-} qcycle;
-
 typedef struct {
 	cell *queue;
-	qcycle *cycles;
-	pl_idx qp, qcnt, q_size, cycles_cnt, cycles_size;
+	pl_idx qp, q_size;
 } qbuf;
 
 typedef struct builtins_ builtins;
@@ -1208,10 +1200,7 @@ struct query_ {
 	cell *clone_root;					// the term copy_term/2 is copying, for cycles back to it
 	cell *clone_outer;					// a portray copy's whole printed term, a second root for cycles
 	bool cycle_dropped;					// a clone hit a cycle it could not represent and truncated it
-	skiplist *clone_defs;				// close_cycles only: original slot -> tmp offset where its value starts
-	bool close_cycles;					// opt-in (copy_term/2, copy_term_nat/2 only): bind back-edges to
-										// nested cyclic slots instead of leaving them dangling - see clone_defs
-	bool record_clone_defs;				// fill clone_defs: set only for a close_cycles copy's second pass, once the first cut a cycle
+	bool clone_whole;					// a clone is to stop, returning NULL, at a cycle rather than cut it
 	qbuf *queues;
 	unsigned queues_alloc;
 	page *heap_pages;
@@ -1318,7 +1307,7 @@ struct query_ {
 	unsigned locks_held;					// a task's mutex holds, released when it ends
 	uint64_t cpu_time;					// time/1 baseline, kept out of st so it survives backtracking
 	uint64_t time_cpu_last_started, future;
-	unsigned max_depth, eval_depth, print_idx, tab_idx, dump_var_num;
+	unsigned max_depth, eval_depth, print_idx, tab_idx;
 	unsigned name_idx;		// next free generated-name number, see made_up_name()
 	unsigned write_priority;	// priority(P), when has_priority
 	unsigned depth_limit;	// g_max_depth for the stack it runs on, copied as reading a thread local costs a call on macOS
@@ -1356,7 +1345,7 @@ struct query_ {
 	bool kept_for_tasks;					// a task that ended with its own tasks still running, kept until the last ends
 	unsigned retries, rand_seed;
 	int autofail_n;
-	pl_ctx latest_ctx, variable_names_ctx, dump_var_ctx, ball_ctx, cont_ctx;
+	pl_ctx latest_ctx, variable_names_ctx, ball_ctx, cont_ctx;
 	pl_ctx clone_root_ctx;				// context of clone_root, which alone does not identify a term
 	pl_ctx clone_outer_ctx;
 	pl_idx tmphp;

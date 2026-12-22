@@ -942,7 +942,7 @@ static bool do_send_message(query *q, unsigned chan, cell *c, pl_ctx c_ctx, bool
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "existence_error", "thread_object");
 
 	CHECKED(init_tmp_heap(q));
-	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
 	CHECKED(tmp);
 	rebase_term(q, tmp, 0, false);
 	CHECKED(queue_to_chan(t, tmp, q->my_chan, is_signal, false));
@@ -1742,7 +1742,7 @@ static bool bif_thread_create_3(query *q)
 
 	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
 	CHECKED(init_tmp_heap(q));
-	cell *tmp = clone_term_to_tmp(q, p1, p1_ctx);
+	cell *tmp = clone_goal_to_tmp(q, p1, p1_ctx);
 	CHECKED(tmp);
 	t->num_vars = rebase_term(q, tmp, 0, false);
 	t->q = query_create_threaded(q->st.m);
@@ -1767,7 +1767,7 @@ static bool bif_thread_create_3(query *q)
 
 	if (at_exit_goal) {
 		CHECKED(init_tmp_heap(q));
-		cell *tmp = clone_term_to_tmp(q, at_exit_goal, at_exit_goal_ctx);
+		cell *tmp = clone_goal_to_tmp(q, at_exit_goal, at_exit_goal_ctx);
 		CHECKED(tmp);
 		t->at_exit_goal_num_vars = rebase_term(q, tmp, 0, false);
 		t->at_exit_goal = TPL_calloc(tmp->num_cells+1, sizeof(cell));
@@ -2294,14 +2294,17 @@ static bool bif_thread_exit_1(query *q)
 	//if (t->is_finished)
 	//	return throw_error(q, p1, p1_ctx, "permission_error", "fished,thread");
 
+	cell *exited = alloc_heap(q, 1+p1->num_cells);
+	CHECKED(exited);
+	make_instr(exited, new_atom(q->pl, "exited"), NULL, 1, p1->num_cells);
+	dup_cells_by_ref(exited+1, p1, p1_ctx, p1->num_cells);
 	CHECKED(init_tmp_heap(q));
-	cell *tmp = clone_term_to_tmp(q, p1, p1_ctx);
+	cell *tmp = clone_whole_to_tmp(q, exited, q->st.cur_ctx);
 	CHECKED(tmp);
 	rebase_term(q, tmp, 0, false);
-	cell *tmp2 = TPL_calloc(1+tmp->num_cells+1, sizeof(cell));
+	cell *tmp2 = TPL_malloc(tmp->num_cells * sizeof(cell));
 	CHECKED(tmp2);
-	make_instr(tmp2, new_atom(q->pl, "exited"), NULL, 1, tmp->num_cells);
-	dup_cells(tmp2+1, tmp, tmp->num_cells);
+	dup_cells(tmp2, tmp, tmp->num_cells);
 	acquire_lock(&t->guard);			// an at_exit goal sets it while thread_property/2 may read it
 
 	if (t->exit_code) {

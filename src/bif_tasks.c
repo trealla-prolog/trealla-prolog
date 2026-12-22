@@ -1492,7 +1492,7 @@ static bool bif_task_call_n(query *q)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 	}
 
-	cell *goal = clone_term_to_tmp(q, staged, q->st.cur_ctx);
+	cell *goal = clone_goal_to_tmp(q, staged, q->st.cur_ctx);
 	TPL_free(staged);
 	CHECKED(goal);
 
@@ -1624,7 +1624,7 @@ static bool do_task_create(query *q, bool held, bool actor, bool timer)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 	}
 
-	cell *goal = clone_term_to_tmp(q, staged, q->st.cur_ctx);
+	cell *goal = clone_goal_to_tmp(q, staged, q->st.cur_ctx);
 	TPL_free(staged);
 	CHECKED(goal);
 
@@ -2232,7 +2232,7 @@ static query *fork_task(query *q, cell *start, pl_idx code_cells, fork_var *vars
 	}
 
 	unsigned num_vars = n;
-	cell *vals = NULL;
+	cell *vals = NULL, *cycles = NULL;
 
 	for (unsigned k = 0; k < n; k++) {
 		if (vars[k].opened)
@@ -2250,11 +2250,17 @@ static query *fork_task(query *q, cell *start, pl_idx code_cells, fork_var *vars
 	if (nb) {
 		cell *l = end_list(q);
 		if (!l || !init_tmp_heap(q)) return NULL;
-		cell *clone = clone_term_to_tmp(q, l, q->st.cur_ctx);
+		cell *clone = clone_whole_to_tmp(q, l, q->st.cur_ctx);
 		if (!clone) return NULL;
 		vals = prepare_call(q, CALL_SKIP, clone, q->st.cur_ctx, 0);
 		if (!vals) return NULL;
 		num_vars = rebase_term(q, vals, n, false);
+
+		if (is_image(vals)) {						// the list, with a goal to join its values' cycles first
+			cycles = vals;
+			size += cycles->num_cells;
+			vals += 2;
+		}
 
 		for (const cell *v = vals; !is_nil(v); v = v + 1 + v[1].num_cells)
 			size += 2 + v[1].num_cells;
@@ -2263,6 +2269,11 @@ static query *fork_task(query *q, cell *start, pl_idx code_cells, fork_var *vars
 	cell *blk = TPL_malloc(sizeof(cell) * (size + 1)), *dst = blk;
 	if (!blk) return NULL;
 	const cell *v = vals;
+
+	if (cycles) {
+		dst += copy_cells(dst, cycles, cycles->num_cells);
+		image_to_goal(blk);
+	}
 
 	for (unsigned k = 0; k < n; k++) {
 		if (vars[k].opened)
@@ -2499,7 +2510,7 @@ static task_msg *make_msg(query *q, cell *p, pl_ctx p_ctx, uint64_t from_qid)
 	if (!init_tmp_heap(q))
 		return NULL;
 
-	cell *c = clone_term_to_tmp(q, p, p_ctx);
+	cell *c = clone_whole_to_tmp(q, p, p_ctx);
 
 	if (!c)
 		return NULL;

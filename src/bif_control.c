@@ -1767,6 +1767,14 @@ static bool bif_sys_cut_cycles_2(query *q)
 	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 }
 
+// '$cycles'(V0,T0,...), the first goal of a cyclic one from another query: see image_to_goal()
+
+bool bif_sys_cycles_2(query *q)
+{
+	CHECKED(join_cycles(q, q->st.instr));
+	return true;
+}
+
 // A ball as a detached image of cells, outliving the unwind for each catcher to copy: vars numbered from 0, refcounted
 // cells shared, slices owned. Built at the tmp heap's end, which is left as it was. Write options are cleared, as
 // printing the ball used to: a write a throw cut short leaves its max_depth and the rest set, and the next write would
@@ -1779,11 +1787,8 @@ cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx)
 	if (!q->tmp_heap && !init_tmp_heap(q))
 		return NULL;
 
-	if (is_cyclic_term(q, c, c_ctx))
-		return detach_cyclic_term(q, c, c_ctx);
-
 	pl_idx save = q->tmphp;
-	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
 	cell *img = NULL;
 
 	if (tmp && (rebase_detached(tmp) != UINT_MAX)) {
@@ -2586,6 +2591,7 @@ builtins g_control_bifs[] =
 	{"$succeed_on_retry", 3, bif_sys_succeed_on_retry_1, NULL, false, false, BLAH},
 	{"$succeed_on_retry", 4, bif_sys_succeed_on_retry_2, NULL, false, false, BLAH},
 	{"$jump", 1, bif_sys_jump_1, NULL, false, false, BLAH},
+	{"$cycles", 2, bif_sys_cycles_2, "-term,+term", false, false, BLAH},
 	{"$cut_cycles", 2, bif_sys_cut_cycles_2, "+term,-term", false, false, BLAH},
 	{"$jump_if_nil", 2, bif_sys_jump_if_nil_2, "+term,+integer", false, false, BLAH},
 	{"$member", 3, bif_sys_member_3, "?term,?term,-var", false, false, BLAH},

@@ -163,10 +163,8 @@ bool ensure_queuen(query *q, unsigned qnum)
 
 	for (unsigned i = q->queues_alloc; i < wanted; i++) {
 		queues[i].queue = NULL;
-		queues[i].qp = queues[i].qcnt = 0;
+		queues[i].qp = 0;
 		queues[i].q_size = INITIAL_NBR_QUEUE_CELLS;
-		queues[i].cycles = NULL;
-		queues[i].cycles_cnt = queues[i].cycles_size = 0;
 	}
 
 	q->queues = queues;
@@ -5149,7 +5147,6 @@ void query_destroy(query *q)
 			unshare_cell(c);
 
 		TPL_free(q->queues[i].queue);
-		TPL_free(q->queues[i].cycles);
 	}
 
 	TPL_free(q->queues);
@@ -5294,8 +5291,6 @@ static query *query_create_(module *m, bool is_task)
 	q->cpu_time = q->time_cpu_last_started = q->st.cpu_time = cpu_time_in_usec();
 	q->max_depth = m->pl->def_max_depth;
 	q->vgen = 1;
-	q->dump_var_num = -1;
-	q->dump_var_ctx = -1;
 	q->double_quotes = false;
 
 #ifndef __wasi__

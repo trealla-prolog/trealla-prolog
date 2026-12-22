@@ -8,6 +8,8 @@ size_t alloc_grow(query *q, void **addr, size_t elem_size, size_t min_elements, 
 cell *alloc_tmp(query *q, unsigned num_cells);
 cell *append_to_tmp(query *q, cell *c, pl_ctx c_ctx);
 cell *clone_term_to_tmp(query *q, cell *c, pl_ctx c_ctx);
+cell *clone_whole_to_tmp(query *q, cell *c, pl_ctx c_ctx);
+cell *clone_goal_to_tmp(query *q, cell *c, pl_ctx c_ctx);
 cell *copy_term_to_tmp(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 
 #define get_tmp_heap_start(q) (q)->tmp_heap
@@ -32,8 +34,10 @@ cell *alloc_queuen(query *q, unsigned qnum, const cell *c);
 void fix_list(cell *c);
 unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs);
 unsigned rebase_detached(cell *c);
-cell *detach_cyclic_term(query *q, cell *c, pl_ctx c_ctx);
 cell *join_cycles(query *q, cell *c);
+void image_to_goal(cell *img);
+
+#define is_image(c) (is_interned(c) && ((c)->flags & FLAG_INTERNED_CYCLES))		// a cyclic term's, see cyclic_to_tmp()
 
 // These allocate on the heap...
 
@@ -59,9 +63,6 @@ cell *import_term(query *q, cell *c, pl_ctx c_ctx);
 cell *import_term_to_heap(query *q, cell *c, pl_ctx c_ctx);
 void unmark_body(cell *c);
 void free_detached_term(cell *c);
-void abandon_clone_cycles(query *q);
-cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut);
-bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l);
 
 // The global-region collector, in gc.c (docs/gc-design.md).
 extern uint64_t g_gc_cells;

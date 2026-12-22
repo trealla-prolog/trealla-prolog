@@ -1,0 +1,12 @@
+message-same
+peek-same
+queue-same
+goal-same
+conjunction-same
+at_exit-same
+exited-same
+ball-same
+received-same
+signal-same
+exception(representation_error(cyclic_term))
+representation_error(cyclic_term)

@@ -145,15 +145,13 @@ static bool bif_findnsols_ge_2(query *q)
 
 static cell *queue_to_list(query *q)
 {
-	pl_idx num_cells = queuen_used(q), cycles_cnt;
+	pl_idx num_cells = queuen_used(q);
 	const pl_idx solns_cells = num_cells;
-	qcycle *cycles = take_queuen_cycles(q, &cycles_cnt);
 	cell *solns = take_queuen(q);
 	drop_queuen(q);
 
 	if (!solns_cells) {
 		free_solns(solns, 0);
-		TPL_free(cycles);
 		return make_nil();
 	}
 
@@ -166,6 +164,18 @@ static cell *queue_to_list(query *q)
 			break;
 
 		make_instr(tmp, g_dot_s, NULL, 2, 0);
+
+		// A cyclic one is a variable here, bound to its copy on the heap
+
+		if (is_image(c)) {
+			cell *t = import_term_to_heap(q, c, q->st.cur_ctx), *v = t ? alloc_tmp(q, 1) : NULL;
+
+			if ((ok = v != NULL))
+				make_ref(v, t[-1].var_num, q->st.cur_ctx);
+
+			continue;
+		}
+
 		q->noderef = true;
 		ok = copy_term_to_tmp(q, c, q->st.cur_ctx, false) != NULL;
 		q->noderef = false;
@@ -173,11 +183,6 @@ static cell *queue_to_list(query *q)
 
 	cell *l = ok ? end_list(q) : NULL;
 	free_solns(solns, solns_cells);
-
-	if (l && !close_queued_cycles(q, cycles, cycles_cnt, l))
-		l = NULL;
-
-	TPL_free(cycles);
 	return l;
 }
 
@@ -226,7 +231,7 @@ static bool bif_findnsols_4(query *q)
 			cell *v = deref(q, c, q->st.cur_ctx);
 			pl_ctx v_ctx = q->latest_ctx;
 
-			if (is_compound(v) && !has_vars(q, v, v_ctx))
+			if (is_compound(v) && !has_vars(q, v, v_ctx) && !is_cyclic_term(q, v, v_ctx))
 				make_indirect(c, v, v_ctx);
 		}
 
@@ -2427,8 +2432,6 @@ static bool do_copy_term(query *q, bool copy_attrs)
 {
 	GET_FIRST_RAW_ARG(p1r,any);
 	GET_NEXT_RAW_ARG(p2r,any);
-	q->dump_var_num = is_var(p1r) ? p1r->var_num : (unsigned)-1;
-	q->dump_var_ctx = is_var(p1r) ? p1r_ctx : (unsigned)-1;
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 
@@ -2437,25 +2440,12 @@ static bool do_copy_term(query *q, bool copy_attrs)
 
 	cell *tmp;
 
-	// close_cycles: bind interior cyclic back-edges instead of dropping
-	// them (issue #1121). Restricted to copy_term_nat/2 - with attributes
-	// in play, closing the cycle can recurse back into this same function.
-
-	q->close_cycles = !copy_attrs;
-
 	// A variable copied into a variable is that variable: the one Copy ends at, not a bound one on its way there
 
 	if (is_var(p1r) && is_var(p2))
 		tmp = copy_term_to_heap_with_replacement(q, p1, p1_ctx, copy_attrs, p1r, p1r_ctx, p2, p2_ctx);
 	else
 		tmp = copy_term_to_heap(q, p1, p1_ctx, copy_attrs);
-
-	q->close_cycles = false;
-	q->dump_var_num = -1;
-	q->dump_var_ctx = -1;
-
-	if (!tmp)
-		abandon_clone_cycles(q);
 
 	CHECKED(tmp);
 
@@ -3463,33 +3453,8 @@ bool bif_sys_queue_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	CHECKED(init_tmp_heap(q), q->st.qnum--);
-	cell *tmp = clone_term_to_tmp(q, p1, p1_ctx);
+	cell *tmp = clone_whole_to_tmp(q, p1, p1_ctx);		// a cyclic answer as an image, for the drain to join
 	CHECKED(tmp, q->st.qnum--);
-	cell *c = tmp;
-
-	for (unsigned i = 0; i < tmp->num_cells; i++, c++) {
-		if (!is_ref(c))
-			continue;
-
-		const frame *f = GET_FRAME(c->val_ctx);
-		const slot *e = get_slot(q, f, c->var_num);
-		cell *attrs = e->c.val_attrs;
-	}
-
-	// A queue has no slots to hold a cycle, so the clone cuts each one to a fresh variable, which gave answers that
-	// looked plausible and were wrong (issue #989). Copied again, the cuts are left for the drain to rejoin.
-
-	if (q->cycle_dropped) {
-		bool cut;
-		tmp = clone_cyclic_for_queue(q, p1, p1_ctx, &q->queues[q->st.qnum], &cut);
-		CHECKED(tmp, q->st.qnum--);
-
-		if (cut) {
-			q->st.qnum--;
-			return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
-		}
-	}
-
 	cell *dst = alloc_queuen(q, q->st.qnum, tmp);
 	CHECKED(dst, q->st.qnum--);
 

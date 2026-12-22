@@ -2669,6 +2669,11 @@ static bool bif_foreign_callback_4(query *q)
 	cell *tmp = clone_term_to_tmp(q, staged, q->st.cur_ctx);
 	TPL_free(staged);
 
+	if (q->cycle_dropped) {
+		TPL_free(cb);
+		return throw_error(q, g, g_ctx, "representation_error", "cyclic_term");
+	}
+
 	if (tmp) {
 		cb->num_vars = rebase_term(q, tmp, 0, false);
 		cb->goal = TPL_malloc(sizeof(cell) * tmp->num_cells);

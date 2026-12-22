@@ -233,8 +233,6 @@ bool var_map_app(skiplist *m, const void *k, const void *v)
 }
 #endif
 
-static void record_clone_def(query *q, pl_ctx ctx, unsigned var_num, pl_idx tmp_offset);
-
 // Note: convert vars to refs
 // Note: doesn't increment ref counts
 
@@ -352,9 +350,16 @@ static void clone_done(query *q, clone_walk *w, const clone_frame *n)
 		set_vgen(q, e, save_vgen);
 }
 
+// The copy has met a cycle: whether to go on, leaving a variable there
+
+static bool clone_cut(query *q)
+{
+	q->cycle_error = q->cycle_dropped = true;
+	return !q->clone_whole;
+}
+
 static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx)
 {
-	const bool record = q->record_clone_defs;
 	clone_walk w;
 	w.frames = w.local;
 	w.depth = 0;
@@ -376,18 +381,13 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx)
 			pl_ctx c_ctx = n->p1_ctx;
 			bool any = false;
 			if (deep_copy(c)) DEREF_CHECKED(any, both, save_vgen, e, c, c_ctx, q->vgen);
-			if (both) q->cycle_error = q->cycle_dropped = true;
+			if (both && !(ok = clone_cut(q))) break;
 
 			if (is_var(n->p1) && cycles_back(q, c, c_ctx)) {
 				c = n->p1;
 				c_ctx = n->p1_ctx;
 				q->cycle_error = true;
 			}
-
-			// As for a list tail: a cycle may close on an argument's slot as well as on the whole term.
-
-			if (record && e && is_compound(c))
-				record_clone_def(q, is_ref(n->p1) ? n->p1->val_ctx : n->p1_ctx, n->p1->var_num, tmp_heap_used(q));
 
 			n->p1 += n->p1->num_cells;
 			ok = clone_visit(q, &w, c, c_ctx, e, save_vgen);
@@ -408,16 +408,13 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx)
 					save_vgen = 0;
 					both = 0;
 					if (deep_copy(h)) DEREF_CHECKED(any1, both, save_vgen, e, h, h_ctx, q->vgen);
-					if (both) q->cycle_error = q->cycle_dropped = true;
+					if (both && !(ok = clone_cut(q))) break;
 
 					if (is_var(l + 1) && cycles_back(q, h, h_ctx)) {
 						h = l + 1;
 						h_ctx = l_ctx;
 						q->cycle_error = true;
 					}
-
-					if (record && e && is_compound(h))
-						record_clone_def(q, is_ref(l + 1) ? l[1].val_ctx : l_ctx, l[1].var_num, tmp_heap_used(q));
 
 					if (is_compound(h)) {
 						n->p1 = l;
@@ -441,28 +438,9 @@ static cell *clone_term_to_tmp_internal(query *q, cell *p1, pl_ctx p1_ctx)
 				cell *t = p;
 				pl_ctx t_ctx = l_ctx;
 
-				if (is_var(t) && (t->var_num == q->dump_var_num) && (t_ctx == q->dump_var_ctx)) {
-					q->cycle_error = true;
-					n->any2 = any2;
-					n->kind = CLONE_END;
-					ok = clone_visit(q, &w, t, t_ctx, NULL, 0);
-					break;
-				}
-
-				bool t_was_var = is_var(t);
-				unsigned t_var_num = t_was_var ? t->var_num : 0;
-				pl_ctx t_owning_ctx = t_was_var ? (is_ref(t) ? t->val_ctx : t_ctx) : 0;
 				both = 0;
 				if (deep_copy(t)) DEREF_CHECKED(any2, both, save_vgen, e, t, t_ctx, q->vgen);
-
-				// Slot is about to be flattened in for the first time: remember
-				// where, so a later back-edge to it (issue #1121) has something
-				// to bind to instead of coming out dangling.
-				if (record && t_was_var && !both && is_compound(t))
-					record_clone_def(q, t_owning_ctx, t_var_num, tmp_heap_used(q));
-
-				if (both)
-					q->cycle_error = q->cycle_dropped = true;
+				if (both && !(ok = clone_cut(q))) break;
 
 				if (is_var(p) && cycles_back(q, t, t_ctx)) {
 					t = p;
@@ -565,23 +543,6 @@ cell *append_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)
 	return tmp;
 }
 
-// A close_cycles copy's second pass only (see internal.h): first-write-wins, so a slot keeps
-// the offset of its own definition rather than some later revisit of it.
-
-static void record_clone_def(query *q, pl_ctx ctx, unsigned var_num, pl_idx tmp_offset)
-{
-	uint64_t buf;
-	const void *k = var_key(&buf, ctx, var_num), *v;
-
-	if (q->clone_defs && sl_get(q->clone_defs, k, &v))
-		return;
-
-	if (!q->clone_defs)
-		q->clone_defs = var_map_create();
-
-	var_map_app(q->clone_defs, k, (void*)(size_t)tmp_offset);
-}
-
 static int accum_slot(query *q, pl_ctx ctx, unsigned var_num, unsigned new_var_num)
 {
 	uint64_t buf;
@@ -643,7 +604,6 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 				}
 			}
 		} else {
-			const frame *f = GET_FRAME(c->val_ctx);
 			// NB. The key is pure arithmetic (no deref), so it is safe
 			// even when c->val_ctx names a long-dead frame, as happens
 			// when rebasing an imported (detached) term image. Only
@@ -652,6 +612,7 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 			cell *attrs = NULL;
 
 			if (copy_attrs) {
+				const frame *f = GET_FRAME(c->val_ctx);
 				const slot *e = get_slot(q, f, c->var_num);
 				attrs = c->tmp_attrs ? c->tmp_attrs : e->c.val_attrs;
 			}
@@ -741,7 +702,7 @@ unsigned rebase_detached(cell *c)
 
 // A cyclic term as an image, which has no slots to keep a cycle: '$cycles'(V0,T0,V1,T1,...), T0 the term's own cells and
 // the other Ti what its variables were bound to, each once, with Vj written for every variable bound to Tj. So a shared
-// subterm stays shared, and a term copied over and over, as a ball rethrown is, doesn't grow. NULL if out of memory.
+// subterm stays shared, and a term copied over and over, as a ball rethrown is, doesn't grow. join_cycles() undoes it.
 
 typedef struct { cell *c; pl_ctx c_ctx; } cycle_part;
 typedef struct { cycle_part *parts; size_t cnt, size; } cycle_parts;
@@ -776,34 +737,32 @@ static bool cycle_part_of(cycle_parts *l, skiplist *seen, cell *c, pl_ctx c_ctx,
 	return sl_app(seen, (void*)*n, (void*)*n);
 }
 
-cell *detach_cyclic_term(query *q, cell *c, pl_ctx c_ctx)
+// The image of cyclic term c, on the tmp heap. Its variables are refs, the Vj's of no frame: IMAGE_CTX. NULL if out of memory.
+
+#define IMAGE_CTX UINT32_MAX
+
+static cell *cyclic_to_tmp(query *q, cell *c, pl_ctx c_ctx)
 {
 	cycle_parts l = {0};
 	skiplist *seen = sl_create(cycle_part_cmp, NULL, &l);
-	size_t used = 1, size = 0, n;
-	cell *img = NULL;
+	const pl_idx start = tmp_heap_used(q);
+	size_t n;
 	c = deref(q, c, c_ctx);
-	bool ok = seen && cycle_part_of(&l, seen, c, q->latest_ctx, &n);
+	bool ok = seen && alloc_tmp(q, 1) && cycle_part_of(&l, seen, c, q->latest_ctx, &n);
 
 	for (size_t i = 0; ok && (i < l.cnt); i++) {
 		const cycle_part t = l.parts[i];
+		cell *dst = alloc_tmp(q, 1 + t.c->num_cells);
+		if (!(ok = dst != NULL)) break;
+		make_ref(dst++, i, IMAGE_CTX);
 
-		if ((used + 1 + t.c->num_cells) > size) {
-			size = (used + 1 + t.c->num_cells) * 2;
-			cell *grown = size <= UINT32_MAX ? TPL_realloc(img, sizeof(cell) * size) : NULL;
-			if (!(ok = grown != NULL)) break;
-			img = grown;
-		}
-
-		make_ref(img + used++, i, UINT32_MAX);			// no frame's, so none of the term's own variables
-
-		for (pl_idx j = 0; ok && (j < t.c->num_cells); j++) {
-			cell *v = deref(q, t.c + j, t.c_ctx), *dst = img + used++;
+		for (pl_idx j = 0; ok && (j < t.c->num_cells); j++, dst++) {
+			cell *v = deref(q, t.c + j, t.c_ctx);
 			const pl_ctx v_ctx = q->latest_ctx;
 
-			if (is_var(t.c + j) && is_compound(v)) {
+			if ((v != (t.c + j)) && is_compound(v)) {
 				ok = cycle_part_of(&l, seen, v, v_ctx, &n);
-				make_ref(dst, n, UINT32_MAX);
+				make_ref(dst, n, IMAGE_CTX);
 				continue;
 			}
 
@@ -818,34 +777,67 @@ cell *detach_cyclic_term(query *q, cell *c, pl_ctx c_ctx)
 
 	if (seen) sl_destroy(seen);
 	TPL_free(l.parts);
-
-	if (ok) {
-		make_struct(img, g_sys_cycles_s, l.cnt*2, used-1);
-		img->flags = FLAG_INTERNED_CYCLES;
-		ok = rebase_detached(img) != UINT_MAX;
-	}
-
-	if (!ok) {
-		TPL_free(img);
-		return NULL;
-	}
-
-	share_cells(img, used);
-
-	if (!unslice_cells(img, used)) {
-		free_detached_term(img);
-		return NULL;
-	}
-
+	if (!ok) return NULL;
+	cell *img = get_tmp_heap(q, start);
+	make_struct(img, g_sys_cycles_s, l.cnt*2, tmp_heap_used(q)-start-1);
+	img->flags = FLAG_INTERNED_CYCLES;
 	return img;
 }
 
-// The term a rebased heap copy of an image stands for: itself, or if detach_cyclic_term() made it, T0 with each Vj now
+// As clone_term_to_tmp(), but a cyclic term keeps its cycles, as an image: for a copy that is to leave the query, or be
+// joined again here. An ordinary term costs no more than its clone.
+
+cell *clone_whole_to_tmp(query *q, cell *c, pl_ctx c_ctx)
+{
+	const pl_idx start = tmp_heap_used(q);
+	q->clone_whole = true;
+	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+	q->clone_whole = false;
+
+	if (tmp || !q->cycle_dropped)
+		return tmp;
+
+	q->tmphp = start;
+	return cyclic_to_tmp(q, c, c_ctx);
+}
+
+// An image as a goal, which joins it in the query that runs it
+
+void image_to_goal(cell *img)
+{
+	const uint32_t arity = get_arity(img);
+	const pl_idx num_cells = img->num_cells;
+	make_instr(img, g_sys_cycles_s, bif_sys_cycles_2, arity, num_cells-1);
+	img->flags |= FLAG_INTERNED_CYCLES;
+}
+
+// As clone_whole_to_tmp(), for a goal another query is to run: a cyclic one is '$cycles'(V0,T0,...), call(V0)
+
+cell *clone_goal_to_tmp(query *q, cell *c, pl_ctx c_ctx)
+{
+	const pl_idx start = tmp_heap_used(q);
+	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
+
+	if (!tmp || !is_image(tmp))
+		return tmp;
+
+	image_to_goal(tmp);
+	const pl_idx n = tmp->num_cells;
+	if (!alloc_tmp(q, 3)) return NULL;
+	tmp = get_tmp_heap(q, start);
+	memmove(tmp+1, tmp, sizeof(cell)*n);
+	make_instr(tmp, g_conjunction_s, bif_iso_conjunction_2, 2, n+2);
+	make_instr(tmp+1+n, g_call_s, bif_iso_call_1, 1, 1);
+	make_ref(tmp+2+n, 0, IMAGE_CTX);
+	return tmp;
+}
+
+// The term a rebased heap copy of an image stands for: itself, or if cyclic_to_tmp() made it, T0 with each Vj now
 // Tj, bound directly so the occurs check can't refuse it.
 
 cell *join_cycles(query *q, cell *c)
 {
-	if (!is_interned(c) || !(c->flags & FLAG_INTERNED_CYCLES))
+	if (!is_image(c))
 		return c;
 
 	for (cell *v = c + 1, *end = c + c->num_cells; v < end; v += 1 + v[1].num_cells) {
@@ -892,7 +884,9 @@ unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 	return q->varno;
 }
 
-static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx)
+// With whole, a cyclic term is copied as an image, for the caller to join
+
+static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs, bool whole, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx)
 {
 	cell *c = p1;
 	pl_ctx c_ctx = p1_ctx;
@@ -902,31 +896,7 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 		c_ctx = q->latest_ctx;
 	}
 
-	// Have the walk stop at references back to the whole term, but only
-	// when there is a target variable for such a reference to become:
-	// without one it has to be a newly invented variable wherever the
-	// cycle is caught, and catching it later at least keeps a level of
-	// the structure.
-
-	cell *save_root = q->clone_root;
-	pl_ctx save_root_ctx = q->clone_root_ctx;
-	q->clone_root = (from && to && is_compound(c)) ? c : NULL;
-	q->clone_root_ctx = c_ctx;
-	pl_idx save_tmphp = tmp_heap_used(q);
-	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
-
-	// Closing a cycle below the root needs where each slot's value was copied to, a map entry per bound variable,
-	// so it is recorded only on a second pass, once the first has had to cut a cycle.
-
-	if (tmp && q->close_cycles && q->cycle_dropped) {
-		q->tmphp = save_tmphp;
-		q->record_clone_defs = true;
-		tmp = clone_term_to_tmp(q, c, c_ctx);
-		q->record_clone_defs = false;
-	}
-
-	q->clone_root = save_root;
-	q->clone_root_ctx = save_root_ctx;
+	cell *tmp = whole ? clone_whole_to_tmp(q, c, c_ctx) : clone_term_to_tmp(q, c, c_ctx);
 
 	if (!tmp)
 		return NULL;
@@ -940,12 +910,36 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 		q->tab_idx = 0;
 	}
 
+	// An image's own variables are new ones whatever q->vars holds, which a copied attribute's image shares
+
+	if (is_image(tmp)) {
+		const unsigned base = q->varno, cnt = get_arity(tmp) / 2;
+
+		if (create_vars(q, cnt) < 0)
+			return NULL;
+
+		q->varno += cnt;
+
+		for (pl_idx i = 0; i < tmp->num_cells; i++) {
+			if (is_ref(tmp+i) && (tmp[i].val_ctx == IMAGE_CTX)) {
+				tmp[i].var_num += base;
+				tmp[i].flags &= ~FLAG_VAR_REF;		// not for copy_vars()
+			}
+		}
+	}
+
 	bool ok = copy_vars(q, tmp, copy_attrs, from, from_ctx, to, to_ctx);
 
-	// close_cycles needs q->vars alive a bit longer, to resolve interior
-	// back-edges once the heap copy exists - see close_clone_cycles().
+	// They carry their frame, as the others do: a copied attribute is read in any
 
-	if (created && !q->close_cycles) {
+	if (is_image(tmp)) {
+		for (pl_idx i = 0; i < tmp->num_cells; i++) {
+			if (is_var(tmp+i) && !is_ref(tmp+i))
+				make_ref(tmp+i, tmp[i].var_num, q->st.cur_ctx);
+		}
+	}
+
+	if (created) {
 		if (q->vars)
 			sl_destroy(q->vars);
 
@@ -992,7 +986,7 @@ static cell *copy_term_to_tmp_with_replacement(query *q, cell *p1, pl_ctx p1_ctx
 cell *copy_term_to_tmp(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs)
 {
 	q->has_vars = false;
-	return copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, NULL, 0, NULL, 0);
+	return copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, false, NULL, 0, NULL, 0);
 }
 
 static void free_page(page *a)
@@ -1211,155 +1205,6 @@ bool is_on_heap(const query *q, const cell *c)
 	return false;
 }
 
-// Cleans up q->clone_defs/q->vars when a close_cycles copy bails out
-// (e.g. OOM) before close_clone_cycles() gets to run them.
-
-void abandon_clone_cycles(query *q)
-{
-	if (q->clone_defs) {
-		sl_destroy(q->clone_defs);
-		q->clone_defs = NULL;
-	}
-
-	if (q->vars) {
-		sl_destroy(q->vars);
-		q->vars = NULL;
-	}
-}
-
-// close_cycles only: bind each fresh var created for an interior back-edge
-// (record_clone_def) to where its slot's value landed in the heap copy.
-
-static void close_clone_cycles(query *q, cell *tmp2)
-{
-	if (!q->close_cycles)
-		return;
-
-	if (q->clone_defs) {
-		sliter *iter = sl_first(q->clone_defs);
-		void *offset_v;
-
-		while (sl_next(iter, &offset_v)) {
-			const void *var_v;
-
-			if (!q->vars || !sl_get(q->vars, sl_key(iter), &var_v))
-				continue;
-
-			unsigned var_num = (unsigned)(size_t)var_v;
-			const frame *f = GET_FRAME(q->st.cur_ctx);
-			slot *e = get_slot(q, f, var_num);
-			make_indirect(&e->c, tmp2 + (pl_idx)(size_t)offset_v, q->st.cur_ctx);
-			add_trail(q, q->st.cur_ctx, var_num, NULL);
-		}
-
-		// Every other sl_first() in the tree is paired with sl_done() to
-		// return the iterator to the skiplist's pool; this was the one
-		// site that dropped it instead, leaking sizeof(sliter) on every
-		// copy_term/2 (etc.) of a term with an interior cycle.
-		sl_done(iter);
-		sl_destroy(q->clone_defs);
-		q->clone_defs = NULL;
-	}
-
-	if (q->vars) {
-		sl_destroy(q->vars);
-		q->vars = NULL;
-	}
-}
-
-// A queued answer copied again because its first copy cut a cycle, this time recording where each slot's value went.
-// Each cut is then a variable naming a recorded slot: it becomes a placeholder atom, which no drain dereferences, and
-// a qcycle in b. NULL if out of memory; *cut if a variable names a bound slot never copied, so it stays cut.
-
-cell *clone_cyclic_for_queue(query *q, cell *p1, pl_ctx p1_ctx, qbuf *b, bool *cut)
-{
-	*cut = false;
-	const pl_idx placeholder = new_atom(q->pl, "$cycle");
-
-	if ((placeholder == ERR_IDX) || !init_tmp_heap(q))
-		return NULL;
-
-	q->record_clone_defs = true;
-	cell *tmp = clone_term_to_tmp(q, p1, p1_ctx);
-	q->record_clone_defs = false;
-	cell *c = tmp;
-
-	for (pl_idx i = 0; tmp && (i < tmp->num_cells); i++, c++) {
-		if (!is_var(c))
-			continue;
-
-		uint64_t buf;
-		const void *def;
-
-		if (!q->clone_defs || !sl_get(q->clone_defs, var_key(&buf, c->val_ctx, c->var_num), &def)) {
-			if (is_compound(deref(q, c, c->val_ctx)))
-				*cut = true;
-
-			continue;
-		}
-
-		if (b->cycles_cnt == b->cycles_size) {
-			pl_idx n = b->cycles_size ? b->cycles_size * 2 : 4;
-			qcycle *cycles = TPL_realloc(b->cycles, sizeof(qcycle)*n);
-
-			if (!cycles) {
-				tmp = NULL;
-				break;
-			}
-
-			b->cycles = cycles;
-			b->cycles_size = n;
-		}
-
-		b->cycles[b->cycles_cnt++] = (qcycle){ .soln = b->qcnt, .at = i, .def = (pl_idx)(size_t)def };
-		make_atom(c, placeholder);
-	}
-
-	if (q->clone_defs) {
-		sl_destroy(q->clone_defs);
-		q->clone_defs = NULL;
-	}
-
-	return tmp;
-}
-
-// Rejoins the cycles clone_cyclic_for_queue() cut, in l, the list its queue's answers were drained into: each
-// placeholder becomes a new variable bound to the subterm it named, bound directly so the occurs check cannot refuse it.
-
-bool close_queued_cycles(query *q, const qcycle *cycles, pl_idx cnt, cell *l)
-{
-	pl_idx i = 0;
-
-	for (pl_idx soln = 0; (i < cnt) && is_iso_list(l); soln++) {
-		cell *h = l + 1;
-
-		for (; (i < cnt) && (cycles[i].soln == soln); i++) {
-			int var_num = create_vars(q, 1);
-
-			if (var_num < 0)
-				return false;
-
-			slot *e = get_slot(q, GET_CURR_FRAME(), var_num);
-			make_indirect(&e->c, h + cycles[i].def, q->st.cur_ctx);
-			make_ref(h + cycles[i].at, var_num, q->st.cur_ctx);
-
-			// Copied holding an atom, the compounds around it were marked ground: is_cyclic_term() would stop at them.
-
-			for (pl_idx j = 0; j < cycles[i].at; j++) {
-				if (is_compound(h + j) && (j + h[j].num_cells > cycles[i].at))
-					h[j].flags &= ~FLAG_INTERNED_GROUND;
-			}
-
-			if (!add_trail(q, q->st.cur_ctx, var_num, NULL))
-				return false;
-		}
-
-		l = h + h->num_cells;
-	}
-
-	return true;
-}
-
 cell *clone_term_to_heap(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (!init_tmp_heap(q))
@@ -1379,15 +1224,14 @@ cell *copy_term_to_heap_with_replacement(query *q, cell *p1, pl_ctx p1_ctx, bool
 	if (!init_tmp_heap(q))
 		return NULL;
 
-	cell *tmp = copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, is_var(from)?from:NULL, from_ctx, is_var(to)?to:NULL, to_ctx);
+	cell *tmp = copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, true, is_var(from)?from:NULL, from_ctx, is_var(to)?to:NULL, to_ctx);
 	if (!tmp) return tmp;
 	cell *tmp2 = alloc_heap(q, tmp->num_cells);
 	if (!tmp2) return NULL;
 	dup_cells(tmp2, tmp, tmp->num_cells);
-	close_clone_cycles(q, tmp2);
 
 	if (!copy_attrs)
-		return tmp2;
+		return join_cycles(q, tmp2);
 
 	cell *c = tmp2;
 
@@ -1401,7 +1245,7 @@ cell *copy_term_to_heap_with_replacement(query *q, cell *p1, pl_ctx p1_ctx, bool
 		}
 	}
 
-	return tmp2;
+	return join_cycles(q, tmp2);
 }
 
 cell *copy_term_to_heap(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs)
@@ -1410,15 +1254,14 @@ cell *copy_term_to_heap(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs)
 		return NULL;
 
 	q->has_vars = false;
-	cell *tmp = copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, NULL, 0, NULL, 0);
+	cell *tmp = copy_term_to_tmp_with_replacement(q, p1, p1_ctx, copy_attrs, true, NULL, 0, NULL, 0);
 	if (!tmp) return tmp;
 	cell *tmp2 = alloc_heap(q, tmp->num_cells);
 	if (!tmp2) return NULL;
 	dup_cells(tmp2, tmp, tmp->num_cells);
-	close_clone_cycles(q, tmp2);
 
 	if (!copy_attrs)
-		return tmp2;
+		return join_cycles(q, tmp2);
 
 	cell *c = tmp2;
 
@@ -1434,7 +1277,7 @@ cell *copy_term_to_heap(query *q, cell *p1, pl_ctx p1_ctx, bool copy_attrs)
 		}
 	}
 
-	return tmp2;
+	return join_cycles(q, tmp2);
 }
 
 void fix_list(cell *c)
@@ -1589,7 +1432,6 @@ cell *alloc_queuen(query *q, unsigned qnum, const cell *c)
 
 	cell *dst = b->queue + b->qp;
 	b->qp += dup_cells(dst, c, c->num_cells);
-	b->qcnt++;
 	return dst;
 }
 

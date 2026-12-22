@@ -24,7 +24,7 @@ static cell *engine_detach_term(query *q, cell *c, pl_ctx c_ctx)
 	if (!init_tmp_heap(q))
 		return NULL;
 
-	cell *tmp = clone_term_to_tmp(q, c, c_ctx);
+	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
 
 	if (!tmp)
 		return NULL;
@@ -131,7 +131,7 @@ static bool bif_engine_create_4(query *q)
 	// A context is a frame index, meaningless in the engine: clone the call whole and number its variables from 0 for the engine's frame 0.
 
 	CHECKED(init_tmp_heap(q));
-	cell *p0 = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
+	cell *p0 = clone_whole_to_tmp(q, q->st.instr, q->st.cur_ctx);
 	CHECKED(p0);
 	unsigned num_vars = rebase_term(q, p0, 0, false);
 
@@ -139,8 +139,25 @@ static bool bif_engine_create_4(query *q)
 	q = str->engine;		// Operating in engine now
 
 	CHECKED(create_vars(q, num_vars) >= 0);
+	const bool cyclic = is_image(p0);
+
+	if (cyclic) {
+		cell *img = alloc_heap(q, p0->num_cells);
+		CHECKED(img);
+		dup_cells(img, p0, p0->num_cells);
+		CHECKED(p0 = join_cycles(q, img));
+	}
+
 	GET_FIRST_RAW_ARG0(xp1,any,p0);
-	GET_NEXT_RAW_ARG(xp2,callable);
+	GET_NEXT_RAW_ARG(xp2,any);				// callable, checked above, though a cyclic one may be a variable here
+
+	if (cyclic) {
+		cell *goal = alloc_heap(q, 1+xp2->num_cells);
+		CHECKED(goal);
+		make_instr(goal, g_call_s, bif_iso_call_1, 1, xp2->num_cells);
+		dup_cells(goal+1, xp2, xp2->num_cells);
+		xp2 = goal;
+	}
 
 	// Not CALL_NOSKIP: execute() starts on the goal itself, so no proceed() needs holding back and the first builtin ran twice.
 
