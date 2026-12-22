@@ -21,7 +21,7 @@
 //
 // Note that DCG_DECLINE is never returned from here. Layer 1 always
 // translates or errors; the decline decision is dcg_is_constr(), which
-// '$dcg_body'/4 tests before calling in. The DECLINE branches in both
+// '$dcg_body'/5 tests before calling in. The DECLINE branches in both
 // bifs are belt and braces.
 //
 // This reproduces library/dcgs.pl's translation, with ONE deliberate
@@ -43,7 +43,7 @@
 
 // Three outcomes, not two. A caller must be able to tell "this is not a
 // construct I handle, fall through to an ordinary non-terminal call"
-// from "this is a construct and it is malformed". '$dcg_body'/4 turns
+// from "this is a construct and it is malformed". '$dcg_body'/5 turns
 // DECLINE into failure so phrase/3 falls through to call(M:B,S0,S).
 
 typedef enum {
@@ -80,6 +80,11 @@ typedef struct {
 	unsigned nvars;		// consult-time fresh-variable counter
 	unsigned depth;
 	bool oom;
+
+	// The M of an enclosing M:Body, or NULL. As in SWI it goes only on what calls something, so foo:[a] needs no foo.
+
+	const cell *mod;
+	pl_ctx mod_ctx;
 
 	// Pending error, raised by the caller in its own idiom. culprit
 	// points into the SOURCE term, so it is valid only while that term
@@ -721,6 +726,22 @@ static dcg_rc xlate_nonterminal(dcg_ctx *c, const cell *nt, pl_ctx nt_ctx,
 	return DCG_OK;
 }
 
+// t, or M:t under an enclosing M
+
+static bool emit_qualified(dcg_ctx *c, const cell *t, pl_ctx t_ctx)
+{
+	if (!c->mod)
+		return emit_term(c, t, t_ctx);
+
+	unsigned at = emit_open(c, g_colon_s, 2);
+
+	if (c->oom || !emit_term(c, c->mod, c->mod_ctx) || !emit_term(c, t, t_ctx))
+		return false;
+
+	emit_close(c, at);
+	return true;
+}
+
 // (A, B) and (If -> Then) share a shape: translate left S0->S1, right
 // S1->S, under the given functor.
 
@@ -821,7 +842,7 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 		unsigned at = emit_open(c, g_phrase_s, 3);
 
 		if (!c->oom
-			&& emit_term(c, b, b_ctx)
+			&& emit_qualified(c, b, b_ctx)
 			&& emit_term(c, s0, s0_ctx)
 			&& emit_term(c, s, s_ctx)) {
 			emit_close(c, at);
@@ -888,6 +909,26 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 		return rc;
 	}
 
+	// M:Body, where the innermost M counts
+
+	if ((a == 2) && (f == g_colon_s)) {
+		pl_ctx m_ctx, body_ctx;
+		cell *m = dcg_deref(c, nth_arg(b, 0), b_ctx, &m_ctx);
+		cell *body = dcg_deref(c, nth_arg(b, 1), b_ctx, &body_ctx);
+
+		if (is_var(m) || is_atom(m)) {
+			const cell *save_mod = c->mod;
+			const pl_ctx save_ctx = c->mod_ctx;
+			c->mod = m;
+			c->mod_ctx = m_ctx;
+			rc = xlate_body(c, body, body_ctx, s0, s0_ctx, s, s_ctx);
+			c->mod = save_mod;
+			c->mod_ctx = save_ctx;
+			c->depth--;
+			return rc;
+		}
+	}
+
 	// 4. (A, B) (7.14.3)
 
 	if ((a == 2) && (f == g_conjunction_s)) {
@@ -931,7 +972,7 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 		cell *g = dcg_deref(c, nth_arg(b, 0), b_ctx, &g_ctx);
 		unsigned at = emit_open(c, g_conjunction_s, 2);
 
-		if (c->oom || !emit_term(c, g, g_ctx)) {
+		if (c->oom || !emit_qualified(c, g, g_ctx)) {
 			c->depth--;
 			return DCG_ERROR;
 		}
@@ -965,9 +1006,10 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 	}
 
 	// 8/9. call/1 (7.14.8) and phrase/1..3 (7.14.9+): arguments are NOT
-	// checked through (quads 32, 45) - just append S0,S.
+	// checked through (quads 32, 45) - just append S0,S. M:phrase(B) is
+	// phrase(M:B), and M:call(G) goes the way of M:NonTerminal.
 
-	if (((a == 1) && (f == g_call_s))
+	if (((a == 1) && (f == g_call_s) && !c->mod)
 		|| ((f == g_phrase_s) && (a >= 1) && (a <= 3))) {
 		unsigned at = emit_open(c, f, a + 2);
 
@@ -980,7 +1022,7 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 			pl_ctx arg_ctx;
 			cell *arg = dcg_deref(c, nth_arg(b, i), b_ctx, &arg_ctx);
 
-			if (!emit_term(c, arg, arg_ctx)) {
+			if (!(i ? emit_term(c, arg, arg_ctx) : emit_qualified(c, arg, arg_ctx))) {
 				c->depth--;
 				return DCG_ERROR;
 			}
@@ -996,9 +1038,24 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 		return DCG_OK;
 	}
 
-	// 13/14. M:Body and any other callable: an ordinary non-terminal.
+	// 14. Any other callable: an ordinary non-terminal.
+
+	unsigned at = 0;
+
+	if (c->mod) {
+		at = emit_open(c, g_colon_s, 2);
+
+		if (c->oom || !emit_term(c, c->mod, c->mod_ctx)) {
+			c->depth--;
+			return DCG_ERROR;
+		}
+	}
 
 	rc = xlate_nonterminal(c, b, b_ctx, s0, s0_ctx, s, s_ctx);
+
+	if (c->mod && (rc == DCG_OK))
+		emit_close(c, at);
+
 	c->depth--;
 	return rc;
 }
@@ -1014,7 +1071,7 @@ static dcg_rc xlate_body(dcg_ctx *c, const cell *b, pl_ctx b_ctx,
 // operator specifier, so calling it raises existence_error even for
 // something as ordinary as =/2. On the consult path process_clause()
 // supplies both; on the runtime path nothing does, and the output of
-// '$dcg_body'/4 is meant to be CALLED. =../2 does exactly this after
+// '$dcg_body'/5 is meant to be CALLED. =../2 does exactly this after
 // building its term (bif_predicates.c) - same three steps, same order.
 //
 // The reference implementation never needed it: its goals were copies of
@@ -1117,28 +1174,51 @@ static void dcg_ctx_init(dcg_ctx *c, query *q)
 	dcg_init_atoms(q->pl);
 }
 
-// '$dcg_body'(+Body, ?S0, ?S, -Goal)
+// '$dcg_body'(+Body, ?S0, ?S, -M, -Goal)
 //
 // FAILS for a non-construct, so phrase/3 falls through to
 // call(M:B,S0,S) and quad 2 keeps working. Throws only where ISO
 // requires, including the section 5.3 type_error(callable, T).
+// The goal to call is M:Goal. For M:Body with no module M, M is left
+// unbound and Goal has it on its calls alone: phrase(foo:[a], L) needs
+// no foo.
 
-static bool bif_dcg_body_4(query *q)
+static bool bif_dcg_body_5(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
 	GET_NEXT_ARG(p4,var);
+	GET_NEXT_ARG(p5,var);
+	cell *body = p1, *mod = NULL;
+	pl_ctx body_ctx = p1_ctx, mod_ctx = 0;
 
-	if (is_var(p1))
-		return false;
+	while (is_functor(body, g_colon_s, 2)) {
+		cell *next = nth_arg(body, 1);
+		mod = deref(q, nth_arg(body, 0), body_ctx);
+		mod_ctx = q->latest_ctx;
+		body = deref(q, next, body_ctx);
+		body_ctx = q->latest_ctx;
 
-	if (!dcg_is_constr(p1))
+		if (!is_var(mod) && !is_atom(mod))
+			return false;
+	}
+
+	if (is_var(body) || !dcg_is_constr(body))
 		return false;
 
 	dcg_ctx c;
 	dcg_ctx_init(&c, q);
-	dcg_rc rc = xlate_body(&c, p1, p1_ctx, p2, p2_ctx, p3, p3_ctx);
+
+	if (mod && is_atom(mod) && find_module(q->pl, C_STR(q, mod))) {
+		if (!unify(q, p4, p4_ctx, mod, mod_ctx))
+			return false;
+	} else {
+		c.mod = mod;
+		c.mod_ctx = mod_ctx;
+	}
+
+	dcg_rc rc = xlate_body(&c, body, body_ctx, p2, p2_ctx, p3, p3_ctx);
 
 	if (rc == DCG_DECLINE) {
 		arena_release(&c);
@@ -1155,7 +1235,7 @@ static bool bif_dcg_body_4(query *q)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 	}
 
-	return unify(q, p4, p4_ctx, goal, q->st.cur_ctx);
+	return unify(q, p5, p5_ctx, goal, q->st.cur_ctx);
 }
 
 // '$dcg_rule'(+Rule, -Clause)
@@ -1509,7 +1589,7 @@ static bool bif_dcg_string_prefix_3(query *q)
 builtins g_dcgs_bifs[] =
 {
 	{"$dcg_rule", 2, bif_dcg_rule_2, "+term,-term", false, false, BLAH},
-	{"$dcg_body", 4, bif_dcg_body_4, "+term,?term,?term,-term", false, false, BLAH},
+	{"$dcg_body", 5, bif_dcg_body_5, "+term,?term,?term,-atom,-term", false, false, BLAH},
 	{"$string_prefix", 3, bif_dcg_string_prefix_3, "+term,?term,?term", false, false, BLAH},
 
 	{0}

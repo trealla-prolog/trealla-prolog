@@ -182,7 +182,7 @@ phrase(GRBody, S0) :-
 % ;  X = "aaa", Y = [].
 % ```
 
-% '$dcg_body'/4 FAILS for anything that is not a 7.14 construct, which is
+% '$dcg_body'/5 FAILS for anything that is not a 7.14 construct, which is
 % what lets the last branch handle an ordinary non-terminal by appending
 % the two arguments - so phrase(1, L) still reaches call/3 and reports
 % type_error(callable, 1) from there. It throws only where ISO requires,
@@ -193,8 +193,8 @@ phrase(GRBody, S0, S) :-
     strip_module(GRBody, M, B),
     (   var(GRBody) ->
         instantiation_error(phrase/3)
-    ;   '$dcg_body'(B, S0, S, Goal) ->
-        call(M:Goal)
+    ;   '$dcg_body'(GRBody, S0, S, GM, Goal) ->
+        call(GM:Goal)
     ;   extend(B, [S0,S], Goal) ->
         call(M:Goal)
     ;   call(M:B, S0, S)
@@ -205,8 +205,8 @@ phrase(GRBody, Arg, S0, S) :-
     (   var(GRBody) ->
         instantiation_error(phrase/4)
     ;   extend(B, [Arg], B2),
-        '$dcg_body'(B2, S0, S, Goal) ->
-        call(M:Goal)
+        '$dcg_body'(M:B2, S0, S, GM, Goal) ->
+        call(GM:Goal)
     ;   extend(B, [Arg,S0,S], Goal) ->
         call(M:Goal)
     ;   call(M:B, Arg, S0, S)
@@ -217,8 +217,8 @@ phrase(GRBody, Arg1, Arg2, S0, S) :-
     (   var(GRBody) ->
         instantiation_error(phrase/5)
     ;   extend(B, [Arg1,Arg2], B2),
-        '$dcg_body'(B2, S0, S, Goal) ->
-        call(M:Goal)
+        '$dcg_body'(M:B2, S0, S, GM, Goal) ->
+        call(GM:Goal)
     ;   extend(B, [Arg1,Arg2,S0,S], Goal) ->
         call(M:Goal)
     ;   call(M:B, Arg1, Arg2, S0, S)
@@ -318,11 +318,7 @@ goal_expansion(phrase(GRBody, S0, S), Goal) :-
     nonvar(GRBody),
     strip_module(GRBody, M, B),
     nonvar(B),
-    catch(dcg_inline(B, S0, S, G), _, fail),
-    (   GRBody = (_:_) ->
-        Goal = M:G
-    ;   Goal = G
-    ).
+    catch(dcg_inline(GRBody, M, B, S0, S, Goal), _, fail).
 
 % Translate a construct, or append the two arguments to an ordinary
 % non-terminal. Deliberately NOT wrapped in its own catch: a body whose
@@ -333,10 +329,17 @@ goal_expansion(phrase(GRBody, S0, S), Goal) :-
 % is a construct, so appending arguments to it builds nonsense like
 % ','(A,B,S0,S). That is what issue #832's own test caught.
 
-dcg_inline(B, S0, S, G) :-
-    (   '$dcg_body'(B, S0, S, G0) ->
-        G = G0
-    ;   extend(B, [S0,S], G)
+dcg_inline(GRBody, M, B, S0, S, G) :-
+    (   '$dcg_body'(GRBody, S0, S, GM, G0) ->
+        (   var(GM) ->
+            G = G0
+        ;   G = GM:G0
+        )
+    ;   extend(B, [S0,S], G0),
+        (   GRBody = (_:_) ->
+            G = M:G0
+        ;   G = G0
+        )
     ).
 
 goal_expansion(phrase(GRBody, S0), phrase(GRBody, S0, [])).

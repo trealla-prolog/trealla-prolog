@@ -1,0 +1,38 @@
+[phrase(r1,[b,a])]
+[phrase(r2,[a,b,c]),phrase(r2,[a,b,d])]
+[phrase(r3,[n,x])]
+[phrase(r4(user),[a,n])]
+[phrase(r5([a]),[a])]
+existence_error(module,nomod)
+[phrase(r6,[a])]
+[phrase(r7(1),[n])]
+[p([a,b])]
+[phrase(nomod:[a],[a])]
+[phrase(nomod:[a,b],[a,b,c],[c])]
+[phrase(nomod:[],[])]
+[phrase(nomod:([a]->[b];[c]),[a,b])]
+[phrase((nomod:!,[b]),[b])]
+[phrase(nomod:lists:[a],[a])]
+[phrase(nomod:([a],user:nt),[a,n])]
+[phrase((_41:[a],[b]),[a,b])]
+existence_error(module,nomod)
+existence_error(module,nomod)
+instantiation_error
+type_error(callable,1)
+type_error(atom,1)
+representation_error(dcg_body)
+existence_error(procedure,nosuch/2)
+existence_error(module,nomod)
+[phrase(r8,[n])]
+[p2([n])]
+[phrase(nomod:nt,[n])]
+r2(A,B) :-
+   (A=[a|C],C=[b|D]),(D=[c|B];D=[d|B]).
+r4(A,B,C) :-
+   B=[a|D],A:nt(D,C).
+r5(A,B,C) :-
+   phrase(nomod:A,B,C).
+r6(A,B) :-
+   A=[a|B].
+r7(A,B,C) :-
+   (user:(A=1),B=D),user:call(nt,D,C).
