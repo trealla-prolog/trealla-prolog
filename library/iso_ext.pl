@@ -359,16 +359,20 @@ goal_expansion(phrase(GRBody, S0), phrase(GRBody, S0, [])).
 expand_term(T, X) :-
 	user:term_expansion(T, T0),
 	!,
+	'$acyclic_list'(T0),
 	expand_term_dcg(T0, X).
 expand_term(T, X) :-
+	'$acyclic_list'(T),
 	expand_term_dcg(T, X).
 
 % expand_goal/2: user:goal_expansion/2 until it no longer applies, through
-% the control constructs. The depth bound stops an expansion that loops.
+% the control constructs. The depth bound stops an expansion that loops, and
+% a goal with no end, X = (a,X), is refused as assertz/1 refuses it as a body.
 
 :- help(expand_goal(+callable,-callable), [iso(false)]).
 
 expand_goal(G, X) :-
+	'$acyclic_body'(G),
 	'$expand_goal'(G, X, 0).
 
 '$expand_goal'(G, X, _) :- var(G), !, X = G.
@@ -383,6 +387,7 @@ expand_goal(G, X) :-
 	user:goal_expansion(G, G1),
 	G1 \== G,
 	!,
+	'$acyclic_body'(G1),
 	D1 is D + 1,
 	'$expand_goal'(G1, X, D1).
 '$expand_goal'(G, G, _).

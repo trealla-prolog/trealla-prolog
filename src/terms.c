@@ -269,7 +269,7 @@ bool has_vars(query *q, cell *p1, pl_ctx p1_ctx)
 	return has_vars_internal(q, p1, p1_ctx, 0);
 }
 
-// One open compound of is_cyclic_term_internal()'s walk, kept in an array that starts on the C stack: a heap node each made printing a big term 5% slower
+// One open compound of cyclic_walk(), kept in an array that starts on the C stack: a heap node each made printing a big term 5% slower
 
 typedef struct {
 	cell *p1;
@@ -281,9 +281,20 @@ typedef struct {
 
 // A variable is marked q->vgen while its binding is walked and done after: met marked is a cycle, met done is skipped
 
-static bool is_cyclic_term_internal(query *q, cell *p1, pl_ctx p1_ctx)
+typedef enum { WALK_ALL, WALK_BODY, WALK_LIST } walk_kind;
+
+// Whether the walk goes inside compound c: always, or only into a goal's control constructs, or a list's cells
+
+static inline bool walk_into(const cell *c, walk_kind kind)
 {
-	if (!is_compound(p1) || is_ground(p1))
+	return (kind == WALK_ALL)
+		|| ((kind == WALK_LIST) ? is_iso_list(c)
+			: is_control_pair(c) || (is_named(c, g_negation_s) && (get_arity(c) == 1)));
+}
+
+static inline bool cyclic_walk(query *q, cell *p1, pl_ctx p1_ctx, walk_kind kind)
+{
+	if (!is_compound(p1) || is_ground(p1) || !walk_into(p1, kind))
 		return false;
 
 	const uint32_t done = (q->vgen == 1) ? 2 : 1;
@@ -324,7 +335,7 @@ static bool is_cyclic_term_internal(query *q, cell *p1, pl_ctx p1_ctx)
 			continue;
 		}
 
-		if (is_compound(c) && !is_ground(c)) {
+		if (is_compound(c) && !is_ground(c) && walk_into(c, kind)) {
 			if (top == cap) {
 				cnode *grown = stack == local ? TPL_malloc(sizeof(cnode) * cap * 2) : TPL_realloc(stack, sizeof(cnode) * cap * 2);
 
@@ -362,7 +373,21 @@ static bool is_cyclic_term_internal(query *q, cell *p1, pl_ctx p1_ctx)
 bool is_cyclic_term(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	if (++q->vgen == 0) q->vgen = 1;
-	return is_cyclic_term_internal(q, p1, p1_ctx);
+	return cyclic_walk(q, p1, p1_ctx, WALK_ALL);
+}
+
+// Whether goal p1 has no end as a goal, as X = (a,X), or p1 as nested lists, as X = [a|X]: a cycle elsewhere is data
+
+bool is_cyclic_body(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	if (++q->vgen == 0) q->vgen = 1;
+	return cyclic_walk(q, p1, p1_ctx, WALK_BODY);
+}
+
+bool is_cyclic_list(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	if (++q->vgen == 0) q->vgen = 1;
+	return cyclic_walk(q, p1, p1_ctx, WALK_LIST);
 }
 
 bool is_acyclic_term(query *q, cell *p1, pl_ctx p1_ctx)

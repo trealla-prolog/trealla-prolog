@@ -2869,6 +2869,20 @@ static bool bif_cyclic_term_1(query *q)
 	return is_cyclic_term(q, p1, p1_ctx) ? true : false;
 }
 
+// '$acyclic_body'(G), '$acyclic_list'(L): raise if walking G's control constructs, or L's nested lists, would never end
+
+static bool bif_sys_acyclic_body_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	return is_cyclic_body(q, p1, p1_ctx) ? throw_error(q, p1, p1_ctx, "representation_error", "cyclic_term") : true;
+}
+
+static bool bif_sys_acyclic_list_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	return is_cyclic_list(q, p1, p1_ctx) ? throw_error(q, p1, p1_ctx, "type_error", "list") : true;
+}
+
 static bool bif_iso_acyclic_term_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -10144,6 +10158,8 @@ builtins g_other_bifs[] =
 #endif
 
 	{"$clone_term", 2, bif_sys_clone_term_2, "+term,?term", false, false, BLAH},
+	{"$acyclic_body", 1, bif_sys_acyclic_body_1, "+term", false, false, BLAH},
+	{"$acyclic_list", 1, bif_sys_acyclic_list_1, "+term", false, false, BLAH},
 	{"$module", 1, bif_sys_module_1, "?atom", false, false, BLAH},
 	{"$modules", 1, bif_sys_modules_1, "-list", false, false, BLAH},
 	{"$countall", 2, bif_sys_countall_2, "@callable,-integer", false, false, BLAH},
