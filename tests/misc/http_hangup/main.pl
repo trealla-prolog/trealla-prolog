@@ -63,7 +63,7 @@ main :-
 	hang_up('/slate'),
 	until(began),
 	port(P),
-	until(\+ thread_httpd:'$http_spawned'(P, _)),
+	until(\+ thread_httpd:'$http_spawned'(P, _, _)),
 	raw(localhost, '/host', B2),
 	format("after a hang-up on a spawned thread: ~s~n", [B2]),
 	http_stop_server(P, []),

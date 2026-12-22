@@ -4,6 +4,8 @@ spawn([]): waited
 drop: spawned
 max_spawned(1): 503, Retry-After 1
 max_spawned(1): 503 to a 600000 byte POST
+max_spawned(1): 503 to a slow POST
+pool(p): served beside a full pool and a slow POST
 max_spawned(1): waited
 max_spawned(1): thread_exit/1 gave its place back
 max_spawned(1): an abort gave its place back

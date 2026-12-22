@@ -1,12 +1,14 @@
 % http_spawn/2 and http_stream_reply/2. A spawned request doesn't hold up the server, and a handler's spawn([])
 % does the same. max_spawned(N) answers one more with 503, after reading the body a client is still sending, which
-% once lost the 503 to a reset. A streamed reply reaches the client as it is written, and a client hanging up on
+% once lost the 503 to a reset; one sending its body a little at a time once held up every other request. pool(Pool)
+% has a count of its own. A streamed reply reaches the client as it is written, and a client hanging up on
 % one ends its goal quietly. A spawned thread ended by thread_exit/1 or an abort gives its place back and closes
 % its connection, where it once held both. A build without threads prints the same.
 
 :- use_module(library(http/http_server)).
 :- use_module(library(http/http_open)).
 :- use_module(library(lists)).
+:- use_module(library(sockets)).
 :- initialization(main).
 
 :- http_handler(root(wait), wait, []).
@@ -14,6 +16,7 @@
 :- http_handler(root(fast), fast, []).
 :- http_handler(root(release), release, []).
 :- http_handler(root(drop), drop, []).
+:- http_handler(root(pooled), pooled, []).
 :- http_handler(root(events), events, []).
 :- http_handler(root(sevents), events, [spawn([])]).
 :- http_handler(root(gone), gone, [spawn([])]).
@@ -31,6 +34,8 @@ expected([
 	'drop: spawned',
 	'max_spawned(1): 503, Retry-After 1',
 	'max_spawned(1): 503 to a 600000 byte POST',
+	'max_spawned(1): 503 to a slow POST',
+	'pool(p): served beside a full pool and a slow POST',
 	'max_spawned(1): waited',
 	'max_spawned(1): thread_exit/1 gave its place back',
 	'max_spawned(1): an abort gave its place back',
@@ -70,6 +75,8 @@ fast(_) :- format("Content-type: text/plain~n~nfast").
 release(_) :- thread_send_message(release, go), format("Content-type: text/plain~n~nreleased").
 
 drop(_) :- format("Content-type: text/plain~n~ndropped"), http_spawn(format("Content-type: text/plain~n~nspawned"), []).
+
+pooled(_) :- http_spawn(fast(_), [pool(p)]).
 
 % Each event after the first waits for the client to have read the one before, so a reply held back would never end.
 
@@ -123,10 +130,30 @@ limit :-
 	length(Cs, 600000), maplist(=(x), Cs), atom_chars(A, Cs), atom_string(A, Big),
 	catch((http_open(U, S2, [post(string(Big)), status_code(Code2)]), read_string(S2, _, _), close(S2)), E2, Code2 = E2),
 	format("max_spawned(1): ~q to a 600000 byte POST~n", [Code2]),
+	port(b, P),
+	socket_client_open('127.0.0.1':P, C, []),
+	format(C, "POST /wait HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n", []),
+	flush_output(C),
+	read_line_to_string(C, L),
+	(append("HTTP/1.1 503", _, L) -> format("max_spawned(1): 503 to a slow POST~n") ; format("slow POST: ~q~n", [L])),
+	thread_create(slowly(C), T2, []),
+	get(b, '/pooled', Pooled),
+	(Pooled == "fast" -> format("pool(p): served beside a full pool and a slow POST~n") ; format("pool(p): ~q~n", [Pooled])),
+	thread_send_message(T2, stop),
+	thread_join(T2, _),
 	get(b, '/release', _),
 	thread_join(T, _),
 	thread_get_message(result, B),
 	format("max_spawned(1): ~s~n", [B]).
+
+% A byte of a body now and then, until told to stop or the server gives up on it.
+
+slowly(C) :-
+	(	thread_get_message(_, stop, [timeout(0.1)]) -> true
+	;	catch((write(C, x), flush_output(C)), _, fail) -> slowly(C)
+	;	thread_get_message(stop)
+	),
+	catch(close(C), _, true).
 
 % The connection closes without a reply, then a spawned request on b, with max_spawned(1), is served, not refused.
 

@@ -2570,9 +2570,11 @@ SWI-Prolog, or with the handler option *spawn([])*, and the server
 goes back to accepting at once. Goal's output is the reply, as a
 handler's is. The server's *max_spawned(N)* option, 100 unless given
 (or *infinite*), caps such requests; one more gets 503 Service
-Unavailable, and up to 1 MB of its body is read and dropped, so a
-client still sending sees the 503 rather than a reset. Without
-threads, Goal runs in place.
+Unavailable, and up to 1 MB of its body is read and dropped, for 5
+seconds at most, so a client still sending sees the 503 rather than a
+reset. The option *pool(Pool)* counts a request among Pool's, any
+ground term, each pool having *max_spawned(N)* of its own, so one kind
+of request can't shut out another. Without threads, Goal runs in place.
 
 *http_stream_reply/2* replies 200 at once, with any *headers([...])*
 given, *Connection: close* and no *Content-Length*, then calls

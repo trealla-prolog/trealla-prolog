@@ -29,7 +29,8 @@ Options:
     runs in Goal's module unless qualified.
   * max_spawned(N): at most N requests on threads of their own from
     http_spawn/2 at once, 100 by default, or infinite. One more is
-    answered 503 Service Unavailable, with Retry-After: 1.
+    answered 503 Service Unavailable, with Retry-After: 1. Each pool(Pool)
+    has a count of its own.
 
 A client whose TLS handshake fails, such as one sending plain HTTP to
 HTTPS, is dropped, and the server goes on.
@@ -56,9 +57,12 @@ request to a thread of its own, so the server goes back to accepting at
 once: a handler that waits, on a model or a long computation, holds up
 no other request. Goal runs as a handler does, its output captured and
 sent as the reply when it ends, and it may call http_stream_reply/2 or
-http_switch_protocol/2. Options go to thread_create/3. Output the
-handler wrote before the call is dropped. Without threads, Goal runs in
-the server's loop. See max_spawned(N) for the limit.
+http_switch_protocol/2. pool(Pool) counts the request among Pool's, any
+ground term, so that one kind of request can't take every thread: at most
+max_spawned(N) in each pool, where SWI-Prolog's pools each have a size of
+their own. The other options go to thread_create/3. Output the handler
+wrote before the call is dropped. Without threads, Goal runs in the
+server's loop. See max_spawned(N) for the limit.
 
 http_stream_reply(:Goal, +Options) replies 200 at once, with any
 headers([Name(Value), ...]) given (Content-Type text/plain unless one
@@ -104,7 +108,7 @@ http_stream_reply(Goal, Options) :-
 	throw(http_reply(stream(Goal, Options))).
 
 :- dynamic('$http_stop'/1).
-:- dynamic('$http_spawned'/2).
+:- dynamic('$http_spawned'/3).
 :- dynamic('$http_queue'/2).
 :- dynamic('$http_held'/3).
 
@@ -378,35 +382,70 @@ respond(spawn(Goal, Options), C, Method, Where, Kept) :- !,
 respond(Reply, C, Method, _, false) :-
 	send_reply(C, Method, Reply).
 
-% A spawned request is counted under its connection, which stays open, so unique, until its thread has uncounted it.
+% A spawned request is counted in its pool under its connection, which stays open, so unique, until its thread has
+% uncounted it.
 
-spawn(loop(Port, Max, Request), Goal, Options, C, Method, Kept) :-
+spawn(loop(Port, Max, Request), Goal, Options0, C, Method, Kept) :-
 	current_prolog_flag(threads, true),
 	!,
-	(	Max \== infinite, findall(x, '$http_spawned'(Port, _), Xs), length(Xs, N), N >= Max ->
-		refuse(C, Method, Request), Kept = false
-	;	assertz('$http_spawned'(Port, C)),
+	(select(pool(Pool), Options0, Options) -> true ; Pool = [], Options = Options0),
+	(	pool_full(Port, Pool, Max) -> refuse(C, Method, Request, Port, Kept)
+	;	assertz('$http_spawned'(Port, C, Pool)),
 		(catch(thread_create(spawned(Goal, C, Method, Port), _, [detached(true)|Options]), E, true) -> true ; E = failed),
 		(	var(E) -> Kept = true
-		;	retract('$http_spawned'(Port, C)),
+		;	retract('$http_spawned'(Port, C, _)),
 			report(E),
-			refuse(C, Method, Request), Kept = false
+			refuse(C, Method, Request, Port, Kept)
 		)
 	).
 spawn(_, Goal, _, C, Method, Kept) :-
 	run_goal(Goal, Reply),
 	respond(Reply, C, Method, spawned, Kept).
 
-% The 503, then up to 1 MB of the request's body read and dropped, half a second at most between reads: a socket
-% closed with input unread is reset, and a client still sending would lose the 503 to the reset. A body the
-% handler read already costs the half second.
+pool_full(Port, Pool, Max) :-
+	Max \== infinite,
+	findall(x, ('$http_spawned'(Port, _, P), P == Pool), Xs),
+	length(Xs, N),
+	N >= Max.
 
-refuse(C, Method, Request) :-
+% The 503, then the request's body read and dropped: a socket closed with input unread is reset, and a client still
+% sending would lose the 503 to the reset. That is done on a thread, as a client sending slowly held up the server's
+% loop, at most 16 at once; one more is closed with its body unread.
+
+refuse(C, Method, Request, Port, Kept) :-
 	http_reply(busy, Reply),
 	send_reply(C, Method, Reply),
-	(	memberchk(content_length(Len), Request), integer(Len), Len > 0 ->
-		N is min(Len, 1048576),
-		catch((set_stream(C, timeout(0.5)), '$bread'(C, N, _)), _, true)
+	(	memberchk(content_length(Len), Request), integer(Len), Len > 0, \+ pool_full(Port, '$refused', 16) ->
+		assertz('$http_spawned'(Port, C, '$refused')),
+		(	catch(thread_create(refused(C, Port, Len), _, [detached(true)]), _, fail) -> Kept = true
+		;	retract('$http_spawned'(Port, C, _)), Kept = false
+		)
+	;	Kept = false
+	).
+
+refused(C, Port, Len) :-
+	setup_call_cleanup(true, drop_body(C, Len), spawned_done(Port, C, false)).
+
+% Up to 1 MB of a body read and dropped, half a second at most between reads and 5 seconds in all. '$bread'/3 waits for
+% the one byte, then takes what has come with it.
+
+drop_body(C, Len) :-
+	N is min(Len, 1048576),
+	'$monotonic_time'(Now),
+	D is Now + 5,
+	catch(drop_body_(C, N, D), _, true).
+
+drop_body_(C, N, D) :-
+	'$monotonic_time'(Now),
+	(	N > 0, Now < D ->
+		T is min(0.5, D - Now),
+		set_stream(C, timeout(T)),
+		(	'$bread'(C, 1, _), '$bread'(C, 0, More) ->
+			string_length(More, K),
+			N1 is N - 1 - K,
+			drop_body_(C, N1, D)
+		;	true
+		)
 	;	true
 	).
 
@@ -422,7 +461,7 @@ spawned(Goal, C, Method, Port) :-
 		spawned_done(Port, C, Kept)).
 
 spawned_done(Port, C, Kept) :-
-	ignore(retract('$http_spawned'(Port, C))),
+	ignore(retract('$http_spawned'(Port, C, _))),
 	(	Kept == true -> true ; catch(close(C), _, true) ).
 
 % 101 and its headers only: no Content-Length and no Connection: close,
