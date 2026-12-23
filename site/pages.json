@@ -49,7 +49,8 @@
     {"label": "Tools", "dir": "tools", "pages": [
       {"slug": "statistics", "sections": ["Statistics"]},
       {"slug": "garbage-collection", "sections": ["Garbage collection"]},
-      {"slug": "profiling", "title": "Profiling", "sections": ["Profile"]}
+      {"slug": "profiling", "title": "Profiling", "sections": ["Profile"]},
+      {"slug": "uncaught-errors", "sections": ["Uncaught errors"]}
     ]},
     {"label": "Reference", "dir": "reference", "pages": [
       {"slug": "predicates", "title": "Predicate reference", "sections": ["Predicate reference"]}
