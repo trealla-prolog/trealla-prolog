@@ -1440,27 +1440,8 @@ bool dcg_expand_clause(parser *p)
 		return false;
 	}
 
-	// term_to_body() computes cells->num_cells as cidx-1, i.e. it expects
-	// a trailing TAG_END the way a tokenized clause has one.
+	// assign_vars(), next, adds the end cell, as for a tokenized clause
 
-	cell *end = arena_alloc(&c, 1);
-
-	if (!end) {
-		arena_release(&c);
-		p->error_desc = "memory";
-		p->error = true;
-		return false;
-	}
-
-	make_end(end);
-
-	// At THIS point in tokenize() - before assign_vars() - the root cell's
-	// num_cells still counts the trailing TAG_END; the check just above
-	// assign_vars rejects a clause where num_cells < cidx, and
-	// term_to_body() subtracts the END later ("Drops TAG_END"). Insert
-	// after term_to_body instead and the opposite convention applies.
-
-	c.ar.buf[0].num_cells = c.ar.len;
 	clause *cl = arena_to_clause(&c);
 
 	if (!cl) {
