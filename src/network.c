@@ -270,7 +270,7 @@ int tpl_domain_server(const char *name, bool udp)
 }
 
 #if !defined(__wasi__)
-static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline);
+static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline, bool whole);
 
 static void sock_nonblocking(tpl_sock s, bool on)
 {
@@ -289,7 +289,7 @@ static void sock_nonblocking(tpl_sock s, bool on)
 
 static int connect_wait(query *q, tpl_sock s, uint64_t deadline)
 {
-	int r = wait_sock(q, s, true, NULL, deadline);
+	int r = wait_sock(q, s, true, NULL, deadline, false);
 
 	if (r <= 0) {
 		if (r < 0)
@@ -610,31 +610,37 @@ void tpl_set_blocking(stream *str)
 }
 
 #if TPL_FEATURE_TLS
-// A TLS call on a non-blocking socket that has to wait for it does so here, as on a blocking socket.
-static void ssl_wait(stream *str, bool for_write)
+// A TLS read that has to write first waits for room here. False once another thread has closed the stream.
+static bool ssl_wait_room(stream *str)
 {
 	int fd = fileno(str->fp_in);
 #if defined(_WIN32)
 	// Polled, as tpl_wait_fd() is, so another thread's send() on the socket isn't held up.
 	SOCKET sock = SOCK_OF(fd);
 
-	for (;;) {
+	while (!str->close_pending) {
 		fd_set fds;
 		FD_ZERO(&fds);
 		FD_SET(sock, &fds);
 		struct timeval tv = { 0, 0 };
 
-		if (select(0, for_write ? NULL : &fds, for_write ? &fds : NULL, NULL, &tv) != 0)
-			return;
+		if (select(0, NULL, &fds, NULL, &tv) != 0)
+			return true;
 
 		Sleep(1);
 	}
 #else
-	struct pollfd pfd = { .fd = fd, .events = for_write ? POLLOUT : POLLIN };
+	struct pollfd pfd = { .fd = fd, .events = POLLOUT };
 
-	while ((poll(&pfd, 1, -1) < 0) && (errno == EINTR))
-		;
+	while (!str->close_pending) {
+		int n = poll(&pfd, 1, 250);
+
+		if ((n > 0) || ((n < 0) && (errno != EINTR)))
+			return true;
+	}
 #endif
+
+	return false;
 }
 #endif
 
@@ -659,10 +665,8 @@ static int sock_read(stream *str, char *dst, size_t len)
 			if (n > 0)
 				return n;
 
-			if (n == TLS_WANT_WRITE) {
-				ssl_wait(str, true);
+			if ((n == TLS_WANT_WRITE) && ssl_wait_room(str))
 				continue;
-			}
 
 			if (n == TLS_WANT_READ) {
 				str->sock_error = true;
@@ -670,10 +674,10 @@ static int sock_read(stream *str, char *dst, size_t len)
 				return -1;
 			}
 
-			if (n < 0)
+			if ((n < 0) && (n != TLS_WANT_WRITE))
 				return -1;			// EINTR
 
-			// A close_notify, a peer gone without one, or a failure: end of file, as it always read here.
+			// A close_notify, a peer gone without one, a failure or a close: end of file, as it always read here.
 			str->sock_eof = true;
 			return 0;
 		}
@@ -925,38 +929,6 @@ const char *tpl_servername(stream *str)
 #endif
 }
 
-size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
-{
-#if TPL_FEATURE_TLS
-	if (str->ssl) {
-		const char *src = ptr;
-		size_t done = 0;
-
-		// All of it, as stdio would: a backend may write less than asked.
-		while (done < nbytes) {
-			size_t left = nbytes - done;
-			int n = tls_write(str->sslptr, src + done, left > INT_MAX ? INT_MAX : (int)left);
-
-			if (n > 0)
-				done += n;
-			else if ((n == TLS_WANT_WRITE) || (n == TLS_WANT_READ))
-				ssl_wait(str, n == TLS_WANT_WRITE);
-			else
-				break;
-		}
-
-		return done;
-	}
-#endif
-
-	size_t len = fwrite(ptr, 1, nbytes, str->fp_out?str->fp_out:str->fp);
-
-	if (str->is_pipe)
-		fflush(str->fp_out);
-
-	return len;
-}
-
 int tpl_getc(stream *str)
 {
 	if (str->is_string)
@@ -1105,9 +1077,10 @@ static uint64_t read_deadline(stream *str)
 
 #if !defined(__wasi__)
 // The wait itself, on the OS's socket (a SOCKET on Windows), until deadline if not 0: 1 when ready, 0 with errno set
-// if interrupted (EINTR) or the stream held closed under it (EPIPE), -1 once the deadline has passed.
+// if interrupted (EINTR) or the stream held closed under it (EPIPE), -1 once the deadline has passed. With whole, a
+// thread signal waits for it to end, as for the rest of a write half done, which can't be made again.
 
-static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline)
+static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint64_t deadline, bool whole)
 {
 	// Held while it waits, so another thread's close leaves the stream be (stream_hold()).
 
@@ -1115,7 +1088,7 @@ static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint6
 		stream_hold_str(q, str);
 
 	for (;;) {
-		if (interrupt_pending(q) || cancel_pending(q) || alert_pending(q)) {
+		if (interrupt_pending(q) || cancel_pending(q) || (!whole && alert_pending(q))) {
 			errno = EINTR;
 			return 0;
 		}
@@ -1169,12 +1142,15 @@ static int wait_sock(query *q, tpl_sock sock, bool for_write, stream *str, uint6
 	}
 }
 
-static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
+static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str, bool whole)
 {
 	if (fd < 0)
 		return true;
 
-	int r = wait_sock(q, SOCK_OF(fd), for_write, str, read_deadline(str));
+	int r = wait_sock(q, SOCK_OF(fd), for_write, str, for_write ? 0 : read_deadline(str), whole);
+
+	if (for_write && !r && str && (str->close_pending || interrupt_pending(q) || cancel_pending(q)))
+		str->write_cut = true;			// not for a signal, after which the wait is made again
 
 	if (r < 0) {
 		str->timed_out = true;
@@ -1184,8 +1160,9 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str)
 	return r > 0;
 }
 
-bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str); }
-bool tpl_wait_fd_writable(query *q, int fd) { return tpl_wait_fd(q, fd, true, NULL); }
+bool tpl_wait_fd_readable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, false, str, false); }
+bool tpl_wait_fd_writable(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, true, str, false); }
+bool tpl_wait_fd_rest(query *q, int fd, stream *str) { return tpl_wait_fd(q, fd, true, str, true); }
 #else
 bool tpl_wait_fd_readable(query *q, int fd, stream *str)
 {
@@ -1193,12 +1170,70 @@ bool tpl_wait_fd_readable(query *q, int fd, stream *str)
 	return true;
 }
 
-bool tpl_wait_fd_writable(query *q, int fd)
+bool tpl_wait_fd_writable(query *q, int fd, stream *str)
 {
-	(void) q; (void) fd;
+	(void) q; (void) fd; (void) str;
 	return true;
 }
+
+bool tpl_wait_fd_rest(query *q, int fd, stream *str)
+{
+	return tpl_wait_fd_writable(q, fd, str);
+}
 #endif
+
+#if TPL_FEATURE_TLS
+// All of it, as stdio would, waiting for room here: a write that has to wait must be made again just as it was, which
+// a caller sent off to run something else can't be sure of. One given up on, or failed, is the connection's last.
+
+static size_t ssl_write(query *q, const char *src, size_t nbytes, stream *str)
+{
+	size_t done = 0;
+
+	while (!str->write_cut && (done < nbytes)) {
+		size_t left = nbytes - done;
+		int n = tls_write(str->sslptr, src + done, left > INT_MAX ? INT_MAX : (int)left);
+
+		if (n > 0) {
+			done += n;
+			continue;
+		}
+
+		bool room = false;
+
+#if !defined(__wasi__)
+		if (((n == TLS_WANT_WRITE) || (n == TLS_WANT_READ)) && !str->close_pending)
+			room = wait_sock(q, SOCK_OF(fileno(str->fp_in)), n == TLS_WANT_WRITE, str, 0, true) > 0;
+#else
+		(void)q;
+#endif
+
+		str->write_cut = !room;
+	}
+
+	if (str->write_cut)
+		errno = EPIPE;			// not a stale EAGAIN, for a caller to wait on
+
+	return done;
+}
+#endif
+
+size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
+{
+#if TPL_FEATURE_TLS
+	if (str->ssl)
+		return ssl_write(q, ptr, nbytes, str);
+#else
+	(void)q;
+#endif
+
+	size_t len = fwrite(ptr, 1, nbytes, str->fp_out?str->fp_out:str->fp);
+
+	if (str->is_pipe)
+		fflush(str->fp_out);
+
+	return len;
+}
 
 // A server's TLS handshake on str's socket. Given ms, not 0, the socket is made non-blocking and the handshake as a
 // whole may take that long, waiting as reads do, so an interrupt or cancel still reaches it: a client that says
@@ -1223,7 +1258,7 @@ bool tpl_accept_ssl(query *q, stream *str, unsigned ms)
 		int r;
 
 		while ((r = tls_handshake(c)) < 0) {
-			if (wait_sock(q, (tpl_sock)sock, r == TLS_WANT_WRITE, str, deadline) <= 0)
+			if (wait_sock(q, (tpl_sock)sock, r == TLS_WANT_WRITE, str, deadline, false) <= 0)
 				break;
 		}
 
@@ -1268,7 +1303,7 @@ bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, c
 	int r;
 
 	while ((r = tls_handshake(c)) < 0) {
-		int w = wait_sock(q, SOCK_OF(fd), r == TLS_WANT_WRITE, str, deadline);
+		int w = wait_sock(q, SOCK_OF(fd), r == TLS_WANT_WRITE, str, deadline, false);
 
 		if (w <= 0) {
 			if (w < 0)
@@ -1476,7 +1511,8 @@ int tpl_close(stream *str)
 {
 #if TPL_FEATURE_TLS
 	if (str->ssl) {
-		tpl_set_blocking(str);
+		if (!str->write_cut)
+			tpl_set_blocking(str);
 
 		// A connection drops its own hold on the server context, if it has one; a listening socket the hold its setup took.
 		if (str->sslptr)
@@ -1499,9 +1535,14 @@ int tpl_close(stream *str)
 			// tpl_write() call succeeded, not that stdio's own buffer
 			// was ever actually drained to the kernel. This fd is going
 			// away regardless, so there is no cost to blocking here
-			// instead of dropping the tail of the stream.
+			// instead of dropping the tail of the stream - unless a
+			// write already gave up on a peer that isn't reading, when
+			// it could block for ever, for what now has a gap in it.
 			str->is_closing = true;
-			tpl_set_blocking(str);
+
+			if (!str->write_cut)
+				tpl_set_blocking(str);
+
 			fflush(str->fp_out);
 #if defined(_WIN32)
 			// Winsock knows the SOCKET only by its first handle, not fp_out's _dup() of it.
@@ -1543,23 +1584,70 @@ int tpl_close(stream *str)
 // A datagram socket read that reports WHO sent it. The udp(true) option
 // on '$client'/'$server' gives a SOCK_DGRAM socket, but reading it with
 // the ordinary stream predicates loses the sender - which is the whole
-// point of the UDP interface. Returns bytes read, or -1.
+// point of the UDP interface. Returns bytes read, or -1 with errno set:
+// EAGAIN if none came within timeout_ms (0 polls, -1 is no limit), EINTR
+// if interrupted, EPIPE if another thread closed the socket. It waits as
+// other reads do, as a close or shutdown doesn't wake a recvfrom()
+// everywhere; the socket itself may be a blocking one, and stays so.
 
-ssize_t tpl_udp_recv(stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port)
-{
-#if !defined(__wasi__)
-	struct sockaddr_storage from;
-	socklen_t fromlen = sizeof(from);
-	ssize_t len = recvfrom(SOCK_OF(fileno(str->fp_in)), (char*)buf, buflen, 0, (struct sockaddr*)&from, &fromlen);
-
-#if defined(_WIN32)
-	// Winsock fills the buffer with what fits of a longer datagram and then fails; POSIX just truncates.
-	if ((len < 0) && (WSAGetLastError() == WSAEMSGSIZE))
-		len = (ssize_t)buflen;
+#if defined(_WIN32) && !defined(MSG_DONTWAIT)
+#define MSG_DONTWAIT 0			// polled first instead
 #endif
 
-	if (len < 0)
-		return -1;
+ssize_t tpl_udp_recv(query *q, stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port, int timeout_ms)
+{
+#if !defined(__wasi__)
+	const tpl_sock fd = SOCK_OF(fileno(str->fp_in));
+	const uint64_t deadline = timeout_ms < 0 ? 0 : monotonic_time_in_usec() + (uint64_t)timeout_ms * 1000;
+	struct sockaddr_storage from;
+	socklen_t fromlen;
+	ssize_t len = -1;
+
+	for (;;) {
+#if defined(_WIN32)
+		fd_set fds;
+		FD_ZERO(&fds);
+		FD_SET(fd, &fds);
+		struct timeval tv = { 0, 0 };
+		const bool ready = select(0, &fds, NULL, NULL, &tv) != 0;
+#else
+		const bool ready = true;
+#endif
+		errno = EAGAIN;
+
+		if (ready) {
+			fromlen = sizeof(from);
+			len = recvfrom(fd, (char*)buf, buflen, MSG_DONTWAIT, (struct sockaddr*)&from, &fromlen);
+
+#if defined(_WIN32)
+			// Winsock fills the buffer with what fits of a longer datagram and then fails; POSIX just truncates.
+			if ((len < 0) && (WSAGetLastError() == WSAEMSGSIZE))
+				len = (ssize_t)buflen;
+#endif
+
+			if (len < 0)
+				TPL_SOCK_ERRNO();
+		}
+
+		if (str->close_pending) {		// a shut socket reads as an empty datagram on Linux
+			errno = EPIPE;
+			return -1;
+		}
+
+		if (len >= 0)
+			break;
+
+		if ((errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR))
+			return -1;
+
+		int r = wait_sock(q, fd, false, str, deadline, false);
+
+		if (r < 0)
+			errno = EAGAIN;
+
+		if (r <= 0)
+			return -1;
+	}
 
 	char svc[32];
 	host[0] = svc[0] = '\0';
@@ -1575,61 +1663,6 @@ ssize_t tpl_udp_recv(stream *str, void *buf, size_t buflen, char *host, size_t h
 	*port = atoi(svc);
 	return len;
 #else
-	return -1;
-#endif
-}
-
-// Wait until a datagram is readable, so a receive can give up instead of
-// blocking forever. poll() rather than select(): same idea, but with no
-// FD_SETSIZE ceiling to fall off when a process holds many streams. The
-// socket's own flags are left alone - making the descriptor non-blocking
-// would change every other operation on the stream too, and this has to
-// serve callers that still want a blocking read.
-//
-// timeout_ms of 0 polls and returns at once, which is the non-blocking
-// case. Returns 1 readable, 0 timed out, -1 error.
-
-int tpl_udp_wait(stream *str, int timeout_ms)
-{
-#if !defined(_WIN32) && !defined(__wasi__)
-	int fd = fileno(str->fp_in);
-	uint64_t deadline = monotonic_time_in_usec() + (uint64_t)timeout_ms * 1000;
-
-	for (;;) {
-		struct pollfd pfd;
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-		int rc = poll(&pfd, 1, timeout_ms);
-
-		if (rc > 0)
-			return 1;
-
-		if (!rc)
-			return 0;
-
-		if (errno != EINTR)
-			return -1;
-
-		// A signal is not a timeout. poll() does not report how much of
-		// the interval was left, so take it from the clock; the deadline
-		// is what the caller asked for, not one full interval per signal.
-		uint64_t now = monotonic_time_in_usec();
-
-		if (now >= deadline)
-			return 0;
-
-		timeout_ms = (int)((deadline - now) / 1000);
-	}
-#elif defined(_WIN32)
-	fd_set fds;
-	FD_ZERO(&fds);
-	FD_SET(SOCK_OF(fileno(str->fp_in)), &fds);
-	struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
-	int rc = select(0, &fds, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
-	return rc > 0 ? 1 : !rc ? 0 : -1;
-#else
-	(void)str; (void)timeout_ms;
 	return -1;
 #endif
 }

@@ -1048,7 +1048,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 			if (!tmpbuf_free) {
-				if (feof(fp_wr) || ferror(fp_wr)) {
+				if (stream_write_error(str)) {
 					// A non-task socket is non-blocking now (see
 					// bif_net.c), so a zero-progress write here is
 					// routinely just EAGAIN - the peer's receive window
@@ -1063,7 +1063,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 					if (!q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
 						clearerr(fp_wr);
 
-						if (tpl_wait_fd_writable(q, fileno(fp_wr)))
+						if (tpl_wait_fd_rest(q, fileno(fp_wr), str))
 							continue;
 					}
 
@@ -1110,7 +1110,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 			if (!tmpbuf_free) {
-				if (feof(fp_wr) || ferror(fp_wr)) {
+				if (stream_write_error(str)) {
 					// A non-task socket is non-blocking now (see
 					// bif_net.c), so a zero-progress write here is
 					// routinely just EAGAIN - the peer's receive window
@@ -1125,7 +1125,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 					if (!q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
 						clearerr(fp_wr);
 
-						if (tpl_wait_fd_writable(q, fileno(fp_wr)))
+						if (tpl_wait_fd_rest(q, fileno(fp_wr), str))
 							continue;
 					}
 

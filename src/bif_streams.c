@@ -565,6 +565,7 @@ int new_stream(prolog *pl)
 		str->is_closing = false;
 		str->close_pending = false;
 		str->torn = false;
+		str->write_cut = false;
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
@@ -1730,7 +1731,7 @@ static bool bif_iso_open_4(query *q)
 		int ch = 0xFEFF;
 		char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 		put_char_utf8(tmpbuf, ch);
-		tpl_write(tmpbuf, strlen(tmpbuf), str);
+		tpl_write(q, tmpbuf, strlen(tmpbuf), str);
 		str->bom = true;
 	}
 
@@ -2246,12 +2247,18 @@ static bool bif_iso_at_end_of_stream_1(query *q)
 // was simply slow to drain its receive buffer: fflush() failing here
 // always sets ferror(), and this file could not tell a full send buffer
 // apart from the stream having actually gone away.
-bool flush_or_throw(query *q, stream *str)
+//
+// With whole, for a builtin that has just written something, a signal waits
+// till it is done: one that interrupts it runs the builtin again after.
+
+static bool do_flush(query *q, stream *str, bool whole)
 {
 	stream_hold_str(q, str);
 
-	if (str->close_pending)
+	if (str->close_pending) {
+		str->write_cut = true;
 		return throw_stream_gone(q, str);
+	}
 
 	for (;;) {
 		int err = fflush(str->fp_out);
@@ -2263,7 +2270,7 @@ bool flush_or_throw(query *q, stream *str)
 			if (str->is_socket && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
 				clearerr(str->fp_out);
 
-				if (!tpl_wait_fd_writable(q, fileno(str->fp_out)))
+				if (!(whole ? tpl_wait_fd_rest : tpl_wait_fd_writable)(q, fileno(str->fp_out), str))
 					return str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
 
 				continue;
@@ -2273,8 +2280,16 @@ bool flush_or_throw(query *q, stream *str)
 			return throw_stream_gone(q, str);
 		}
 
+		if (!str->ssl)
+			str->write_cut = false;		// all of it has gone after all
+
 		return true;
 	}
+}
+
+bool flush_or_throw(query *q, stream *str)
+{
+	return do_flush(q, str, true);
 }
 
 static bool write_all(query *q, stream *str, const char *src, size_t len);
@@ -2291,7 +2306,7 @@ static bool bif_iso_flush_output_0(query *q)
 {
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
-	return flush_or_throw(q, str);
+	return do_flush(q, str, false);
 }
 
 static bool bif_iso_flush_output_1(query *q)
@@ -2303,7 +2318,7 @@ static bool bif_iso_flush_output_1(query *q)
 	if (!strcmp(str->mode, "read"))
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,stream");
 
-	return flush_or_throw(q, str);
+	return do_flush(q, str, false);
 }
 
 static bool bif_iso_nl_0(query *q)
@@ -8065,7 +8080,7 @@ static bool write_all(query *q, stream *str, const char *src, size_t len)
 		FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
 
 		if (!nbytes) {
-			if (feof(fp_wr) || ferror(fp_wr)) {
+			if (stream_write_error(str)) {
 				if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) {
 					clearerr(fp_wr);
 
@@ -8094,7 +8109,7 @@ static bool write_all(query *q, stream *str, const char *src, size_t len)
 						return do_yield_on_stream(q, str, true);
 					}
 
-					if (!tpl_wait_fd_writable(q, fileno(fp_wr))) {
+					if (!tpl_wait_fd_rest(q, fileno(fp_wr), str)) {
 						if (mine) free_wbuf(str);
 						return false;	// errno == EINTR
 					}
@@ -8275,7 +8290,7 @@ size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str)
 			return nbytes;
 	}
 
-	size_t n = tpl_write(ptr, nbytes, str);
+	size_t n = tpl_write(q, ptr, nbytes, str);
 
 	if (n)
 		str->mid_line = ((const char*)ptr)[n-1] != '\n';

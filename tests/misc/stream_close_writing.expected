@@ -1,0 +1,13 @@
+plain writer, closed: existence_error(stream) in time
+plain writer, peer gone: existence_error(stream) in time
+plain writer, time limit: time_limit_exceeded in time
+plain write/2, slow reader: ok, all arrived
+plain write/2, signalled, slow reader: ok, all arrived
+tls writer, closed: existence_error(stream) in time
+tls writer, peer gone: existence_error(stream) in time
+tls writer, time limit: time_limit_exceeded in time
+tls write/2, slow reader: ok, all arrived
+tls write/2, signalled, slow reader: ok, all arrived
+udp receive, closed: existence_error(socket) in time
+udp receive with a timeout, closed: existence_error(socket) in time
+udp receive, time limit: time_limit_exceeded in time

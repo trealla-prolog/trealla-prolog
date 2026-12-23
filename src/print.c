@@ -1638,22 +1638,23 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	while (len) {
 		const size_t nbytes = str ? stream_write(q, src, len, str) : fwrite(src, 1, len, fp);
 
-		// A non-task socket is non-blocking (see bif_net.c), so writing nothing is routinely EAGAIN, the peer's
+		len -= nbytes;
+		src += nbytes;
+
+		// A non-task socket is non-blocking (see bif_net.c), so writing less than all is routinely EAGAIN, the peer's
 		// receive window being full: wait for room, where an error closes the stream.
 
-		if (!nbytes && str && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)) && ferror(fp)) {
+		if (len && str && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)) && ferror(fp)) {
 			clearerr(fp);
 
-			if (tpl_wait_fd_writable(q, fileno(str->fp_out)))
+			if (tpl_wait_fd_rest(q, fileno(str->fp_out), str))
 				continue;
 
-			if (str->close_pending) {
-				SB_free(q->sb);
-				return throw_stream_gone(q, str);
-			}
+			SB_free(q->sb);
+			return str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
 		}
 
-		if (ferror(fp)) {
+		if (str ? stream_write_error(str) : ferror(fp)) {
 			SB_free(q->sb);
 
 			if (!str)
@@ -1665,15 +1666,12 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 			stream_close(q, str->idx);
 			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "stream");
 		}
-
-		len -= nbytes;
-		src += nbytes;
 	}
 
 	// A regular file flushes as its buffer fills and on close, as in SWI; flushing every term was 17% of LPTP's time
 
-	if (!str || !str->is_file)
-		fflush(fp);
+	if ((!str || !str->is_file) && (fflush(fp) == EOF) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+		clearerr(fp);			// no room for the last of it yet: it stays buffered, and is no error for the next write
 
 	SB_free(q->sb);
 	return true;

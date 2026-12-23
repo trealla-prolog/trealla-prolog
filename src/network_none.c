@@ -109,8 +109,9 @@ bool tpl_accept_ssl(query *q, stream *str, unsigned ms) { (void)q; (void)str; (v
 bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason) { (void)q; (void)str; (void)hostname; (void)verify; (void)cafile; (void)deadline; *reason = "unavailable"; return false; }
 const char *tpl_servername(stream *str) { (void)str; return NULL; }
 
-size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
+size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
 {
+	(void)q;
 #if TPL_FREESTANDING
 	FILE *fp = str->fp_out ? str->fp_out : str->fp;
 
@@ -235,15 +236,9 @@ int tpl_close(stream *str)
 	return ok;
 }
 
-int tpl_udp_wait(stream *str, int timeout_ms)
+ssize_t tpl_udp_recv(query *q, stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port, int timeout_ms)
 {
-	(void)str; (void)timeout_ms;
-	return unavailable();
-}
-
-ssize_t tpl_udp_recv(stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port)
-{
-	(void)str; (void)buf; (void)buflen; (void)host; (void)hostlen; (void)port;
+	(void)q; (void)str; (void)buf; (void)buflen; (void)host; (void)hostlen; (void)port; (void)timeout_ms;
 	return unavailable();
 }
 
@@ -284,8 +279,10 @@ bool tpl_wait_fd_readable(query *q, int fd, stream *str)
 	return true;
 }
 
-bool tpl_wait_fd_writable(query *q, int fd)
+bool tpl_wait_fd_writable(query *q, int fd, stream *str)
 {
-	(void)q; (void)fd;
+	(void)q; (void)fd; (void)str;
 	return true;
 }
+
+bool tpl_wait_fd_rest(query *q, int fd, stream *str) { return tpl_wait_fd_writable(q, fd, str); }

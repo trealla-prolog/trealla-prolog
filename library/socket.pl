@@ -462,6 +462,8 @@ udp_receive(Socket, Data, From, Options) :-
 	catch('$udp_recv'(Stream, Raw, Host, Port, BifOpts), E, true),
 	(	var(E) -> true
 	;	E = error(socket_error(timeout, _), _) -> fail
+	;	E = error(existence_error(stream, _), _)	% closed by another thread meanwhile
+	->	throw(error(existence_error(socket, Socket), udp_receive/4))
 	;	'$sock_rethrow'(E, udp_receive/4)
 	),
 	'$udp_data'(Enc, Raw, As, Data),

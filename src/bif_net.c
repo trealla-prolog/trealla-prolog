@@ -964,31 +964,27 @@ static bool bif_sys_udp_recv_5(query *q)
 	}
 
 	// timeout(0) polls and returns at once, which is the non-blocking case;
-	// a positive value sleeps in the kernel until then. Timing out is
-	// reported as socket_error(timeout), which library(socket) turns into a
-	// clean failure rather than an exception.
-
-	if (timeout_ms >= 0) {
-		int ready = tpl_udp_wait(str, timeout_ms);
-
-		if (!ready)
-			return throw_error(q, pstr, pstr_ctx, "socket_error", "timeout");
-
-		if (ready < 0)
-			return throw_error(q, pstr, pstr_ctx, "socket_error",
-				tpl_socket_errname(errno));
-	}
+	// a positive value waits until then. Timing out is reported as
+	// socket_error(timeout), which library(socket) turns into a clean
+	// failure rather than an exception.
 
 	char *buf = TPL_malloc(maxlen);
 	CHECKED(buf);
 	char host[256];
 	int port = 0;
-	ssize_t len = tpl_udp_recv(str, buf, maxlen, host, sizeof(host), &port);
+	ssize_t len = tpl_udp_recv(q, str, buf, maxlen, host, sizeof(host), &port, timeout_ms);
 
 	if (len < 0) {
 		int save_errno = errno;
 		TPL_free(buf);
-		return throw_error(q, pstr, pstr_ctx, "socket_error", tpl_socket_errname(save_errno));
+
+		if (str->close_pending)
+			return throw_stream_gone(q, str);
+
+		if (save_errno == EINTR)
+			return throw_timeout(q);
+
+		return throw_error(q, pstr, pstr_ctx, "socket_error", save_errno == EAGAIN ? "timeout" : tpl_socket_errname(save_errno));
 	}
 
 	if (octet) {

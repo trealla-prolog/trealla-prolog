@@ -825,7 +825,7 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 			return WS_STOP;
 		}
 
-		if (!(wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd))) {
+		if (!(wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd, str))) {
 			if (str->close_pending)
 				throw_stream_gone(q, str);
 			else

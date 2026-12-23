@@ -902,6 +902,8 @@ struct stream_ {
 	int busy;							// builtins holding it, see stream_hold(): changed by __atomic builtins alone
 	pl_atomic bool close_pending;		// closed, perhaps while another thread's builtin held it, see stream_close()
 	bool torn;							// ... and freed now, or claimed for that by the last to let go
+	bool write_cut;						// a write to a socket gave up waiting for room, so closing it doesn't wait either;
+										// for TLS, or one failed: half a record may have gone, so no more can be sent
 	pl_atomic bool building;			// given out by new_stream() and not yet a whole stream, see stream_ready()
 	bool is_active:1;
 	bool at_end_of_file:1;
@@ -953,11 +955,19 @@ static inline void stream_clearerr(stream *str)
 	}
 }
 
-// What a builtin holds while it uses it, as it may wait on it: a socket but a UDP one, which a close wakes, or a pipe.
+// Whether a write that took nothing failed, or if errno is EAGAIN, has to wait for room. A TLS one bypasses the FILE.
+
+static inline bool stream_write_error(stream *str)
+{
+	FILE *fp = str->fp_out ? str->fp_out : str->fp;
+	return feof(fp) || ferror(fp) || (str->ssl && str->write_cut);
+}
+
+// What a builtin holds while it uses it, as it may wait on it: a socket or a pipe.
 
 static inline bool stream_holdable(const stream *str)
 {
-	return (str->is_socket && !str->udp) || str->is_pipe;
+	return str->is_socket || str->is_pipe;
 }
 
 // One character read ahead and held back, a byte on a binary stream. Whether there is one is kept apart from

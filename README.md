@@ -3493,7 +3493,10 @@ unless one is already waiting, which then gets `exited(cancelled)`.
 As in *SWI-Prolog*, a *thread_signal/2* reaches a thread blocked reading a
 stream or in a socket accept: the read is interrupted (by SIGUSR2, with
 a handler that does nothing), the signal's goal runs, and the read or
-accept carries on unless the goal threw.
+accept carries on unless the goal threw. So with *flush_output/1* waiting
+for room on a socket, but a write there is finished first, as what has
+gone can't be taken back: to end one whose far end isn't reading, close
+the stream, use a time limit or *thread_cancel/1*.
 
 These are non-standard but *SWI-Prolog* compatible:
 

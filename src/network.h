@@ -47,13 +47,12 @@ extern int tpl_getc(stream *str);
 #define TPL_GETC_UNLOCKED(fp) getc_unlocked(fp)
 #endif
 
-extern size_t tpl_write(const void *ptr, size_t nbytes, stream *str);
+extern size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str);
 extern int tpl_close(stream *str);
 extern void tpl_shutdown_read(stream *str);
 extern void tpl_pclose(FILE *fp);
 
-extern int tpl_udp_wait(stream *str, int timeout_ms);
-extern ssize_t tpl_udp_recv(stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port);
+extern ssize_t tpl_udp_recv(query *q, stream *str, void *buf, size_t buflen, char *host, size_t hostlen, int *port, int timeout_ms);
 extern ssize_t tpl_udp_send(stream *str, const void *buf, size_t len, const char *host, int port);
 extern const char *tpl_socket_errname(int err);
 extern bool tpl_host_address(const char *hostname, char *ip, size_t iplen);
@@ -63,7 +62,8 @@ extern int get_local_port(int clientSock);
 extern const char *get_local_hostname(char *hostname_buffer, size_t buffer_size);
 
 extern bool tpl_wait_fd_readable(query *q, int fd, stream *str);
-extern bool tpl_wait_fd_writable(query *q, int fd);
+extern bool tpl_wait_fd_writable(query *q, int fd, stream *str);
+extern bool tpl_wait_fd_rest(query *q, int fd, stream *str);
 
 // An open_string/2 stream's reads, served from its sb.
 
