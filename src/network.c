@@ -591,6 +591,22 @@ static int sock_send(stream *str, const char *src, size_t len)
 	}
 }
 
+#if TPL_FEATURE_TLS
+// The same through TLS, of at most a record: one with errno EAGAIN has to be tried again with the very same bytes.
+
+static int ssl_send(stream *str, const char *src, size_t len)
+{
+	int n = tls_write(str->sslptr, src, (int)len);
+	str->want_read = n == TLS_WANT_READ;
+
+	if (n > 0)
+		return n;
+
+	errno = n ? EAGAIN : EPIPE;
+	return -1;
+}
+#endif
+
 // Sends what is buffered, keeping what there is no room for: false, with errno set, if any is left.
 
 static bool sock_send_out(stream *str)
@@ -598,7 +614,11 @@ static bool sock_send_out(stream *str)
 	size_t done = 0;
 
 	while (done < str->out_len) {
+#if TPL_FEATURE_TLS
+		int n = (str->ssl ? ssl_send : sock_send)(str, str->out + done, str->out_len - done);
+#else
 		int n = sock_send(str, str->out + done, str->out_len - done);
+#endif
 
 		if (n < 0)
 			break;
@@ -614,6 +634,23 @@ static bool sock_send_out(stream *str)
 	return !str->out_len;
 }
 
+static bool sock_out_alloc(stream *str, size_t size)
+{
+	if (str->out_size >= size)
+		return true;
+
+	char *out = TPL_realloc(str->out, size);
+
+	if (!out) {
+		errno = ENOMEM;
+		return false;
+	}
+
+	str->out = out;
+	str->out_size = size;
+	return true;
+}
+
 // Plain sockets are written past stdio, whose buffer can't be relied on once a socket has no room: fwrite() on the BSDs
 // and macOS then takes some without saying so, which was sent twice, musl's drops what it held, and Windows' blocks.
 // Under fp_out's lock, as stdio's buffer is, since threads may share a stream.
@@ -625,9 +662,8 @@ static size_t sock_write(stream *str, const char *src, size_t len)
 	size_t done = 0;
 	TPL_FLOCK(str->fp_out);
 
-	if (!str->out && !(str->out = TPL_malloc(SOCK_OUTLEN))) {
+	if (!sock_out_alloc(str, SOCK_OUTLEN)) {
 		TPL_FUNLOCK(str->fp_out);
-		errno = ENOMEM;
 		return 0;
 	}
 
@@ -660,15 +696,54 @@ done_for_now:
 	TPL_FUNLOCK(str->fp_out);
 	return done;
 }
+
+#if TPL_FEATURE_TLS
+// TLS a record at a time, from the buffer, which keeps one there was no room for to go again just as it was: whatever is
+// written next, by whom, goes after it. So a wait for it can be left, for other tasks to run or for good.
+
+#define SSL_OUTLEN 16384
+
+static size_t ssl_write(stream *str, const char *src, size_t len)
+{
+	size_t done = 0;
+	TPL_FLOCK(str->fp_out);
+
+	if (sock_out_alloc(str, SSL_OUTLEN)) {
+		while (sock_send_out(str) && (done < len)) {
+			const size_t n = (len - done) < SSL_OUTLEN ? len - done : SSL_OUTLEN;
+			memcpy(str->out, src + done, n);
+			str->out_len = n;
+			done += n;
+		}
+	}
+
+	TPL_FUNLOCK(str->fp_out);
+	return done;
+}
+#endif
+
+bool tpl_has_room(stream *str)
+{
+#if defined(_WIN32)
+	SOCKET sock = SOCK_OF(fileno(str->fp_in));
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(sock, &fds);
+	struct timeval tv = { 0, 0 };
+	return select(0, NULL, &fds, NULL, &tv) != 0;
+#else
+	struct pollfd pfd = { .fd = fileno(str->fp_in), .events = POLLOUT };
+	return poll(&pfd, 1, 0) != 0;
+#endif
+}
+#else
+bool tpl_has_room(stream *str) { (void)str; return true; }
 #endif
 
 int tpl_flush(stream *str)
 {
-	if (str->ssl)
-		return 0;						// nothing is buffered
-
 #if !defined(__wasi__)
-	if (str->sock_nb) {
+	if (str->sock_nb || str->ssl) {
 		TPL_FLOCK(str->fp_out);
 		bool ok = sock_send_out(str);
 		TPL_FUNLOCK(str->fp_out);
@@ -1247,7 +1322,8 @@ static bool tpl_wait_fd(query *q, int fd, bool for_write, stream *str, bool whol
 	if (fd < 0)
 		return true;
 
-	int r = wait_sock(q, SOCK_OF(fd), for_write, str, for_write ? 0 : read_deadline(str), whole);
+	const bool room = for_write && !(str && str->want_read);
+	int r = wait_sock(q, SOCK_OF(fd), room, str, for_write ? 0 : read_deadline(str), whole);
 
 	if (for_write && !r && str && (str->close_pending || interrupt_pending(q) || cancel_pending(q)))
 		str->write_cut = true;			// not for a signal, after which the wait is made again
@@ -1282,52 +1358,14 @@ bool tpl_wait_fd_rest(query *q, int fd, stream *str)
 }
 #endif
 
-#if TPL_FEATURE_TLS
-// All of it, as stdio would, waiting for room here: a write that has to wait must be made again just as it was, which
-// a caller sent off to run something else can't be sure of. One given up on, or failed, is the connection's last.
-
-static size_t ssl_write(query *q, const char *src, size_t nbytes, stream *str)
+size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
-	size_t done = 0;
-
-	while (!str->write_cut && (done < nbytes)) {
-		size_t left = nbytes - done;
-		int n = tls_write(str->sslptr, src + done, left > INT_MAX ? INT_MAX : (int)left);
-
-		if (n > 0) {
-			done += n;
-			continue;
-		}
-
-		bool room = false;
-
 #if !defined(__wasi__)
-		if (((n == TLS_WANT_WRITE) || (n == TLS_WANT_READ)) && !str->close_pending)
-			room = wait_sock(q, SOCK_OF(fileno(str->fp_in)), n == TLS_WANT_WRITE, str, 0, true) > 0;
-#else
-		(void)q;
-#endif
-
-		str->write_cut = !room;
-	}
-
-	if (str->write_cut)
-		errno = EPIPE;			// not a stale EAGAIN, for a caller to wait on
-
-	return done;
-}
-#endif
-
-size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
-{
 #if TPL_FEATURE_TLS
 	if (str->ssl)
-		return ssl_write(q, ptr, nbytes, str);
-#else
-	(void)q;
+		return ssl_write(str, ptr, nbytes);
 #endif
 
-#if !defined(__wasi__)
 	if (str->sock_nb)
 		return sock_write(str, ptr, nbytes);
 #endif
@@ -1615,8 +1653,10 @@ int tpl_close(stream *str)
 {
 #if TPL_FEATURE_TLS
 	if (str->ssl) {
-		if (!str->write_cut)
+		if (!str->write_cut) {
 			tpl_set_blocking(str);
+			tpl_flush(str);
+		}
 
 		// A connection drops its own hold on the server context, if it has one; a listening socket the hold its setup took.
 		if (str->sslptr)
@@ -1625,6 +1665,7 @@ int tpl_close(stream *str)
 			tls_server_release();
 
 		str->sslptr = NULL;
+		str->out_len = 0;				// what TLS had no room for can't go any other way
 	}
 #endif
 
@@ -1661,7 +1702,7 @@ int tpl_close(stream *str)
 
 	TPL_free(str->out);
 	str->out = NULL;
-	str->out_len = 0;
+	str->out_len = str->out_size = 0;
 
 	if (str->is_popen) {
 #if TPL_FEATURE_PROCESS && !defined(_WIN32) && !defined(__wasi__)

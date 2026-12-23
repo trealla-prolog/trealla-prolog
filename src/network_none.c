@@ -105,9 +105,8 @@ bool tpl_accept_ssl(query *q, stream *str, unsigned ms) { (void)q; (void)str; (v
 bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason) { (void)q; (void)str; (void)hostname; (void)verify; (void)cafile; (void)deadline; *reason = "unavailable"; return false; }
 const char *tpl_servername(stream *str) { (void)str; return NULL; }
 
-size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
+size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
-	(void)q;
 #if TPL_FREESTANDING
 	FILE *fp = str->fp_out ? str->fp_out : str->fp;
 
@@ -119,6 +118,7 @@ size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
 	return fwrite(ptr, 1, nbytes, str->fp_out ? str->fp_out : str->fp);
 }
 
+bool tpl_has_room(stream *str) { (void)str; return true; }
 int tpl_flush(stream *str) { return str->fp_out ? fflush(str->fp_out) : 0; }
 
 int tpl_getc(stream *str)

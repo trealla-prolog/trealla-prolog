@@ -167,7 +167,7 @@ void do_yield_at(query *q, unsigned int time_in_ms)
 // Two conditions have to hold for the descriptor to mean anything. The
 // kernel must have said EAGAIN, which tells us the read really did
 // reach it - so the stream's buffer above it is empty and poll() is not
-// answering about the wrong buffer. And the stream must not be TLS,
+// answering about the wrong buffer. And a read must not be of TLS,
 // which keeps decrypted bytes of its own that poll() cannot see. Any
 // other reason for stopping - a reset peer says ECONNRESET, and poll()
 // then reports nothing readable at all - goes back on the retry timer,
@@ -178,7 +178,7 @@ static bool yield_on_stream(query *q, stream *str, bool is_write, int cap_ms)
 #if USE_POLL
 	bool would_block = (errno == EAGAIN) || (errno == EWOULDBLOCK);
 
-	if (would_block && q->is_task && str->is_socket && !str->ssl) {
+	if (would_block && q->is_task && str->is_socket && (is_write || !str->ssl)) {
 		FILE *fp = is_write ? str->fp_out : str->fp_in;
 		int fd = fp ? fileno(fp) : -1;
 

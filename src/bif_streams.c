@@ -565,7 +565,7 @@ int new_stream(prolog *pl)
 		str->is_closing = false;
 		str->close_pending = false;
 		str->torn = false;
-		str->write_cut = false;
+		str->write_cut = str->want_read = false;
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
@@ -1731,7 +1731,7 @@ static bool bif_iso_open_4(query *q)
 		int ch = 0xFEFF;
 		char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 		put_char_utf8(tmpbuf, ch);
-		tpl_write(q, tmpbuf, strlen(tmpbuf), str);
+		tpl_write(tmpbuf, strlen(tmpbuf), str);
 		str->bom = true;
 	}
 
@@ -2124,6 +2124,26 @@ bool bif_iso_close_1(query *q)
 	if (n < 0)
 		return throw_error(q, pstr, pstr_ctx, "type_error", "stream_or_alias");
 
+	// Closing a socket sends what is left for it, and TLS's goodbye. A task waits for the room here, where others can
+	// run meanwhile, unless a write to it was given up on.
+
+	stream *str = &q->pl->streams[n];
+
+	if (q->is_task && str->is_socket && !str->udp && (q->retry || !str->write_cut)) {
+		int r = write_out(q, str, NULL, 0, true);
+
+		if (!r)
+			return false;
+
+		if ((r > 0) && str->sslptr && !tpl_has_room(str)) {
+			str->write_cut = true;
+			errno = EAGAIN;
+			return do_yield_on_stream(q, str, true);
+		}
+
+		str->write_cut = r < 0;
+	}
+
 	return stream_close(q, n);
 }
 
@@ -2269,6 +2289,9 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 
 	stream_hold_str(q, str);
 
+	if (str->ssl)
+		flush = true;					// sent at once, as it always was
+
 	for (;;) {
 		if (str->close_pending && !is_captured(q, str)) {
 			str->write_cut = true;
@@ -2315,7 +2338,7 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 
 			str->write_cut = true;		// till it is done, as it may be given up on
 			errno = EAGAIN;				// what do_yield_on_stream() parks on the descriptor for
-			do_yield_on_stream(q, str, true);
+			do_yield_on_stream(q, str, !str->want_read);
 			return 0;
 		}
 
@@ -2327,7 +2350,7 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 		}
 	}
 
-	if (!str->ssl && (flush || mine))
+	if (flush || mine)
 		str->write_cut = false;			// all of it has gone after all
 
 	if (mine)
@@ -8235,7 +8258,7 @@ size_t stream_write(query *q, const void *ptr, size_t nbytes, stream *str)
 			return nbytes;
 	}
 
-	size_t n = tpl_write(q, ptr, nbytes, str);
+	size_t n = tpl_write(ptr, nbytes, str);
 
 	if (n)
 		str->mid_line = ((const char*)ptr)[n-1] != '\n';

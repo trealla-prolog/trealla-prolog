@@ -866,7 +866,11 @@ static bool bif_sys_client_tls_4(query *q)
 	// Stepped on the socket made non-blocking, as '$client'/5's is, so a time limit or thread_cancel/1 reaches it.
 
 	bool nb = str->sock_nb;
-	tpl_flush(str);
+	int r = write_out(q, str, NULL, 0, true);		// what was written before it goes as it is
+
+	if (r <= 0)
+		return r < 0 ? throw_stream_gone(q, str) : false;
+
 	bool ok = tpl_connect_ssl(q, str, hostname, verify, cafile, 0, &reason);
 	int err = errno;
 

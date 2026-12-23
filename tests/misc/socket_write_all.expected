@@ -1,10 +1,20 @@
-every writer, from a task: all of it, once
-every writer, from a thread: all of it, once
-many pieces, from a task: all of it, once
-many pieces, from a thread: all of it, once
-two tasks, one stream: 10000000
-two tasks, two current outputs: all of it, once
+plain, every writer, from a task: all of it, once
+plain, every writer, from a thread: all of it, once
+plain, many pieces, from a task: all of it, once
+plain, many pieces, from a thread: all of it, once
+plain, two tasks, one stream: 10000000
+plain, two tasks, two current outputs: all of it, once
 all of it, once
-a time limit: time_limit_exceeded, then hello
-closed by another task: existence_error
-a long request and its reply: 9000000
+plain, a time limit: time_limit_exceeded, then hello
+plain, closed by another task: existence_error
+plain, a long request and its reply: 9000000
+tls, every writer, from a task: all of it, once
+tls, every writer, from a thread: all of it, once
+tls, many pieces, from a task: all of it, once
+tls, many pieces, from a thread: all of it, once
+tls, two tasks, one stream: 10000000
+tls, two tasks, two current outputs: all of it, once
+all of it, once
+tls, a time limit: time_limit_exceeded, then hello
+tls, closed by another task: existence_error
+tls, a long request and its reply: 9000000

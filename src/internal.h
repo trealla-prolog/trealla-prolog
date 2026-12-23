@@ -883,8 +883,8 @@ struct stream_ {
 		};
 	};
 
-	char *out;							// written to a plain non-blocking socket and not yet sent, see sock_write()
-	size_t out_len;
+	char *out;							// written to a socket and not yet sent, see sock_write() and ssl_write()
+	size_t out_len, out_size;
 	const query *data_owner;			// whose partial read str->data is
 	char *line_part;					// a task's line cut short by EAGAIN, see tpl_getline_task()
 	size_t line_part_len;
@@ -902,8 +902,8 @@ struct stream_ {
 	int busy;							// builtins holding it, see stream_hold(): changed by __atomic builtins alone
 	pl_atomic bool close_pending;		// closed, perhaps while another thread's builtin held it, see stream_close()
 	bool torn;							// ... and freed now, or claimed for that by the last to let go
-	bool write_cut;						// a write to a socket gave up waiting for room, so closing it doesn't wait either;
-										// for TLS, or one failed: half a record may have gone, so no more can be sent
+	bool write_cut;						// a write to a socket gave up waiting for room, so closing it doesn't wait either
+	bool want_read;						// what a TLS write waits for is something to read, not room
 	pl_atomic bool building;			// given out by new_stream() and not yet a whole stream, see stream_ready()
 	bool is_active:1;
 	bool at_end_of_file:1;

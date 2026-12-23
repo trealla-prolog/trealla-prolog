@@ -726,7 +726,7 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 	bool flushed = false;
 
 	while ((ws->out_pos < ws->out_len) || !flushed) {
-		bool wait = false, wait_read = false, failed = false;
+		bool wait = false, failed = false;
 		acquire_lock(&ws->io_lock);
 
 		if (ws->closed) {
@@ -745,28 +745,10 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 		size_t len = ws->out_len - ws->out_pos;
 		errno = 0;
 
-#if TPL_FEATURE_TLS
-		if (str->ssl) {
-			if (!len)
-				flushed = true;
-			else {
-				int n = tls_write(str->sslptr, src, len > INT_MAX ? INT_MAX : (int)len);
-
-				if (n > 0)
-					ws->out_pos += n;
-				else if (n == TLS_WANT_WRITE)
-					wait = true;
-				else if (n == TLS_WANT_READ)
-					wait = wait_read = true;
-				else
-					failed = true;
-			}
-		} else
-#endif
 		if (str->is_string || !fp)
 			failed = true;
 		else {
-			size_t n = tpl_write(q, src, len, str);
+			size_t n = tpl_write(src, len, str);
 			ws->out_pos += n;
 
 			if ((n == len) && !tpl_flush(str))
@@ -792,11 +774,11 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 
 		if (q->is_task) {
 			errno = EAGAIN;					// what do_yield_on_stream() parks on the descriptor for
-			do_yield_on_stream(q, str, !wait_read);
+			do_yield_on_stream(q, str, !str->want_read);
 			return WS_STOP;
 		}
 
-		if (!(wait_read ? tpl_wait_fd_readable(q, fd, NULL) : tpl_wait_fd_writable(q, fd, str))) {
+		if (!tpl_wait_fd_writable(q, fd, str)) {
 			if (str->close_pending)
 				throw_stream_gone(q, str);
 			else

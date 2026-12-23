@@ -46,10 +46,13 @@ extern int tpl_getc(stream *str);
 
 
 // The bytes taken: if not all, errno is EAGAIN when it has to wait for room, or says what failed.
-extern size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str);
+extern size_t tpl_write(const void *ptr, size_t nbytes, stream *str);
 
 // Sends or writes what is buffered: 0, or EOF with errno as above.
 extern int tpl_flush(stream *str);
+
+// Whether a socket has room for something short.
+extern bool tpl_has_room(stream *str);
 extern int tpl_close(stream *str);
 extern void tpl_shutdown_read(stream *str);
 extern void tpl_pclose(FILE *fp);

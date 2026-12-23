@@ -1,12 +1,14 @@
 % Every way of writing to a socket with no room for it, from a task and from a thread: all of the text arrives, once.
-% A task's write/2 and format/2 raised existence_error, and what a full socket took was lost, or sent twice.
-% The same lines come out where there are no threads, the thread's part being a task's there.
+% A task's write/2 and format/2 raised existence_error, and what a full socket took was lost, or sent twice. A TLS one
+% held up every other task, so these hung, their far ends being tasks too.
+% The same lines come out where there are no threads, the thread's part being a task's there, or no TLS.
 
 :- use_module(library(sockets)).
 :- use_module(library(lists)).
 :- initialization(main).
 
 :- dynamic(fact/2).
+:- dynamic(kind/1).
 fact(1, abc).
 fact(X, Y) :- fact(Y, X), \+ X = "text".
 
@@ -35,11 +37,24 @@ writers(_, _, _, _).
 
 big(N, C, Atom, Str) :- format(atom(Atom), "~*c", [N,C]), format(string(Str), "~*c", [N,C]).
 
+pair(C, X) :- kind(tls), threads, tls_server(P, S), !, tls_pair(P, S, C, X).
 pair(C, X) :- socket_server_open('127.0.0.1':P, S, []), socket_client_open('127.0.0.1':P, C, []), socket_server_accept(S, _, X, []), close(S).
+
+tls_server(P, S) :-
+	catch(socket_server_open('127.0.0.1':P, S, [ssl(true), certfile('tests/misc/tls_socket_cert.pem'), keyfile('tests/misc/tls_socket_key.pem')]),
+		error(E, _), (unavailable(E), fail)).
+
+unavailable(ssl_error(unavailable, _)).
+unavailable(existence_error(feature, ssl)).
+
+tls_pair(P, S, C, X) :-
+	thread_self(Me),
+	thread_create(( socket_client_open('127.0.0.1':P, C0, [ssl(true), verify(false)]), thread_send_message(Me, client(C0)) ), T, []),
+	socket_server_accept(S, _, X, []), thread_get_message(Me, client(C)), thread_join(T, _), close(S).
 
 threads :- current_prolog_flag(threads, true).
 
-say(What, G) :- write(What), write(': '), ( catch(G, E, (print(E), nl)) -> true ; write(failed), nl ).
+say(What, G) :- kind(K), write(K), write(', '), write(What), write(': '), ( catch(G, E, (print(E), nl)) -> true ; write(failed), nl ).
 
 same(Got, Text) :- Got == Text, !, write('all of it, once'), nl.
 same(Got, Text) :- length(Got, N), length(Text, M), write(got(N, of(M))), nl.
@@ -90,8 +105,10 @@ reply :-
 	task_call(( sleep(0.3), getline(X, L), length(L, N), format(X, "~d~n", [N]) )),
 	task_call(( write(C, A), nl(C), getline(C, L), format("~s~n", [L]) )), task_wait.
 
-main :-
-	all(Ws),
+main :- run(plain), run(tls).
+
+run(K) :-
+	retractall(kind(_)), assertz(kind(K)), all(Ws),
 	say('every writer, from a task', every(task, Ws, 200)),
 	say('every writer, from a thread', every(thread, Ws, 200)),
 	say('many pieces, from a task', every(task, [piece], 12000)),
