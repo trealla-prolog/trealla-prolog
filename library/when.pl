@@ -22,20 +22,31 @@ Provides the predicate `when/2`.
 % Condition may consist of `ground(T)`, `nonvar(T)`, `C1,C2`, `C1;C2`.
 when(Condition, Goal) :-
     (   when_condition(Condition) ->
-        (   Condition ->
-            Goal
-        ;   term_variables(Condition, Vars),
-            maplist(
-                [Goal, Condition]+\Var^(
-                    get_atts(Var, when_list(Whens0)) ->
-                    Whens = [when(Condition, Goal) | Whens0],
-                    put_atts(Var, when_list(Whens))
-                ;   put_atts(Var, when_list([when(Condition, Goal)]))
-                ),
-                Vars
-            )
-        )
+        pending(Done),
+        when_(Condition, Goal, Done)
     ;   throw(error(domain_error(when_condition, Condition),_))
+    ).
+
+% Done tells this when/2 from others alike, and its variable is bound once Goal
+% is run, as one unification may wake it by several variables. Made by a call of
+% its own, that variable is a global one: kept in an attribute, one of when/2's
+% would keep its frame.
+pending(done(_)).
+
+when_(Condition, Goal, Done) :-
+    (   Condition ->
+        Done = done(true),
+        Goal
+    ;   term_variables(Condition, Vars),
+        maplist(
+            [Goal, Condition, Done]+\Var^(
+                get_atts(Var, when_list(Whens0)) ->
+                Whens = [when(Condition, Goal, Done) | Whens0],
+                put_atts(Var, when_list(Whens))
+            ;   put_atts(Var, when_list([when(Condition, Goal, Done)]))
+            ),
+            Vars
+        )
     ).
 
 when_condition(Cond) :-
@@ -72,11 +83,15 @@ vars_remove_goal(Vars, Goal) :-
         Vars
     ).
 
-reinforce_goal(Goal0, Goal) :-
-    Goal = (
-        term_variables(Goal0, Vars),
-        when:vars_remove_goal(Vars, Goal0),
-        Goal0
+reinforce_goal(When, when:wake(When)).
+
+wake(When) :-
+    When = when(Condition, Goal, Done),
+    (   Done == done(true) ->
+        true
+    ;   term_variables(Condition, Vars),
+        vars_remove_goal(Vars, When),
+        when_(Condition, Goal, Done)
     ).
 
 verify_attributes(Var, Value, Goals) :-
@@ -94,11 +109,14 @@ verify_attributes(Var, Value, Goals) :-
     ).
 
 gather_when_goals([], _) --> [].
-gather_when_goals([When|Whens], Var) -->
-    ( { term_variables(When, [V0|_]), Var == V0 } ->
-        [when:When]
+gather_when_goals([When|Whens0], Var) -->
+    { When = when(Condition, Goal, _) },
+    ( { term_variables(Condition, [V0|_]), Var == V0 } ->
+        [when:when(Condition, Goal)]
     ;   []
     ),
+    % Twice there if two of its variables were made one.
+    { remove_goal(Whens0, When, Whens) },
     gather_when_goals(Whens, Var).
 
 attribute_goals(Var) -->
