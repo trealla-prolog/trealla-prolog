@@ -1814,6 +1814,20 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 					continue;
 				}
 
+				// An unbound head variable takes what it meets here too, unless that is a variable no older than this frame,
+				// where unify_internal() picks which one to bind.
+
+				if (is_var(a2) && !is_ref(a2) && (!is_var(d1) || (d1_ctx < head_ctx))) {
+					const slot *e = get_slot(q, GET_FRAME(head_ctx), a2->var_num);
+
+					if (is_empty(&e->c) && !e->c.val_attrs) {
+						if (!set_var(q, a2, head_ctx, d1, d1_ctx))
+							return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+						continue;
+					}
+				}
+
 				cell *d2 = deref(q, a2, head_ctx);
 				pl_ctx d2_ctx = q->latest_ctx;
 
