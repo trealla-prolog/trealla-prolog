@@ -829,7 +829,11 @@ static int sock_read(stream *str, char *dst, size_t len)
 #if TPL_FEATURE_TLS
 	if (str->ssl) {
 		for (;;) {
+			// One thread at a time in a session: fp_out's lock is the one writes hold. No wait is made with it held.
+
+			TPL_FLOCK(str->fp_out);
 			int n = tls_read(str->sslptr, dst, max);
+			TPL_FUNLOCK(str->fp_out);
 
 			if (n > 0)
 				return n;
