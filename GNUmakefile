@@ -455,6 +455,7 @@ LIBOBJECTS +=  \
 	library/tmp/actors/webnodes.o \
 	library/tmp/concurrent.o \
 	library/tmp/clpb.o \
+	library/tmp/clpfd.o \
 	library/tmp/clpz.o \
 	library/tmp/crypto.o \
 	library/tmp/curl.o \

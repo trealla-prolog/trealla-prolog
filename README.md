@@ -1052,6 +1052,8 @@ Constraints and coroutining:
 
 	clpz         integer constraints (Scryer's CLP(ℤ)): #=/2, #</2, in/2, ins/2,
 	             all_different/1, sum/3, tuples_in/2, label/1, labeling/2 ...
+	clpfd        clpz under the name and predicates of SWI's library(clpfd), for programs
+	             written for it; chain/2 takes the list first, as there
 	clpb         Boolean constraints: sat/1, taut/2, labeling/1, sat_count/2,
 	             weighted_maximum/3
 	dif          dif/2, sound disequality
