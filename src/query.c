@@ -5249,6 +5249,7 @@ void query_destroy(query *q)
 	TPL_free(q->terms);
 	free_ball_image(q->engine_ball);
 	free_ball_image(q->ffi_image);
+	free_traces(q);
 	TPL_free(q->ffi_ball);
 	free_ball_image(q->cleanup_ball);
 

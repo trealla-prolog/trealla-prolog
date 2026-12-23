@@ -3218,6 +3218,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 	copy_cells(r->cl.cells, p1, p1->num_cells);
 	r->cl.cells[p1->num_cells] = (cell){0};
 	r->cl.cells[p1->num_cells].tag = TAG_END;
+	r->cl.cells[p1->num_cells].owner = r;
 	r->cl.num_vars = num_vars;
 	reset_clause_marks(&r->cl);
 	mark_tail_cells(&r->cl);

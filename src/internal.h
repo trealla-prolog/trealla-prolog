@@ -476,7 +476,10 @@ struct cell_ {
 
 		struct {
 			cell *ret_instr;			// used with TAG_EMPTY in call
-			uint64_t chgen;				// saves choice generation
+			union {
+				uint64_t chgen;			// saves choice generation
+				const rule *owner;		// with no ret_instr, the clause this ends, if one in the database
+			};
 		};
 	};
 };
@@ -1195,6 +1198,8 @@ struct query_ {
 	struct pl_term_ **terms;			// arena for the embedding API
 	unsigned terms_used, terms_cap;
 	cell *tmp_heap, *last_arg, *variable_names, *ball, *cont, *suspect;
+	const cell *eval_goal;				// the goal evaluating, in eval_goal_ctx, while eval is set and q->st.instr is an expression
+	struct call_trace_ *traces;			// of balls whose cleanups are running, for '$rethrow'/1, the innermost first
 	cell *engine_ball;					// an engine's or callback's uncaught ball, an image as make_ball_image() makes, for its caller to rethrow
 	cell *ffi_image;					// that of a foreign callback, raised once the foreign call returns
 	char *ffi_ball;						// or an error in the callback's answer, as text
@@ -1351,7 +1356,7 @@ struct query_ {
 	bool kept_for_tasks;					// a task that ended with its own tasks still running, kept until the last ends
 	unsigned retries, rand_seed;
 	int autofail_n;
-	pl_ctx latest_ctx, variable_names_ctx, ball_ctx, cont_ctx;
+	pl_ctx latest_ctx, variable_names_ctx, ball_ctx, cont_ctx, eval_goal_ctx;
 	pl_ctx clone_root_ctx;				// context of clone_root, which alone does not identify a term
 	pl_ctx clone_outer_ctx;
 	pl_idx tmphp;
@@ -1437,6 +1442,7 @@ struct query_ {
 	bool end_wait:1;
 	bool waiting_io:1;
 	bool did_unhandled_exception:1;
+	bool is_rethrow:1;					// '$rethrow'/1 is throwing
 	bool unify_too_deep:1;				// unify_deep() ran out of memory; unify() turns it into an error
 	lookup_entry lookup_cache[LOOKUP_CACHE_SIZE];
 };

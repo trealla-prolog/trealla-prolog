@@ -614,10 +614,27 @@ static void start_eval(query *q)
 #endif
 }
 
+// Thrown as evaluating, or q->st.instr, an expression, would pass for the goal
+
+static bool throw_eval_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected)
+{
+	bool save = q->eval;
+	q->eval = true;
+	bool ok = throw_error(q, c, c_ctx, err_type, expected);
+	q->eval = save;
+	return ok;
+}
+
 bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 {
 	cell *save = q->st.instr;
 	pl_ctx save_ctx = q->st.cur_ctx;
+
+	if (!q->eval) {
+		q->eval_goal = save;
+		q->eval_goal_ctx = save_ctx;
+	}
+
 	q->st.instr = c;
 	q->st.cur_ctx = c_ctx;
 
@@ -634,7 +651,7 @@ bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 		e = ffi_evaluable_twin(b);
 #endif
 		if (!e && !(e = get_evaluable_by_atom(q->pl, c->val_off, get_arity(c))))
-			return throw_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
+			return throw_eval_error(q, c, q->st.cur_ctx, "type_error", "evaluable");
 
 		b = e;
 	}
@@ -646,7 +663,7 @@ bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 #endif
 
 	if (!ffi && eval_too_deep(q))
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
+		return throw_eval_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
 
 	bool save_calc = q->eval, gave = true;
 	q->eval = true;
@@ -667,7 +684,7 @@ bool call_builtin(query *q, cell *c, pl_ctx c_ctx)
 	// A foreign function with no value to give, a NULL string say, left the last expression's result in q->accum
 
 	if (!gave && !q->did_throw)
-		return throw_error(q, c, c_ctx, "evaluation_error", "undefined");
+		return throw_eval_error(q, c, c_ctx, "evaluation_error", "undefined");
 
 	if (!q->did_throw) {
 		q->st.instr = save;

@@ -4486,6 +4486,34 @@ The predicates match the Raspberry Pi 4 freestanding port's, so the same Prolog
 runs bare metal or hosted. See the [GPIO notes](docs/gpio.md).
 
 
+Uncaught errors
+===============
+
+An error nothing catches is printed as before, followed on *stderr* by the
+calls it came through, as comments, so that everything printed can still be
+read back as Prolog:
+
+```console
+	$ tpl -q shop.pl -g main,halt
+	   error(type_error(evaluable,free/0),(*)/2).
+	   % cost/2 at shop.pl:7
+	   % maplist_/3 at library/lists:433
+	   % bill/2 at shop.pl:11
+	   % print_bill/2 at shop.pl:15
+	   % main/0 at shop.pl:19
+```
+
+Each is a clause and the line it starts on, the one the error came from first.
+Calls to one clause in a row are counted on one line, as in *(100 times)*, and
+after ten lines *% ...* stands for the rest. A call that was its clause's last
+goal takes that clause's place on the stack, so the caller isn't listed; a
+*true* after it makes no difference. Nor are builtins, which the error's
+context names. The error term doesn't change, and an error that is caught
+prints nothing. One caught and thrown again with `throw/1` is listed from
+there, but one that `setup_call_cleanup/3` or `call_with_time_limit/2` passes
+on keeps its calls. Add *2>/dev/null* to leave them out.
+
+
 Statistics
 ==========
 

@@ -271,6 +271,7 @@ bool print_term(query *q, FILE *fp, cell *c, pl_ctx c_ctx, int running);
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running);
 bool find_exception_handler(query *q, cell *ball);
 bool find_exception_handler_(query *q, cell *ball);
+void free_traces(query *q);
 bool find_exception_handler_text(query *q, const char *text);
 cell *make_ball_image(query *q, cell *c, pl_ctx c_ctx);
 cell *copy_ball_image(const cell *img);

@@ -1871,6 +1871,196 @@ static bool is_sentinel_control(query *q, cell *ball, const char *name)
 		&& !strcmp(C_STR(q, ball+1), name);
 }
 
+// The calls a ball went through, printed as comments under one that nothing catches. They are read as the stack
+// unwinds, up to one catcher at a time, so a frame is read once at most and only when it goes.
+
+#define MAX_TRACE_CALLS 10
+
+typedef struct call_trace_ call_trace;
+
+struct call_trace_ {
+	call_trace *next;					// in q->traces
+	pl_ctx ctx;							// the next frame to read, CTX_NUL when none is left
+	pl_ctx at;							// in q->traces, the frame whose cleanup is running
+	unsigned num_calls;
+	bool more;							// than MAX_TRACE_CALLS
+
+	struct {
+		const rule *r;					// only to compare: it may go before this is printed
+		const char *filename;
+		pl_idx name, times;
+		unsigned mid, arity, line_num;
+	} calls[MAX_TRACE_CALLS];
+};
+
+// The clause c is in, if in one, is the call to add: a call built on the heap returns to its caller's next goal.
+
+static void trace_call(call_trace *t, const cell *c)
+{
+	if (!c)
+		return;
+
+	while (!is_end(c) || c->ret_instr)
+		c = is_end(c) ? c->ret_instr : c + c->num_cells;
+
+	const rule *r = c->owner;
+
+	if (!r)
+		return;
+
+	if (t->num_calls && (t->calls[t->num_calls-1].r == r)) {
+		t->calls[t->num_calls-1].times++;
+		return;
+	}
+
+	const predicate *pr = r->owner;
+
+	if (pr->is_builtin || (GET_POOL(pr->m, pr->key.val_off)[0] == '$'))
+		return;
+
+	if (t->num_calls == MAX_TRACE_CALLS) {
+		t->more = true;
+		return;
+	}
+
+	unsigned i = t->num_calls++;
+	t->calls[i].r = r;
+	t->calls[i].mid = pr->m->id;
+	t->calls[i].filename = r->filename;
+	t->calls[i].name = pr->key.val_off;
+	t->calls[i].arity = get_arity(&pr->key);
+	t->calls[i].line_num = r->line_num_start ? r->line_num_start : r->line_num_end;
+	t->calls[i].times = 1;
+}
+
+// Down to the frames the next catcher keeps, or to the first
+
+static void trace_to_catcher(query *q, call_trace *t)
+{
+	if (t->ctx == CTX_NUL)
+		return;
+
+	pl_ctx from = 0;
+
+	for (pl_idx i = q->st.cp; i > 0; i--) {
+		const choice *ch = GET_CHOICE(i-1);
+
+		if (ch->catchme_retry && !ch->block_catcher) {
+			from = ch->st.fp;
+			break;
+		}
+	}
+
+	while ((t->ctx != CTX_NUL) && (t->ctx >= from) && !t->more) {
+		const frame *f = GET_FRAME(t->ctx);
+		trace_call(t, f->instr);
+		t->ctx = f->prev;
+	}
+
+	if (t->more)
+		t->ctx = CTX_NUL;
+}
+
+// Whether the catcher at q->st.instr is one of the library's that runs a cleanup and then rethrows what it took
+
+static bool is_rethrown(query *q, bool (*fn)(query *))
+{
+	if (fn == bif_sys_call_cleanup_3)
+		return true;
+
+	if ((fn != bif_sys_catch_3) && (fn != bif_iso_catch_3))
+		return false;
+
+	const cell *arg = FIRST_ARG(q->st.instr);
+	arg += arg->num_cells;
+	arg += arg->num_cells;
+
+	if (fn != bif_sys_catch_3) {
+		const cell *c = deref(q, (cell*)arg, q->st.cur_ctx);
+
+		while (is_named(c, g_conjunction_s) && (get_arity(c) == 2))
+			c = FIRST_ARG(c) + FIRST_ARG(c)->num_cells;
+
+		return is_named(c, g_sys_rethrow_s);
+	}
+
+	for (const cell *c = q->st.instr + get_smalluint(arg); !is_named(c, g_sys_catch_exit_s); c += c->num_cells) {
+		if (is_named(c, g_sys_rethrow_s))
+			return true;
+	}
+
+	return false;
+}
+
+static void free_traces_from(query *q, pl_ctx at)
+{
+	while (q->traces && (q->traces->at >= at)) {
+		call_trace *save = q->traces;
+		q->traces = save->next;
+		TPL_free(save);
+	}
+}
+
+void free_traces(query *q)
+{
+	free_traces_from(q, 0);
+}
+
+// Between a ball's catch and its rethrow a cleanup runs: t waits there. Any left by a cleanup within, cut short, go.
+
+static void keep_trace(query *q, const call_trace *t)
+{
+	free_traces_from(q, q->st.cur_ctx);
+	call_trace *tmp = TPL_malloc(sizeof(call_trace));
+
+	if (!tmp)
+		return;
+
+	*tmp = *t;
+	tmp->at = q->st.cur_ctx;
+	tmp->next = q->traces;
+	q->traces = tmp;
+}
+
+// Escaped if need be, for a newline would end the comment
+
+static void print_trace_text(const char *src, bool quote)
+{
+	if (!quote && !strpbrk(src, "\r\n")) {
+		fprintf(stderr, "%s", src);
+		return;
+	}
+
+	char *text = formatted(src, strlen(src));
+	fprintf(stderr, "'%s'", text ? text : "?");
+	TPL_free(text);
+}
+
+static void print_trace(const query *q, const call_trace *t)
+{
+	for (unsigned i = 0; i < t->num_calls; i++) {
+		const char *name = GET_POOL(q, t->calls[i].name);
+		const module *m = module_by_id(q->pl, t->calls[i].mid);		// a cleanup may have seen it go
+		fprintf(stderr, "   %% ");
+		print_trace_text(name, needs_quoting(name, strlen(name)));
+		fprintf(stderr, "/%u", t->calls[i].arity);
+
+		if (m && t->calls[i].filename && t->calls[i].line_num) {
+			fprintf(stderr, " at ");
+			print_trace_text(get_loaded(m, t->calls[i].filename), false);
+			fprintf(stderr, ":%u", t->calls[i].line_num);
+		}
+
+		if (t->calls[i].times > 1)
+			fprintf(stderr, " (%u times)", (unsigned)t->calls[i].times);
+
+		fprintf(stderr, "\n");
+	}
+
+	if (t->more)
+		fprintf(stderr, "   %% ...\n");
+}
+
 // Called through find_exception_handler() in query.c, which holds back the frees an unwind would make
 
 bool find_exception_handler_(query *q, cell *ball)
@@ -1883,6 +2073,33 @@ bool find_exception_handler_(query *q, cell *ball)
 		return false;
 	}
 
+	// Only a ball that would be printed is traced, and not one out of a leftover cleanup, whose callers are gone.
+
+	const bool tracing = !q->is_engine && !q->is_callback && !q->noretry && (!q->thread_ptr || (q->thread_ptr == q->pl->main_thread));
+	call_trace trace;
+	trace.num_calls = 0;
+	trace.more = false;
+	trace.ctx = CTX_NUL;
+
+	if (tracing) {
+		if (q->is_rethrow)
+			free_traces_from(q, q->st.cur_ctx+1);
+
+		if (q->is_rethrow && q->traces && (q->traces->at == q->st.cur_ctx)) {
+			call_trace *save = q->traces;
+			trace = *save;
+			q->traces = save->next;
+			TPL_free(save);
+		} else if (!q->eval || q->eval_goal) {
+			trace_call(&trace, q->eval ? q->eval_goal : q->st.instr);
+			trace.ctx = q->eval ? q->eval_goal_ctx : q->st.cur_ctx;
+		}
+
+		trace_to_catcher(q, &trace);
+	}
+
+	q->eval_goal = NULL;				// about to go
+	q->is_rethrow = false;
 	q->cleanup_due = false;
 
 	while (retry_choice(q)) {
@@ -1932,6 +2149,7 @@ bool find_exception_handler_(query *q, cell *ball)
 		if (is_sentinel_control(q, q->ball, "$abort")) {
 			if (fn != bif_sys_call_cleanup_3) {
 				q->ball = NULL;
+				trace_to_catcher(q, &trace);
 				continue;
 			}
 
@@ -1944,8 +2162,12 @@ bool find_exception_handler_(query *q, cell *ball)
 
 		if (!fn(q)) {
 			q->ball = NULL;
+			trace_to_catcher(q, &trace);
 			continue;
 		}
+
+		if (tracing && is_rethrown(q, fn))
+			keep_trace(q, &trace);
 
 		cell *hook_ball = q->ball;
 		pl_ctx hook_ball_ctx = q->ball_ctx;
@@ -2031,6 +2253,7 @@ bool find_exception_handler_(query *q, cell *ball)
 		if (!is_empty(e)) fprintf(stdout, ".\n");
 		fflush(stdout);					// print_term() flushed the rest, and a task's parent may wait for ever
 		q->quoted = 0;
+		print_trace(q, &trace);
 		prolog_unlock(q->pl);
 	}
 
@@ -2091,6 +2314,14 @@ static bool bif_iso_throw_1(query *q)
 	bool ok = find_exception_handler(q, ball);
 	free_ball_image(ball);
 	return ok;
+}
+
+// A cleanup done, its ball goes on from where it was caught
+
+static bool bif_sys_rethrow_1(query *q)
+{
+	q->is_rethrow = true;
+	return bif_iso_throw_1(q);
 }
 
 // Whether instruction c lies in clause cl, as written or as compiled.
@@ -2584,6 +2815,7 @@ builtins g_control_bifs[] =
 	{"$sig_unblock", 1, bif_sys_sig_unblock_1, "+integer", false, false, BLAH},
 	{"$register_cleanup", 1, bif_sys_register_cleanup_1, NULL, false, false, BLAH},
 	{"$call_cleanup", 3, bif_sys_call_cleanup_3, NULL, false, false, BLAH},
+	{"$rethrow", 1, bif_sys_rethrow_1, "+term", false, false, BLAH},
 	{"$fail_on_retry", 1, bif_sys_fail_on_retry_1, "-integer", false, false, BLAH},
 	{"$succeed_on_retry", 1, bif_sys_succeed_on_retry_1, "+integer", false, false, BLAH},
 	{"$succeed_on_retry", 2, bif_sys_succeed_on_retry_2, "-integer,+integer", false, false, BLAH},

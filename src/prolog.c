@@ -46,7 +46,7 @@ pl_idx g_sys_stream_property_s, g_unify_s, g_on_s, g_off_s, g_sys_var_s;
 pl_idx g_plus_s, g_minus_s, g_once_s, g_post_unify_hook_s, g_sys_record_key_s;
 pl_idx g_conjunction_s, g_disjunction_s, g_at_s, g_sys_ne_s, g_sys_incr_s;
 pl_idx g_dcg_s, g_throw_s, g_sys_block_catcher_s, g_sys_drop_barrier_s;
-pl_idx g_sys_catch_s, g_sys_catch_exit_s, g_sys_reply_s, g_sys_ref_s;
+pl_idx g_sys_catch_s, g_sys_catch_exit_s, g_sys_rethrow_s, g_sys_reply_s, g_sys_ref_s;
 pl_idx g_if_then_s, g_soft_cut_s, g_negation_s, g_none_s;
 pl_idx g_forall_s;
 pl_idx g_error_s, g_slash_s, g_sys_cleanup_if_det_s;
@@ -1287,6 +1287,7 @@ static bool g_init(prolog *pl)
 	CHECK_SENTINEL(g_sys_block_catcher_s = new_atom(pl, "$block_catcher"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_catch_s = new_atom(pl, "$catch"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_catch_exit_s = new_atom(pl, "$catch_exit"), ERR_IDX);
+	CHECK_SENTINEL(g_sys_rethrow_s = new_atom(pl, "$rethrow"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_reply_s = new_atom(pl, "$reply"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_ref_s = new_atom(pl, "$ref"), ERR_IDX);
 	CHECK_SENTINEL(g_sys_drop_barrier_s = new_atom(pl, "$drop_barrier"), ERR_IDX);

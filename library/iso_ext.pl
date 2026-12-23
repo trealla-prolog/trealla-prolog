@@ -30,7 +30,7 @@ call_cleanup(G, C) :-
 	'$call_cleanup'(
 		('$sig_unblock'(B), call(G)),
 		Err,
-		(catch(ignore(C), _, true), throw(Err))
+		(catch(ignore(C), _, true), '$rethrow'(Err))
 	).
 
 :- meta_predicate(setup_call_cleanup(0,0,0)).
@@ -41,7 +41,7 @@ call_cleanup(G, C) :-
 
 setup_call_cleanup(S, G, C) :-
 	'$sig_block'(B),
-	(	catch(S, E, ('$sig_unblock'(B), throw(E)))
+	(	catch(S, E, ('$sig_unblock'(B), '$rethrow'(E)))
 	->	true
 	;	'$sig_unblock'(B), fail
 	),
@@ -50,7 +50,7 @@ setup_call_cleanup(S, G, C) :-
 	'$call_cleanup'(
 		('$sig_unblock'(B), call(G)),
 		Err,
-		(catch(ignore(C), _, true), throw(Err))
+		(catch(ignore(C), _, true), '$rethrow'(Err))
 	).
 
 :- meta_predicate(sig_atomic(0)).
@@ -60,7 +60,7 @@ setup_call_cleanup(S, G, C) :-
 
 sig_atomic(G) :-
 	'$sig_block'(B),
-	(	catch(G, E, ('$sig_unblock'(B), throw(E)))
+	(	catch(G, E, ('$sig_unblock'(B), '$rethrow'(E)))
 	->	'$sig_unblock'(B)
 	;	'$sig_unblock'(B), fail
 	).
@@ -126,7 +126,7 @@ call_with_time_limit(Time, Goal) :-
 	;	TimeMs = TimeMs0
 	),
 	'$alarm'(TimeMs, Timer),
-	(	catch(once(Goal), E, ('$alarm'(0, Timer), throw(E))) ->
+	(	catch(once(Goal), E, ('$alarm'(0, Timer), '$rethrow'(E))) ->
 		'$alarm'(0, Timer)
 	;	('$alarm'(0, Timer), fail)
 	).
@@ -143,7 +143,7 @@ time_out(Goal, TimeMs0, Result) :-
 	;	TimeMs = TimeMs0
 	),
 	'$alarm'(TimeMs, Timer),
-	(	catch(once(Goal), E, ('$alarm'(0, Timer), throw(E))) ->
+	(	catch(once(Goal), E, ('$alarm'(0, Timer), '$rethrow'(E))) ->
 		('$alarm'(0, Timer), Result = success)
 	;	('$alarm'(0, Timer), fail)
 	).

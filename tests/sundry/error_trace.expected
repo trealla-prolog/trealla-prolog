@@ -1,0 +1,110 @@
+--- report([1,2,x,4])
+   error(type_error(evaluable,x/0),(+)/2).
+   % total/2 at tmp_error_trace.pl:2 (3 times)
+   % report/1 at tmp_error_trace.pl:5
+--- mid
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+--- last
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+--- caught
+caught
+--- passed
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % passed/0 at tmp_error_trace.pl:10
+--- again
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % again/0 at tmp_error_trace.pl:11
+--- cleanup
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % cleanup/0 at tmp_error_trace.pl:12
+--- fails_too
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % fails_too/0 at tmp_error_trace.pl:13
+--- nested
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % fails_too/0 at tmp_error_trace.pl:13
+   % nested/0 at tmp_error_trace.pl:14
+--- setup
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % setup/0 at tmp_error_trace.pl:15
+--- atomic
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % fails_too/0 at tmp_error_trace.pl:13
+   % nested/0 at tmp_error_trace.pl:14
+   % atomic/0 at tmp_error_trace.pl:16
+--- collect
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % collect/0 at tmp_error_trace.pl:17
+--- gr([a,b],_)
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+   % gr/2 at tmp_error_trace.pl:18
+--- 'odd name\n'(_)
+   error(instantiation_error,atom_length/2).
+   % 'odd name\n'/1 at tmp_error_trace.pl:19
+--- run_time
+   error(instantiation_error,atom_length/2).
+   % made/1
+   % run_time/0 at tmp_error_trace.pl:20
+--- deep(100000)
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % deep/1 at tmp_error_trace.pl:22 (100000 times)
+--- ping(20)
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % pong/1 at tmp_error_trace.pl:25
+   % ping/1 at tmp_error_trace.pl:24
+   % pong/1 at tmp_error_trace.pl:25
+   % ping/1 at tmp_error_trace.pl:24
+   % pong/1 at tmp_error_trace.pl:25
+   % ping/1 at tmp_error_trace.pl:24
+   % pong/1 at tmp_error_trace.pl:25
+   % ping/1 at tmp_error_trace.pl:24
+   % pong/1 at tmp_error_trace.pl:25
+   % ...
+--- calc(exp(a))
+   error(type_error(evaluable,a/0),exp/1).
+   % calc/1 at tmp_error_trace.pl:26
+--- calc(1+foo(2))
+   error(type_error(evaluable,foo/1),(+)/2).
+   % calc/1 at tmp_error_trace.pl:26
+--- calc(max(1,2/0))
+   error(evaluation_error(zero_divisor),(/)/2).
+   % calc/1 at tmp_error_trace.pl:26
+--- calc(atom_length(a,b))
+   error(type_error(evaluable,atom_length/2),atom_length/2).
+   % calc/1 at tmp_error_trace.pl:26
+--- E = [a|_], calc(E)
+   error(type_error(evaluable,'.'/2),(is)/2).
+   % calc/1 at tmp_error_trace.pl:26
+--- compare(1+sin(b))
+   error(type_error(evaluable,b/0),sin/1).
+   % compare/1 at tmp_error_trace.pl:27
+--- catch(calc(foo), _, true), mid
+   error(existence_error(procedure,no_such/1),no_such/1).
+   % bad/0 at tmp_error_trace.pl:6
+   % mid/0 at tmp_error_trace.pl:7
+--- X is a+1
+   error(type_error(evaluable,a/0),(+)/2).
+--- stdout only
+   error(existence_error(procedure,no_such/1),no_such/1).
