@@ -29,6 +29,15 @@ escapes(L, K) :-
 	thread_join(T, S),
 	S \== true.
 
+% And after a big findall/3, a small one counted as much again.
+
+big_then_small :-
+	catch(findall(X, (repeat, X = f(_, _, _)), _), error(_, _), true),
+	findall(N, (member(N, [1, 2]), deep(20000)), L),
+	writeq(small(L)), nl.
+
+in_thread(G, Opts) :- thread_create(G, T, Opts), thread_join(T, _).
+
 main :-
 	thread_create(catch(deep(10000000), error(F, _), assertz(got(F))), T1, [stack_limit(8000000)]),
 	thread_join(T1, S1),
@@ -47,4 +56,5 @@ main :-
 	catch(thread_create(true, _, [stack_limit(foo)]), error(E4, _), true),
 	writeq(E4), nl,
 	findall(L-K, (between(1, 40, I), L is 1000000 + I*150000, member(K, [deep, list]), escapes(L, K)), Es),
-	writeq(escaped(Es)), nl.
+	writeq(escaped(Es)), nl,
+	in_thread(big_then_small, [stack_limit(8000000)]).

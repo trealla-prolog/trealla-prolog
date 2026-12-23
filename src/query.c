@@ -432,7 +432,7 @@ void check_stack_limit(query *q)
 	cells += q->gheap_pages ? q->gheap_pages->base + q->st.ghp : 0;
 
 	for (unsigned i = 0; (i <= q->st.qnum) && (i < q->queues_alloc); i++)
-		cells += q->queues[i].queue ? q->queues[i].q_size : 0;
+		cells += q->queues[i].qp;			// not q_size, which a queue keeps once emptied
 
 	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
 		+ (size_t)q->st.tp * sizeof(trail) + (slots + q->st.g_used) * sizeof(slot) + cells * sizeof(cell);
