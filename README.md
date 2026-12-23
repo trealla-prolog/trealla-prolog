@@ -3496,7 +3496,9 @@ a handler that does nothing), the signal's goal runs, and the read or
 accept carries on unless the goal threw. So with *flush_output/1* waiting
 for room on a socket, but a write there is finished first, as what has
 gone can't be taken back: to end one whose far end isn't reading, close
-the stream, use a time limit or *thread_cancel/1*.
+the stream, use a time limit or *thread_cancel/1*. A thread that runs its
+tasks in *task_wait/0* is reached too. A cancel ends the thread and its
+tasks with it, even one that never yields.
 
 These are non-standard but *SWI-Prolog* compatible:
 

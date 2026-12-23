@@ -1,0 +1,10 @@
+cancelled, a task asleep: [cleanup,at_exit] in time
+cancelled, a busy task: [cleanup,at_exit] in time
+cancelled, a busy task and one asleep: [cleanup,at_exit] in time
+cancelled, a task that yields: [cleanup,at_exit] in time
+cancelled, a task that waits for its own: [cleanup,at_exit] in time
+cancelled, a task in task_recv/1: [cleanup,at_exit] in time
+signal: [ran,waited] in time
+two signals: [ran,ran,waited] in time
+signal that throws: [caught(stop)] in time
+signal held by sig_atomic/1: [waited,ran] in time

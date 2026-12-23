@@ -4693,6 +4693,15 @@ static bool start_(query *q)
 		// block, but where a sandbox's gives way to a kill.
 
 		if (sig_t && list_count(&sig_t->signals) && !q->retry && block_gives_way(q, true)) {
+			// A cancel is for the thread, not for the task it finds running: back to the scheduler, whose caller ends.
+
+			if (q->is_task && sig_t->cancel_requested) {
+				q->total_goals++;				// which it takes off, as this goal isn't counted yet
+
+				if (!do_yield_before(q))
+					break;
+			}
+
 			do_signal(q, sig_t);
 			proceed(q);
 		}

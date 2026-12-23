@@ -1151,19 +1151,25 @@ static bool sched_step(query *q, scheduler *s, uint64_t until)
 // mode that stopped as soon as one task "signalled" - yielded without
 // asking for a deadline - which is how await/0 heard about send/1. All
 // three went together, so what is left is the drain.
+//
+// False if a thread_cancel/1 or a thread_signal/2 cut it short, as they do a root's task_recv/2.
 
-static void sched_run(query *q)
+static bool sched_run(query *q)
 {
 	scheduler *s = sched_get(q);
 
 	while (q->num_subtasks && !q->end_wait) {
 		CHECK_INTERRUPT();
 
+		if (cancel_pending(q) || alert_pending(q))
+			return false;
+
 		if (!sched_step(q, s, 0))
 			break;
 	}
 
 	q->end_wait = false;
+	return true;
 }
 
 // A task counts against everyone above it, not just its spawner, so
@@ -1405,8 +1411,10 @@ static bool bif_task_end_wait_0(query *q)
 
 static bool bif_task_wait_0(query *q)
 {
-	if (sched_get(q))
-		sched_run(q);
+	// A cancel ends the thread, so a task that waits for its own leaves it to the query that runs it.
+
+	if (sched_get(q) && !sched_run(q))
+		return q->is_task && cancel_pending(q) ? do_yield_now(q) : throw_timeout(q);
 
 	q->end_wait = false;
 	return true;
