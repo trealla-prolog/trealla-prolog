@@ -416,7 +416,14 @@ static void out_of_memory(query *q)
 	q->oom = q->error = true;
 }
 
-// What the query has in use, against a thread's stack_limit(Bytes) or a
+// What bounds this query: its own limit, or else the stack_limit flag, which any thread may set.
+
+uint64_t stack_limit(const query *q)
+{
+	return q->stack_limit ? q->stack_limit : __atomic_load_n(&q->pl->stack_limit, __ATOMIC_RELAXED);
+}
+
+// What the query has in use, against the stack_limit flag, a thread's own or a
 // sandbox's memory: frames, choices, trail, slots, heap, the global store
 // terms escape to, and the solutions findall/3 and its kind are collecting.
 // It is worked out only when an area takes a new page or a queue grows, which
@@ -424,9 +431,6 @@ static void out_of_memory(query *q)
 
 void check_stack_limit(query *q)
 {
-	if (!q->stack_limit)
-		return;
-
 	size_t slots = q->st.sp_page ? q->st.sp_page->base + (size_t)(q->st.sp - q->st.sp_page->slots) : 0;
 	size_t cells = q->heap_pages ? q->heap_pages->base + q->st.hp : 0;
 	cells += q->gheap_pages ? q->gheap_pages->base + q->st.ghp : 0;
@@ -437,7 +441,7 @@ void check_stack_limit(query *q)
 	size_t used = (size_t)q->st.fp * sizeof(frame) + (size_t)q->st.cp * sizeof(choice)
 		+ (size_t)q->st.tp * sizeof(trail) + (slots + q->st.g_used) * sizeof(slot) + cells * sizeof(cell);
 
-	if (used > q->stack_limit)
+	if (used > stack_limit(q))
 		q->stack_over = q->goal_trap = true;
 }
 
@@ -4735,7 +4739,7 @@ static bool start_(query *q)
 		q->cycle_error = q->did_throw = false;
 		q->total_goals++;
 
-		// A thread's stack_limit passed, call_with_inference_limit/3's
+		// The stack_limit passed, call_with_inference_limit/3's
 		// limit reached, or a task cancelled. Each is cleared before its throw, so the handler
 		// runs unlimited; call_with_inference_limit/3 puts back the next
 		// limit out. One test per goal while none is armed.

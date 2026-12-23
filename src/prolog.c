@@ -1138,6 +1138,29 @@ static void detect_cpu_count_performance(void)
 	g_cpu_count_performance = fast && (fast <= all) ? fast : all;
 }
 
+// Half the machine's memory, or none where that isn't known: past it, a runaway recursion only swaps.
+
+static size_t default_stack_limit(void)
+{
+	uint64_t mem = 0;
+
+#if TPL_FREESTANDING || defined(__wasi__)
+#elif defined(_WIN32)
+	MEMORYSTATUSEX ms = {.dwLength = sizeof(ms)};
+
+	if (GlobalMemoryStatusEx(&ms))
+		mem = ms.ullTotalPhys;
+#elif defined(_SC_PHYS_PAGES)
+	long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+
+	if ((pages > 0) && (size > 0))
+		mem = (uint64_t)pages * size;
+#endif
+
+	mem /= 2;
+	return mem && (mem < NO_STACK_LIMIT) ? (size_t)mem : NO_STACK_LIMIT;
+}
+
 static unsigned detect_max_os_threads(void)
 {
 #if !TPL_FEATURE_THREADS || defined(_WIN32) || defined(__wasi__)
@@ -1447,6 +1470,7 @@ prolog *pl_create()
 	gc_config();
 	pl->gc = true;
 	pl->opt = 1;
+	pl->stack_limit = default_stack_limit();
 
 	if (!g_tpl_count++)
 		g_init(pl);

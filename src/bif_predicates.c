@@ -2954,6 +2954,10 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		cell tmp;
 		make_int(&tmp, __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "stack_limit")) {
+		cell tmp;
+		make_int(&tmp, stack_limit(q) < NO_STACK_LIMIT ? (pl_int)stack_limit(q) : 0);
+		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_answer_size")) {
 		cell tmp;
 		if (q->pl->tbl_max_answer_size)
@@ -3343,6 +3347,21 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 		else {
 			return flag_value_error(q, p1, p2);
 		}
+	} else if (!CMP_STRING_TO_CSTR(q, p1, "stack_limit")) {
+		if (is_integer(p2) && is_negative(p2))
+			return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
+		else if (!is_smallint(p2))
+			return flag_value_error(q, p1, p2);
+
+		uint64_t n = get_smallint(p2);
+
+		if (!n || (n > NO_STACK_LIMIT))
+			n = NO_STACK_LIMIT;
+
+		if (q->stack_limit)			// a thread's own, as in SWI
+			q->stack_limit = n;
+		else
+			__atomic_store_n(&q->pl->stack_limit, (size_t)n, __ATOMIC_RELAXED);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "max_table_answer_size")) {
 		if (is_atom(p2) && !CMP_STRING_TO_CSTR(q, p2, "infinite"))
 			q->pl->tbl_max_answer_size = 0;
@@ -9906,6 +9925,7 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "generate_debug_info", q->pl->debug_info?"true":"false");
 
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "task_time_slice", __atomic_load_n(&q->pl->task_time_slice, __ATOMIC_RELAXED));
+	SB_sprintf(pr, "'$current_prolog_flag'(%s, %"PRIu64").\n", "stack_limit", stack_limit(q) < NO_STACK_LIMIT ? stack_limit(q) : 0);
 
 	if (q->pl->tbl_max_answer_size) {
 		SB_sprintf(pr, "'$current_prolog_flag'(%s, %u).\n", "max_table_answer_size", q->pl->tbl_max_answer_size);

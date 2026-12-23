@@ -5,3 +5,10 @@ collected(resource_error(stack),true)
 type_error(integer,foo)
 escaped([])
 small([1,2])
+shared-8000000
+resource_error(stack)
+own-9000000
+own-5000000
+none-0
+unlimited
+main-8000000

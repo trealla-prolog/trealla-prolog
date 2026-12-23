@@ -1,0 +1,24 @@
+8000000
+call-resource_error(stack)
+conjunction-resource_error(stack)
+once-resource_error(stack)
+frames-resource_error(stack)
+heap-resource_error(stack)
+collected-resource_error(stack)
+within-ok
+engine-resource_error(stack)
+in_task(resource_error(stack))
+task-ok
+cleaned
+cleanup-resource_error(stack)
+[resource_error(stack)]
+set(-1)-domain_error(not_less_than_zero,-1)
+set(- (2^70))-domain_error(not_less_than_zero,-1180591620717411303424)
+set(2^70)-domain_error(flag_value,stack_limit+1180591620717411303424)
+set(1.5)-domain_error(flag_value,stack_limit+1.5)
+set(0)-0
+0
+domain_error(flag_value,stack_limit+infinite)
+within-ok
+set(40000000)-40000000
+stack_limit-40000000

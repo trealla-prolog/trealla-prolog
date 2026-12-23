@@ -98,6 +98,8 @@ void leave_alarms(query *e);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);
+#define NO_STACK_LIMIT SIZE_MAX
+uint64_t stack_limit(const query *q);
 
 // Whether a sandbox's limits, or a kill of its task, may end what a block holds off: none is open, or trusted code
 // opened none of those open, and, for a kill, the task is a sandbox's. A block protects state: one the node's own code

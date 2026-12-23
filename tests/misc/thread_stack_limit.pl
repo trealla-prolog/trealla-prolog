@@ -1,6 +1,7 @@
 % thread_create/3's stack_limit(Bytes), as in SWI: a thread that grows past
 % it gets resource_error(stack), catchable or ending the thread with it, the
-% solutions findall/3 is collecting counted.
+% solutions findall/3 is collecting counted. Without the option the stack_limit
+% flag holds, and in a thread with a limit of its own the flag is that limit.
 
 :- initialization(main).
 
@@ -38,6 +39,8 @@ big_then_small :-
 
 in_thread(G, Opts) :- thread_create(G, T, Opts), thread_join(T, _).
 
+flag(Which) :- current_prolog_flag(stack_limit, N), writeq(Which-N), nl.
+
 main :-
 	thread_create(catch(deep(10000000), error(F, _), assertz(got(F))), T1, [stack_limit(8000000)]),
 	thread_join(T1, S1),
@@ -57,4 +60,9 @@ main :-
 	writeq(E4), nl,
 	findall(L-K, (between(1, 40, I), L is 1000000 + I*150000, member(K, [deep, list]), escapes(L, K)), Es),
 	writeq(escaped(Es)), nl,
-	in_thread(big_then_small, [stack_limit(8000000)]).
+	in_thread(big_then_small, [stack_limit(8000000)]),
+	set_prolog_flag(stack_limit, 8000000),
+	in_thread((flag(shared), catch(deep(10000000), error(E6, _), true), writeq(E6), nl), []),
+	in_thread((flag(own), set_prolog_flag(stack_limit, 5000000), flag(own)), [stack_limit(9000000)]),
+	in_thread((flag(none), deep(200000), writeq(unlimited), nl), [stack_limit(0)]),
+	flag(main).

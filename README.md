@@ -3482,10 +3482,18 @@ size for a pool of busy threads, which the slower cores would only hold
 back. There is deliberately no *cpu_count* flag, as in *SWI-Prolog*,
 since a pool as wide as every CPU runs slower on such a chip.
 
+The flag *stack_limit* is how many bytes a query's stacks may use before
+it gets *resource_error(stack)*, as in *SWI-Prolog*, so endless recursion
+ends in an error rather than taking all of memory. It starts as half the
+machine's memory, or none on *WASM*, and 0 is no limit. Each thread, task
+and engine is counted by itself. What isn't on the stacks, such as facts
+and long strings, isn't counted.
+
 Where 'opts' can be *alias(+atom)*, *at_exit(:term)*, *detached(+boolean)*
 (the default is *NOT* detached, ie. joinable) and/or *stack_limit(+integer)*,
 a cap in bytes on what the thread's query may have in use, past which it
-gets *resource_error(stack)*, as in *SWI-Prolog*.
+gets *resource_error(stack)*, as in *SWI-Prolog*. That is then its own
+*stack_limit* flag; without the option it has the one every query shares.
 As there, a goal that succeeds or calls `thread_exit/1` with choices left
 runs the `setup_call_cleanup/3` cleanups they hold before its `at_exit`
 goal, and the first exception one throws becomes the thread's status.

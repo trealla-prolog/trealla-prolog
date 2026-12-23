@@ -1286,7 +1286,7 @@ struct query_ {
 
 	uint64_t total_goals, total_backtracks, total_retries, total_matches, total_inferences;
 	uint64_t inference_limit;				// call_with_inference_limit/3's, against total_goals; 0 for none
-	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes); 0 for none
+	uint64_t stack_limit;					// thread_create/3's stack_limit(Bytes) or a sandbox's memory; 0 for the flag's
 	unsigned account;						// a sandbox's task's allocator account, against stack_limit: what it holds, see alloc_account_open()
 	bool owns_account;						// opened it, so closes it: a subquery shares its query's
 	bool stack_over;						// set when growth went past stack_limit, for the engine to throw
@@ -1642,6 +1642,7 @@ struct prolog_ {
 	unsigned next_mod_id, def_max_depth, my_chan;
 	unsigned tbl_max_answer_size, tbl_max_subgoal_size, tbl_max_answers_for_subgoal;
 	unsigned task_time_slice;			// ms a task runs before it is preempted, 0 for never
+	size_t stack_limit;					// the stack_limit flag, for each query without one of its own
 	bool gc;							// the gc flag, on by default; every thread reads it, so not in a bitfield word
 	unsigned current_input, current_output, current_error;
 	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate

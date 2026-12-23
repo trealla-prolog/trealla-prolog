@@ -1645,7 +1645,7 @@ static bool bif_thread_create_3(query *q)
 	cell *alias = NULL, *at_exit_goal = NULL;
 	pl_ctx at_exit_goal_ctx = 0;
 	bool is_detached = false;
-	uint64_t stack_limit = 0;
+	uint64_t limit = 0;
 	PROLOG_LIST_HANDLER(p3);
 
 	while (is_list(p3)) {
@@ -1706,7 +1706,7 @@ static bool bif_thread_create_3(query *q)
 			if (is_negative(name))
 				return throw_error(q, name, name_ctx, "domain_error", "not_less_than_zero");
 
-			stack_limit = is_smallint(name) ? (uint64_t)get_smallint(name) : 0;	// a bigint is no limit to speak of
+			limit = is_smallint(name) && get_smallint(name) ? (uint64_t)get_smallint(name) : NO_STACK_LIMIT;	// 0 is none, and a bigint as good as
 		} else
 			return throw_error(q, c, c_ctx, "domain_error", "thread_option");
 
@@ -1749,7 +1749,7 @@ static bool bif_thread_create_3(query *q)
 	CHECKED(t->q);
 	t->q->thread_ptr = t;
 	t->q->my_chan = n;
-	t->q->stack_limit = stack_limit;
+	t->q->stack_limit = limit;
 	cell *tmp2 = TPL_calloc(1+tmp->num_cells+1+1, sizeof(cell));
 	CHECKED(tmp2);
 	pl_idx num_cells = 0;
