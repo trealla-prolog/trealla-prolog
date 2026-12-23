@@ -4562,6 +4562,7 @@ bool find_exception_handler(query *q, cell *ball)
 {
 	g_unwinding++;
 	bool ok = find_exception_handler_(q, ball);
+	q->stack_over = false;				// making the ball may have set it, before the unwind: what is left is checked as it grows
 	g_unwinding--;
 
 	if (g_deferred_cnt)

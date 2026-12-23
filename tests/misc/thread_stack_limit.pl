@@ -11,6 +11,24 @@ deep(N) :- N1 is N-1, deep(N1), true.
 
 grow(N) :- length(L, N), maplist(=(x), L), N2 is N*2, grow(N2).
 
+% The error was raised again after the catch/3 that took it, if making its term needed a new heap page: that was
+% checked against the limit with the stacks not yet unwound. So limits of many sizes, for the pages to fall anywhere.
+
+once_only(K) :- catch(over(K), error(resource_error(stack), _), true), after(20).
+
+over(deep) :- deep(100000000).
+over(list) :- longer([]).
+
+longer(L) :- longer([x|L]).
+
+after(0) :- !.
+after(N) :- atom_length(abc, _), N1 is N-1, after(N1).
+
+escapes(L, K) :-
+	thread_create(once_only(K), T, [stack_limit(L)]),
+	thread_join(T, S),
+	S \== true.
+
 main :-
 	thread_create(catch(deep(10000000), error(F, _), assertz(got(F))), T1, [stack_limit(8000000)]),
 	thread_join(T1, S1),
@@ -27,4 +45,6 @@ main :-
 	( retract(got(G5)) -> true ; G5 = none ),
 	writeq(collected(G5, S5)), nl,
 	catch(thread_create(true, _, [stack_limit(foo)]), error(E4, _), true),
-	writeq(E4), nl.
+	writeq(E4), nl,
+	findall(L-K, (between(1, 40, I), L is 1000000 + I*150000, member(K, [deep, list]), escapes(L, K)), Es),
+	writeq(escaped(Es)), nl.
