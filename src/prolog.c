@@ -223,7 +223,6 @@ void set_dump_vars(prolog *pl, int onoff) { pl->no_dump_vars = !onoff; }
 
 void set_quiet(prolog *pl) { pl->quiet = true; }
 void set_opt(prolog *pl, int level) { pl->opt = level; }
-void set_limit(prolog *pl, int level) { pl->limit = level; }
 
 bool pl_isatty(prolog* pl) { return isatty(fileno(pl->streams[0].fp)); }
 FILE *pl_stdin(prolog *pl) { return pl->streams[0].fp; }
@@ -1159,6 +1158,14 @@ static size_t default_stack_limit(void)
 
 	mem /= 2;
 	return mem && (mem < NO_STACK_LIMIT) ? (size_t)mem : NO_STACK_LIMIT;
+}
+
+// Off, as by --nolimit, there is no stack_limit either
+
+void set_limit(prolog *pl, int onoff)
+{
+	pl->limit = onoff;
+	__atomic_store_n(&pl->stack_limit, onoff ? default_stack_limit() : NO_STACK_LIMIT, __ATOMIC_RELAXED);
 }
 
 static unsigned detect_max_os_threads(void)

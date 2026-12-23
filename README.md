@@ -3485,9 +3485,9 @@ since a pool as wide as every CPU runs slower on such a chip.
 The flag *stack_limit* is how many bytes a query's stacks may use before
 it gets *resource_error(stack)*, as in *SWI-Prolog*, so endless recursion
 ends in an error rather than taking all of memory. It starts as half the
-machine's memory, or none on *WASM*, and 0 is no limit. Each thread, task
-and engine is counted by itself. What isn't on the stacks, such as facts
-and long strings, isn't counted.
+machine's memory, or none on *WASM*. 0 is no limit, as is starting with
+*--nolimit*. Each thread, task and engine is counted by itself. What isn't
+on the stacks, such as facts and long strings, isn't counted.
 
 Where 'opts' can be *alias(+atom)*, *at_exit(:term)*, *detached(+boolean)*
 (the default is *NOT* detached, ie. joinable) and/or *stack_limit(+integer)*,
