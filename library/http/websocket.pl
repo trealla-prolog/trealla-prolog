@@ -240,7 +240,7 @@ guard(Goal, WS, Options) :-
 	;	Code = 1011, Text = "goal failed"
 	),
 	(	Close == false -> true
-	;	catch(ws_close(WS, Code, Text), _, catch(close(WS), _, true))
+	;	catch(ws_close(WS, Code, Text), _, true)		% which closes it once whatever happens: its number may be another's by now
 	).
 
 % The peer is told its own error, but not the goal's, which can name the server's files. A peer gone or a read that

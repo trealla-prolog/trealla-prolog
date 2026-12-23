@@ -470,15 +470,15 @@ unexpected(T) :-
 
 % Closes WS, after a close frame saying why unless the peer closed it first. ws_close/3 then reads and drops what the
 % peer sends till its close or end of file, for at most two seconds: closing with bytes unread sends a reset, which
-% can lose the close frame.
+% can lose the close frame. It closes WS whatever happens, and only once: another thread's stream may have its number
+% by the time of a second close, which would end that one.
 
 end(WS, Why) :-
 	(	close_frame(Why, Code, Text) ->
 		catch(set_stream(WS, timeout(2)), _, true),
 		catch(call_with_time_limit(2, ws_close(WS, Code, Text)), _, true)
-	;	true
-	),
-	catch(close(WS), _, true).
+	;	catch(close(WS), _, true)
+	).
 
 close_frame(bad_mac, 1008, "bad signature").
 close_frame(no_key, 1008, "no key").
