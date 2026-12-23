@@ -17,5 +17,8 @@
   },
   "devDependencies": {
     "mdast-util-from-markdown": "2.1.0"
+  },
+  "overrides": {
+    "css-what": "8.1.0"
   }
 }
