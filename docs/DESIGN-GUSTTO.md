@@ -719,7 +719,7 @@ is there now.
     (`wild_card`, `is_find`) as fields *on the skiplist itself*, so two
     concurrent lookups of the same predicate wrote over each other's
     cursor; moved to a per-lookup `slctx` passed down through `cmpkey`
-    (`52a29458`, regression test `tests/slow/index-race.pl`). And
+    (`52a29458`, regression test `tests/misc/index-race.pl`). And
     `pl->goal_expansions`, bumped by every thread, was a plain `int`
     whose `++`/`--` could wrap below zero; now `pl_atomic`
     (`fd09f220`, `src/internal.h:1326`). Neither needed a lock. Both
@@ -1161,8 +1161,7 @@ That happened, and the list is now:
 | Where | Files |
 |---|---|
 | `tests/sundry/` | `tasks_scheduler`, `task_args`, `task_ownership`, `task_messaging`, `task_recv_blocking`, `task_timers`, `task_cancel` |
-| `tests/misc/` | `thread_mailbox`, `task_cancel`, `task_write_yield`, `db_concurrency`, `timeout`, `stream_timeout`, `put_chars_backpressure`, `stream_write_backpressure` |
-| `tests/slow/` | `index-race` |
+| `tests/misc/` | `thread_mailbox`, `task_cancel`, `task_write_yield`, `db_concurrency`, `timeout`, `stream_timeout`, `put_chars_backpressure`, `stream_write_backpressure`, `index-race` |
 | `tests/tests/` | `test0115` (the if-then-else UAF regression) |
 
 Worth recording that the premise held. Tests written against the

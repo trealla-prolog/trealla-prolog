@@ -4,7 +4,7 @@
 
 % A cyclic term thrown came back with each cycle cut at '...', so it neither was nor unified with what was thrown. The
 % ball keeps its cycles now, as in SWI and Scryer, its shared parts shared, and thrown again and again it doesn't grow.
-% tests/slow/ball_fuzz.pl throws random ones, and tests/misc/thread_ball.pl has those a thread ends with.
+% tests/misc/ball_fuzz.pl throws random ones, and tests/misc/thread_ball.pl has those a thread ends with.
 
 t(N, G) :- write(N), write(': '), ( catch(G, E, (write(ball(E)), nl, fail)) -> write(ok) ; write(wrong) ), nl.
 

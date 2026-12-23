@@ -441,7 +441,7 @@ at 80,000 turns. Now a cut gives up at once when its own frame holds one, and it
 does (`frame_attributed()`): 0.06 s for `freeze/2`, 0.17 s for `dif/2`, 0.34 s for `when/2`. A loop past one such frame
 is also flat now, its cuts moving their frames down to that one. The tests are
 `tests/sundry/attvar_collapse_frames.pl`, `tests/sundry/attr_refs_after_moves.pl` and the seeded fuzzer
-`tests/slow/collapse_attr_fuzz.pl`, which runs each loop against its variant with a goal after every call, where nothing
+`tests/misc/collapse_attr_fuzz.pl`, which runs each loop against its variant with a goal after every call, where nothing
 collapses.
 
 Two designs that kept such loops flat were dropped. Moving the attributed variables with the frame, or to the global

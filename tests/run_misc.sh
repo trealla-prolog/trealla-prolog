@@ -45,7 +45,7 @@ do
 	esac
 
 	echo "Running $source ..."
-	timeout 60 $cmd "$source" >$TMP 2>$ERR
+	timeout 120 $cmd "$source" >$TMP 2>$ERR
 	run_rc=$?
 
 	$DIFF "${source%.*}.expected" $TMP

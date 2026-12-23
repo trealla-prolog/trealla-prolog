@@ -972,9 +972,6 @@ janus-test:
 		exit 1; \
 	fi
 
-slow:
-	./tests/run_slow.sh
-
 valgrind:
 	./tests/run_valgrind.sh
 

@@ -1,6 +1,6 @@
 % Checking a long goal was quadratic: safe_list/5 copied the rest of a conjunction, or of nested meta-calls, for each
 % goal in it, and without that fix this runs past the runner's timeout. Small enough for an emulated CI job, where it
-% takes 30 times as long; tests/slow/sandbox_check_deep.pl runs it at a size that also shows the trail fixes behind it.
+% takes 30 times as long; tests/misc/sandbox_check_deep.pl runs it at a size that also shows the trail fixes behind it.
 
 :- initialization(main).
 :- use_module(library(sandbox)).

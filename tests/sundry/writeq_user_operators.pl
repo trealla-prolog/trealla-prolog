@@ -1,7 +1,7 @@
 % writeq/1 with '$VAR' of more than one argument, which printed B for '$VAR'(1,b), and with user-defined operators in
 % places where its output read back as another term or not at all: an xfy term left of a yfx operator of the same
 % priority, a symbolic postfix operator next to other symbol characters, and a postfix operator of priority 1000 or
-% more as a list's tail. Found by tests/slow/writeq_fuzz.pl.
+% more as a list's tail. Found by tests/misc/writeq_fuzz.pl.
 
 :- initialization(main).
 

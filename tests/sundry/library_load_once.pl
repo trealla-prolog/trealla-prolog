@@ -1,6 +1,6 @@
 % library(iso_ext) and library(builtins) have no module of their own and
 % load into user at startup: loading either again appended every clause a
-% second time, which tests/slow/test0360 felt once stale uniqueness marks
+% second time, which tests/misc/test0360 felt once stale uniqueness marks
 % stopped hiding the copies.
 
 :- use_module(library(iso_ext)).

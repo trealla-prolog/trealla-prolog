@@ -30,7 +30,6 @@ dir('library').
 dir('tests/tests').
 dir('tests/issues').
 dir('tests/issues-OLD').
-dir('tests/slow').
 dir('tests/misc').
 
 pl_file(Path) :-
