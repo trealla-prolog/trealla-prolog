@@ -587,10 +587,11 @@ call_residue_vars(G, Ls) :-
 	'$list_attributed'(Mark, Ls0),
 	sort(Ls0, Ls).
 
+% The goals come from Term's own variables, and then all is copied: a copy's attributes lose those of the variables within
+% them, as of the one clpb keeps its formula on. In findall/3 throughout, so that a loop holds no frames.
+
 copy_term(Term, Copy, Gs) :-
-	copy_term_with_attributes(Term, Copy),
-	term_attributed_variables_(Copy, Vs),
-	collect_goals_(Vs, [], Gs).
+	findall(Term-Gs0, once((term_attributed_variables_(Term, Vs), collect_goals_(Vs, [], Gs0))), [Copy-Gs]).
 
 collect_goals_(_, [], GsIn, GsIn).
 collect_goals_(V, [H|T], GsIn, GsOut) :-
