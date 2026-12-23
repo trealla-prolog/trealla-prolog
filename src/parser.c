@@ -5097,11 +5097,7 @@ char *eat_space(parser *p)
 			if (*src && (*src != '\n'))
 				return (char*)src;
 
-			if (*src == '\n')
-				p->line_num++;
-
-			//src++;
-			done = false;
+			done = false;				// the newline is counted as the space it is
 			continue;
 		}
 
@@ -5182,6 +5178,18 @@ char *eat_space(parser *p)
 	 while (!done);
 
 	return (char*)src;
+}
+
+// Where eat_space() would stop, for a look ahead: it is to pass the lines from p->srcptr on again, so they aren't counted yet
+
+static char *peek_space(parser *p)
+{
+	char *src = eat_space(p);
+
+	for (const char *s = p->srcptr; s < src; s++)
+		p->line_num -= *s == '\n';
+
+	return src;
 }
 
 static bool check_space_before_function(parser *p, int ch, const char *src)
@@ -5489,7 +5497,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 					if (!p->error) {
 						if (ch2 == '\n') {
-							//p->line_num++;
+							p->line_num++;
 							continue;
 						}
 					} else {
@@ -6603,7 +6611,7 @@ next_token:
 		int priority = 0;
 
 		if (is_interned(&p->v)) {
-			char *s = eat_space(p);
+			char *s = peek_space(p);
 
 			if (!s || !*s) {
 				if (!p->do_read_term)
@@ -6640,7 +6648,7 @@ next_token:
 		bool neg_numeral = false;
 
 		if (p->last_neg && !p->is_string && !SB_strcmp(p->token, "-")) {
-			char *s = eat_space(p);
+			char *s = peek_space(p);
 			neg_numeral = s && isdigit((unsigned char)*s);
 		}
 
@@ -6655,7 +6663,7 @@ next_token:
 
 		if (priority && (last_op || last_bar)
 			&& !IS_POSTFIX(specifier)) {
-			char *s = eat_space(p);
+			char *s = peek_space(p);
 
 			if (!s || !*s) {
 				if (!p->do_read_term)
@@ -6708,7 +6716,7 @@ next_token:
 		// Under strict_iso an operator taken as an atom, quoted or not, must stand alone, as an argument or between brackets
 
 		if (p->flags.strict_iso && op_priority && !priority && !is_func && !p->is_string && !neg_numeral) {
-			char *s = eat_space(p);
+			char *s = peek_space(p);
 			int nextch = s ? *s : 0;
 
 			if (st.prev_operator || ((nextch != ',') && (nextch != ')') && (nextch != ']') && (nextch != '|') && (nextch != '}'))) {
