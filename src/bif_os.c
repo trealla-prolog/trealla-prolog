@@ -1222,9 +1222,8 @@ static bool resolve_process_exe(query *q, cell *p1, pl_ctx p1_ctx, char **resolv
 
 // pipe(Stream, StreamOptions): only type(+Type) and encoding(+Encoding) are
 // recognised, the same subset SWI-Prolog documents for SICStus compatibility
-// (issue #1153). Trealla is UTF-8 throughout - stream_property/2 always
-// reports encoding('UTF-8') - so encoding(_) is accepted and otherwise
-// ignored here, exactly like open/4's own encoding option.
+// (issue #1153). encoding(_) takes the names open/4's own option does, and
+// changes nothing.
 
 // throw_error() can return true (a matching catch/3 was found) even though
 // it just threw, so `return throw_error(...)` from a plain helper leaks
@@ -1236,6 +1235,8 @@ static bool resolve_process_exe(query *q, cell *p1, pl_ctx p1_ctx, char **resolv
 static bool process_create_pipe_opts(query *q, cell *opts, pl_ctx opts_ctx, bool *binary)
 {
 	PROLOG_LIST_HANDLER(opts);
+	cell *octet = NULL;
+	pl_ctx octet_ctx = 0;
 
 	while (is_iso_list(opts)) {
 		cell *h = PROLOG_LIST_HEAD(opts);
@@ -1275,7 +1276,13 @@ static bool process_create_pipe_opts(query *q, cell *opts, pl_ctx opts_ctx, bool
 				return false;
 			}
 		} else if (!CMP_STRING_TO_CSTR(q, c, "encoding")) {
-			// accepted, see comment above
+			if (!CMP_STRING_TO_CSTR(q, name, "octet")) {
+				octet = c;
+				octet_ctx = c_ctx;
+			} else if (!is_text_encoding(q, name)) {
+				throw_error(q, c, c_ctx, "domain_error", "stream_option");
+				return false;
+			}
 		} else {
 			throw_error(q, c, c_ctx, "domain_error", "stream_option");
 			return false;
@@ -1293,6 +1300,11 @@ static bool process_create_pipe_opts(query *q, cell *opts, pl_ctx opts_ctx, bool
 
 	if (!is_nil(opts)) {
 		throw_error(q, opts, opts_ctx, "type_error", "list");
+		return false;
+	}
+
+	if (octet && !*binary) {
+		throw_error(q, octet, octet_ctx, "domain_error", "stream_option");
 		return false;
 	}
 

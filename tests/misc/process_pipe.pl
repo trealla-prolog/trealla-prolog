@@ -117,8 +117,8 @@ main :-
 	  )),
 
 	% --- pipe(Stream, StreamOptions): encoding(_) is accepted (Trealla is
-	% UTF-8 throughout, so it has no separate effect - see open/4's own
-	% encoding option) rather than rejected as an unknown option.
+	% UTF-8 throughout, so it has no separate effect) for the names open/4
+	% takes.
 	t(pipe_2_encoding,
 	  ( process_create(echo, ['pipe2 encoding'], [stdout(pipe(Out8, [encoding(utf8)])), process(Pid8)]),
 	    read_line_to_string(Out8, Line8),
@@ -134,6 +134,18 @@ main :-
 	  ( catch(process_create(echo, [x], [stdout(pipe(_Out9, [bogus(1)]))]),
 	          error(domain_error(stream_option, bogus(1)), _),
 	          true)
+	  )),
+
+	% --- likewise an encoding(_) open/4 doesn't take, octet being only for type(binary).
+	t(pipe_2_bad_encoding,
+	  forall(member(E11, [encoding(nosuch), encoding(iso_latin_1), encoding(octet)]),
+	    catch((process_create(echo, [x], [stdout(pipe(_, [E11]))]), fail), error(domain_error(stream_option, E11), _), true))),
+	t(pipe_2_binary_octet,
+	  ( process_create(echo, [octets], [stdout(pipe(Out12, [encoding(octet), type(binary)])), process(Pid12)]),
+	    read_line_to_string(Out12, Line12),
+	    close(Out12),
+	    process_wait(Pid12, exit(0)),
+	    Line12 == "octets"
 	  )),
 
 	% --- likewise an unrecognised type(_) value.

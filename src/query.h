@@ -234,6 +234,7 @@ void engine_discard(query *q, int n);
 // Release a stream slot handed out by new_stream() but never finished
 // being built - see the comment on the definition in bif_streams.c.
 void unwind_stream(query *q, int n);
+bool is_text_encoding(query *q, const cell *c);
 bool throw_stream_gone(query *q, stream *str);
 bool begin_capture(query *q, stream *str);
 bool end_capture_to_stream(query *q);

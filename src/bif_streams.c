@@ -1380,6 +1380,19 @@ void unwind_stream(query *q, int n)
 	str->is_active = false;
 }
 
+// Text is UTF-8 throughout, and so ASCII, as is SWI's text (the default encoding).
+
+bool is_text_encoding(query *q, const cell *c)
+{
+	static const char *const names[] = {"UTF-8", "utf-8", "utf8", "UTF8", "US-ASCII", "us-ascii", "ascii", "text", NULL};
+
+	for (int i = 0; names[i]; i++) {
+		if (!CMP_STRING_TO_CSTR(q, c, names[i]))
+			return true;
+	}
+
+	return false;
+}
 
 static bool bif_iso_open_4(query *q)
 {
@@ -1438,7 +1451,8 @@ static bool bif_iso_open_4(query *q)
 
 	// --- validate the options, collecting what the commit will need.
 
-	cell *alias = NULL;
+	cell *alias = NULL, *octet = NULL;
+	pl_ctx octet_ctx = 0;
 	int std_alias = 0;			// 0 none, 1 input, 2 output, 3 error
 	bool binary = false, repo = true;
 	uint8_t eof_action = eof_action_eof_code;
@@ -1478,6 +1492,12 @@ static bool bif_iso_open_4(query *q)
 				return throw_error(q, name, q->latest_ctx, "instantiation_error", "stream_option");
 
 			if (!is_atom(name))
+				return throw_error(q, c, c_ctx, "domain_error", "stream_option");
+
+			if (!CMP_STRING_TO_CSTR(q, name, "octet")) {
+				octet = c;
+				octet_ctx = c_ctx;
+			} else if (!is_text_encoding(q, name))
 				return throw_error(q, c, c_ctx, "domain_error", "stream_option");
 		} else if (!CMP_STRING_TO_CSTR(q, c, "alias")) {
 			if (is_var(name))
@@ -1563,6 +1583,9 @@ static bool bif_iso_open_4(query *q)
 		if (is_var(p4))
 			return throw_error(q, p4, p4_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
 	}
+
+	if (octet && !binary)		// only a binary stream reads and writes bytes
+		return throw_error(q, octet, octet_ctx, "domain_error", "stream_option");
 
 #if USE_MMAP
 	// The mapping is the file from an offset, so both the new stream and

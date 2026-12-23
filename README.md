@@ -910,6 +910,7 @@ the difference lists chars(Cs, Tail) and codes(Cs, Tail). A bound argument is co
 
 	open(stream(Str),...)       # with open/4 reopen a stream
 	open(F,M,S,[mmap(Ls)])      # with open/4 mmap() the file to Ls
+	open(F,M,S,[encoding(E)])   # with open/4 only UTF-8, see below
 
 	reset/3						# parser_reset(:goal,?ball,-cont)
 	shift/1						# shift(+ball)
@@ -921,6 +922,11 @@ Where `getlines/3` supports `terminator(+Bool)` to keep the line
 terminator or not (default). Also `empty(+Bool)` to end with the first
 empty line or not (default), this can be useful for loading a list
 of headers in an HTTP response.
+
+Text files are always *UTF-8*. For *SWI-Prolog* compatibility the
+*encoding(E)* option takes the names *utf8*, *'UTF-8'*, *text*, *ascii*
+and *'US-ASCII'*, none of which changes anything, and *octet* along with
+*type(binary)*. Any other is a domain_error, as its text would be misread.
 
 Note: consult/1 and load_files/2 support lists of files as args. Also
 support loading into modules eg. *consult(MOD:FILE-SPEC)*. Consulting a
@@ -991,8 +997,8 @@ pipe(Stream, StreamOptions) - a new Prolog stream connected to the
 child's stream, which the caller must close/1 itself. StreamOptions
 accepts type(text/binary) and encoding(+Encoding), matching what
 *SWI-Prolog* documents for *SICStus* compatibility (Trealla is UTF-8
-throughout, so encoding(_) is accepted but otherwise has no effect, the
-same as open/4's own encoding option).
+throughout, so encoding(E) has no effect, and takes only the names that
+open/4's own encoding option does).
 
 On Windows the arguments are quoted into one command line the way the C
 runtime reads it back, a text pipe turns CRLF into LF, and process_kill
