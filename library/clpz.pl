@@ -7479,6 +7479,8 @@ automaton(Sigs, Ns, As) :- automaton(_, _, Sigs, Ns, As, [], [], _).
 
 template_var_path(V, Var, []) :- var(V), !, V == Var.
 template_var_path(T, Var, [N|Ns]) :-
+        functor(T, _, Arity),
+        between(1, Arity, N),
         arg(N, T, Arg),
         template_var_path(Arg, Var, Ns).
 

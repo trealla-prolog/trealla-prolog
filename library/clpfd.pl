@@ -4,7 +4,7 @@
 % errors speak of clpz: clpz:(X in 1..3), domain_error(clpz_expression, _). fd_degree/2, in_set/2 and the FD set
 % predicates, which clpz hasn't got, are SWI's (see ATTRIBUTION) over clpz's own domains, which are the same terms: they
 % call predicates clpz doesn't export, so try tests/sundry/clpfd_sets.pl after a change of clpz.pl. in_set/2 can't be
-% reified, and automaton/8 raises an instantiation error, as clpz's does.
+% reified.
 
 :- module(clpfd, [
 		op(760, yfx, #<==>),

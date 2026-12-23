@@ -1,0 +1,6 @@
+count: yes(3)
+solve: yes(2)
+template: yes(8)
+template_back: yes(2)
+nested: yes(7)
+two: yes(2-3)
