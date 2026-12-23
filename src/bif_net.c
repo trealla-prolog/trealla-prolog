@@ -807,6 +807,7 @@ static void *tls_upgrade(stream *str, int fd, const char *hostname, bool is_serv
 	if (nb)
 		tpl_set_blocking(str);
 
+	tpl_flush(str);						// what was written before it goes as it is
 	void *ssl = tpl_enable_ssl(fd, hostname, is_server, verify, cafile, reason);
 
 	if (nb)
@@ -865,6 +866,7 @@ static bool bif_sys_client_tls_4(query *q)
 	// Stepped on the socket made non-blocking, as '$client'/5's is, so a time limit or thread_cancel/1 reaches it.
 
 	bool nb = str->sock_nb;
+	tpl_flush(str);
 	bool ok = tpl_connect_ssl(q, str, hostname, verify, cafile, 0, &reason);
 	int err = errno;
 

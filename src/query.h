@@ -235,7 +235,18 @@ void engine_discard(query *q, int n);
 // being built - see the comment on the definition in bif_streams.c.
 void unwind_stream(query *q, int n);
 bool throw_stream_gone(query *q, stream *str);
-bool flush_or_throw(query *q, stream *str);
+bool begin_capture(query *q, stream *str);
+bool end_capture_to_stream(query *q);
+int write_out(query *q, stream *str, const char *src, size_t len, bool flush);
+bool write_or_throw(query *q, stream *str, const char *src, size_t len, bool flush);
+
+// Whether this is a goal that parked in write_out(), run again: it has only to call that, what it wrote being kept.
+
+static inline bool resuming_write(const query *q)
+{
+	return q->wbuf && q->retry;
+}
+
 void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final);
 void leave_predicate_and_drop(query *q, predicate *pr, bool is_final);
 void reclaim_predicate(query *q, predicate *pr);

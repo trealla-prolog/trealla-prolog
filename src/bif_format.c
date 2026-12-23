@@ -257,6 +257,9 @@ static bool unify_format_sink(query *q, cell *c, pl_ctx c_ctx, cell *tail, pl_ct
 
 bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 {
+	if (resuming_write(q))
+		return write_or_throw(q, NULL, NULL, 0, true);
+
 	list_reader_t fmt1 = {0}, fmt2 = {0};
 	list_reader_t save_fmt1 = {0}, save_fmt2 = {0};
 	fmt1.p = p1;
@@ -1039,51 +1042,9 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 	}
 
 	if (str == NULL) {
-		int n = q->st.m->pl->current_output;
-		stream *str = &q->pl->streams[n];
-		const char *tmpsrc = tmpbuf;
-
-		while (len) {
-			size_t tmpbuf_free = stream_write(q, tmpsrc, len, str);
-			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
-
-			if (!tmpbuf_free) {
-				if (stream_write_error(str)) {
-					// A non-task socket is non-blocking now (see
-					// bif_net.c), so a zero-progress write here is
-					// routinely just EAGAIN - the peer's receive window
-					// is full, not a real error - and worth waiting out
-					// rather than raising. See the matching comment on
-					// bif_sys_bwrite_2() in bif_streams.c for why task
-					// queries are not covered by this yet, and for why
-					// this checks str->fp_out rather than str->fp (the
-					// read side - a different FILE* from what tpl_write()
-					// above actually writes through, so this was always
-					// dead before).
-					if (!q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
-						clearerr(fp_wr);
-
-						if (tpl_wait_fd_rest(q, fileno(fp_wr), str))
-							continue;
-					}
-
-					// An output error must raise, not print to stderr
-					// and fail silently...
-					TPL_free(tmpbuf);
-					return throw_stream_gone(q, str);
-				}
-			}
-
-			clearerr(fp_wr);
-			len -= tmpbuf_free;
-			tmpsrc += tmpbuf_free;
-		}
-
-		// fp_out, not fp: NetBSD refuses to flush a read-only FILE such as a socket's fp.
-		if (str->fp_out && !flush_or_throw(q, str)) {
-			TPL_free(tmpbuf);
-			return false;
-		}
+		bool ok = write_or_throw(q, &q->pl->streams[q->pl->current_output], tmpbuf, len, true);
+		TPL_free(tmpbuf);
+		return ok;
 	} else if (is_compound(str)) {
 		bool to_atom = !CMP_STRING_TO_CSTR(q, str, "atom"), to_string = !CMP_STRING_TO_CSTR(q, str, "string");
 		bool to_chars = !CMP_STRING_TO_CSTR(q, str, "chars"), to_codes = !CMP_STRING_TO_CSTR(q, str, "codes");
@@ -1101,57 +1062,13 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 		TPL_free(tmpbuf);
 		return ok;
 	} else if (is_output_stream_or_alias(str)) {
-		int n = get_output_stream(q, str);
-		stream *str = &q->pl->streams[n];
-		const char *tmpsrc = tmpbuf;
-
-		while (len) {
-			size_t tmpbuf_free = stream_write(q, tmpsrc, len, str);
-			FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
-
-			if (!tmpbuf_free) {
-				if (stream_write_error(str)) {
-					// A non-task socket is non-blocking now (see
-					// bif_net.c), so a zero-progress write here is
-					// routinely just EAGAIN - the peer's receive window
-					// is full, not a real error - and worth waiting out
-					// rather than raising. See the matching comment on
-					// bif_sys_bwrite_2() in bif_streams.c for why task
-					// queries are not covered by this yet, and for why
-					// this checks str->fp_out rather than str->fp (the
-					// read side - a different FILE* from what tpl_write()
-					// above actually writes through, so this was always
-					// dead before).
-					if (!q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
-						clearerr(fp_wr);
-
-						if (tpl_wait_fd_rest(q, fileno(fp_wr), str))
-							continue;
-					}
-
-					// An output error must raise, not print to stderr
-					// and fail silently...
-					TPL_free(tmpbuf);
-					return throw_stream_gone(q, str);
-				}
-			}
-
-			clearerr(fp_wr);
-			len -= tmpbuf_free;
-			tmpsrc += tmpbuf_free;
-		}
-
-		if (str->fp_out && !flush_or_throw(q, str)) {
-			TPL_free(tmpbuf);
-			return false;
-		}
-	} else {
+		bool ok = write_or_throw(q, &q->pl->streams[get_output_stream(q, str)], tmpbuf, len, true);
 		TPL_free(tmpbuf);
-		return throw_error(q, str, str_ctx, "domain_error", "stream_or_alias");
+		return ok;
 	}
 
 	TPL_free(tmpbuf);
-	return true;
+	return throw_error(q, str, str_ctx, "domain_error", "stream_or_alias");
 }
 
 static bool bif_format_1(query *q)

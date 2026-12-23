@@ -737,12 +737,10 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 
 		FILE *fp = str->fp_out ? str->fp_out : str->fp;
 		int fd = (fp && !str->is_string) ? fileno(fp) : -1;
-#if defined(_WIN32)
-		bool by_send = str->sock_nb && str->fp_in && !str->ssl;
 
-		if (str->sock_nb && str->fp_in)
-			fd = fileno(str->fp_in);		// the handle Winsock knows, to wait on
-#endif
+		if (str->sock_nb)
+			fd = fileno(str->fp_in);		// on Windows the handle Winsock knows
+
 		const char *src = ws->out + ws->out_pos;
 		size_t len = ws->out_len - ws->out_pos;
 		errno = 0;
@@ -765,49 +763,22 @@ static int ws_push_out(query *q, stream *str, ws_state *ws)
 			}
 		} else
 #endif
-#if defined(_WIN32)
-		if (by_send) {
-			// Past stdio, whose writes on a socket block whatever FIONBIO says: a full socket parks a task.
-			if (!len)
-				flushed = true;
-			else if (fp && (fflush(fp) == EOF)) {	// anything written before this became a WebSocket goes first
-				clearerr(fp);
-				failed = true;
-			} else {
-				int n = tpl_sock_send(str, src, len);
-
-				if (n > 0)
-					ws->out_pos += n;
-				else if ((n < 0) && (errno == EAGAIN))
-					wait = true;
-				else
-					failed = true;
-			}
-		} else
-#endif
 		if (str->is_string || !fp)
 			failed = true;
-		else if (len) {
-			size_t n = fwrite(src, 1, len, fp);
+		else {
+			size_t n = tpl_write(q, src, len, str);
 			ws->out_pos += n;
 
-			if (n < len) {
-				if (ferror(fp) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
-					wait = true;
-				else
-					failed = true;
-
-				clearerr(fp);
-			}
-		} else if (fflush(fp) == EOF) {
-			if (ferror(fp) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+			if ((n == len) && !tpl_flush(str))
+				flushed = true;
+			else if ((errno == EAGAIN) || (errno == EWOULDBLOCK))
 				wait = true;
 			else
 				failed = true;
 
-			clearerr(fp);
-		} else
-			flushed = true;
+			if (!flushed)
+				clearerr(fp);
+		}
 
 		release_lock(&ws->io_lock);
 

@@ -554,8 +554,7 @@ int tpl_accept(stream *str, char **addr, int *port)
 
 // A non-blocking socket reads with recv() into the stream's own buffer (srcbuf, which tls_read() fills for TLS)
 // rather than through stdio, where EAGAIN was a sticky error that looked like end of file, and where Windows'
-// CRT blocks whatever FIONBIO says. Writes stay with stdio, which on Windows blocks regardless; a WebSocket's go by
-// tpl_sock_send() there, so that a task can park.
+// CRT blocks whatever FIONBIO says. Writes go by send(), see sock_write().
 
 void tpl_set_nonblocking(stream *str)
 {
@@ -570,20 +569,115 @@ void tpl_set_nonblocking(stream *str)
 #endif
 }
 
-#if defined(_WIN32)
-// One send() past stdio, whose writes on a socket block whatever FIONBIO says: the bytes sent, or -1 with errno set
-// (EAGAIN when the socket has no room yet). fp_in's descriptor holds the handle Winsock knows.
-int tpl_sock_send(stream *str, const void *src, size_t len)
-{
-	int max = len > INT_MAX ? INT_MAX : (int)len;
-	int n = send(SOCK_OF(fileno(str->fp_in)), (const char*)src, max, 0);
+#if !defined(__wasi__)
+// One send(): the bytes sent, or -1 with errno set, EAGAIN when the socket has no room yet. By fp_in's descriptor,
+// which on Windows holds the handle Winsock knows.
 
-	if (n < 0)
+static int sock_send(stream *str, const char *src, size_t len)
+{
+	for (;;) {
+		int n = send(SOCK_OF(fileno(str->fp_in)), src, len > INT_MAX ? INT_MAX : (int)len, 0);
+
+		if (n >= 0)
+			return n;
+
 		TPL_SOCK_ERRNO();
 
-	return n;
+		if (errno == EWOULDBLOCK)
+			errno = EAGAIN;
+
+		if (errno != EINTR)
+			return -1;
+	}
+}
+
+// Sends what is buffered, keeping what there is no room for: false, with errno set, if any is left.
+
+static bool sock_send_out(stream *str)
+{
+	size_t done = 0;
+
+	while (done < str->out_len) {
+		int n = sock_send(str, str->out + done, str->out_len - done);
+
+		if (n < 0)
+			break;
+
+		done += n;
+	}
+
+	str->out_len -= done;
+
+	if (done && str->out_len)
+		memmove(str->out, str->out + done, str->out_len);
+
+	return !str->out_len;
+}
+
+// Plain sockets are written past stdio, whose buffer can't be relied on once a socket has no room: fwrite() on the BSDs
+// and macOS then takes some without saying so, which was sent twice, musl's drops what it held, and Windows' blocks.
+// Under fp_out's lock, as stdio's buffer is, since threads may share a stream.
+
+#define SOCK_OUTLEN 4096
+
+static size_t sock_write(stream *str, const char *src, size_t len)
+{
+	size_t done = 0;
+	TPL_FLOCK(str->fp_out);
+
+	if (!str->out && !(str->out = TPL_malloc(SOCK_OUTLEN))) {
+		TPL_FUNLOCK(str->fp_out);
+		errno = ENOMEM;
+		return 0;
+	}
+
+	for (;;) {
+		// A lot at once goes straight from src; not a datagram, which has a size limit.
+
+		while (!str->out_len && ((len - done) >= SOCK_OUTLEN) && !str->udp) {
+			int n = sock_send(str, src + done, len - done);
+
+			if (n < 0)
+				goto done_for_now;
+
+			done += n;
+		}
+
+		size_t n = len - done, room = SOCK_OUTLEN - str->out_len;
+
+		if (n > room)
+			n = room;
+
+		memcpy(str->out + str->out_len, src + done, n);
+		str->out_len += n;
+		done += n;
+
+		if ((done == len) || (!sock_send_out(str) && (str->out_len == SOCK_OUTLEN)))
+			break;
+	}
+
+done_for_now:
+	TPL_FUNLOCK(str->fp_out);
+	return done;
 }
 #endif
+
+int tpl_flush(stream *str)
+{
+	if (str->ssl)
+		return 0;						// nothing is buffered
+
+#if !defined(__wasi__)
+	if (str->sock_nb) {
+		TPL_FLOCK(str->fp_out);
+		bool ok = sock_send_out(str);
+		TPL_FUNLOCK(str->fp_out);
+		return ok ? 0 : EOF;
+	}
+#endif
+
+	return str->fp_out ? fflush(str->fp_out) : 0;	// not fp: NetBSD refuses to flush one that only reads
+}
 
 // The socket's sending half closed, so the peer reads end of file once it has the rest.
 void tpl_shutdown_output(stream *str)
@@ -929,16 +1023,23 @@ const char *tpl_servername(stream *str)
 #endif
 }
 
+// What was written goes first, as it may be what the peer is waiting for before it answers.
+
+static void flush_before_read(stream *str)
+{
+	if (str->is_socket && (str->out_len || !str->sock_nb))
+		tpl_flush(str);
+}
+
 int tpl_getc(stream *str)
 {
 	if (str->is_string)
 		return string_getc(str);
 
+	flush_before_read(str);
+
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-
-	if (str->is_socket && !str->ssl && str->fp_out)
-		fflush(str->fp_out);
 
 	if (str->sock_nb)
 		return sock_getc(str);
@@ -958,11 +1059,10 @@ size_t tpl_read(void *ptr, size_t len, stream *str)
 	if (str->is_string)
 		return string_read(ptr, len, str);
 
+	flush_before_read(str);
+
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-
-	if (str->is_socket && !str->ssl && str->fp_out)
-		fflush(str->fp_out);
 
 	// What the buffer holds, else one recv() straight into ptr: short, as fread() on a non-blocking FILE was.
 	if (str->sock_nb) {
@@ -1227,6 +1327,11 @@ size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
 	(void)q;
 #endif
 
+#if !defined(__wasi__)
+	if (str->sock_nb)
+		return sock_write(str, ptr, nbytes);
+#endif
+
 	size_t len = fwrite(ptr, 1, nbytes, str->fp_out?str->fp_out:str->fp);
 
 	if (str->is_pipe)
@@ -1407,11 +1512,10 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 
 	stream_hold_str(q, str);
 
+	flush_before_read(str);
+
 	errno = 0;	// FIX: reset so a stale EINTR from an earlier call isn't misread as an interrupt
 	str->timed_out = false;
-
-	if (str->is_socket && str->fp_out)
-		fflush(str->fp_out);
 
 	if (q->is_task && str->is_socket)
 		return tpl_getline_task(lineptr, n, str);
@@ -1429,7 +1533,7 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 
 	// A non-task query's socket is non-blocking too, so a line may arrive in pieces:
 	// wait for the rest (alarm/interrupt-aware, via tpl_wait_fd_readable()).
-	return tpl_getline_nb(lineptr, n, q, str->fp_in, str->fp_out, str);
+	return tpl_getline_nb(lineptr, n, q, str->fp_in, str);
 }
 
 // The EAGAIN-aware line read above, for the tokenizer too: once a term
@@ -1440,7 +1544,7 @@ int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 // as tpl_getc() does, or NULL for none. str is the socket stream, whose
 // timeout(_) bounds each wait; a blocking one reads as any file does.
 
-int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str)
+int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, stream *str)
 {
 	if (!str || !str->sock_nb)
 		return tpl_getline_fp(lineptr, n, fp);
@@ -1454,8 +1558,8 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush
 
 	for (;;) {
 		if (str->srclen <= 0) {
-			if (fp_flush)
-				fflush(fp_flush);
+			if (str->out_len)
+				tpl_flush(str);
 
 			errno = 0;
 			int got = sock_recv(str, str->srcbuf, MAX_STREAM_BUFLEN);
@@ -1528,12 +1632,8 @@ int tpl_close(stream *str)
 
 	if (!str->is_popen && !str->is_string) {
 		if (str->is_socket) {
-			// A non-blocking socket's fflush() can return early with
-			// whatever write_all() (bif_streams.c) left buffered in
-			// stdio still unsent, if the send buffer happens to be full
-			// at this exact moment - write_all() only guarantees every
-			// tpl_write() call succeeded, not that stdio's own buffer
-			// was ever actually drained to the kernel. This fd is going
+			// Some may still be buffered, as put_char/2 leaves it, with
+			// no room for it at this exact moment. This fd is going
 			// away regardless, so there is no cost to blocking here
 			// instead of dropping the tail of the stream - unless a
 			// write already gave up on a peer that isn't reading, when
@@ -1543,7 +1643,7 @@ int tpl_close(stream *str)
 			if (!str->write_cut)
 				tpl_set_blocking(str);
 
-			fflush(str->fp_out);
+			tpl_flush(str);
 #if defined(_WIN32)
 			// Winsock knows the SOCKET only by its first handle, not fp_out's _dup() of it.
 			shutdown(SOCK_OF(fileno(str->fp_in)), SD_BOTH);
@@ -1558,6 +1658,10 @@ int tpl_close(stream *str)
 		if (str->fp_out != str->fp_in)
 			fclose(str->fp_out);
 	}
+
+	TPL_free(str->out);
+	str->out = NULL;
+	str->out_len = 0;
 
 	if (str->is_popen) {
 #if TPL_FEATURE_PROCESS && !defined(_WIN32) && !defined(__wasi__)

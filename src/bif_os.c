@@ -1538,7 +1538,7 @@ static FILE *process_option_file(query *q, cell *c, pl_ctx c_ctx, cell *name, pl
 	}
 
 	if (!input)
-		fflush(fp);
+		tpl_flush(str);
 
 	return fp;
 }
@@ -2314,7 +2314,7 @@ static bool bif_process_create_3(query *q)
 					RETURN_CLEANUP(throw_error(q, ns, q->latest_ctx, "permission_error", idx == 0 ? "input,stream" : "output,stream"));
 
 				if (idx)
-					fflush(fp);
+					tpl_flush(&q->pl->streams[n]);
 
 				hh = win_inheritable((HANDLE)_get_osfhandle(_fileno(fp)));
 			} else

@@ -14,9 +14,6 @@ extern void tpl_set_nonblocking(stream *str);
 extern bool tpl_set_chunked(stream *str);
 extern void tpl_set_blocking(stream *str);
 extern void tpl_shutdown_output(stream *str);
-#if defined(_WIN32)
-extern int tpl_sock_send(stream *str, const void *src, size_t len);
-#endif
 extern void *tpl_enable_ssl(int fd, const char *hostname, bool is_server, bool verify, const char *cafile, const char **reason);
 extern bool tpl_accept_ssl(query *q, stream *str, unsigned ms);
 extern bool tpl_connect_ssl(query *q, stream *str, const char *hostname, bool verify, const char *cafile, uint64_t deadline, const char **reason);
@@ -24,7 +21,7 @@ extern const char *tpl_servername(stream *str);
 extern size_t tpl_read(void *ptr, size_t len, stream *str);
 extern int tpl_getline(char **lineptr, size_t *n, query *q, stream *str);
 extern int tpl_getline_fp(char **lineptr, size_t *n, FILE *fp);
-extern int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str);
+extern int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, stream *str);
 extern int tpl_getc(stream *str);
 
 // getc() takes the stream's lock for every character. Take it once for the line, or
@@ -47,7 +44,12 @@ extern int tpl_getc(stream *str);
 #define TPL_GETC_UNLOCKED(fp) getc_unlocked(fp)
 #endif
 
+
+// The bytes taken: if not all, errno is EAGAIN when it has to wait for room, or says what failed.
 extern size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str);
+
+// Sends or writes what is buffered: 0, or EOF with errno as above.
+extern int tpl_flush(stream *str);
 extern int tpl_close(stream *str);
 extern void tpl_shutdown_read(stream *str);
 extern void tpl_pclose(FILE *fp);

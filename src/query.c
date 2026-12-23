@@ -5111,6 +5111,7 @@ void query_destroy(query *q)
 	free_captures(q);
 	tabling_forget_query(q);
 	TPL_free(q->copy_names);
+	TPL_free(q->wbuf);
 
 	for (page *a = q->gheap_pages; a;) {
 		cell *c = a->cells;

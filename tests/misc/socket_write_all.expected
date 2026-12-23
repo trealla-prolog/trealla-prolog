@@ -1,0 +1,10 @@
+every writer, from a task: all of it, once
+every writer, from a thread: all of it, once
+many pieces, from a task: all of it, once
+many pieces, from a thread: all of it, once
+two tasks, one stream: 10000000
+two tasks, two current outputs: all of it, once
+all of it, once
+a time limit: time_limit_exceeded, then hello
+closed by another task: existence_error
+a long request and its reply: 9000000

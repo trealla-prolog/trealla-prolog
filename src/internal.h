@@ -883,15 +883,15 @@ struct stream_ {
 		};
 	};
 
-	char *wbuf;							// a task's parked write, see write_all()
-	const query *wbuf_owner;			// ... and whose it is
+	char *out;							// written to a plain non-blocking socket and not yet sent, see sock_write()
+	size_t out_len;
 	const query *data_owner;			// whose partial read str->data is
 	char *line_part;					// a task's line cut short by EAGAIN, see tpl_getline_task()
 	size_t line_part_len;
 	struct chunk_state_ *chunk;			// a chunked HTTP body's decoder, see tpl_set_chunked()
 	int timeout_ms;						// a read's limit; 0 times out unless input is waiting, -1 is none
 	bool timed_out;						// the last read outlasted timeout_ms, for throw_read_timeout()
-	size_t data_len, alloc_nbytes, wbuf_len, wbuf_pos;
+	size_t data_len, alloc_nbytes;
 	size_t str_pos;						// an open_string/2 stream's read offset into sb
 	int unget_ch, srclen, chan, idx, port, fd;	// unget_ch only while has_unget, see stream_unget()
 	bool has_unget;						// a plain bool, not a bitfield sharing a word with flags other code writes
@@ -953,14 +953,6 @@ static inline void stream_clearerr(stream *str)
 		clearerr(str->fp_in);
 		str->sock_eof = str->sock_error = false;
 	}
-}
-
-// Whether a write that took nothing failed, or if errno is EAGAIN, has to wait for room. A TLS one bypasses the FILE.
-
-static inline bool stream_write_error(stream *str)
-{
-	FILE *fp = str->fp_out ? str->fp_out : str->fp;
-	return feof(fp) || ferror(fp) || (str->ssl && str->write_cut);
 }
 
 // What a builtin holds while it uses it, as it may wait on it: a socket or a pipe.
@@ -1238,6 +1230,10 @@ struct query_ {
 	ws_state *ws_parked;				// a WebSocket read or write we parked in, see bif_websocket.c
 	uint64_t io_deadline;				// ... and for a read on a stream with a timeout(_)
 	bool io_ready;						// woken from the io list by input, not by a deadline
+	char *wbuf;							// the rest of a write we parked in, see write_out()
+	size_t wbuf_len, wbuf_pos;
+	unsigned wbuf_gen;					// ... and its stream's gen and index
+	int wbuf_n;
 	query *wait_next;					// link in a queue's msg_waiters
 	thread *waiting_on;					// ... and which queue that is
 	short wait_events;					// ... and what we are waiting for

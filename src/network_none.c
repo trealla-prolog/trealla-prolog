@@ -54,13 +54,9 @@ int tpl_getline_fp(char **lineptr, size_t *n, FILE *fp)
 // Only parser.c needs this here: with no sockets nothing is ever
 // non-blocking, so a plain line read is the whole of it.
 
-int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, FILE *fp_flush, stream *str)
+int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, stream *str)
 {
 	(void) q; (void) str;
-
-	if (fp_flush)
-		fflush(fp_flush);
-
 	return tpl_getline_fp(lineptr, n, fp);
 }
 
@@ -122,6 +118,8 @@ size_t tpl_write(query *q, const void *ptr, size_t nbytes, stream *str)
 
 	return fwrite(ptr, 1, nbytes, str->fp_out ? str->fp_out : str->fp);
 }
+
+int tpl_flush(stream *str) { return str->fp_out ? fflush(str->fp_out) : 0; }
 
 int tpl_getc(stream *str)
 {

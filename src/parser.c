@@ -4989,7 +4989,7 @@ static ssize_t getline_interruptible(parser *p)
 	if (p->strm)
 		got = tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
 	else if (p->is_socket && p->q)
-		got = tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, NULL, p->sock);
+		got = tpl_getline_nb(&p->save_line, &p->n_line, p->q, p->fp, p->sock);
 	else
 		got = tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
 

@@ -1926,10 +1926,6 @@ static bool stream_shut(query *q, stream *str)
 	str->line_part_len = 0;
 	TPL_free(str->chunk);
 	str->chunk = NULL;
-	TPL_free(str->wbuf);
-	str->wbuf = NULL;
-	str->wbuf_owner = NULL;
-	str->wbuf_len = str->wbuf_pos = 0;
 	str->at_end_of_file = true;
 	prolog_lock(q->pl);				// last, and under new_stream()'s lock, so it finds all of the above done
 	str->is_active = false;
@@ -2240,73 +2236,120 @@ static bool bif_iso_at_end_of_stream_1(query *q)
 	return true;
 }
 
-// fflush()es str, throwing existence_error(...) on a real failure - but
-// not on a non-task socket's transient EAGAIN (its fd is non-blocking
-// now, see bif_net.c), which waits for room and retries instead. Without
-// this, flush_output/0,1 and nl/0,1 threw "stream gone" for a peer that
-// was simply slow to drain its receive buffer: fflush() failing here
-// always sets ferror(), and this file could not tell a full send buffer
-// apart from the stream having actually gone away.
-//
-// With whole, for a builtin that has just written something, a signal waits
-// till it is done: one that interrupts it runs the builtin again after.
-
-static bool do_flush(query *q, stream *str, bool whole)
+static void free_wbuf(query *q)
 {
+	TPL_free(q->wbuf);
+	q->wbuf = NULL;
+}
+
+// Writes src to str, and with flush sends what is then buffered. A socket with no room for it all is waited for. A task
+// parks instead, so the others run, and its goal is run again: what is left is kept on the query, with the stream it is
+// for, as current output or an alias may have changed, and src is then ignored.
+//
+// 1 when done, -1 if the write failed, and 0 if parked or an error was raised: the stream closed meanwhile by another
+// thread, a time limit or a cancel. A signal waits till it is done, unless nothing was written, as in flush_output/1:
+// one that interrupts the wait runs the goal again after.
+
+int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
+{
+	const bool mine = resuming_write(q), whole = mine || len;
+
+	if (mine) {
+		str = &q->pl->streams[q->wbuf_n];
+		src = q->wbuf + q->wbuf_pos;
+		len = q->wbuf_len - q->wbuf_pos;
+
+		if (!str->is_active || (str->gen != q->wbuf_gen)) {
+			free_wbuf(q);
+			throw_stream_gone(q, str);
+			return 0;
+		}
+	} else if (q->wbuf)
+		free_wbuf(q);					// left by a write that was given up on
+
 	stream_hold_str(q, str);
 
-	if (str->close_pending) {
-		str->write_cut = true;
-		return throw_stream_gone(q, str);
-	}
-
 	for (;;) {
-		int err = fflush(str->fp_out);
-
-		if ((err == EOF) && !str->is_socket)
-			return throw_stream_gone(q, str);
-
-		if (ferror(str->fp_out)) {
-			if (str->is_socket && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
-				clearerr(str->fp_out);
-
-				if (!(whole ? tpl_wait_fd_rest : tpl_wait_fd_writable)(q, fileno(str->fp_out), str))
-					return str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
-
-				continue;
-			}
-
-			clearerr(str->fp_out);
-			return throw_stream_gone(q, str);
+		if (str->close_pending && !is_captured(q, str)) {
+			str->write_cut = true;
+			free_wbuf(q);
+			throw_stream_gone(q, str);
+			return 0;
 		}
 
-		if (!str->ssl)
-			str->write_cut = false;		// all of it has gone after all
+		errno = 0;
 
-		return true;
+		if (len) {
+			const size_t n = stream_write(q, src, len, str);
+			src += n;
+			len -= n;
+		}
+
+		if (!len && (!flush || !tpl_flush(str)))
+			break;
+
+		FILE *fp = str->fp_out ? str->fp_out : str->fp;
+		clearerr(fp);
+
+		if ((errno != EAGAIN) && (errno != EWOULDBLOCK)) {
+			free_wbuf(q);
+			return -1;
+		}
+
+		if (q->is_task) {
+			if (!mine) {
+				q->wbuf = TPL_malloc(len + 1);
+
+				if (!q->wbuf) {
+					throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+					return 0;
+				}
+
+				memcpy(q->wbuf, src, len);
+				q->wbuf_len = len;
+				q->wbuf_pos = 0;
+				q->wbuf_n = str->idx;
+				q->wbuf_gen = str->gen;
+			} else
+				q->wbuf_pos = q->wbuf_len - len;
+
+			str->write_cut = true;		// till it is done, as it may be given up on
+			errno = EAGAIN;				// what do_yield_on_stream() parks on the descriptor for
+			do_yield_on_stream(q, str, true);
+			return 0;
+		}
+
+		const int fd = fileno(str->is_socket ? str->fp_in : fp);	// on Windows Winsock knows only fp_in's
+
+		if (!(whole ? tpl_wait_fd_rest : tpl_wait_fd_writable)(q, fd, str)) {
+			str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
+			return 0;
+		}
 	}
+
+	if (!str->ssl && (flush || mine))
+		str->write_cut = false;			// all of it has gone after all
+
+	if (mine)
+		free_wbuf(q);
+
+	return 1;
 }
 
-bool flush_or_throw(query *q, stream *str)
+bool write_or_throw(query *q, stream *str, const char *src, size_t len, bool flush)
 {
-	return do_flush(q, str, true);
-}
+	if (resuming_write(q))
+		str = &q->pl->streams[q->wbuf_n];
 
-static bool write_all(query *q, stream *str, const char *src, size_t len);
-
-// A parked write belongs to the query that parked it, not to the stream
-// it is parked on. Another query writing the same stream meanwhile must
-// leave that buffer alone and send its own bytes - see write_all().
-static bool resuming_write(const query *q, const stream *str)
-{
-	return str->wbuf && (str->wbuf_owner == q);
+	const int r = write_out(q, str, src, len, flush);
+	return r < 0 ? throw_stream_gone(q, str) : r > 0;
 }
 
 static bool bif_iso_flush_output_0(query *q)
 {
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
-	return do_flush(q, str, false);
+	return write_or_throw(q, str, NULL, 0, true);
 }
 
 static bool bif_iso_flush_output_1(query *q)
@@ -2318,7 +2361,7 @@ static bool bif_iso_flush_output_1(query *q)
 	if (!strcmp(str->mode, "read"))
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,stream");
 
-	return do_flush(q, str, false);
+	return write_or_throw(q, str, NULL, 0, true);
 }
 
 static bool bif_iso_nl_0(query *q)
@@ -2329,10 +2372,7 @@ static bool bif_iso_nl_0(query *q)
 	if (str->binary)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "permission_error", "output,binary_stream");
 
-	if (!write_all(q, str, "\n", 1))
-		return throw_stream_gone(q, str);
-
-	return flush_or_throw(q, str);
+	return write_or_throw(q, str, "\n", 1, true);
 }
 
 static bool bif_iso_nl_1(query *q)
@@ -2347,10 +2387,7 @@ static bool bif_iso_nl_1(query *q)
 	if (str->binary)
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,binary_stream");
 
-	if (!write_all(q, str, "\n", 1))
-		return throw_stream_gone(q, str);
-
-	return flush_or_throw(q, str);
+	return write_or_throw(q, str, "\n", 1, true);
 }
 
 static bool bif_iso_read_1(query *q)
@@ -3058,9 +3095,9 @@ static bool bif_iso_write_1(query *q)
 	}
 
 	q->numbervars = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->numbervars = false;
-	return true;
+	return ok;
 }
 
 static bool bif_iso_write_2(query *q)
@@ -3081,9 +3118,9 @@ static bool bif_iso_write_2(query *q)
 	}
 
 	q->numbervars = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->numbervars = false;
-	return true;
+	return ok;
 }
 
 static bool bif_iso_writeq_1(query *q)
@@ -3101,10 +3138,10 @@ static bool bif_iso_writeq_1(query *q)
 
 	q->quoted = 1;
 	q->numbervars = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->numbervars = false;
 	q->quoted = 0;
-	return true;
+	return ok;
 }
 
 static bool bif_iso_writeq_2(query *q)
@@ -3126,10 +3163,10 @@ static bool bif_iso_writeq_2(query *q)
 
 	q->quoted = 1;
 	q->numbervars = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->numbervars = false;
 	q->quoted = 0;
-	return true;
+	return ok;
 }
 
 static bool bif_iso_write_canonical_1(query *q)
@@ -3145,8 +3182,7 @@ static bool bif_iso_write_canonical_1(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
-	print_canonical_to_stream(q, str, p1, p1_ctx, 1);
-	return true;
+	return print_canonical_to_stream(q, str, p1, p1_ctx, 1);
 }
 
 static bool bif_iso_write_canonical_2(query *q)
@@ -3166,8 +3202,7 @@ static bool bif_iso_write_canonical_2(query *q)
 		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "output,binary_stream");
 	}
 
-	print_canonical_to_stream(q, str, p1, p1_ctx, 1);
-	return true;
+	return print_canonical_to_stream(q, str, p1, p1_ctx, 1);
 }
 
 static bool is_true_or_false(query *q, cell *c)
@@ -3524,10 +3559,10 @@ static bool bif_iso_write_term_2(query *q)
 	q->variable_names = vnames;
 	q->variable_names_ctx = vnames_ctx;
 
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 
 	clear_write_options(q);
-	return true;
+	return ok;
 }
 
 static bool bif_iso_write_term_3(query *q)
@@ -3583,10 +3618,10 @@ static bool bif_iso_write_term_3(query *q)
 	q->variable_names = vnames;
 	q->variable_names_ctx = vnames_ctx;
 
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 
 	clear_write_options(q);
-	return true;
+	return ok;
 }
 
 static bool bif_iso_put_char_1(query *q)
@@ -3610,8 +3645,7 @@ static bool bif_iso_put_char_1(query *q)
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t n_bytes = put_char_utf8(tmpbuf, ch);		// not strlen(): '\x0\' is a character too
-	stream_write(q, tmpbuf, n_bytes, str);
-	return true;
+	return write_or_throw(q, str, tmpbuf, n_bytes, false);
 }
 
 static bool bif_iso_put_char_2(query *q)
@@ -3639,8 +3673,7 @@ static bool bif_iso_put_char_2(query *q)
 	int ch = get_char_utf8(&src);
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t n_bytes = put_char_utf8(tmpbuf, ch);		// not strlen(): '\x0\' is a character too
-	stream_write(q, tmpbuf, n_bytes, str);
-	return true;
+	return write_or_throw(q, str, tmpbuf, n_bytes, false);
 }
 
 static bool bif_iso_put_code_1(query *q)
@@ -3664,8 +3697,7 @@ static bool bif_iso_put_code_1(query *q)
 	GET_INT(ch, p1, 0, MAX_CODEPOINT, "representation_error", "character_code", "representation_error", "character_code");
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t len = put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, len, str);
-	return true;
+	return write_or_throw(q, str, tmpbuf, len, false);
 }
 
 static bool bif_iso_put_code_2(query *q)
@@ -3693,8 +3725,7 @@ static bool bif_iso_put_code_2(query *q)
 	GET_INT(ch, p1, 0, MAX_CODEPOINT, "representation_error", "character_code", "representation_error", "character_code");
 	char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 	size_t len = put_char_utf8(tmpbuf, ch);
-	stream_write(q, tmpbuf, len, str);
-	return true;
+	return write_or_throw(q, str, tmpbuf, len, false);
 }
 
 static bool bif_iso_put_byte_1(query *q)
@@ -3711,8 +3742,7 @@ static bool bif_iso_put_byte_1(query *q)
 	}
 
 	const char byte = (char)get_smallint(p1);
-	stream_write(q, &byte, 1, str);
-	return true;
+	return write_or_throw(q, str, &byte, 1, false);
 }
 
 static bool bif_iso_put_byte_2(query *q)
@@ -3729,8 +3759,7 @@ static bool bif_iso_put_byte_2(query *q)
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,text_stream");
 
 	const char byte = (char)get_smallint(p1);
-	stream_write(q, &byte, 1, str);
-	return true;
+	return write_or_throw(q, str, &byte, 1, false);
 }
 
 // ISO 13211-1 8.12.1.3 i (and 8.12.2.3 i): "the entity input from the
@@ -5416,8 +5445,8 @@ static bool bif_edin_tab_1(query *q)
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
 
-	if (resuming_write(q, str))
-		return write_all(q, str, NULL, 0);
+	if (resuming_write(q))
+		return write_or_throw(q, str, NULL, 0, true);
 
 	if (is_bigint(&p1))
 		return is_negative(&p1) ? true : throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
@@ -5430,9 +5459,9 @@ static bool bif_edin_tab_1(query *q)
 	char *buf = TPL_malloc(cnt);
 	CHECKED(buf);
 	memset(buf, ' ', cnt);
-	bool ok = write_all(q, str, buf, cnt);
+	bool ok = write_or_throw(q, str, buf, cnt, true);
 	TPL_free(buf);
-	return ok ? flush_or_throw(q, str) : false;
+	return ok;
 }
 
 static bool bif_edin_tab_2(query *q)
@@ -5453,8 +5482,8 @@ static bool bif_edin_tab_2(query *q)
 	if (str->binary)
 		return throw_error(q, pstr, q->st.cur_ctx, "permission_error", "output,binary_stream");
 
-	if (resuming_write(q, str))
-		return write_all(q, str, NULL, 0);
+	if (resuming_write(q))
+		return write_or_throw(q, str, NULL, 0, true);
 
 	if (is_bigint(&p1))
 		return is_negative(&p1) ? true : throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
@@ -5467,9 +5496,9 @@ static bool bif_edin_tab_2(query *q)
 	char *buf = TPL_malloc(cnt);
 	CHECKED(buf);
 	memset(buf, ' ', cnt);
-	bool ok = write_all(q, str, buf, cnt);
+	bool ok = write_or_throw(q, str, buf, cnt, true);
 	TPL_free(buf);
-	return ok ? flush_or_throw(q, str) : false;
+	return ok;
 }
 
 static bool bif_edin_seen_0(query *q)
@@ -7864,7 +7893,7 @@ static bool bif_sys_bread_3(query *q)
 	// unsigned, so a shorter second request underflows it into a huge
 	// read straight past the end of that buffer. Two readers on one
 	// stream have no coherent meaning anyway, so refuse rather than
-	// corrupt. Writers are different, and allowed - see write_all().
+	// corrupt. Writers are different, and allowed - see write_out().
 	if (str->data && (str->data_owner != q))
 		return throw_error(q, pstr, pstr_ctx, "permission_error", "input,busy_stream");
 
@@ -8052,97 +8081,13 @@ static bool bif_sys_bread_3(query *q)
 	return ok;
 }
 
-// Resuming a parked task re-runs this call from scratch with the
-// original arguments, so str->wbuf is the only record of progress.
-static void free_wbuf(stream *str)
-{
-	TPL_free(str->wbuf);
-	str->wbuf = NULL;
-	str->wbuf_owner = NULL;
-	str->wbuf_len = str->wbuf_pos = 0;
-}
-
-// Writes len bytes of src to str, waiting out real backpressure (EAGAIN)
-// rather than dropping the remainder or busy-spinning. A resumed task
-// uses str->wbuf instead of src/len - an expensive-to-derive caller
-// should check str->wbuf first and skip that work too (see put_chars_2).
-static bool write_all(query *q, stream *str, const char *src, size_t len)
-{
-	bool mine = resuming_write(q, str);
-
-	if (mine) {
-		src = str->wbuf + str->wbuf_pos;
-		len = str->wbuf_len - str->wbuf_pos;
-	}
-
-	while (len) {
-		size_t nbytes = stream_write(q, src, len, str);
-		FILE *fp_wr = str->fp_out ? str->fp_out : str->fp;
-
-		if (!nbytes) {
-			if (stream_write_error(str)) {
-				if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) {
-					clearerr(fp_wr);
-
-					// Park only when this stream's parked write is ours,
-					// or there is none: a task writing a stream another
-					// task is already parked on can neither borrow that
-					// buffer nor overwrite it, so it waits inline below
-					// instead - rare, and correct.
-					if (q->is_task && (mine || !str->wbuf)) {
-						if (!mine) {
-							str->wbuf = TPL_malloc(len);
-
-							if (!str->wbuf)
-								return false;
-
-							memcpy(str->wbuf, src, len);
-							str->wbuf_owner = q;
-							str->wbuf_len = len;
-							str->wbuf_pos = 0;
-						}
-
-						// do_yield_on_stream() re-reads errno to decide
-						// whether it may park on POLLOUT, and the malloc
-						// above is allowed to have clobbered it.
-						errno = EAGAIN;
-						return do_yield_on_stream(q, str, true);
-					}
-
-					if (!tpl_wait_fd_rest(q, fileno(fp_wr), str)) {
-						if (mine) free_wbuf(str);
-						return false;	// errno == EINTR
-					}
-
-					continue;
-				}
-
-				if (mine) free_wbuf(str);
-				return false; // can feof() happen on writing?
-			}
-		}
-
-		clearerr(fp_wr);
-		len -= nbytes;
-		src += nbytes;
-
-		if (mine)
-			str->wbuf_pos = (size_t)(src - str->wbuf);
-	}
-
-	if (mine)
-		free_wbuf(str);
-
-	return true;
-}
-
 static bool bif_sys_bwrite_2(query *q)
 {
 	GET_FIRST_ARG(pstr,output_stream_or_alias);
 	GET_NEXT_ARG(p1,atom);
 	int n = get_output_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
-	return write_all(q, str, C_STR(q, p1), C_STRLEN(q, p1));
+	return write_or_throw(q, str, C_STR(q, p1), C_STRLEN(q, p1), false);
 }
 
 static bool bif_sys_readline_2(query *q)
@@ -8167,16 +8112,16 @@ static bool bif_sys_put_chars_1(query *q)
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
 
-	if (resuming_write(q, str))
-		return write_all(q, str, NULL, 0);
+	if (resuming_write(q))
+		return write_or_throw(q, str, NULL, 0, false);
 
 	if (is_cstring(p1)) {
 		const char *src = C_STR(q, p1);
 		size_t len = C_STRLEN(q, p1);
-		return write_all(q, str, src, len);
+		return write_or_throw(q, str, src, len, false);
 	} else if ((scan_is_chars_list(q, p1, p1_ctx, true)) > 0) {
 		char *src = chars_list_to_string(q, p1, p1_ctx);
-		bool ok = write_all(q, str, src, strlen(src));
+		bool ok = write_or_throw(q, str, src, strlen(src), false);
 		TPL_free(src);
 		return ok;
 	} else if (is_nil(p1)) {
@@ -8194,16 +8139,16 @@ static bool bif_sys_put_chars_2(query *q)
 	stream *str = &q->pl->streams[n];
 	GET_NEXT_ARG(p1,list_or_nil);
 
-	if (resuming_write(q, str))
-		return write_all(q, str, NULL, 0);
+	if (resuming_write(q))
+		return write_or_throw(q, str, NULL, 0, false);
 
 	if (is_cstring(p1)) {
 		const char *src = C_STR(q, p1);
 		size_t len = C_STRLEN(q, p1);
-		return write_all(q, str, src, len);
+		return write_or_throw(q, str, src, len, false);
 	} else if ((scan_is_chars_list(q, p1, p1_ctx, true)) > 0) {
 		char *src = chars_list_to_string(q, p1, p1_ctx);
-		bool ok = write_all(q, str, src, strlen(src));
+		bool ok = write_or_throw(q, str, src, strlen(src), false);
 		TPL_free(src);
 		return ok;
 	} else if (is_nil(p1)) {
@@ -8333,7 +8278,7 @@ capture *inherit_capture(query *q)
 	return c;
 }
 
-static bool begin_capture(query *q, stream *str)
+bool begin_capture(query *q, stream *str)
 {
 	capture *c = TPL_malloc(sizeof(capture));
 
@@ -8378,6 +8323,16 @@ void free_captures(query *q)
 		unref_capture(q->inherited);
 		q->inherited = NULL;
 	}
+}
+
+// End the innermost capture and write its text to what it captured.
+
+bool end_capture_to_stream(query *q)
+{
+	capture *c = pop_capture(q);
+	bool ok = write_or_throw(q, c->str, SB_cstr(c->sb), SB_strlen(c->sb), true);
+	unref_capture(c);
+	return ok;
 }
 
 // End the innermost capture and unify its text: as characters, none is [] where make_stringn() would give ''.
@@ -8543,13 +8498,9 @@ static bool gsl_write(query *q, cell *pstr, size_t rows, size_t cols, const doub
 		SB_putchar(pr, '\n');
 	}
 
-	bool ok = write_all(q, str, SB_cstr(pr), SB_strlen(pr));
+	bool ok = write_or_throw(q, str, SB_cstr(pr), SB_strlen(pr), true);
 	SB_free(pr);
-
-	if (!ok)
-		return throw_stream_gone(q, str);
-
-	return flush_or_throw(q, str);
+	return ok;
 }
 
 static bool bif_sys_gsl_vector_write_2(query *q)
@@ -8987,11 +8938,11 @@ static bool bif_portray_clause_1(query *q)
 	q->double_quotes = true;
 	q->max_depth = 0;
 	q->fullstop = q->nl = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->quoted = 0;
 	q->portray_vars = false;
 	clear_write_options(q);
-	return true;
+	return ok;
 }
 
 static bool bif_portray_clause_2(query *q)
@@ -9005,11 +8956,11 @@ static bool bif_portray_clause_2(query *q)
 	q->print_idx = q->name_idx = 0;
 	q->max_depth = 0;
 	q->fullstop = q->nl = true;
-	print_term_to_stream(q, str, p1, p1_ctx, 1);
+	const bool ok = print_term_to_stream(q, str, p1, p1_ctx, 1);
 	q->quoted = 0;
 	q->portray_vars = false;
 	clear_write_options(q);
-	return true;
+	return ok;
 }
 
 static bool bif_is_stream_1(query *q)

@@ -1633,52 +1633,46 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 	}
 
 	const char *src = SB_cstr(q->sb);
-	size_t len = SB_strlen(q->sb);
+	const size_t len = SB_strlen(q->sb);
 
-	while (len) {
-		const size_t nbytes = str ? stream_write(q, src, len, str) : fwrite(src, 1, len, fp);
+	if (!str) {
+		ok = fwrite(src, 1, len, fp) == len;
+		SB_free(q->sb);
 
-		len -= nbytes;
-		src += nbytes;
+		if (!ok)
+			return throw_error(q, q->st.instr, q->st.cur_ctx, "existence_error", "stream");
 
-		// A non-task socket is non-blocking (see bif_net.c), so writing less than all is routinely EAGAIN, the peer's
-		// receive window being full: wait for room, where an error closes the stream.
+		fflush(fp);
+		return true;
+	}
 
-		if (len && str && !q->is_task && ((errno == EAGAIN) || (errno == EWOULDBLOCK)) && ferror(fp)) {
-			clearerr(fp);
+	const int r = write_out(q, str, src, len, str->is_socket);
+	SB_free(q->sb);
 
-			if (tpl_wait_fd_rest(q, fileno(str->fp_out), str))
-				continue;
+	if (!r)
+		return false;
 
-			SB_free(q->sb);
-			return str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
-		}
-
-		if (str ? stream_write_error(str) : ferror(fp)) {
-			SB_free(q->sb);
-
-			if (!str)
-				return throw_error(q, q->st.instr, q->st.cur_ctx, "existence_error", "stream");
-
-			cell tmp;
-			make_int(&tmp, str->idx);
-			tmp.flags |= FLAG_INT_STREAM;
-			stream_close(q, str->idx);
-			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "stream");
-		}
+	if ((r < 0) || ferror(fp)) {
+		cell tmp;
+		make_int(&tmp, str->idx);
+		tmp.flags |= FLAG_INT_STREAM;
+		stream_close(q, str->idx);
+		return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "stream");
 	}
 
 	// A regular file flushes as its buffer fills and on close, as in SWI; flushing every term was 17% of LPTP's time
 
-	if ((!str || !str->is_file) && (fflush(fp) == EOF) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+	if (!str->is_file && !str->is_socket && (fflush(fp) == EOF) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
 		clearerr(fp);			// no room for the last of it yet: it stays buffered, and is no error for the next write
 
-	SB_free(q->sb);
 	return true;
 }
 
 static bool to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running, bool canonical)
 {
+	if (resuming_write(q))
+		return write_or_throw(q, str, NULL, 0, str->is_socket);
+
 	const bool ok = print_to_sb(q, c, c_ctx, running, canonical);
 
 	if (q->print_deep) {

@@ -1579,10 +1579,18 @@ static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p
 
 static bool bif_listing_0(query *q)
 {
+	if (resuming_write(q))
+		return write_or_throw(q, NULL, NULL, 0, true);
+
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
+	const bool whole = str->is_socket;		// as in do_listing()
+
+	if (whole && !begin_capture(q, str))
+		return false;
+
 	save_db(str, q);
-	return true;
+	return whole ? end_capture_to_stream(q) : true;
 }
 
 // List from m, as given by M:PI, else the module the call is running in. Not st.dbe's: that is the last clause
@@ -1647,6 +1655,9 @@ static bool save_name(stream *str, query *q, module *m, pl_idx name, pl_int arit
 
 static bool do_listing(query *q, bool alt, bool dump)
 {
+	if (resuming_write(q))
+		return write_or_throw(q, NULL, NULL, 0, true);
+
 	GET_FIRST_ARG(p1,callable);
 	pl_idx name = get_atom_idx(q->pl, p1);
 	pl_int arity = -1;
@@ -1715,12 +1726,24 @@ static bool do_listing(query *q, bool alt, bool dump)
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
 
-	if (!alt && !dump)
-		return save_name(str, q, m, name, arity, false, false);
+	// To a socket in one piece: a task that has to wait for room comes back to the rest, not to the start.
 
-	save_name(str, q, m, name, arity, alt, dump);
-	stream_write(q, "\n", 1, str);
-	return true;
+	const bool whole = str->is_socket;
+
+	if (whole && !begin_capture(q, str))
+		return false;
+
+	bool ok = save_name(str, q, m, name, arity, alt, dump);
+
+	if (alt || dump) {
+		stream_write(q, "\n", 1, str);
+		ok = true;
+	}
+
+	if (whole)
+		ok = end_capture_to_stream(q) && ok;
+
+	return ok;
 }
 
 static bool bif_listing_1(query *q)

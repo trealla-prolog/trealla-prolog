@@ -22,6 +22,7 @@
 
 #include "library.h"
 #include "module.h"
+#include "network.h"
 #include "parser.h"
 #include "prolog.h"
 #include "query.h"
@@ -1393,6 +1394,10 @@ void pl_destroy(prolog *pl)
 				else if (str->is_string) {
 					SB_free(str->sb);
 				} else if (str->fp && (i > 2)) {
+					if (str->is_socket)
+						tpl_flush(str);
+
+					TPL_free(str->out);
 					fclose(str->fp_in);
 
 					if (str->fp_in != str->fp_out)
@@ -1404,7 +1409,9 @@ void pl_destroy(prolog *pl)
 			sl_destroy(str->alias);
 			TPL_free(str->filename);
 			TPL_free(str->mode);
+			TPL_free(str->addr);
 			TPL_free(str->data);
+			TPL_free(str->line_part);
 			TPL_free(str->chunk);
 		}
 	}
