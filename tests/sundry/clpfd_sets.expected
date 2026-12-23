@@ -1,0 +1,93 @@
+degree: yes(1)
+degree_free: yes(0)
+degree_integer: yes(0)
+degree_atom: type_error(integer,a)
+fd_set: yes(split(4,from_to(n(1),n(3)),from_to(n(5),n(5))))
+fd_set_integer: yes(from_to(n(3),n(3)))
+fd_set_atom: type_error(integer,a)
+in_set_prunes: yes(4-5)
+in_set_integer: yes(x)
+in_set_not: no
+is_not: no
+is_unbound: no
+to_list: yes([-3,-2,0,3])
+to_list_empty: yes([])
+from_nothing: yes(empty)
+members: yes([1,2,3,5,8,9])
+build: yes(1..3\/5..sup)
+build_last: yes(1..sup)
+build_touching: no
+build_overlapping: no
+interval_empty: no
+empty_intervals: yes([inf-inf,sup-inf,sup-sup,3-2])
+unions: yes(-3.. -2\/0..5\/8..9)
+unions_none: yes(empty)
+is_fdset: yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+range: yes(1..0) yes(4) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..2) yes(5..sup) yes(inf..sup) yes(-3.. -2\/0\/3)
+min: no yes(4) yes(1) yes(1) yes(inf) yes(5) yes(inf) yes(-3)
+max: no yes(4) yes(9) yes(9) yes(2) yes(sup) yes(sup) yes(3)
+size: yes(0) yes(1) yes(6) yes(6) yes(sup) yes(sup) yes(sup) yes(4)
+singleton: no yes(4) no no no no no no
+interval: no yes(4-4) no no yes(inf-2) yes(5-sup) yes(inf-sup) no
+parts: no yes(4-4-1..0) yes(1-3-(5\/8..9)) yes(1-3-(5\/8..9)) yes(inf-2-1..0) yes(5-sup-1..0) yes(inf-sup-1..0) yes(-3- -2-(0\/3))
+add: yes(4) yes(4) yes(1..5\/8..9) yes(1..5\/8..9) yes(inf..2\/4) yes(4..sup) yes(inf..sup) yes(-3.. -2\/0\/3..4)
+del: yes(1..0) yes(4) yes(1\/3\/5\/8..9) yes(1\/3\/5\/8..9) yes(inf..1) yes(5..sup) yes(inf..1\/3..sup) yes(-3.. -2\/0\/3)
+complement: yes(inf..sup) yes(inf..3\/5..sup) yes(inf..0\/4\/6..7\/10..sup) yes(inf..0\/4\/6..7\/10..sup) yes(3..sup) yes(inf..4) yes(1..0) yes(inf.. -4\/ -1\/1..2\/4..sup)
+has_5: no no yes(x) yes(x) no yes(x) yes(x) no
+in_set: no yes(4..4) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..2) yes(5..sup) yes(inf..sup) yes(-3.. -2\/0\/3)
+disjoint e: yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+disjoint one: yes(x) no yes(x) yes(x) yes(x) yes(x) no yes(x)
+disjoint s: yes(x) yes(x) no no no no no no
+disjoint s2: yes(x) yes(x) no no no no no no
+disjoint low: yes(x) yes(x) no no no yes(x) no no
+disjoint high: yes(x) yes(x) no no yes(x) no no yes(x)
+disjoint all: yes(x) no no no no no no no
+disjoint neg: yes(x) yes(x) no no no yes(x) no no
+intersect e: no no no no no no no no
+intersect one: no yes(x) no no no no yes(x) no
+intersect s: no no yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+intersect s2: no no yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+intersect low: no no yes(x) yes(x) yes(x) no yes(x) yes(x)
+intersect high: no no yes(x) yes(x) no yes(x) yes(x) no
+intersect all: no yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+intersect neg: no no yes(x) yes(x) yes(x) no yes(x) yes(x)
+eq e: yes(x) no no no no no no no
+eq one: no yes(x) no no no no no no
+eq s: no no yes(x) yes(x) no no no no
+eq s2: no no yes(x) yes(x) no no no no
+eq low: no no no no yes(x) no no no
+eq high: no no no no no yes(x) no no
+eq all: no no no no no no yes(x) no
+eq neg: no no no no no no no yes(x)
+subset e: no yes(x) yes(x) yes(x) yes(x) yes(x) yes(x) yes(x)
+subset one: no yes(x) no no no no yes(x) no
+subset s: no no yes(x) yes(x) no no yes(x) no
+subset s2: no no yes(x) yes(x) no no yes(x) no
+subset low: no no no no yes(x) no yes(x) no
+subset high: no no no no no yes(x) yes(x) no
+subset all: no no no no no no yes(x) no
+subset neg: no no no no no no yes(x) yes(x)
+intersection e: yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0)
+intersection one: yes(1..0) yes(4) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(4) yes(1..0)
+intersection s: yes(1..0) yes(1..0) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(1..2) yes(5\/8..9) yes(1..3\/5\/8..9) yes(3)
+intersection s2: yes(1..0) yes(1..0) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(1..2) yes(5\/8..9) yes(1..3\/5\/8..9) yes(3)
+intersection low: yes(1..0) yes(1..0) yes(1..2) yes(1..2) yes(inf..2) yes(1..0) yes(inf..2) yes(-3.. -2\/0)
+intersection high: yes(1..0) yes(1..0) yes(5\/8..9) yes(5\/8..9) yes(1..0) yes(5..sup) yes(5..sup) yes(1..0)
+intersection all: yes(1..0) yes(4) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..2) yes(5..sup) yes(inf..sup) yes(-3.. -2\/0\/3)
+intersection neg: yes(1..0) yes(1..0) yes(3) yes(3) yes(-3.. -2\/0) yes(1..0) yes(-3.. -2\/0\/3) yes(-3.. -2\/0\/3)
+subtract e: yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0) yes(1..0)
+subtract one: yes(4) yes(1..0) yes(4) yes(4) yes(4) yes(4) yes(1..0) yes(4)
+subtract s: yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(1..0) yes(1..0) yes(3\/5\/8..9) yes(1..3) yes(1..0) yes(1..2\/5\/8..9)
+subtract s2: yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(1..0) yes(1..0) yes(3\/5\/8..9) yes(1..3) yes(1..0) yes(1..2\/5\/8..9)
+subtract low: yes(inf..2) yes(inf..2) yes(inf..0) yes(inf..0) yes(1..0) yes(inf..2) yes(1..0) yes(inf.. -4\/ -1\/1..2)
+subtract high: yes(5..sup) yes(5..sup) yes(6..7\/10..sup) yes(6..7\/10..sup) yes(5..sup) yes(1..0) yes(1..0) yes(5..sup)
+subtract all: yes(inf..sup) yes(inf..3\/5..sup) yes(inf..0\/4\/6..7\/10..sup) yes(inf..0\/4\/6..7\/10..sup) yes(3..sup) yes(inf..4) yes(1..0) yes(inf.. -4\/ -1\/1..2\/4..sup)
+subtract neg: yes(-3.. -2\/0\/3) yes(-3.. -2\/0\/3) yes(-3.. -2\/0) yes(-3.. -2\/0) yes(3) yes(-3.. -2\/0\/3) yes(1..0) yes(1..0)
+union e: yes(1..0) yes(4) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..2) yes(5..sup) yes(inf..sup) yes(-3.. -2\/0\/3)
+union one: yes(4) yes(4) yes(1..5\/8..9) yes(1..5\/8..9) yes(inf..2\/4) yes(4..sup) yes(inf..sup) yes(-3.. -2\/0\/3..4)
+union s: yes(1..3\/5\/8..9) yes(1..5\/8..9) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..3\/5\/8..9) yes(1..3\/5..sup) yes(inf..sup) yes(-3.. -2\/0..3\/5\/8..9)
+union s2: yes(1..3\/5\/8..9) yes(1..5\/8..9) yes(1..3\/5\/8..9) yes(1..3\/5\/8..9) yes(inf..3\/5\/8..9) yes(1..3\/5..sup) yes(inf..sup) yes(-3.. -2\/0..3\/5\/8..9)
+union low: yes(inf..2) yes(inf..2\/4) yes(inf..3\/5\/8..9) yes(inf..3\/5\/8..9) yes(inf..2) yes(inf..2\/5..sup) yes(inf..sup) yes(inf..3)
+union high: yes(5..sup) yes(4..sup) yes(1..3\/5..sup) yes(1..3\/5..sup) yes(inf..2\/5..sup) yes(5..sup) yes(inf..sup) yes(-3.. -2\/0\/3\/5..sup)
+union all: yes(inf..sup) yes(inf..sup) yes(inf..sup) yes(inf..sup) yes(inf..sup) yes(inf..sup) yes(inf..sup) yes(inf..sup)
+union neg: yes(-3.. -2\/0\/3) yes(-3.. -2\/0\/3..4) yes(-3.. -2\/0..3\/5\/8..9) yes(-3.. -2\/0..3\/5\/8..9) yes(inf..3) yes(-3.. -2\/0\/3\/5..sup) yes(inf..sup) yes(-3.. -2\/0\/3)
