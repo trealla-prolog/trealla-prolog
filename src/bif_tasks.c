@@ -176,6 +176,7 @@ void do_yield_at(query *q, unsigned int time_in_ms)
 static bool yield_on_stream(query *q, stream *str, bool is_write, int cap_ms)
 {
 #if USE_POLL
+	str = stream_base(str);
 	bool would_block = (errno == EAGAIN) || (errno == EWOULDBLOCK);
 
 	if (would_block && q->is_task && str->is_socket && (is_write || !str->ssl)) {

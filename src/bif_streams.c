@@ -472,6 +472,9 @@ void stream_hold(query *q, int n)
 	__atomic_add_fetch(&q->pl->streams[n].busy, 1, __ATOMIC_SEQ_CST);
 	q->held_streams[q->held_cnt++] = n;
 	q->deferred_frees = true;
+
+	if (q->pl->streams[n].under)
+		stream_hold(q, q->pl->streams[n].under->idx);
 #else
 	(void)q; (void)n;
 #endif
@@ -566,6 +569,9 @@ int new_stream(prolog *pl)
 		str->close_pending = false;
 		str->torn = false;
 		str->write_cut = str->want_read = false;
+		str->under = NULL;
+		str->filter = NULL;
+		str->close_under = str->has_over = false;
 		str->is_pipe = false;
 		str->is_popen = false;
 		str->is_socket = false;
@@ -869,7 +875,7 @@ static bool list_stream_properties(query *q, int n, cell *p1, pl_ctx p1_ctx, boo
 	ok = ok && list_atom_property(q, n, p1, p1_ctx, "type", str->binary ? "binary" : "text");
 	ok = ok && list_int_property(q, n, p1, p1_ctx, "line_count", str->p ? str->p->line_num : 1);
 	ok = ok && list_int_property(q, n, p1, p1_ctx, "position", pos > 0 ? pos : 0);
-	ok = ok && list_atom_property(q, n, p1, p1_ctx, "reposition", (n < 3) || str->is_socket ? "false" : "true");
+	ok = ok && list_atom_property(q, n, p1, p1_ctx, "reposition", (n < 3) || str->is_socket || str->under ? "false" : "true");
 	ok = ok && list_atom_property(q, n, p1, p1_ctx, "end_of_stream", str->at_end_of_file ? "past" : at_end ? "at" : "not");
 	ok = ok && list_atom_property(q, n, p1, p1_ctx, "eof_action", str->eof_action == eof_action_eof_code ? "eof_code" : str->eof_action == eof_action_error ? "error" : str->eof_action == eof_action_reset ? "reset" : "none");
 
@@ -1083,7 +1089,7 @@ static bool do_stream_property(query *q, int n)
 		// leave ferror() set with no data. add_stream_properties() above
 		// already excludes sockets from the equivalent peek for the same
 		// reason. An engine has no mode and nothing to read.
-		if (!str->at_end_of_file && (n > 2) && !str->is_socket
+		if (!str->at_end_of_file && (n > 2) && !stream_base(str)->is_socket
 			&& str->mode && (!strcmp(str->mode, "read") || !strcmp(str->mode, "update"))) {
 			// Only into an empty slot: a character already held back was overwritten, and lost.
 
@@ -2010,7 +2016,7 @@ static int stream_close_now(query *q, int n)
 }
 #endif
 
-bool stream_close(query *q, int n)
+static bool stream_close_one(query *q, int n)
 {
 	stream *str = &q->pl->streams[n];
 
@@ -2072,6 +2078,35 @@ bool stream_close(query *q, int n)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "system_error", strerror(errno));
 
 	return true;
+}
+
+// The hash streams over a stream close first, having nothing left to read or write, and one closed itself may close
+// what it is over.
+
+bool stream_close(query *q, int n)
+{
+	stream *str = &q->pl->streams[n];
+
+	for (int i = 3; str->has_over && (n > 2) && (i < MAX_STREAMS); i++) {
+		stream *over = &q->pl->streams[i];
+		prolog_lock(q->pl);
+		const bool found = over->is_active && !over->building && !over->close_pending && (over->under == str);
+
+		if (found)
+			over->close_under = false;
+
+		prolog_unlock(q->pl);
+
+		if (found)
+			stream_close(q, i);
+	}
+
+	prolog_lock(q->pl);
+	stream *under = str->close_under ? str->under : NULL;
+	str->close_under = false;
+	prolog_unlock(q->pl);
+	const bool ok = stream_close_one(q, n);
+	return under ? stream_close(q, under->idx) && ok : ok;
 }
 
 // There is no io_error class in 7.12.2. An output failure on a stream
@@ -2137,6 +2172,290 @@ static bool bif_open_string_2(query *q)
 	return unify(q, p2, p2_ctx, &c, q->st.cur_ctx);
 }
 
+#if TPL_FEATURE_TLS
+// A hash stream, crypto_open_hash_stream/3's: a stream with no FILE of its own, each read or write of which is made on
+// the stream under it, and what that took or gave hashed. It reads nothing ahead, so what is left unread when it is
+// closed is still there to read from the stream under it.
+
+struct hash_filter_ {
+	hash_context *hash;
+	lock guard;							// writers may share a stream, and any thread may ask for the hash
+	char *pre;							// taken off the stream under it but still unread there when this was opened
+	size_t pre_len, pre_pos;
+	size_t len;
+	bool failed;
+	unsigned char buf[4096];			// not hashed yet, as a digest a byte at a time is slow
+};
+
+static void hash_flush(struct hash_filter_ *f)
+{
+	if (f->len && !hash_context_add(f->hash, f->buf, f->len))
+		f->failed = true;
+
+	f->len = 0;
+}
+
+static void hash_bytes(struct hash_filter_ *f, const void *ptr, size_t len)
+{
+	if (len > (sizeof(f->buf) - f->len))
+		hash_flush(f);
+
+	if (len > sizeof(f->buf)) {
+		if (!hash_context_add(f->hash, ptr, len))
+			f->failed = true;
+	} else {
+		memcpy(f->buf + f->len, ptr, len);
+		f->len += len;
+	}
+}
+
+// After a read: got bytes are hashed, and how the stream under it stands is how this one does. Keeps errno.
+
+static void hash_did_read(stream *str, const void *ptr, size_t got)
+{
+	const int err = errno;
+	stream *under = str->under;
+	str->str_eof = stream_eof(under);
+	str->sock_error = stream_error(under);
+	str->timed_out = under->timed_out;
+	str->chunk_bad = under->chunk_bad;
+
+	if (got) {
+		struct hash_filter_ *f = str->filter;
+		acquire_lock(&f->guard);
+		hash_bytes(f, ptr, got);
+		str->str_pos += got;
+		release_lock(&f->guard);
+	}
+
+	errno = err;
+}
+
+// Closed by another thread while this one waited to read it: at its end, as a socket's reads are.
+
+static bool hash_stream_closed(stream *str)
+{
+	if (str->close_pending)
+		str->str_eof = true;
+
+	return str->close_pending;
+}
+
+int hash_stream_getc(stream *str)
+{
+	unsigned char ch;
+	struct hash_filter_ *f = str->filter;
+	errno = 0;
+
+	if (hash_stream_closed(str))
+		return EOF;
+
+	if (f->pre_pos < f->pre_len) {
+		ch = f->pre[f->pre_pos++];
+	} else {
+		const int c = tpl_getc(str->under);
+
+		if (c == EOF) {
+			hash_did_read(str, NULL, 0);
+			return EOF;
+		}
+
+		ch = (unsigned char)c;
+	}
+
+	hash_did_read(str, &ch, 1);
+	return ch;
+}
+
+size_t hash_stream_read(void *ptr, size_t len, stream *str)
+{
+	struct hash_filter_ *f = str->filter;
+	errno = 0;
+
+	if (hash_stream_closed(str))
+		return 0;
+
+	size_t got = f->pre_len - f->pre_pos;
+
+	if (got) {
+		got = len < got ? len : got;
+		memcpy(ptr, f->pre + f->pre_pos, got);
+		f->pre_pos += got;
+	} else
+		got = tpl_read(ptr, len, str->under);
+
+	hash_did_read(str, ptr, got);
+	return got;
+}
+
+int hash_stream_getline(char **lineptr, size_t *n, query *q, stream *str)
+{
+	struct hash_filter_ *f = str->filter;
+	errno = 0;
+
+	if (hash_stream_closed(str))
+		return -1;
+
+	stream_hold_str(q, str);
+	const char *pre = f->pre + f->pre_pos;
+	size_t left = f->pre_len - f->pre_pos;
+	const char *nl = left ? memchr(pre, '\n', left) : NULL;
+	int got = 0;
+
+	if (!nl)
+		got = tpl_getline(lineptr, n, q, str->under);
+
+	// What was kept stays kept if the rest of its line is still to come
+
+	if ((got < 0) && (!left || (errno == EINTR) || (!stream_eof(str->under) && stream_error(str->under)))) {
+		hash_did_read(str, NULL, 0);
+		hash_stream_closed(str);
+		return -1;
+	}
+
+	if (left) {
+		const size_t take = nl ? (size_t)(nl - pre) + 1 : left, rest = got > 0 ? got : 0;
+
+		if (!*lineptr || (*n < (take + rest + 1))) {
+			char *tmp = TPL_realloc(*lineptr, take + rest + 1);
+			ENSURE(tmp);
+			*lineptr = tmp;
+			*n = take + rest + 1;
+		}
+
+		memmove(*lineptr + take, *lineptr, rest);
+		memcpy(*lineptr, pre, take);
+		f->pre_pos += take;
+		got = (int)(take + rest);
+		(*lineptr)[got] = '\0';
+	}
+
+	hash_did_read(str, *lineptr, got);
+	return got;
+}
+
+// Written and hashed under the lock, so two threads' writes are hashed in the order they are written.
+
+size_t hash_stream_write(const void *ptr, size_t nbytes, stream *str)
+{
+	struct hash_filter_ *f = str->filter;
+
+	if (str->close_pending) {
+		errno = EPIPE;
+		return 0;
+	}
+
+	acquire_lock(&f->guard);
+	const size_t n = tpl_write(ptr, nbytes, str->under);
+	const int err = errno;
+
+	if (n) {
+		hash_bytes(f, ptr, n);
+		str->str_pos += n;
+		str->under->mid_line = ((const char*)ptr)[n-1] != '\n';
+	}
+
+	release_lock(&f->guard);
+	errno = err;
+	return n;
+}
+
+// The digest of what has gone through so far: its length, 0 on failure.
+
+size_t hash_stream_digest(stream *str, unsigned char *out)
+{
+	struct hash_filter_ *f = str->filter;
+	acquire_lock(&f->guard);
+	hash_flush(f);
+	const size_t n = f->failed ? 0 : hash_context_digest(f->hash, out);
+	release_lock(&f->guard);
+	return n;
+}
+
+void hash_stream_free(stream *str)
+{
+	struct hash_filter_ *f = str->filter;
+
+	if (!f)
+		return;
+
+	str->filter = NULL;
+	str->under = NULL;
+	hash_context_free(f->hash);
+	deinit_lock(&f->guard);
+	TPL_free(f->pre);
+	TPL_free(f);
+}
+
+// A hash stream over stream n, with h, which it then owns: its slot, -1 if there is none free. A character n has held
+// back, the rest of a line it has read and the bytes a task's read of it kept are the first to be read.
+
+int hash_stream_open(query *q, int n, hash_context *h, bool close_under)
+{
+	stream *under = &q->pl->streams[n];
+	const int n2 = new_stream(q->pl);
+
+	if (n2 < 0)
+		return -1;
+
+	stream *str = &q->pl->streams[n2];
+	struct hash_filter_ *f = TPL_calloc(1, sizeof(struct hash_filter_));
+	ENSURE(f);
+	f->hash = h;
+	init_lock(&f->guard);
+	const size_t rest = under->binary ? 0 : buffered_left(under);
+	f->pre = TPL_malloc(MAX_BYTES_PER_CODEPOINT + 1 + rest + under->line_part_len);
+	ENSURE(f->pre);
+
+	if (stream_has_unget(under)) {
+		const int ch = stream_unget_ch(under);
+
+		if (under->binary)
+			f->pre[f->pre_len++] = (char)ch;
+		else
+			f->pre_len = put_char_utf8(f->pre, ch);
+
+		stream_clear_unget(under);
+	}
+
+	if (rest) {
+		memcpy(f->pre + f->pre_len, under->p->srcptr, rest);
+		f->pre_len += rest;
+	}
+
+	if (under->p && !under->binary)
+		under->p->srcptr = NULL;
+
+	if (under->line_part) {
+		memcpy(f->pre + f->pre_len, under->line_part, under->line_part_len);
+		f->pre_len += under->line_part_len;
+		TPL_free(under->line_part);
+		under->line_part = NULL;
+		under->line_part_len = 0;
+	}
+
+	SB_init(str->sb);
+	str->is_string = true;
+	str->str_eof = false;
+	str->str_pos = 0;
+	str->handle = str;					// as an open_string/2 stream's
+	str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL);
+	ENSURE(str->alias);
+	str->mode = TPL_strdup(under->mode);
+	ENSURE(str->mode);
+	str->binary = under->binary;
+	str->eof_action = under->eof_action;
+	str->timeout_ms = under->timeout_ms;
+	str->mid_line = under->mid_line;
+	str->close_under = close_under;
+	str->under = under;
+	str->filter = f;
+	under->has_over = true;
+	stream_ready(str);
+	return n2;
+}
+#endif
+
 // close/1 takes an engine too, destroying it
 
 bool bif_iso_close_1(query *q)
@@ -2152,19 +2471,21 @@ bool bif_iso_close_1(query *q)
 
 	stream *str = &q->pl->streams[n];
 
-	if (q->is_task && str->is_socket && !str->udp && (q->retry || !str->write_cut)) {
+	stream *base = stream_base(str);
+
+	if (q->is_task && base->is_socket && !base->udp && (q->retry || !base->write_cut)) {
 		int r = write_out(q, str, NULL, 0, true);
 
 		if (!r)
 			return false;
 
-		if ((r > 0) && str->sslptr && !tpl_has_room(str)) {
-			str->write_cut = true;
+		if ((r > 0) && base->sslptr && !tpl_has_room(base)) {
+			base->write_cut = true;
 			errno = EAGAIN;
-			return do_yield_on_stream(q, str, true);
+			return do_yield_on_stream(q, base, true);
 		}
 
-		str->write_cut = r < 0;
+		base->write_cut = r < 0;
 	}
 
 	return stream_close(q, n);
@@ -2228,7 +2549,7 @@ static bool bif_iso_at_end_of_stream_0(query *q)
 
 	// A binary stream is read by the byte: decoded as UTF-8, bytes 195,169 came back from get_byte/2 as 233 alone.
 
-	if (!str->is_socket)
+	if (!stream_base(str)->is_socket)
 		stream_read_ahead(str);
 
 	// A character held back is not the end, though the FILE may be there: a last line with no newline is read
@@ -2264,7 +2585,7 @@ static bool bif_iso_at_end_of_stream_1(query *q)
 
 	// A binary stream is read by the byte: decoded as UTF-8, bytes 195,169 came back from get_byte/2 as 233 alone.
 
-	if (!str->is_socket)
+	if (!stream_base(str)->is_socket)
 		stream_read_ahead(str);
 
 	// A character held back is not the end, though the FILE may be there: a last line with no newline is read
@@ -2312,12 +2633,14 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 
 	stream_hold_str(q, str);
 
-	if (str->ssl)
+	stream *base = stream_base(str);
+
+	if (base->ssl)
 		flush = true;					// sent at once, as it always was
 
 	for (;;) {
 		if (str->close_pending && !is_captured(q, str)) {
-			str->write_cut = true;
+			base->write_cut = true;
 			free_wbuf(q);
 			throw_stream_gone(q, str);
 			return 0;
@@ -2331,10 +2654,10 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 			len -= n;
 		}
 
-		if (!len && (!flush || !tpl_flush(str)))
+		if (!len && (!flush || !tpl_flush(base)))
 			break;
 
-		FILE *fp = str->fp_out ? str->fp_out : str->fp;
+		FILE *fp = base->fp_out ? base->fp_out : base->fp;
 		clearerr(fp);
 
 		if ((errno != EAGAIN) && (errno != EWOULDBLOCK)) {
@@ -2359,22 +2682,22 @@ int write_out(query *q, stream *str, const char *src, size_t len, bool flush)
 			} else
 				q->wbuf_pos = q->wbuf_len - len;
 
-			str->write_cut = true;		// till it is done, as it may be given up on
+			base->write_cut = true;		// till it is done, as it may be given up on
 			errno = EAGAIN;				// what do_yield_on_stream() parks on the descriptor for
-			do_yield_on_stream(q, str, !str->want_read);
+			do_yield_on_stream(q, base, !base->want_read);
 			return 0;
 		}
 
-		const int fd = fileno(str->is_socket ? str->fp_in : fp);	// on Windows Winsock knows only fp_in's
+		const int fd = fileno(base->is_socket ? base->fp_in : fp);	// on Windows Winsock knows only fp_in's
 
-		if (!(whole ? tpl_wait_fd_rest : tpl_wait_fd_writable)(q, fd, str)) {
+		if (!(whole ? tpl_wait_fd_rest : tpl_wait_fd_writable)(q, fd, base)) {
 			str->close_pending ? throw_stream_gone(q, str) : throw_timeout(q);
 			return 0;
 		}
 	}
 
 	if (flush || mine)
-		str->write_cut = false;			// all of it has gone after all
+		base->write_cut = false;			// all of it has gone after all
 
 	if (mine)
 		free_wbuf(q);
@@ -8905,7 +9228,9 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 			return throw_error(q, name, name_ctx, "instantiation_error", "stream_option");
 
 		if (is_atom(name) && !CMP_STRING_TO_CSTR(q, name, "infinite")) {
-			str->timeout_ms = -1;
+			for (; str; str = str->under)
+				str->timeout_ms = -1;
+
 			return true;
 		}
 
@@ -8930,7 +9255,9 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 			secs = get_smallint(name);
 
 		double ms = secs * 1000;
-		str->timeout_ms = !(ms > 0) ? 0 : (ms >= INT_MAX) ? INT_MAX : (int)ms;
+
+		for (; str; str = str->under)
+			str->timeout_ms = !(ms > 0) ? 0 : (ms >= INT_MAX) ? INT_MAX : (int)ms;
 	}
 
 	return true;

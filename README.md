@@ -1255,8 +1255,10 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `crypto_data_hash/3` | `crypto_data_hash(?string,?string,?list)` |  |
 | `crypto_data_hkdf/4` | `crypto_data_hkdf(+term,+integer,-list,+list)` |  |
 | `crypto_n_random_bytes/2` | `crypto_n_random_bytes(+integer,-codes)` |  |
+| `crypto_open_hash_stream/3` | `crypto_open_hash_stream(+stream,--stream,?list)` |  |
 | `crypto_password_hash/2` | `crypto_password_hash(+term,?atom)` |  |
 | `crypto_password_hash/3` | `crypto_password_hash(+term,-atom,+list)` |  |
+| `crypto_stream_hash/2` | `crypto_stream_hash(+stream,?string)` |  |
 | `current_module/1` | `current_module(-atom)` |  |
 | `current_predicate/1` | `current_predicate(+predicate_indicator)` | ISO |
 | `current_rule/1` | `current_rule(-term)` | ISO |
@@ -2306,6 +2308,16 @@ hashes the file's bytes, whatever *encoding* says; SWI's needs
 	crypto_data_context/3       # crypto_data_context(+data,+context,-context)
 	crypto_context_hash/2       # crypto_context_hash(+context,-hash)
 	crypto_file_hash/3          # crypto_file_hash(+file,-hash,+options)
+
+A hash stream reads from or writes to another stream, a file or a socket
+say, and hashes the bytes that go through it. *crypto_stream_hash/2*
+gives the hash so far. Closing it leaves the other stream open, to go on
+with, unless given the option *close_parent(true)*. (SWI's manual has
+that as the default, but its default is *false* too.) Closing the other
+stream closes both...
+
+	crypto_open_hash_stream/3   # crypto_open_hash_stream(+stream,-stream,+options)
+	crypto_stream_hash/2        # crypto_stream_hash(+stream,-hash)
 
 *crypto_data_hkdf/4* derives *Length* bytes of key material from
 *Data* by HKDF (RFC 5869), as a list of bytes. The options are

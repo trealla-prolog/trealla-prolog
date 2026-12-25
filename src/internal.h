@@ -906,6 +906,10 @@ struct stream_ {
 	int busy;							// builtins holding it, see stream_hold(): changed by __atomic builtins alone
 	pl_atomic bool close_pending;		// closed, perhaps while another thread's builtin held it, see stream_close()
 	bool torn;							// ... and freed now, or claimed for that by the last to let go
+	stream *under;						// what a crypto_open_hash_stream/3 stream reads from or writes to
+	struct hash_filter_ *filter;		// ... and its hash, see hash_stream_open()
+	bool close_under;					// ... whether closing it closes that too
+	bool has_over;						// has had a hash stream over it, which closes with it
 	bool write_cut;						// a write to a socket gave up waiting for room, so closing it doesn't wait either
 	bool want_read;						// what a TLS write waits for is something to read, not room
 	pl_atomic bool building;			// given out by new_stream() and not yet a whole stream, see stream_ready()
@@ -930,7 +934,7 @@ struct stream_ {
 	bool sock_eof:1;					// ... which found end of file, as feof() would
 	bool sock_error:1;					// ... or an error, EAGAIN with nothing waiting among them, as ferror() would
 	bool chunk_bad:1;					// its chunked body's framing was bad, so reads raise io_error, see chunk_read()
-	bool is_string:1;					// reads from sb, has no FILE
+	bool is_string:1;					// reads from sb, has no FILE; a hash stream has neither
 	bool str_eof:1;
 	bool is_engine:1;
 	bool is_file:1;						// a regular file opened to write or append, which sb_flush() leaves to stdio to flush
@@ -939,6 +943,14 @@ struct stream_ {
 // An open_string/2 stream reads its text from sb and has no FILE, so
 // anything that might be handed one asks through these instead.
 
+static inline stream *stream_base(stream *str)
+{
+	while (str->under)					// a hash stream's, whose socket or FILE is that of the stream beneath
+		str = str->under;
+
+	return str;
+}
+
 static inline bool stream_eof(stream *str)
 {
 	return str->is_string ? str->str_eof : (feof(str->fp_in) || str->sock_eof);
@@ -946,11 +958,14 @@ static inline bool stream_eof(stream *str)
 
 static inline bool stream_error(stream *str)
 {
-	return str->is_string ? false : (ferror(str->fp_in) || str->sock_error);
+	return str->is_string ? str->sock_error : (ferror(str->fp_in) || str->sock_error);
 }
 
 static inline void stream_clearerr(stream *str)
 {
+	for (; str->under; str = str->under)
+		str->str_eof = str->sock_error = false;
+
 	if (str->is_string)
 		str->str_eof = false;
 	else {
@@ -963,7 +978,7 @@ static inline void stream_clearerr(stream *str)
 
 static inline bool stream_holdable(const stream *str)
 {
-	return str->is_socket || str->is_pipe;
+	return str->is_socket || str->is_pipe || str->under;
 }
 
 // One character read ahead and held back, a byte on a binary stream. Whether there is one is kept apart from
@@ -998,6 +1013,7 @@ static inline void stream_clear_unget(stream *str)
 
 static inline int stream_fileno(stream *str)
 {
+	str = stream_base(str);
 	return str->is_string ? -1 : fileno(str->fp_in);
 }
 
@@ -1380,7 +1396,7 @@ struct query_ {
 	int8_t halt_code;
 	int8_t quoted;
 	bool deferred_frees;					// an unwind kept bigints back, or a builtin holds streams, for the run loop to release
-	int held_streams[4];					// the streams the builtin running holds, see stream_hold()
+	int held_streams[8];					// the streams the builtin running holds, see stream_hold()
 	unsigned held_cnt;
 	bool oom:1;
 	bool in_throw:1;
@@ -1740,7 +1756,19 @@ extern pl_thread_local unsigned g_unwinding;
 bool defer_bigint(bigint *b, bool is_rat);
 
 #if TPL_FEATURE_TLS
+typedef struct hash_context_ hash_context;
+
 void hash_context_free(void *ptr);		// what a FLAG_BLOB_HASH blob holds
+bool hash_context_add(hash_context *h, const void *data, size_t len);
+size_t hash_context_digest(const hash_context *h, unsigned char *out);
+
+int hash_stream_open(query *q, int under, hash_context *h, bool close_under);
+size_t hash_stream_digest(stream *str, unsigned char *out);
+void hash_stream_free(stream *str);
+int hash_stream_getc(stream *str);
+size_t hash_stream_read(void *ptr, size_t len, stream *str);
+int hash_stream_getline(char **lineptr, size_t *n, query *q, stream *str);
+size_t hash_stream_write(const void *ptr, size_t nbytes, stream *str);
 #endif
 
 inline static void unshare_cell_(cell *c)

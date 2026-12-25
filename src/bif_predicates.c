@@ -5882,9 +5882,10 @@ static bool digest_algo(query *q, cell *c, enum tls_hash *algo)
 }
 
 // The options of crypto_data_hash/3 and crypto_context_new/2, sha256 and utf8 if not given. False for an error thrown,
-// when the caller returns *thrown, true for one caught. *key, NULL but for an HMAC, is the caller's to free.
+// when the caller returns *thrown, true for one caught. *key, NULL but for an HMAC, is the caller's to free. With
+// close_parent, crypto_open_hash_stream/3's own option is one too.
 
-static bool hash_options(query *q, cell *l, pl_ctx l_ctx, enum tls_hash *algo, bool *octet, char **key, size_t *keylen, bool *thrown)
+static bool hash_options(query *q, cell *l, pl_ctx l_ctx, enum tls_hash *algo, bool *octet, char **key, size_t *keylen, bool *close_parent, bool *thrown)
 {
 	*algo = TLS_SHA256;
 	*octet = false;
@@ -5936,6 +5937,16 @@ static bool hash_options(query *q, cell *l, pl_ctx l_ctx, enum tls_hash *algo, b
 					return *thrown = throw_error(q, arg, arg_ctx, err, "memory"), false;
 				else if (err)
 					return *thrown = throw_hash_option(q, h, h_ctx), false;
+			} else if (close_parent && !CMP_STRING_TO_CSTR(q, h, "close_parent")) {
+				const bool yes = is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "true");
+
+				if (!yes && (!is_atom(arg) || CMP_STRING_TO_CSTR(q, arg, "false"))) {
+					TPL_free(*key), *key = NULL;
+					return *thrown = is_var(arg) ? throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated")
+						: throw_error(q, arg, arg_ctx, "type_error", "bool"), false;
+				}
+
+				*close_parent = yes;
 			} else {
 				TPL_free(*key), *key = NULL;
 				return *thrown = throw_hash_option(q, h, h_ctx), false;
@@ -5985,7 +5996,7 @@ static bool bif_crypto_data_hash_3(query *q)
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-	if (!hash_options(q, p3, p3_ctx, &algo, &octet, &key, &keylen, &thrown))
+	if (!hash_options(q, p3, p3_ctx, &algo, &octet, &key, &keylen, NULL, &thrown))
 		return thrown;
 
 	sha_err e;
@@ -6009,13 +6020,13 @@ static bool bif_crypto_data_hash_3(query *q)
 // A hash in steps. The HMAC (RFC 2104) is made here from two digests, as PSA can't copy one begun: the inner one is
 // under way, and opad is the key's block for the outer one. SHA-1 is the built-in one, as in crypto_digest().
 
-typedef struct {
+struct hash_context_ {
 	tls_hash_ctx *tls;					// NULL for SHA-1
 	sha1_ctx sha1;
 	enum tls_hash algo;
 	bool octet, hmac;
 	unsigned char opad[144];			// SHA3-224's block, the longest
-} hash_context;
+};
 
 static size_t hash_block(enum tls_hash algo)
 {
@@ -6039,7 +6050,7 @@ static bool hash_context_start(hash_context *h)
 	return h->tls || (h->algo == TLS_SHA1);
 }
 
-static bool hash_context_add(hash_context *h, const void *data, size_t len)
+bool hash_context_add(hash_context *h, const void *data, size_t len)
 {
 	if (h->tls)
 		return tls_hash_update(h->tls, data, len);
@@ -6130,7 +6141,7 @@ static hash_context *hash_context_copy(const hash_context *h)
 
 // The digest of what a context has had, which it goes on from as it was: its length, 0 on failure.
 
-static size_t hash_context_digest(const hash_context *h, unsigned char *out)
+size_t hash_context_digest(const hash_context *h, unsigned char *out)
 {
 	hash_context *h2 = hash_context_copy(h);
 	size_t n = h2 ? hash_context_end(h2, out) : 0;
@@ -6190,7 +6201,7 @@ static bool bif_crypto_context_new_2(query *q)
 	char *key;
 	size_t keylen;
 
-	if (!hash_options(q, p2, p2_ctx, &algo, &octet, &key, &keylen, &thrown))
+	if (!hash_options(q, p2, p2_ctx, &algo, &octet, &key, &keylen, NULL, &thrown))
 		return thrown;
 
 	hash_context *h = hash_context_new(algo, octet, key, keylen);
@@ -6294,6 +6305,64 @@ static bool bif_sys_crypto_stream_context_3(query *q)
 
 	TPL_free(buf);
 	return unify_hash_context(q, p2, p2_ctx, h);
+}
+
+// crypto_open_hash_stream(+Stream, -HashStream, +Options): reads and writes of HashStream are of Stream, and hashed.
+// The options are crypto_data_hash/3's, where encoding/1 makes no odds, and close_parent(Bool), whether closing
+// HashStream closes Stream. Its default is false, as SWI's is, though SWI's manual has true.
+
+static bool bif_crypto_open_hash_stream_3(query *q)
+{
+	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_NEXT_ARG(p1,var);
+	GET_NEXT_ARG(p2,list_or_nil);
+	enum tls_hash algo;
+	bool octet, close_parent = false, thrown = false;
+	char *key;
+	size_t keylen;
+
+	if (!hash_options(q, p2, p2_ctx, &algo, &octet, &key, &keylen, &close_parent, &thrown))
+		return thrown;
+
+	hash_context *h = hash_context_new(algo, octet, key, keylen);
+
+	if (key) {
+		tls_cleanse(key, keylen);
+		TPL_free(key);
+	}
+
+	CHECKED(h);
+	const int n = hash_stream_open(q, get_stream(q, pstr), h, close_parent);
+
+	if (n < 0) {
+		hash_context_free(h);
+		return throw_error(q, pstr, pstr_ctx, "resource_error", "too_many_streams");
+	}
+
+	cell tmp;
+	make_int(&tmp, n);
+	tmp.flags |= FLAG_INT_STREAM;
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
+// crypto_stream_hash(+HashStream, -Hash): the hash of what has been read from or written to it so far.
+
+static bool bif_crypto_stream_hash_2(query *q)
+{
+	GET_FIRST_ARG(pstr,stream_or_alias);
+	GET_NEXT_ARG(p1,atom_or_var);
+	stream *str = &q->pl->streams[get_stream(q, pstr)];
+
+	if (!str->filter)
+		return throw_error(q, pstr, pstr_ctx, "type_error", "hash_stream");
+
+	unsigned char digest[TLS_HASH_MAX];
+	const size_t n = hash_stream_digest(str, digest);
+
+	if (!n)
+		return throw_error(q, pstr, pstr_ctx, "system_error", "crypto_stream_hash");
+
+	return unify_digest(q, p1, p1_ctx, digest, n);
 }
 
 // Hex text, an atom, a string or a list of codes or chars, two digits of either case to a byte, as SWI's hex_bytes/2
@@ -10855,6 +10924,8 @@ builtins g_other_bifs[] =
 	{"crypto_context_new", 2, bif_crypto_context_new_2, "-blob,?list", false, false, BLAH},
 	{"crypto_data_context", 3, bif_crypto_data_context_3, "+term,+blob,-blob", false, false, BLAH},
 	{"crypto_context_hash", 2, bif_crypto_context_hash_2, "+blob,?string", false, false, BLAH},
+	{"crypto_open_hash_stream", 3, bif_crypto_open_hash_stream_3, "+stream,--stream,?list", false, false, BLAH},
+	{"crypto_stream_hash", 2, bif_crypto_stream_hash_2, "+stream,?string", false, false, BLAH},
 	{"$crypto_stream_context", 3, bif_sys_crypto_stream_context_3, "+stream,+blob,-blob", false, false, BLAH},
 	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},

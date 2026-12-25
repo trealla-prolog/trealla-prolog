@@ -1423,6 +1423,9 @@ void pl_destroy(prolog *pl)
 				if (str->is_engine)
 					;	// destroyed above
 				else if (str->is_string) {
+#if TPL_FEATURE_TLS
+					hash_stream_free(str);
+#endif
 					SB_free(str->sb);
 				} else if (str->fp && (i > 2)) {
 					if (str->is_socket)

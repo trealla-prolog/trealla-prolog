@@ -1,0 +1,27 @@
+plain pieces ok
+plain pieces, task ok
+plain whole ok
+plain whole, task ok
+plain large write ok
+plain large write, task ok
+plain large write, task closes it ok
+plain time limit ok
+plain timeout ok
+plain timeout, task ok
+plain closed ok
+plain closed under ok
+plain closed under, writing ok
+tls pieces ok
+tls pieces, task ok
+tls whole ok
+tls whole, task ok
+tls large write ok
+tls large write, task ok
+tls large write, task closes it ok
+tls time limit ok
+tls timeout ok
+tls timeout, task ok
+tls closed ok
+tls closed under ok
+tls closed under, writing ok
+two writers ok

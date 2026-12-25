@@ -1646,7 +1646,8 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 		return true;
 	}
 
-	const int r = write_out(q, str, src, len, str->is_socket);
+	const stream *base = stream_base(str);
+	const int r = write_out(q, str, src, len, base->is_socket);
 	SB_free(q->sb);
 
 	if (!r)
@@ -1662,7 +1663,7 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 
 	// A regular file flushes as its buffer fills and on close, as in SWI; flushing every term was 17% of LPTP's time
 
-	if (!str->is_file && !str->is_socket && (fflush(fp) == EOF) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
+	if (!base->is_file && !base->is_socket && (fflush(fp) == EOF) && ((errno == EAGAIN) || (errno == EWOULDBLOCK)))
 		clearerr(fp);			// no room for the last of it yet: it stays buffered, and is no error for the next write
 
 	return true;
@@ -1671,7 +1672,7 @@ static bool sb_flush(query *q, stream *str, FILE *fp, bool ok)
 static bool to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running, bool canonical)
 {
 	if (resuming_write(q))
-		return write_or_throw(q, str, NULL, 0, str->is_socket);
+		return write_or_throw(q, str, NULL, 0, stream_base(str)->is_socket);
 
 	const bool ok = print_to_sb(q, c, c_ctx, running, canonical);
 
@@ -1680,7 +1681,7 @@ static bool to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running,
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "stack");
 	}
 
-	return sb_flush(q, str, str->fp_out, ok);
+	return sb_flush(q, str, stream_base(str)->fp_out, ok);
 }
 
 bool print_term_to_stream(query *q, stream *str, cell *c, pl_ctx c_ctx, int running)

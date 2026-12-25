@@ -1584,7 +1584,7 @@ static bool bif_listing_0(query *q)
 
 	int n = q->pl->current_output;
 	stream *str = &q->pl->streams[n];
-	const bool whole = str->is_socket;		// as in do_listing()
+	const bool whole = stream_base(str)->is_socket;		// as in do_listing()
 
 	if (whole && !begin_capture(q, str))
 		return false;
@@ -1728,7 +1728,7 @@ static bool do_listing(query *q, bool alt, bool dump)
 
 	// To a socket in one piece: a task that has to wait for room comes back to the rest, not to the start.
 
-	const bool whole = str->is_socket;
+	const bool whole = stream_base(str)->is_socket;
 
 	if (whole && !begin_capture(q, str))
 		return false;

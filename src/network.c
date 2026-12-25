@@ -1112,6 +1112,11 @@ static void flush_before_read(stream *str)
 
 int tpl_getc(stream *str)
 {
+#if TPL_FEATURE_TLS
+	if (str->filter)
+		return hash_stream_getc(str);
+#endif
+
 	if (str->is_string)
 		return string_getc(str);
 
@@ -1135,6 +1140,11 @@ int tpl_getc(stream *str)
 
 size_t tpl_read(void *ptr, size_t len, stream *str)
 {
+#if TPL_FEATURE_TLS
+	if (str->filter)
+		return hash_stream_read(ptr, len, str);
+#endif
+
 	if (str->is_string)
 		return string_read(ptr, len, str);
 
@@ -1364,6 +1374,11 @@ bool tpl_wait_fd_rest(query *q, int fd, stream *str)
 
 size_t tpl_write(const void *ptr, size_t nbytes, stream *str)
 {
+#if TPL_FEATURE_TLS
+	if (str->filter)
+		return hash_stream_write(ptr, nbytes, str);
+#endif
+
 #if !defined(__wasi__)
 #if TPL_FEATURE_TLS
 	if (str->ssl)
@@ -1549,6 +1564,11 @@ static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 
 int tpl_getline(char **lineptr, size_t *n, query *q, stream *str)
 {
+#if TPL_FEATURE_TLS
+	if (str->filter)
+		return hash_stream_getline(lineptr, n, q, str);
+#endif
+
 	if (str->is_string)
 		return string_getline(lineptr, n, str);
 
@@ -1714,6 +1734,10 @@ int tpl_close(stream *str)
 #endif
 		ok = 0;
 	}
+
+#if TPL_FEATURE_TLS
+	hash_stream_free(str);
+#endif
 
 	if (str->is_string) {
 		SB_free(str->sb);
