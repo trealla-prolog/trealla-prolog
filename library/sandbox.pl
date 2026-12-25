@@ -765,6 +765,10 @@ safe_primitive(crypto_data_hkdf(_,_,_,_)).
 safe_primitive(crypto_password_hash(_,_)).
 safe_primitive(crypto_password_hash(_,_,_)).
 safe_primitive(crypto_data_encrypt(_,_,_,_,_,_)).
+safe_primitive(rsa_public_encrypt(_,_,_,_)).
+safe_primitive(rsa_private_decrypt(_,_,_,_)).
+safe_primitive(rsa_private_encrypt(_,_,_,_)).
+safe_primitive(rsa_public_decrypt(_,_,_,_)).
 safe_primitive(crypto_data_decrypt(_,_,_,_,_,_)).
 safe_primitive(crypto_n_random_bytes(_,_)).
 safe_primitive(uuid(_)).

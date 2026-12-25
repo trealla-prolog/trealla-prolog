@@ -7759,6 +7759,172 @@ static bool bif_crypto_data_decrypt_6(query *q)
 	return crypto_crypt(q, false);
 }
 
+// in to the power of the public exponent, modulo the modulus, each bytes long: all there is to RSA with a public key.
+// OpenSSL's limit on a long key's exponent holds here too, for the time it would take. 1 when done, -2 for a key past
+// that limit, -4 when out of memory, or stopped for a sandbox's budget.
+
+static int rsa_public(const unsigned char *const part[], const size_t partlen[], const unsigned char *in, unsigned char *out)
+{
+	const size_t bytes = partlen[0];
+	mpz_t n, e, m;
+
+	if ((bytes > 384) && (partlen[1] > 8))
+		return -2;
+
+	mp_int_init(&n);
+	mp_int_init(&e);
+	mp_int_init(&m);
+	bool ok = (mp_int_read_unsigned(&n, (unsigned char*)part[0], (int)bytes) == MP_OK)
+		&& (mp_int_read_unsigned(&e, (unsigned char*)part[1], (int)partlen[1]) == MP_OK)
+		&& (mp_int_read_unsigned(&m, (unsigned char*)in, (int)bytes) == MP_OK)
+		&& (mp_int_exptmod(&m, &e, &n, &m) == MP_OK);
+
+	const int len = ok ? mp_int_unsigned_len(&m) : 0;
+	ok = ok && ((size_t)len <= bytes);
+
+	if (ok) {
+		memset(out, 0, bytes);
+		ok = mp_int_to_unsigned(&m, out + (bytes - len), len) == MP_OK;
+	}
+
+	mp_int_clear(&n);
+	mp_int_clear(&e);
+	mp_int_clear(&m);
+	return ok ? 1 : -4;
+}
+
+// rsa_public_encrypt(+Key, +Plain, -Cipher, +Options), rsa_private_decrypt/4, rsa_private_encrypt/4 and
+// rsa_public_decrypt/4, as SWI's library(crypto): one key decrypts what the other encrypts. The cipher text is a string
+// of codes below 256, as many as the key has bytes, the plain text read and given as encoding(utf8|octet) says.
+// padding(P) is pkcs1 unless given, pkcs1_oaep, for the public key to encrypt, or none, for text as long as the key.
+// A text of the wrong length, or one that doesn't decrypt, is an ssl_error/4, as in SWI.
+
+static bool rsa_crypt(query *q, enum tls_rsa_op op, bool recover, const char *pred)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	const bool private = op != TLS_RSA_PUBLIC_ENCRYPT, enc = !recover && (op != TLS_RSA_PRIVATE_DECRYPT);
+	const char *verb = enc ? "encrypt" : "decrypt", *msg = enc ? "encryption failed" : "decryption failed";
+	enum tls_rsa_padding padding = TLS_RSA_PKCS1;
+	unsigned char *key, *in;
+	size_t keylen, bytes, len;
+	cell *pad = NULL;
+	pl_ctx pad_ctx = 0;
+	bool octet;
+	sha_err e;
+	cell tmp;
+
+	cell *enc_c;
+	pl_ctx enc_ctx;
+
+	if (crypto_option(q, p4, p4_ctx, "encoding", &enc_c, &enc_ctx) && is_atom(enc_c) && !CMP_STRING_TO_CSTR(q, enc_c, "text"))
+		octet = false;							// UTF-8, as for rsa_sign/4
+	else if (!crypto_encoding(q, p4, p4_ctx, &octet, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (crypto_option(q, p4, p4_ctx, "padding", &pad, &pad_ctx)) {
+		if (is_var(pad))
+			return throw_error(q, pad, pad_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+		if (is_atom(pad) && !CMP_STRING_TO_CSTR(q, pad, "none"))
+			padding = TLS_RSA_NONE;
+		else if (is_atom(pad) && !CMP_STRING_TO_CSTR(q, pad, "pkcs1_oaep") && !recover && (op != TLS_RSA_PRIVATE_ENCRYPT))
+			padding = TLS_RSA_OAEP;
+		else if (!is_atom(pad) || CMP_STRING_TO_CSTR(q, pad, "pkcs1"))
+			return throw_error(q, pad, pad_ctx, "domain_error", "padding");
+	}
+
+	if (!sha_text(q, p2, p2_ctx, !enc || octet, (char**)&in, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!rsa_key_term(q, p1, p1_ctx, private, &key, &keylen, &bytes, &tmp, &e)) {
+		tls_cleanse(in, len);
+		TPL_free(in);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	const unsigned char *part[RSA_PARTS];
+	size_t partlen[RSA_PARTS], n = 0;
+	const size_t over = padding == TLS_RSA_PKCS1 ? 11 : padding == TLS_RSA_OAEP ? 42 : 0;	// OAEP's is two SHA-1s and 2
+	unsigned char *out = TPL_malloc(TLS_RSA_MAX + 1);
+	int r = 0;
+
+	if (!out || !rsa_parts(key, keylen, private, part, partlen))
+		;
+	else if (enc && (len + over > bytes))
+		msg = "data too large for key size";
+	else if (enc && (padding == TLS_RSA_NONE) && (len < bytes))
+		msg = "data too small for key size";
+	else if ((!enc || (padding == TLS_RSA_NONE)) && ((len != bytes) || (memcmp(in, part[0], len) >= 0)))
+		msg = enc ? "data too large for modulus" : msg;
+	else if (private && !budget_pays(q, ((uint64_t)bytes * bytes * bytes) >> 12))		// 4096 goals for 2048 bits, and as the time grows
+		r = -3;
+	else if (recover)
+		r = rsa_public(part, partlen, in, out), n = bytes;
+	else if (((r = tls_rsa_crypt(op, padding, key, keylen, in, len, out, &n)) == -1) && !private && (padding == TLS_RSA_NONE))
+		r = rsa_public(part, partlen, in, out), n = bytes;
+
+	tls_cleanse(key, keylen);
+	tls_cleanse(in, len);
+	TPL_free(key);
+	TPL_free(in);
+	CHECKED(out);
+	size_t skip = 0;
+
+	// What a private key padded: 0, 1, at least eight 255s, 0 and the text
+
+	if ((r == 1) && recover && (padding == TLS_RSA_PKCS1)) {
+		for (skip = 2; (skip < n) && (out[skip] == 255); skip++)
+			;
+
+		r = !out[0] && (out[1] == 1) && (skip >= 10) && (skip < n) && !out[skip];
+		skip++;
+	}
+
+	bool ok;
+
+	if (r == 1) {
+		out[n] = '\0';
+		ok = unify_byte_text(q, p3, p3_ctx, out + skip, n - skip, enc || octet);
+	} else if (r == -3)
+		ok = throw_budget(q);
+	else if (r == -4)
+		ok = throw_error(q, p1, p1_ctx, "resource_error", "memory");
+	else if (r == -2) {
+		key_fail(q, p1, p1_ctx, private, &tmp, &e);
+		ok = throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	} else if ((r == -1) && pad)
+		ok = throw_error(q, pad, pad_ctx, "domain_error", "padding");
+	else
+		ok = throw_ssl_error(q, verb, pred, msg);
+
+	tls_cleanse(out, TLS_RSA_MAX);
+	TPL_free(out);
+	return ok;
+}
+
+static bool bif_rsa_public_encrypt_4(query *q)
+{
+	return rsa_crypt(q, TLS_RSA_PUBLIC_ENCRYPT, false, "rsa_public_encrypt");
+}
+
+static bool bif_rsa_private_decrypt_4(query *q)
+{
+	return rsa_crypt(q, TLS_RSA_PRIVATE_DECRYPT, false, "rsa_private_decrypt");
+}
+
+static bool bif_rsa_private_encrypt_4(query *q)
+{
+	return rsa_crypt(q, TLS_RSA_PRIVATE_ENCRYPT, false, "rsa_private_encrypt");
+}
+
+static bool bif_rsa_public_decrypt_4(query *q)
+{
+	return rsa_crypt(q, TLS_RSA_PUBLIC_ENCRYPT, true, "rsa_public_decrypt");
+}
+
 // The primitives under library(crypto)'s Ed25519 and X25519 predicates. Seeds, keys, points and signatures are
 // lists of bytes; Data is text, as utf8, octet or text says. A library without them raises domain_error(algorithm,
 // ed25519) or domain_error(algorithm, x25519).
@@ -10929,6 +11095,10 @@ builtins g_other_bifs[] =
 	{"$crypto_stream_context", 3, bif_sys_crypto_stream_context_3, "+stream,+blob,-blob", false, false, BLAH},
 	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
+	{"rsa_public_encrypt", 4, bif_rsa_public_encrypt_4, "+term,+string,-string,+list", false, false, BLAH},
+	{"rsa_private_decrypt", 4, bif_rsa_private_decrypt_4, "+term,+string,-string,+list", false, false, BLAH},
+	{"rsa_private_encrypt", 4, bif_rsa_private_encrypt_4, "+term,+string,-string,+list", false, false, BLAH},
+	{"rsa_public_decrypt", 4, bif_rsa_public_decrypt_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"rsa_sign", 4, bif_rsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"rsa_verify", 4, bif_rsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
 	{"$load_ec_key", 8, bif_sys_load_ec_key_8, "+string,+string,+atom,-atom,-atom,-string,-string,-term", false, false, BLAH},

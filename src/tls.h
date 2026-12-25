@@ -138,6 +138,16 @@ extern bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len);
 extern int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, unsigned char *sig);
 extern int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, const unsigned char *sig, size_t siglen);
 
+// RSA encryption (RFC 8017) with a key as above, in and out as long as its modulus or, for the plain text, shorter as
+// the padding needs; without padding, in must be below the modulus. The private key encrypts only as a signature does,
+// so not with OAEP, which is with SHA-1. 1 when done, 0 if it failed, -1 for a padding the library can't do with that
+// key, or -2 if the key doesn't load.
+
+enum tls_rsa_op { TLS_RSA_PUBLIC_ENCRYPT, TLS_RSA_PRIVATE_DECRYPT, TLS_RSA_PRIVATE_ENCRYPT };
+enum tls_rsa_padding { TLS_RSA_PKCS1, TLS_RSA_OAEP, TLS_RSA_NONE };
+
+extern int tls_rsa_crypt(enum tls_rsa_op op, enum tls_rsa_padding padding, const unsigned char *key, size_t keylen, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen);
+
 // Zeroes key material where the compiler can't leave it out.
 
 extern void tls_cleanse(void *p, size_t n);

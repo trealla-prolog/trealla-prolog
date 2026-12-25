@@ -1038,6 +1038,25 @@ int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, 
 	return ok;
 }
 
+int tls_rsa_crypt(enum tls_rsa_op op, enum tls_rsa_padding padding, const unsigned char *key, size_t keylen, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen)
+{
+	const int pad = padding == TLS_RSA_PKCS1 ? RSA_PKCS1_PADDING : padding == TLS_RSA_OAEP ? RSA_PKCS1_OAEP_PADDING : RSA_NO_PADDING;
+	const unsigned char *p = key;
+	RSA *rsa = op == TLS_RSA_PUBLIC_ENCRYPT ? d2i_RSAPublicKey(NULL, &p, (long)keylen) : d2i_RSAPrivateKey(NULL, &p, (long)keylen);
+	const bool loaded = rsa && (RSA_size(rsa) <= TLS_RSA_MAX);
+	int n = -1;
+
+	if (loaded)
+		n = op == TLS_RSA_PUBLIC_ENCRYPT ? RSA_public_encrypt((int)len, in, out, rsa, pad)
+			: op == TLS_RSA_PRIVATE_DECRYPT ? RSA_private_decrypt((int)len, in, out, rsa, pad)
+			: RSA_private_encrypt((int)len, in, out, rsa, pad);
+
+	RSA_free(rsa);
+	ERR_clear_error();
+	*outlen = n > 0 ? (size_t)n : 0;
+	return !loaded ? -2 : n >= 0;
+}
+
 // i2d_RSAPublicKey() wraps the key as an SPKI one here, so the PKCS#1 of a public key is had from wolfCrypt.
 
 static bool rsa_der(EVP_PKEY *pkey, bool private, unsigned char *out, size_t *outlen)
@@ -1095,6 +1114,32 @@ int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, 
 	EVP_PKEY_free(pkey);
 	ERR_clear_error();
 	return ok;
+}
+
+int tls_rsa_crypt(enum tls_rsa_op op, enum tls_rsa_padding padding, const unsigned char *key, size_t keylen, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen)
+{
+	const int pad = padding == TLS_RSA_PKCS1 ? RSA_PKCS1_PADDING : padding == TLS_RSA_OAEP ? RSA_PKCS1_OAEP_PADDING : RSA_NO_PADDING;
+	const unsigned char *p = key;
+	EVP_PKEY *pkey = op == TLS_RSA_PUBLIC_ENCRYPT ? d2i_PublicKey(EVP_PKEY_RSA, NULL, &p, (long)keylen) : d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, (long)keylen);
+	EVP_PKEY_CTX *ctx = pkey ? EVP_PKEY_CTX_new(pkey, NULL) : NULL;
+	int r = ctx ? 0 : -2;
+	*outlen = TLS_RSA_MAX;
+
+	if (ctx) {
+		int ok = op == TLS_RSA_PUBLIC_ENCRYPT ? EVP_PKEY_encrypt_init(ctx) : op == TLS_RSA_PRIVATE_DECRYPT ? EVP_PKEY_decrypt_init(ctx) : EVP_PKEY_sign_init(ctx);
+
+		if ((ok <= 0) || (EVP_PKEY_CTX_set_rsa_padding(ctx, pad) <= 0))
+			r = -1;
+		else
+			r = (op == TLS_RSA_PUBLIC_ENCRYPT ? EVP_PKEY_encrypt(ctx, out, outlen, in, len)
+				: op == TLS_RSA_PRIVATE_DECRYPT ? EVP_PKEY_decrypt(ctx, out, outlen, in, len)
+				: EVP_PKEY_sign(ctx, out, outlen, in, len)) > 0;
+	}
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return r;
 }
 
 static bool rsa_der(EVP_PKEY *pkey, bool private, unsigned char *out, size_t *outlen)

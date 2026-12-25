@@ -1037,11 +1037,11 @@ bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len)
 
 // RSA, through PSA, whose own form for a key is PKCS#1 DER.
 
-static bool rsa_import(psa_algorithm_t alg, bool private, const unsigned char *k, size_t klen, mbedtls_svc_key_id_t *id)
+static bool rsa_import(psa_algorithm_t alg, bool private, psa_key_usage_t usage, const unsigned char *k, size_t klen, mbedtls_svc_key_id_t *id)
 {
 	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	psa_set_key_type(&attr, private ? PSA_KEY_TYPE_RSA_KEY_PAIR : PSA_KEY_TYPE_RSA_PUBLIC_KEY);
-	psa_set_key_usage_flags(&attr, private ? PSA_KEY_USAGE_SIGN_HASH : PSA_KEY_USAGE_VERIFY_HASH);
+	psa_set_key_usage_flags(&attr, usage);
 	psa_set_key_algorithm(&attr, alg);
 	return psa_import_key(&attr, k, klen, id) == PSA_SUCCESS;
 }
@@ -1057,7 +1057,7 @@ int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, co
 
 	psa_algorithm_t alg = PSA_ALG_RSA_PKCS1V15_SIGN(hash_alg(algo));
 
-	if (!rsa_import(alg, true, key, keylen, &id))
+	if (!rsa_import(alg, true, PSA_KEY_USAGE_SIGN_HASH, key, keylen, &id))
 		return 0;
 
 	if (psa_sign_hash(id, alg, digest, len, sig, TLS_RSA_MAX, &n) != PSA_SUCCESS)
@@ -1072,12 +1072,37 @@ int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, 
 	psa_algorithm_t alg = PSA_ALG_RSA_PKCS1V15_SIGN(hash_alg(algo));
 	mbedtls_svc_key_id_t id;
 
-	if (!tls_start() || !rsa_import(alg, false, key, keylen, &id))
+	if (!tls_start() || !rsa_import(alg, false, PSA_KEY_USAGE_VERIFY_HASH, key, keylen, &id))
 		return -1;
 
 	int ok = psa_verify_hash(id, alg, digest, len, sig, siglen) == PSA_SUCCESS ? 1 : 0;
 	psa_destroy_key(id);
 	return ok;
+}
+
+// PSA has no RSA without padding.
+
+int tls_rsa_crypt(enum tls_rsa_op op, enum tls_rsa_padding padding, const unsigned char *key, size_t keylen, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen)
+{
+	const bool sign = op == TLS_RSA_PRIVATE_ENCRYPT, encrypt = op == TLS_RSA_PUBLIC_ENCRYPT;
+	mbedtls_svc_key_id_t id;
+	*outlen = 0;
+
+	if ((padding == TLS_RSA_NONE) || (sign && (padding == TLS_RSA_OAEP)))
+		return -1;
+
+	psa_algorithm_t alg = sign ? PSA_ALG_RSA_PKCS1V15_SIGN_RAW
+		: padding == TLS_RSA_OAEP ? PSA_ALG_RSA_OAEP(PSA_ALG_SHA_1) : PSA_ALG_RSA_PKCS1V15_CRYPT;
+
+	if (!tls_start() || !rsa_import(alg, !encrypt, sign ? PSA_KEY_USAGE_SIGN_HASH : encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT, key, keylen, &id))
+		return -2;
+
+	const psa_status_t st = sign ? psa_sign_hash(id, alg, in, len, out, TLS_RSA_MAX, outlen)
+		: encrypt ? psa_asymmetric_encrypt(id, alg, in, len, NULL, 0, out, TLS_RSA_MAX, outlen)
+		: psa_asymmetric_decrypt(id, alg, in, len, NULL, 0, out, TLS_RSA_MAX, outlen);
+
+	psa_destroy_key(id);
+	return st == PSA_SUCCESS;
 }
 
 void tls_cleanse(void *p, size_t n)

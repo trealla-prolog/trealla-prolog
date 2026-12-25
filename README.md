@@ -1306,6 +1306,10 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `prolog_load_context/2` | `prolog_load_context(+atom,?term)` |  |
 | `repeat/0` | `repeat` | ISO |
 | `replace/4` | `replace(+string,+string,+string,-string)` |  |
+| `rsa_private_decrypt/4` | `rsa_private_decrypt(+term,+string,-string,+list)` |  |
+| `rsa_private_encrypt/4` | `rsa_private_encrypt(+term,+string,-string,+list)` |  |
+| `rsa_public_decrypt/4` | `rsa_public_decrypt(+term,+string,-string,+list)` |  |
+| `rsa_public_encrypt/4` | `rsa_public_encrypt(+term,+string,-string,+list)` |  |
 | `rsa_sign/4` | `rsa_sign(+term,+string,-string,+list)` |  |
 | `rsa_verify/4` | `rsa_verify(+term,+string,+string,+list)` |  |
 | `set_prolog_flag/2` | `set_prolog_flag(+atom,+term)` | ISO |
@@ -2438,6 +2442,28 @@ These are only available when compiled with TLS...
 
 	rsa_sign/4                  # rsa_sign(+key,+data,-signature,+options)
 	rsa_verify/4                # rsa_verify(+key,+data,+signature,+options)
+
+RSA encryption with the same keys, also as in SWI's library(crypto).
+What *rsa_public_encrypt/4* encrypts, *rsa_private_decrypt/4* decrypts,
+and what *rsa_private_encrypt/4* does, *rsa_public_decrypt/4*. The
+cipher text is a string of codes below 256, as many as the key has
+bytes. The options are *encoding(utf8)* (the default, *text* being the
+same) or *encoding(octet)* for the plain text, and *padding(P)*: *pkcs1*
+(the default), *pkcs1_oaep* (with SHA-1, and only for the first two) or
+*none*. A 2048-bit key takes at most 245 bytes with *pkcs1*, 214 with
+*pkcs1_oaep* and exactly 256 with *none*, so what is encrypted is
+usually the key of a cipher for *crypto_data_encrypt/6*. Text of the
+wrong length, or that doesn't decrypt, raises an *ssl_error/4*, but
+OpenSSL from 3.2 on gives random text for a *pkcs1* one encrypted with
+another key, so as not to help an attacker: use *pkcs1_oaep* where there
+is a choice. mbed TLS can't use a private key with *padding(none)*,
+which is a domain error, and wolfSSL can't encrypt or decrypt empty text.
+These are only available when compiled with TLS...
+
+	rsa_public_encrypt/4        # rsa_public_encrypt(+key,+plain,-cipher,+options)
+	rsa_private_decrypt/4       # rsa_private_decrypt(+key,+cipher,-plain,+options)
+	rsa_private_encrypt/4       # rsa_private_encrypt(+key,+plain,-cipher,+options)
+	rsa_public_decrypt/4        # rsa_public_decrypt(+key,+cipher,-plain,+options)
 
 SHA-1 is built in, so *sha_hash/3* and *hash_atom/2*, as in SWI's
 library(sha), work in every build. *sha_hash/3* gives the digest as a
