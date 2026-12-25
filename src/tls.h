@@ -63,6 +63,17 @@ enum tls_hash {
 
 extern size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *data, size_t len, unsigned char *out);
 
+// A digest in steps: tls_hash_new() and tls_hash_copy() give NULL on failure, or for a digest the library lacks.
+// tls_hash_final() gives the digest's length, 0 on failure, after which a context can only be freed.
+
+typedef struct tls_hash_ctx_ tls_hash_ctx;
+
+extern tls_hash_ctx *tls_hash_new(enum tls_hash algo);
+extern bool tls_hash_update(tls_hash_ctx *c, const void *data, size_t len);
+extern tls_hash_ctx *tls_hash_copy(const tls_hash_ctx *c);
+extern size_t tls_hash_final(tls_hash_ctx *c, unsigned char *out);
+extern void tls_hash_free(tls_hash_ctx *c);
+
 // PBKDF2 (RFC 8018) with algo's HMAC: len bytes into out, or false.
 
 extern bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len);

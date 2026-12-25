@@ -52,6 +52,7 @@ builtins *ffi_evaluable_twin(const builtins *bif_ptr);
 #define is_byte(c) is_int_in(c, 0, 255)
 #define is_chars(q,c,ctx) (is_nil(c) || is_string(c) || scan_is_chars_list(q, c, ctx, false) || (is_cstring(c) && !CMP_STRING_TO_CSTR(q, c, "[]")))
 #define is_sregex(c) (is_blob(c) && ((c)->flags & FLAG_BLOB_SREGEX))
+#define is_hash_context(c) (is_blob(c) && ((c)->flags & FLAG_BLOB_HASH))
 #define is_string_or_var(c) (is_string(c) || is_var(c))
 #define is_source_sink(c) (is_atom(c) || is_compound(c))
 #define is_any(c) true

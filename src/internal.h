@@ -319,6 +319,7 @@ enum {
 
 	FLAG_BLOB_SREGEX=1<<0,
 	FLAG_BLOB_FOREIGN=1<<1,
+	FLAG_BLOB_HASH=1<<2,				// a crypto_context_new/2 context
 
 	FLAG_INTERNED_TAIL_CALL=1<<0,
 	FLAG_INTERNED_FIRST_VARS=1<<1,		// a compiled =/2 with FLAG_VAR_FIRST variables
@@ -1738,6 +1739,10 @@ inline static void share_cell_(const cell *c)
 extern pl_thread_local unsigned g_unwinding;
 bool defer_bigint(bigint *b, bool is_rat);
 
+#if TPL_FEATURE_TLS
+void hash_context_free(void *ptr);		// what a FLAG_BLOB_HASH blob holds
+#endif
+
 inline static void unshare_cell_(cell *c)
 {
 	if (is_strbuf(c)) {
@@ -1763,6 +1768,11 @@ inline static void unshare_cell_(cell *c)
 		}
 	} else if (is_blob(c)) {
 		if (--c->val_blob->refcnt == 0) {
+#if TPL_FEATURE_TLS
+			if (c->flags & FLAG_BLOB_HASH)
+				hash_context_free(c->val_blob->ptr);
+			else
+#endif
 			if (!(c->flags & FLAG_BLOB_FOREIGN)) {
 				TPL_free(c->val_blob->ptr2);
 				TPL_free(c->val_blob->ptr);

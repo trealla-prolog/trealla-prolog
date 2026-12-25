@@ -3,13 +3,6 @@
 
 #include "sha1.h"
 
-typedef struct {
-	uint32_t h[5];
-	uint64_t len;
-	unsigned char buf[64];
-	size_t used;
-} sha1_ctx;
-
 #define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 
 // Bytes are read and written one at a time, so the result is the same on either byte order.
@@ -58,7 +51,7 @@ static void sha1_block(uint32_t h[5], const unsigned char *p)
 	h[4] += e;
 }
 
-static void sha1_init(sha1_ctx *c)
+void sha1_init(sha1_ctx *c)
 {
 	c->h[0] = 0x67452301;
 	c->h[1] = 0xEFCDAB89;
@@ -69,7 +62,7 @@ static void sha1_init(sha1_ctx *c)
 	c->used = 0;
 }
 
-static void sha1_update(sha1_ctx *c, const unsigned char *p, size_t n)
+void sha1_update(sha1_ctx *c, const unsigned char *p, size_t n)
 {
 	if (!n)
 		return;
@@ -99,7 +92,7 @@ static void sha1_update(sha1_ctx *c, const unsigned char *p, size_t n)
 	c->used = n;
 }
 
-static void sha1_final(sha1_ctx *c, unsigned char out[SHA1_DIGEST_LEN])
+void sha1_final(sha1_ctx *c, unsigned char out[SHA1_DIGEST_LEN])
 {
 	static const unsigned char zeros[64] = {0};
 	const unsigned char one = 0x80;

@@ -618,6 +618,69 @@ size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *
 	return st == PSA_SUCCESS ? n : 0;
 }
 
+struct tls_hash_ctx_ {
+	psa_hash_operation_t op;
+};
+
+tls_hash_ctx *tls_hash_new(enum tls_hash algo)
+{
+	psa_algorithm_t alg = hash_alg(algo);
+
+	if ((alg == PSA_ALG_NONE) || !tls_start())
+		return NULL;
+
+	tls_hash_ctx *c = calloc(1, sizeof(*c));
+
+	if (!c)
+		return NULL;
+
+	c->op = psa_hash_operation_init();
+
+	if (psa_hash_setup(&c->op, alg) != PSA_SUCCESS) {
+		tls_hash_free(c);
+		return NULL;
+	}
+
+	return c;
+}
+
+bool tls_hash_update(tls_hash_ctx *c, const void *data, size_t len)
+{
+	return !len || (psa_hash_update(&c->op, data, len) == PSA_SUCCESS);
+}
+
+tls_hash_ctx *tls_hash_copy(const tls_hash_ctx *c)
+{
+	tls_hash_ctx *c2 = calloc(1, sizeof(*c2));
+
+	if (!c2)
+		return NULL;
+
+	c2->op = psa_hash_operation_init();
+
+	if (psa_hash_clone(&c->op, &c2->op) != PSA_SUCCESS) {
+		tls_hash_free(c2);
+		return NULL;
+	}
+
+	return c2;
+}
+
+size_t tls_hash_final(tls_hash_ctx *c, unsigned char *out)
+{
+	size_t n = 0;
+	return psa_hash_finish(&c->op, out, TLS_HASH_MAX, &n) == PSA_SUCCESS ? n : 0;
+}
+
+void tls_hash_free(tls_hash_ctx *c)
+{
+	if (!c)
+		return;
+
+	psa_hash_abort(&c->op);
+	free(c);
+}
+
 bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len)
 {
 	psa_algorithm_t alg = hash_alg(algo);

@@ -1,4 +1,5 @@
 :- module(crypto, [
+	crypto_file_hash/3,
 	ed25519_new_keypair/1,
 	ed25519_seed_keypair/2,
 	ed25519_keypair_public_key/2,
@@ -13,10 +14,29 @@
 	]).
 
 % As SWI-Prolog's library(crypto) has them, the predicates over a TLS library are builtins: crypto_data_hash/3,
-% crypto_data_hkdf/4, crypto_password_hash/2,3, crypto_data_encrypt/6, crypto_data_decrypt/6 and the ECDSA ones.
-% Here are those written in Prolog: Ed25519 and X25519 over the TLS library's primitives, and the named curves.
+% crypto_context_new/2 and its like, crypto_data_hkdf/4, crypto_password_hash/2,3, crypto_data_encrypt/6, crypto_data_decrypt/6 and the ECDSA ones.
+% Here are those written in Prolog: crypto_file_hash/3, Ed25519 and X25519 over the TLS library's primitives, and the named curves.
 
 :- if(predicate_property('$ed25519_sign'(_,_,_,_), built_in)).
+
+% crypto_file_hash(+File, -Hash, +Options): the hash of a file's bytes, read a piece at a time, with the options of
+% crypto_data_hash/3. encoding/1 makes no odds, where SWI's hashes the bytes as codes, by default as their UTF-8, which
+% is another file's hash if any is over 127.
+
+crypto_file_hash(File, Hash, Options) :-
+	crypto_context_new(Context0, Options),
+	setup_call_cleanup(
+		open(File, read, Stream, [type(binary)]),
+		stream_context(Stream, Context0, Context),
+		close(Stream)
+	),
+	crypto_context_hash(Context, Hash).
+
+stream_context(Stream, Context0, Context) :-
+	(	'$crypto_stream_context'(Stream, Context0, Context1)
+	->	stream_context(Stream, Context1, Context)
+	;	Context = Context0
+	).
 
 % Ed25519 (RFC 8032). A key pair is the hex of a PKCS#8 v2 key with its public key, as SWI gives it, or
 % private_key(ed25519(KeyPair)) as load_private_key/3 does; a public key the hex of its 32 bytes, or

@@ -17,6 +17,7 @@
 
 #include "base64.h"
 #include "module.h"
+#include "network.h"
 #include "parser.h"
 #include "query.h"
 #include "sha1.h"
@@ -5880,26 +5881,20 @@ static bool digest_algo(query *q, cell *c, enum tls_hash *algo)
 	return false;
 }
 
-// crypto_data_hash(+Data, -Hash, +Options): Hash is the digest as a string of lowercase hex. Data is an atom, a
-// string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code.
+// The options of crypto_data_hash/3 and crypto_context_new/2, sha256 and utf8 if not given. False for an error thrown,
+// when the caller returns *thrown, true for one caught. *key, NULL but for an HMAC, is the caller's to free.
 
-static bool bif_crypto_data_hash_3(query *q)
+static bool hash_options(query *q, cell *l, pl_ctx l_ctx, enum tls_hash *algo, bool *octet, char **key, size_t *keylen, bool *thrown)
 {
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom_or_var);
-	GET_NEXT_ARG(p3,list_or_nil);
-	enum tls_hash algo = TLS_SHA256;
-	bool octet = false;
-	char *key = NULL, *data;
-	size_t keylen = 0, len;
-	PROLOG_LIST_HANDLER(p3);
+	*algo = TLS_SHA256;
+	*octet = false;
+	*key = NULL;
+	*keylen = 0;
+	PROLOG_LIST_HANDLER(l);
 
-	if (is_var(p1))
-		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
-
-	while (is_list(p3)) {
-		cell *h = PROLOG_LIST_HEAD(p3);
-		h = deref(q, h, p3_ctx);
+	while (is_list(l)) {
+		cell *h = PROLOG_LIST_HEAD(l);
+		h = deref(q, h, l_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
 
 		if (is_compound(h) && (get_arity(h) == 1)) {
@@ -5912,48 +5907,86 @@ static bool bif_crypto_data_hash_3(query *q)
 					cell tmp;
 					make_atom(&tmp, new_atom(q->pl, "sha256"));
 					unify(q, arg, arg_ctx, &tmp, q->st.cur_ctx);
-					algo = TLS_SHA256;
-				} else if (!digest_algo(q, arg, &algo)) {
-					TPL_free(key);
-					return throw_error(q, arg, arg_ctx, "domain_error", "algorithm");
+					*algo = TLS_SHA256;
+				} else if (!digest_algo(q, arg, algo)) {
+					TPL_free(*key), *key = NULL;
+					return *thrown = throw_error(q, arg, arg_ctx, "domain_error", "algorithm"), false;
 				}
 			} else if (!CMP_STRING_TO_CSTR(q, h, "encoding")) {
 				if (is_var(arg)) {
-					TPL_free(key);
-					return throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated");
+					TPL_free(*key), *key = NULL;
+					return *thrown = throw_error(q, arg, arg_ctx, "instantiation_error", "not_sufficiently_instantiated"), false;
 				} else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "utf8")) {
-					octet = false;
+					*octet = false;
 				} else if (is_atom(arg) && !CMP_STRING_TO_CSTR(q, arg, "octet")) {
-					octet = true;
+					*octet = true;
 				} else {
-					TPL_free(key);
-					return throw_error(q, arg, arg_ctx, "domain_error", "encoding");
+					TPL_free(*key), *key = NULL;
+					return *thrown = throw_error(q, arg, arg_ctx, "domain_error", "encoding"), false;
 				}
 			} else if (!CMP_STRING_TO_CSTR(q, h, "hmac")) {
-				TPL_free(key);		// the last hmac/1 given counts
-				key = NULL;
+				TPL_free(*key);		// the last hmac/1 given counts
+				*key = NULL;
 
-				const char *err = hmac_key(q, arg, arg_ctx, &key, &keylen);
+				const char *err = hmac_key(q, arg, arg_ctx, key, keylen);
 
 				if (err && !strcmp(err, "instantiation_error"))
-					return throw_error(q, arg, arg_ctx, err, "not_sufficiently_instantiated");
+					return *thrown = throw_error(q, arg, arg_ctx, err, "not_sufficiently_instantiated"), false;
 				else if (err && !strcmp(err, "resource_error"))
-					return throw_error(q, arg, arg_ctx, err, "memory");
+					return *thrown = throw_error(q, arg, arg_ctx, err, "memory"), false;
 				else if (err)
-					return throw_hash_option(q, h, h_ctx);
+					return *thrown = throw_hash_option(q, h, h_ctx), false;
 			} else {
-				TPL_free(key);
-				return throw_hash_option(q, h, h_ctx);
+				TPL_free(*key), *key = NULL;
+				return *thrown = throw_hash_option(q, h, h_ctx), false;
 			}
 		} else {
-			TPL_free(key);
-			return throw_hash_option(q, h, h_ctx);
+			TPL_free(*key), *key = NULL;
+			return *thrown = throw_hash_option(q, h, h_ctx), false;
 		}
 
-		p3 = PROLOG_LIST_TAIL(p3);
-		p3 = deref(q, p3, p3_ctx);
-		p3_ctx = q->latest_ctx;
+		l = PROLOG_LIST_TAIL(l);
+		l = deref(q, l, l_ctx);
+		l_ctx = q->latest_ctx;
 	}
+
+	return true;
+}
+
+// A digest as a string of lowercase hex.
+
+static bool unify_digest(query *q, cell *p, pl_ctx p_ctx, const unsigned char *digest, size_t n)
+{
+	char hex[(TLS_HASH_MAX*2)+1];
+
+	for (size_t i = 0; i < n; i++)
+		snprintf(hex+(i*2), 3, "%02x", digest[i]);
+
+	cell tmp;
+	make_string(&tmp, hex);
+	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// crypto_data_hash(+Data, -Hash, +Options): Hash is the digest as a string of lowercase hex. Data is an atom, a
+// string, or a list of codes or chars, hashed as its UTF-8, or with encoding(octet) one byte per code.
+
+static bool bif_crypto_data_hash_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,atom_or_var);
+	GET_NEXT_ARG(p3,list_or_nil);
+	enum tls_hash algo;
+	bool octet, thrown = false;
+	char *key, *data;
+	size_t keylen, len;
+
+	if (is_var(p1))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
+
+	if (!hash_options(q, p3, p3_ctx, &algo, &octet, &key, &keylen, &thrown))
+		return thrown;
 
 	sha_err e;
 
@@ -5970,16 +6003,297 @@ static bool bif_crypto_data_hash_3(query *q)
 	if (!n)
 		return throw_error(q, p1, p1_ctx, "system_error", "crypto_data_hash");
 
-	char hex[(TLS_HASH_MAX*2)+1];
+	return unify_digest(q, p2, p2_ctx, digest, n);
+}
 
-	for (size_t i = 0; i < n; i++)
-		snprintf(hex+(i*2), 3, "%02x", digest[i]);
+// A hash in steps. The HMAC (RFC 2104) is made here from two digests, as PSA can't copy one begun: the inner one is
+// under way, and opad is the key's block for the outer one. SHA-1 is the built-in one, as in crypto_digest().
 
-	cell tmp;
-	make_string(&tmp, hex);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
+typedef struct {
+	tls_hash_ctx *tls;					// NULL for SHA-1
+	sha1_ctx sha1;
+	enum tls_hash algo;
+	bool octet, hmac;
+	unsigned char opad[144];			// SHA3-224's block, the longest
+} hash_context;
+
+static size_t hash_block(enum tls_hash algo)
+{
+	switch (algo) {
+	case TLS_SHA384: case TLS_SHA512: case TLS_SHA512_256: case TLS_BLAKE2B512: return 128;
+	case TLS_SHA3_224: return 144;
+	case TLS_SHA3_256: return 136;
+	case TLS_SHA3_384: return 104;
+	case TLS_SHA3_512: return 72;
+	default: return 64;
+	}
+}
+
+static bool hash_context_start(hash_context *h)
+{
+	if (h->algo == TLS_SHA1)
+		sha1_init(&h->sha1);
+	else
+		h->tls = tls_hash_new(h->algo);
+
+	return h->tls || (h->algo == TLS_SHA1);
+}
+
+static bool hash_context_add(hash_context *h, const void *data, size_t len)
+{
+	if (h->tls)
+		return tls_hash_update(h->tls, data, len);
+
+	sha1_update(&h->sha1, data, len);
+	return true;
+}
+
+static size_t hash_context_end(hash_context *h, unsigned char *out)
+{
+	if (h->tls)
+		return tls_hash_final(h->tls, out);
+
+	sha1_final(&h->sha1, out);
+	return SHA1_DIGEST_LEN;
+}
+
+void hash_context_free(void *ptr)
+{
+	hash_context *h = ptr;
+
+	if (!h)
+		return;
+
+	tls_hash_free(h->tls);
+	tls_cleanse(h, sizeof(*h));
+	TPL_free(h);
+}
+
+static hash_context *hash_context_new(enum tls_hash algo, bool octet, const char *key, size_t keylen)
+{
+	hash_context *h = TPL_calloc(1, sizeof(*h));
+
+	if (!h)
+		return NULL;
+
+	h->algo = algo;
+	h->octet = octet;
+	h->hmac = key != NULL;
+	bool ok = hash_context_start(h);
+
+	if (ok && key) {
+		const size_t block = hash_block(algo);
+		unsigned char ipad[sizeof(h->opad)] = {0};
+
+		if (keylen > block) {
+			unsigned char digest[TLS_HASH_MAX];		// not ipad: PSA fills what the digest leaves of its buffer
+			const size_t n = crypto_digest(algo, NULL, 0, key, keylen, digest);
+			memcpy(ipad, digest, n);
+			tls_cleanse(digest, sizeof(digest));
+			ok = n > 0;
+		} else
+			memcpy(ipad, key, keylen);
+
+		for (size_t i = 0; i < block; i++) {
+			h->opad[i] = ipad[i] ^ 0x5C;
+			ipad[i] ^= 0x36;
+		}
+
+		ok = ok && hash_context_add(h, ipad, block);
+		tls_cleanse(ipad, sizeof(ipad));
+	}
+
+	if (!ok) {
+		hash_context_free(h);
+		return NULL;
+	}
+
+	return h;
+}
+
+static hash_context *hash_context_copy(const hash_context *h)
+{
+	hash_context *h2 = TPL_malloc(sizeof(*h2));
+
+	if (!h2)
+		return NULL;
+
+	*h2 = *h;
+
+	if (h->tls && !(h2->tls = tls_hash_copy(h->tls))) {
+		hash_context_free(h2);
+		return NULL;
+	}
+
+	return h2;
+}
+
+// The digest of what a context has had, which it goes on from as it was: its length, 0 on failure.
+
+static size_t hash_context_digest(const hash_context *h, unsigned char *out)
+{
+	hash_context *h2 = hash_context_copy(h);
+	size_t n = h2 ? hash_context_end(h2, out) : 0;
+
+	if (n && h->hmac) {
+		tls_hash_free(h2->tls);
+		h2->tls = NULL;
+		n = hash_context_start(h2) && hash_context_add(h2, h->opad, hash_block(h->algo)) && hash_context_add(h2, out, n)
+			? hash_context_end(h2, out) : 0;
+	}
+
+	hash_context_free(h2);
+	return n;
+}
+
+// Unify p with a blob holding h, which is freed with its last reference. h is NULL if it couldn't be made.
+
+static bool unify_hash_context(query *q, cell *p, pl_ctx p_ctx, hash_context *h)
+{
+	if (!h)
+		return throw_error(q, p, p_ctx, "resource_error", "memory");
+
+	cell tmp = {0};
+	tmp.tag = TAG_BLOB;
+	tmp.flags = FLAG_MANAGED | FLAG_BLOB_HASH;
+	tmp.num_cells = 1;
+	tmp.val_blob = TPL_calloc(1, sizeof(blob));
+
+	if (!tmp.val_blob) {
+		hash_context_free(h);
+		return throw_error(q, p, p_ctx, "resource_error", "memory");
+	}
+
+	tmp.val_blob->ptr = (char*)h;
+	tmp.val_blob->refcnt = 1;
+	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
+}
+
+static bool throw_hash_context(query *q, cell *p, pl_ctx p_ctx)
+{
+	return is_var(p) ? throw_error(q, p, p_ctx, "instantiation_error", "not_sufficiently_instantiated")
+		: throw_error(q, p, p_ctx, "type_error", "crypto_hash_context");
+}
+
+// crypto_context_new(-Context, +Options): the context of a hash of nothing yet, with crypto_data_hash/3's options. A
+// context is never changed: crypto_data_context(+Data, +Context0, -Context) gives a new one with Data added, and
+// crypto_context_hash(+Context, -Hash) the hash so far.
+
+static bool bif_crypto_context_new_2(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	GET_NEXT_ARG(p2,list_or_nil);
+	enum tls_hash algo;
+	bool octet, thrown = false;
+	char *key;
+	size_t keylen;
+
+	if (!hash_options(q, p2, p2_ctx, &algo, &octet, &key, &keylen, &thrown))
+		return thrown;
+
+	hash_context *h = hash_context_new(algo, octet, key, keylen);
+
+	if (key) {
+		tls_cleanse(key, keylen);
+		TPL_free(key);
+	}
+
+	return unify_hash_context(q, p1, p1_ctx, h);
+}
+
+static bool bif_crypto_data_context_3(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,var);
+	char *data;
+	size_t len;
+	sha_err e;
+
+	if (!is_hash_context(p2))
+		return throw_hash_context(q, p2, p2_ctx);
+
+	const hash_context *h0 = (const hash_context*)p2->val_blob->ptr;
+
+	if (!sha_text(q, p1, p1_ctx, h0->octet, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	hash_context *h = hash_context_copy(h0);
+
+	if (h && !hash_context_add(h, data, len)) {
+		hash_context_free(h);
+		h = NULL;
+	}
+
+	TPL_free(data);
+	return unify_hash_context(q, p3, p3_ctx, h);
+}
+
+static bool bif_crypto_context_hash_2(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,atom_or_var);
+
+	if (!is_hash_context(p1))
+		return throw_hash_context(q, p1, p1_ctx);
+
+	unsigned char digest[TLS_HASH_MAX];
+	size_t n = hash_context_digest((const hash_context*)p1->val_blob->ptr, digest);
+
+	if (!n)
+		return throw_error(q, p1, p1_ctx, "system_error", "crypto_context_hash");
+
+	return unify_digest(q, p2, p2_ctx, digest, n);
+}
+
+// '$crypto_stream_context'(+Stream, +Context0, -Context), for crypto_file_hash/3: the next bytes of a file added, or
+// failure at its end. A piece at a time, so a time limit or a signal is seen between them.
+
+static bool bif_sys_crypto_stream_context_3(query *q)
+{
+	GET_FIRST_ARG(pstr,input_stream_or_alias);
+	GET_NEXT_ARG(p1,any);
+	GET_NEXT_ARG(p2,var);
+	stream *str = &q->pl->streams[get_input_stream(q, pstr)];
+	const size_t piece = 1024*1024;
+
+	if (!is_hash_context(p1))
+		return throw_hash_context(q, p1, p1_ctx);
+
+	unsigned char *buf = TPL_malloc(piece);
+	CHECKED(buf);
+	const size_t len = tpl_read(buf, piece, str);
+	const int err = errno;
+
+	if (!len) {
+		TPL_free(buf);
+
+		if (err == EINTR) {
+			stream_clearerr(str);
+			return throw_read_timeout(q, str);
+		}
+
+		// Not the end, or an unreadable file, such as a directory, would have the hash of an empty one
+
+		if (stream_error(str)) {
+			stream_clearerr(str);
+			return throw_error(q, pstr, pstr_ctx, "system_error", err ? strerror(err) : "read");
+		}
+
+		return false;
+	}
+
+	hash_context *h = hash_context_copy((const hash_context*)p1->val_blob->ptr);
+
+	if (h && !hash_context_add(h, buf, len)) {
+		hash_context_free(h);
+		h = NULL;
+	}
+
+	TPL_free(buf);
+	return unify_hash_context(q, p2, p2_ctx, h);
 }
 
 // Hex text, an atom, a string or a list of codes or chars, two digits of either case to a byte, as SWI's hex_bytes/2
@@ -10538,6 +10852,10 @@ builtins g_other_bifs[] =
 
 #if TPL_FEATURE_TLS
 	{"crypto_data_hash", 3, bif_crypto_data_hash_3, "?string,?string,?list", false, false, BLAH},
+	{"crypto_context_new", 2, bif_crypto_context_new_2, "-blob,?list", false, false, BLAH},
+	{"crypto_data_context", 3, bif_crypto_data_context_3, "+term,+blob,-blob", false, false, BLAH},
+	{"crypto_context_hash", 2, bif_crypto_context_hash_2, "+blob,?string", false, false, BLAH},
+	{"$crypto_stream_context", 3, bif_sys_crypto_stream_context_3, "+stream,+blob,-blob", false, false, BLAH},
 	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
 	{"rsa_sign", 4, bif_rsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},

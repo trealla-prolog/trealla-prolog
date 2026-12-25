@@ -1122,8 +1122,8 @@ Text, grammars and I/O:
 	arithmetic   lsb/2, msb/2, popcount/2, number_to_rational/2,
 	             rational_numerator_denominator/3
 	random       maybe/0-2, random_integer/3, set_random/1
-	crypto       Ed25519 and X25519 over the TLS library, and named elliptic curves
-	             in Prolog: ed25519_sign/4, curve25519_scalar_mult/3,
+	crypto       file hashes, Ed25519 and X25519 over the TLS library, and named elliptic
+	             curves in Prolog: crypto_file_hash/3, ed25519_sign/4, curve25519_scalar_mult/3,
 	             crypto_curve_scalar_mult/4 ...; see Crypto functions
 	uuid         uuidv4/1, uuidv4_string/1, uuid_string/2
 
@@ -1247,6 +1247,9 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `copy_term/2` | `copy_term(+term,?term)` | ISO |
 | `copy_term_nat/2` | `copy_term_nat(+term,?term)` |  |
 | `copy_term_with_attributes/2` | `copy_term_with_attributes(+term,?term)` |  |
+| `crypto_context_hash/2` | `crypto_context_hash(+blob,?string)` |  |
+| `crypto_context_new/2` | `crypto_context_new(-blob,?list)` |  |
+| `crypto_data_context/3` | `crypto_data_context(+term,+blob,-blob)` |  |
 | `crypto_data_decrypt/6` | `crypto_data_decrypt(+term,+atom,+term,+term,-string,+list)` |  |
 | `crypto_data_encrypt/6` | `crypto_data_encrypt(+term,+atom,+term,+term,-string,+list)` |  |
 | `crypto_data_hash/3` | `crypto_data_hash(?string,?string,?list)` |  |
@@ -2270,8 +2273,8 @@ These follow SWI's library(crypto), where the TLS library has what
 they need; an algorithm or cipher it lacks is a domain error. mbed TLS
 has neither BLAKE2, SHA-512/256 nor Ed25519, and wolfSSL no Ed25519,
 X25519 or RIPEMD-160 through its OpenSSL layer, nor GCM IVs under 8
-bytes. As in SWI, Ed25519, X25519 and the named curves need
-`use_module(library(crypto))`; the rest are builtins. They are only
+bytes. As in SWI, Ed25519, X25519, the named curves and
+*crypto_file_hash/3* need `use_module(library(crypto))`; the rest are builtins. They are only
 available when compiled with TLS, except the named curves, which are
 Prolog.
 
@@ -2291,6 +2294,18 @@ optionally *hmac(Key)* where *Key* is an atom or string (taken as
 UTF-8), a list of byte values, or a list of chars...
 
 	crypto_data_hash/3          # crypto_data_hash(+data,-hash,+options)
+
+Data can also be hashed in pieces, with the same options. A context holds
+the hash so far and is never changed: *crypto_data_context/3* gives a new
+one with *Data* added, so two can go on from one. *crypto_file_hash/3*,
+from library(crypto), hashes a file without holding it in memory. It
+hashes the file's bytes, whatever *encoding* says; SWI's needs
+*encoding(octet)* to do so if any is over 127...
+
+	crypto_context_new/2        # crypto_context_new(-context,+options)
+	crypto_data_context/3       # crypto_data_context(+data,+context,-context)
+	crypto_context_hash/2       # crypto_context_hash(+context,-hash)
+	crypto_file_hash/3          # crypto_file_hash(+file,-hash,+options)
 
 *crypto_data_hkdf/4* derives *Length* bytes of key material from
 *Data* by HKDF (RFC 5869), as a list of bytes. The options are

@@ -437,6 +437,65 @@ size_t tls_hash(enum tls_hash algo, const void *key, size_t keylen, const void *
 	return n;
 }
 
+// A tls_hash_ctx is an EVP_MD_CTX. wolfSSL counts an update's bytes in 32 bits.
+
+tls_hash_ctx *tls_hash_new(enum tls_hash algo)
+{
+	const EVP_MD *md = tls_md(algo);
+	EVP_MD_CTX *ctx = md && (EVP_MD_size(md) <= TLS_HASH_MAX) ? EVP_MD_CTX_new() : NULL;
+
+	if (ctx && (EVP_DigestInit_ex(ctx, md, NULL) != 1)) {
+		EVP_MD_CTX_free(ctx);
+		ctx = NULL;
+	}
+
+	ERR_clear_error();
+	return (tls_hash_ctx*)ctx;
+}
+
+bool tls_hash_update(tls_hash_ctx *c, const void *data, size_t len)
+{
+	const unsigned char *p = data;
+	const size_t max = 1 << 30;
+	bool ok = true;
+
+	while (ok && len) {
+		size_t n = len < max ? len : max;
+		ok = EVP_DigestUpdate((EVP_MD_CTX*)c, p, n) == 1;
+		p += n;
+		len -= n;
+	}
+
+	ERR_clear_error();
+	return ok;
+}
+
+tls_hash_ctx *tls_hash_copy(const tls_hash_ctx *c)
+{
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+
+	if (ctx && (EVP_MD_CTX_copy_ex(ctx, (const EVP_MD_CTX*)c) != 1)) {
+		EVP_MD_CTX_free(ctx);
+		ctx = NULL;
+	}
+
+	ERR_clear_error();
+	return (tls_hash_ctx*)ctx;
+}
+
+size_t tls_hash_final(tls_hash_ctx *c, unsigned char *out)
+{
+	unsigned n = 0;
+	const bool ok = EVP_DigestFinal_ex((EVP_MD_CTX*)c, out, &n) == 1;
+	ERR_clear_error();
+	return ok ? n : 0;
+}
+
+void tls_hash_free(tls_hash_ctx *c)
+{
+	EVP_MD_CTX_free((EVP_MD_CTX*)c);
+}
+
 bool tls_pbkdf2(enum tls_hash algo, const void *pw, size_t pwlen, const void *salt, size_t saltlen, unsigned iterations, unsigned char *out, size_t len)
 {
 	const EVP_MD *md = tls_md(algo);

@@ -758,6 +758,9 @@ safe_primitive(sre_subst(_,_,_,_)).
 safe_primitive(sre_substp(_,_,_,_)).
 safe_primitive(sre_subst_all(_,_,_,_)).
 safe_primitive(crypto_data_hash(_,_,_)).
+safe_primitive(crypto_context_new(_,_)).
+safe_primitive(crypto_data_context(_,_,_)).
+safe_primitive(crypto_context_hash(_,_)).
 safe_primitive(crypto_data_hkdf(_,_,_,_)).
 safe_primitive(crypto_password_hash(_,_)).
 safe_primitive(crypto_password_hash(_,_,_)).
