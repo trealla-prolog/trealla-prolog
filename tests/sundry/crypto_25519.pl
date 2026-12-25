@@ -61,12 +61,20 @@ tests([
 ]).
 
 errs([
-	seed_length-ed25519_seed_keypair([1,2,3], _)-domain_error(bytes(32), [1,2,3]),
-	not_hex-ed25519_keypair_public_key(foo, _)-domain_error(hex_encoding, foo),
+	% an error names a secret, and doesn't hold it
+	seed_length-ed25519_seed_keypair([1,2,3], _)-domain_error(bytes(32), seed),
+	seed_not_bytes-ed25519_seed_keypair([1,256], _)-type_error(byte, seed),
+	var_seed-ed25519_seed_keypair(_, _)-instantiation_error,
+	not_hex-ed25519_keypair_public_key(foo, _)-domain_error(hex_encoding, key_pair),
+	pair_length-ed25519_sign('0102', "x", _, [])-domain_error(bytes(83), key_pair),
+	other_key-ed25519_sign(private_key(ec("01", "04", prime256v1)), "x", _, [])-type_error(string, key_pair),
+	verify_with_pair-(kp(KP), ed25519_verify(KP, abc, '00', []))-domain_error(bytes(32), public_key),
+	verify_with_private_key-(kp(KP), ed25519_verify(private_key(ed25519(KP)), abc, '00', []))-type_error(string, public_key),
+	scalar_length-curve25519_scalar_mult('0102', '09', _)-domain_error(bytes(32), scalar),
 	signature_length-(pub(P), ed25519_verify(P, abc, '00', []))-domain_error(bytes(64), '00'),
 	encoding-(kp(KP), ed25519_sign(KP, "x", _, [encoding(foo)]))-domain_error(encoding, foo),
-	negative-curve25519_scalar_mult(-1, '09', _)-type_error(nonneg, -1),
-	too_big-(X is 2^256, curve25519_scalar_mult(X, '09', _))-domain_error(bytes(32), _),
+	negative-curve25519_scalar_mult(-1, '09', _)-type_error(nonneg, scalar),
+	too_big-(X is 2^256, curve25519_scalar_mult(X, '09', _))-domain_error(bytes(32), scalar),
 	point_length-(seed(S), curve25519_scalar_mult(S, '09', _))-domain_error(bytes(32), '09')
 ]).
 

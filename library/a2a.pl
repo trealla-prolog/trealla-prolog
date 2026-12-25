@@ -80,9 +80,9 @@
 %			tokens(...) names it, or default; it needs token(Token) or tokens(...), and the card then says
 %			extendedAgentCard
 %	url(URL)		the endpoint the card names, else the request's scheme, host and port, and Path
-%	sign(Key, Opts)	the card and the extended card signed with Key, private_key(ec(D, Q, Curve)) as
-%			load_private_key/3 gives it, Curve prime256v1, secp384r1 or secp521r1, as ES256, ES384 or ES512;
-%			Opts holds kid(Kid) and may hold jku(URL). It needs url(URL) and a TLS build; given more than once,
+%	sign(Key, Opts)	the card and the extended card signed with Key, as load_private_key/3 gives it:
+%			private_key(ec(D, Q, Curve)), Curve prime256v1, secp384r1 or secp521r1, as ES256, ES384 or ES512,
+%			or an RSA key, private_key(rsa(...)), of 2048 bits or more, as RS256; Opts holds kid(Kid) and may hold jku(URL). It needs url(URL) and a TLS build; given more than once,
 %			each key signs
 %	bindings(Bs)	the bindings served and listed in the card, in that order, a non-empty list of jsonrpc and
 %			http_json; [jsonrpc, http_json] unless given
@@ -217,9 +217,10 @@
 % over https, else raising permission_error(send, a2a_token, URL); timeout(Secs) for each read, 300 unless given, or
 % infinite; history_length(N), which CancelTask doesn't take, so a2a_cancel/4 cuts the history it gives; and for
 % SendMessage context(Id) and task(Id), the context and the task the message continues, return_immediately(Bool) and
-% accepted_output_modes(Types); and keys([Kid-Key, ...]), each Key public_key(ec(-, Q, Curve)) as load_public_key/2
-% gives it, for a card and an extended card one of them signed: one of its signatures must name a listed Kid, have
-% the algorithm that key's curve has, and verify, else permission_error(trust, a2a_card, URL); the card is then read
+% accepted_output_modes(Types); and keys([Kid-Key, ...]), each Key public_key(ec(-, Q, Curve)), or an RSA one of 2048
+% bits or more, as load_public_key/2 gives it, for a card and an extended card one of them signed: one of its
+% signatures must name a listed Kid, have the algorithm that key's curve has, or for an RSA key RS256, RS384 or RS512,
+% and verify, else permission_error(trust, a2a_card, URL); the card is then read
 % from the form that signature is over, so a field A2A's schema hasn't, such as the 0.3 keys the SDK's server adds,
 % isn't used, nor an empty field the SDK's form leaves out when that is the form. An actor or a tool takes them but
 % those of one message: context, task and return_immediately. A JSON-RPC error raises a2a_error(Code, Message), with
@@ -243,10 +244,10 @@
 
 a2a_serve(Transport, MAgent, Options) :-
 	Ctx = a2a_serve/3,
-	must_be(list, Options),
-	maplist(mcp:known_option(Ctx, a2a_option, [ask_timeout/1, bindings/1, card/1, extended_card/1, keep/2, keep_alive/1,
+	keys_unshown(must_be(list, Options)),
+	keys_unshown(maplist(mcp:known_option(Ctx, a2a_option, [ask_timeout/1, bindings/1, card/1, extended_card/1, keep/2, keep_alive/1,
 		max_body/1, max_spawned/1, max_tasks/1, member_timeout/1, origins/1, path/1, push/1, sign/2, ssl/1,
-		started/1, timeout/1, token/1, tokens/1, turns/1, url/1]), Options),
+		started/1, timeout/1, token/1, tokens/1, turns/1, url/1]), Options)),
 	(	var(Transport) -> throw(error(instantiation_error, Ctx))
 	;	Transport = http(Port) -> must_be(integer, Port)
 	;	throw(error(domain_error(a2a_transport, Transport), Ctx))
@@ -553,8 +554,47 @@ curve_alg(prime256v1, "ES256", sha256, 32).
 curve_alg(secp384r1, "ES384", sha384, 48).
 curve_alg(secp521r1, "ES512", sha512, 66).
 
-% The sign(Key, Options) options as signer(Protected, Key, Hash, N), Protected the header in base64url. Signing needs
-% url(URL), as a card named by the request's Host would have the server sign whatever URL a client named.
+% The algorithms an RSA key may verify, each with its hash. It signs as the first, the one RFC 7518 recommends.
+
+rsa_alg("RS256", sha256).
+rsa_alg("RS384", sha384).
+rsa_alg("RS512", sha512).
+
+% An RSA key in F, private_key or public_key, and its modulus N, of at least the 2048 bits RFC 7518 asks for.
+
+rsa_key(Key, F, N) :-
+	nonvar(Key), functor(Key, F, 1), arg(1, Key, R),
+	nonvar(R), functor(R, rsa, 8), arg(1, R, N), nonvar(N),
+	catch(hex_bytes(N, Bs0), error(_, _), fail),
+	drop_zeros(Bs0, [B|Bs]),
+	length(Bs, L), 8 * L + msb(B) + 1 >= 2048.
+
+% A key as an error names it: a private key by its kind alone, as ec or rsa, as an error may be logged.
+
+key_named(Key, Kind) :-
+	(	nonvar(Key), Key = private_key(K), nonvar(K), functor(K, Kind0, A), A > 0 -> Kind = Kind0
+	;	Kind = Key
+	).
+
+% Goal, each private key in an error it raises named so, as in sign(private_key(ec)).
+
+:- meta_predicate(keys_unshown(0)).
+
+keys_unshown(Goal) :-
+	catch(Goal, error(E, Ctx), true),
+	(	var(E) -> true
+	;	unshown(E, E1), throw(error(E1, Ctx))
+	).
+
+unshown(T, T1) :-
+	(	T = private_key(K), nonvar(K) -> key_named(T, K1), (K1 == T -> T1 = T ; T1 = private_key(K1))
+	;	compound(T), acyclic_term(T) -> T =.. [F|As], maplist(unshown, As, As1), T1 =.. [F|As1]
+	;	T1 = T
+	).
+
+% The sign(Key, Options) options as signer(Protected, Key, Hash, N), Protected the header in base64url and N the
+% length of r and of s, or rsa. Signing needs url(URL), as a card named by the request's Host would have the server
+% sign whatever URL a client named.
 
 sign_options(Os, Url, Ctx, Signers) :-
 	findall(K-SOs, member(sign(K, SOs), Os), KOs),
@@ -568,8 +608,11 @@ sign_options(Os, Url, Ctx, Signers) :-
 signer(Ctx, Key-Os, signer(H64, Key, Hash, N)) :-
 	(	nonvar(Key), Key = private_key(ec(_, _, C)), atom(C), curve_alg(C, Alg, Hash, N),
 		catch(ecdsa_sign(Key, "01", _, []), error(_, _), fail) -> true
+	;	rsa_key(Key, private_key, _), once(rsa_alg(Alg, Hash)), N = rsa,
+		crypto_data_hash("", D, [algorithm(Hash)]),
+		catch(rsa_sign(Key, D, _, [type(Hash)]), error(_, _), fail) -> true
 	;	var(Key) -> throw(error(instantiation_error, Ctx))
-	;	throw(error(domain_error(a2a_signing_key, Key), Ctx))
+	;	key_named(Key, Kind), throw(error(domain_error(a2a_signing_key, Kind), Ctx))
 	),
 	must_be(list, Os),
 	(	member(O, Os), \+ (nonvar(O), functor(O, F, 1), memberchk(F, [kid, jku])) ->
@@ -598,8 +641,9 @@ signed(Signers, pairs(Fs), pairs(Fs1)) :-
 signature(P64, signer(H64, Key, Hash, N), pairs([string("protected")-string(H64), string("signature")-string(S64)])) :-
 	append([H64, ".", P64], In),
 	crypto_data_hash(In, D, [algorithm(Hash)]),
-	ecdsa_sign(Key, D, Der, []),
-	der_raw(Der, N, Raw),
+	(	N == rsa -> rsa_sign(Key, D, Hex, [type(Hash)]), hex_bytes(Hex, Raw)
+	;	ecdsa_sign(Key, D, Der, []), der_raw(Der, N, Raw)
+	),
 	maplist(char_code, Cs, Raw),
 	b64url_bytes(Cs, S64).
 
@@ -753,8 +797,9 @@ u_escape(X, ['\\', u|Hs], T) :-
 	format(chars(H4), "~|~`0t~16r~4+", [X]),
 	append(H4, T, Hs).
 
-% A card's signatures as signed(Sigs, P64s, J), for trusted/4: each of the first 32 signatures sig(Kid, Alg, H64, Der),
-% its header in base64url and its signature as DER for ecdsa_verify/4, and the card's forms View-P64 in base64url. A
+% A card's signatures as signed(Sigs, P64s, J), for trusted/4: each of the first 32 signatures sig(Kid, Alg, H64, Hex),
+% its header in base64url and its signature in hex, as DER for ecdsa_verify/4 or as it is for rsa_verify/4, and the
+% card's forms View-P64 in base64url. A
 % signature that can't be read is left out, and a card that can't be made canonical has none. Nothing is hashed
 % here: trusted/4 hashes only for a signature whose kid and algorithm a key has.
 
@@ -767,26 +812,28 @@ card_sigs(J, signed(Sigs, P64s, J)) :-
 	;	Sigs = [], P64s = []
 	).
 
-sig_in(pairs(Fs), sig(Kid, Alg, H64, Der)) :-
+sig_in(pairs(Fs), sig(Kid, Alg, H64, Hex)) :-
 	memberchk(string("protected")-string(H64), Fs),
 	memberchk(string("signature")-string(S64), Fs),
 	b64url_json(H64, pairs(Hd)),
 	memberchk(string("alg")-string(Alg), Hd),
 	memberchk(string("kid")-string(Kid), Hd),
-	curve_alg(_, A, _, N), A == Alg, !,
+	(curve_alg(_, A, _, N) ; rsa_alg(A, _), N = rsa), A == Alg, !,
 	b64_decode(S64, Raw),
-	length(Raw, L), L =:= 2 * N,
 	maplist(char_code, Raw, Bs),
-	raw_der(Bs, N, Der).
+	(	N == rsa -> hex_bytes(Hex, Bs)
+	;	length(Bs, L), L =:= 2 * N,
+		raw_der(Bs, N, Hex)
+	).
 
-% keys(Keys) as [Kid-key(Alg, Key), ...], or none.
+% keys(Keys) as [Kid-key(Alg, Key), ...], Alg rsa for an RSA key, or none.
 
 keys_(Os, Ctx, Keys) :-
 	(	memberchk(keys(Ks), Os) ->
 		(	predicate_property(ecdsa_verify(_, _, _, _), built_in) -> true
 		;	throw(error(existence_error(procedure, ecdsa_verify/4), Ctx))
 		),
-		must_be(list, Ks),
+		keys_unshown(must_be(list, Ks)),
 		maplist(key_in(Ctx), Ks, Keys)
 	;	Keys = none
 	).
@@ -794,26 +841,37 @@ keys_(Os, Ctx, Keys) :-
 key_in(Ctx, P, Kid-key(Alg, Key)) :-
 	(	nonvar(P), P = K0-Key -> true
 	;	var(P) -> throw(error(instantiation_error, Ctx))
-	;	throw(error(type_error(pair, P), Ctx))
+	;	key_named(P, Kind0), throw(error(type_error(pair, Kind0), Ctx))
 	),
 	llm:text_(K0, Kid, Ctx),
 	(	nonvar(Key), Key = public_key(ec(_, _, C)), atom(C), curve_alg(C, Alg, _, _),
 		catch((ecdsa_verify(Key, "01", "3006020101020101", []) ; true), error(_, _), fail) -> true
+	;	rsa_key(Key, public_key, N), Alg = rsa,
+		crypto_data_hash("", D, []),
+		catch((rsa_verify(Key, D, N, []) ; true), error(_, _), fail) -> true
 	;	var(Key) -> throw(error(instantiation_error, Ctx))
-	;	throw(error(domain_error(a2a_key, Key), Ctx))
+	;	key_named(Key, Kind), throw(error(domain_error(a2a_key, Kind), Ctx))
 	).
 
+% The hash of a signature's algorithm, if it is one for a key of Alg0, and whether the key verifies it.
+
+sig_hash(rsa, Alg, Hash) :- !, rsa_alg(A, Hash), A == Alg.
+sig_hash(Alg0, Alg, Hash) :- Alg0 == Alg, curve_alg(_, A, Hash, _), A == Alg.
+
+sig_verified(rsa, Key, Hash, H, Hex) :- !, rsa_verify(Key, H, Hex, [type(Hash)]).
+sig_verified(_, Key, _, H, Hex) :- ecdsa_verify(Key, H, Hex, []).
+
 % The card and agent a key keys(Keys) names vouches for: read from the view whose form a signature of it verifies
-% over, with the algorithm the key's curve has, else permission_error(trust, a2a_card, URL).
+% over, with an algorithm for that key, else permission_error(trust, a2a_card, URL).
 
 trusted(Keys, signed(Sigs, P64s, J), URL, Ctx, Card, A) :-
-	(	member(sig(Kid, Alg, H64, Der), Sigs),
-		member(K-key(Alg0, Key), Keys), K == Kid, Alg0 == Alg,
-		curve_alg(_, Alg1, Hash, _), Alg1 == Alg,
+	(	member(sig(Kid, Alg, H64, Hex), Sigs),
+		member(K-key(Alg0, Key), Keys), K == Kid,
+		sig_hash(Alg0, Alg, Hash),
 		member(View-P64, P64s),
 		append([H64, ".", P64], In),
 		crypto_data_hash(In, H, [algorithm(Hash)]),
-		ecdsa_verify(Key, H, Der, []) -> true
+		sig_verified(Alg0, Key, Hash, H, Hex) -> true
 	;	throw(error(permission_error(trust, a2a_card, URL), Ctx))
 	),
 	card_view(View, J, V),

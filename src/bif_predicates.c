@@ -5604,6 +5604,22 @@ static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, 
 	return *out ? true : sha_fail(e, "resource_error", "memory", p1, p1_ctx);
 }
 
+// The same for a secret, a key or a password. An error may well be logged, so what it holds is name, not any of the
+// text; tmp is for it to refer to.
+
+static bool secret_text(query *q, const char *name, cell *p1, pl_ctx p1_ctx, bool octet, char **out, size_t *outlen, cell *tmp, sha_err *e)
+{
+	if (sha_text(q, p1, p1_ctx, octet, out, outlen, e))
+		return true;
+
+	if (!is_var(e->c)) {
+		make_atom(tmp, new_atom(q->pl, name));
+		e->c = tmp, e->c_ctx = q->st.cur_ctx;
+	}
+
+	return false;
+}
+
 // The digest of data with algorithm sha (1, 256, 384 or 512), an HMAC when key isn't NULL: its length, 0 on failure.
 
 static size_t sha_digest(unsigned sha, const char *key, size_t keylen, const char *data, size_t len, unsigned char *out)
@@ -5685,8 +5701,9 @@ static bool bif_hmac_sha_4(query *q)
 	char *key = NULL, *data;
 	size_t keylen, len;
 	sha_err e;
+	cell tmp;
 
-	if (!sha_text(q, p1, p1_ctx, true, &key, &keylen, &e) || !sha_text(q, p2, p2_ctx, true, &data, &len, &e)) {
+	if (!secret_text(q, "key", p1, p1_ctx, true, &key, &keylen, &tmp, &e) || !sha_text(q, p2, p2_ctx, true, &data, &len, &e)) {
 		TPL_free(key);
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 	}
@@ -5817,6 +5834,20 @@ static const char *hmac_key(query *q, cell *k, pl_ctx k_ctx, char **key, size_t 
 	return *key ? NULL : "resource_error";
 }
 
+// domain_error(hash_option, Option), but of an hmac, whose argument is a key, only its name.
+
+static bool throw_hash_option(query *q, cell *h, pl_ctx h_ctx)
+{
+	cell tmp;
+
+	if (is_compound(h) && !CMP_STRING_TO_CSTR(q, h, "hmac")) {
+		make_atom(&tmp, h->val_off);
+		h = &tmp, h_ctx = q->st.cur_ctx;
+	}
+
+	return throw_error(q, h, h_ctx, "domain_error", "hash_option");
+}
+
 // The digests crypto_data_hash/3 and crypto_data_hkdf/4 take, by SWI-Prolog's names, and Scryer's sha512_256.
 
 static const struct { const char *name; enum tls_hash algo; } g_digests[] = {
@@ -5909,14 +5940,14 @@ static bool bif_crypto_data_hash_3(query *q)
 				else if (err && !strcmp(err, "resource_error"))
 					return throw_error(q, arg, arg_ctx, err, "memory");
 				else if (err)
-					return throw_error(q, h, h_ctx, err, "hash_option");
+					return throw_hash_option(q, h, h_ctx);
 			} else {
 				TPL_free(key);
-				return throw_error(q, h, h_ctx, "domain_error", "hash_option");
+				return throw_hash_option(q, h, h_ctx);
 			}
 		} else {
 			TPL_free(key);
-			return throw_error(q, h, h_ctx, "domain_error", "hash_option");
+			return throw_hash_option(q, h, h_ctx);
 		}
 
 		p3 = PROLOG_LIST_TAIL(p3);
@@ -6087,6 +6118,33 @@ static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx
 	return encoded_data(q, data, data_ctx, opts, opts_ctx, "hex", out, outlen, e);
 }
 
+// domain_error(private_key, K) or public_key, for a key that won't do. An error may well be logged, so of a private key
+// it names only the kind, as ec or rsa, and none of its parts. tmp is for the error to refer to.
+
+static bool key_fail(query *q, cell *k, pl_ctx k_ctx, bool private, cell *tmp, sha_err *e)
+{
+	if (is_compound(k) && (get_arity(k) == 1) && !CMP_STRING_TO_CSTR(q, k, "private_key")) {
+		cell *c = deref(q, k+1, k_ctx);
+
+		if (is_compound(c)) {
+			make_atom(tmp, c->val_off);
+			k = tmp, k_ctx = q->st.cur_ctx;
+		}
+	}
+
+	return sha_fail(e, "domain_error", private ? "private_key" : "public_key", k, k_ctx);
+}
+
+// The same in place of an error over the text of a private key's part, as that is what it holds.
+
+static bool key_part_fail(query *q, cell *k, pl_ctx k_ctx, bool private, cell *tmp, sha_err *e)
+{
+	if (!strcmp(e->type, "domain_error") || (private && !strcmp(e->type, "type_error")))
+		return key_fail(q, k, k_ctx, private, tmp, e);
+
+	return false;
+}
+
 // private_key(ec(Private, Public, Curve)), or public_key(ec(_, Public, Curve)), as load_private_key/3 and
 // load_public_key/2 give them: the curve's name and, for a private key, the scalar padded to the curve's length, which
 // must be below the curve's order, and for a public one the point. A private key's point isn't needed to sign. The
@@ -6094,7 +6152,7 @@ static bool ecdsa_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_ctx
 
 typedef struct { const char *curve; size_t n, privlen, publen; unsigned char priv[TLS_EC_SCALAR_MAX], pub[TLS_EC_POINT_MAX]; } ec_key;
 
-static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *key, sha_err *e)
+static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *key, cell *tmp, sha_err *e)
 {
 	static const struct { const char *name; size_t bytes; const char *order; } curves[] = {
 		{"prime256v1", 32, "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"},
@@ -6109,7 +6167,7 @@ static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *k
 		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", k, k_ctx);
 
 	if (!is_compound(k) || (get_arity(k) != 1) || CMP_STRING_TO_CSTR(q, k, what))
-		return sha_fail(e, "domain_error", what, k, k_ctx);
+		return key_fail(q, k, k_ctx, private, tmp, e);
 
 	cell *ec = deref(q, k+1, k_ctx);
 	pl_ctx ec_ctx = q->latest_ctx;
@@ -6118,7 +6176,7 @@ static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *k
 		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", ec, ec_ctx);
 
 	if (!is_compound(ec) || (get_arity(ec) != 3) || CMP_STRING_TO_CSTR(q, ec, "ec"))
-		return sha_fail(e, "domain_error", what, k, k_ctx);
+		return key_fail(q, k, k_ctx, private, tmp, e);
 
 	cell *a1 = ec+1, *a2 = a1+a1->num_cells, *a3 = a2+a2->num_cells;
 	cell *d = deref(q, a1, ec_ctx);
@@ -6156,11 +6214,11 @@ static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *k
 			memcpy(key->pub, b, len), key->publen = len;
 
 		TPL_free(b);
-		return ok ? true : sha_fail(e, "domain_error", what, k, k_ctx);
+		return ok ? true : key_fail(q, k, k_ctx, private, tmp, e);
 	}
 
 	if (!hex_text_(q, d, d_ctx, true, &b, &len, e))
-		return false;
+		return key_part_fail(q, k, k_ctx, true, tmp, e);
 
 	size_t skip = 0;
 
@@ -6189,7 +6247,7 @@ static bool ec_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, ec_key *k
 		ok = i + 1 < key->n;					// the order itself isn't a key
 	}
 
-	return ok ? true : sha_fail(e, "domain_error", what, k, k_ctx);
+	return ok ? true : key_fail(q, k, k_ctx, private, tmp, e);
 }
 
 // ecdsa_sign(+Key, +Data, -Signature, +Options), as SWI's library(crypto): Signature is the DER signature of Data,
@@ -6205,7 +6263,8 @@ static bool bif_ecdsa_sign_4(query *q)
 	unsigned char *data = NULL, sig[TLS_ECDSA_SIG_MAX];
 	size_t len = 0, n = 0;
 	sha_err e;
-	bool ok = ec_key_term(q, p1, p1_ctx, true, &key, &e) && ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e);
+	cell tmp;
+	bool ok = ec_key_term(q, p1, p1_ctx, true, &key, &tmp, &e) && ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e);
 	bool data_ok = ok && tls_ecdsa_data_ok(key.curve, data, len);
 
 	if (data_ok)
@@ -6220,8 +6279,10 @@ static bool bif_ecdsa_sign_4(query *q)
 	if (!data_ok)
 		return throw_error(q, p2, p2_ctx, "representation_error", "ecdsa_data");
 
-	if (!n)
-		return throw_error(q, p1, p1_ctx, "domain_error", "private_key");
+	if (!n) {
+		key_fail(q, p1, p1_ctx, true, &tmp, &e);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
 
 	return unify_hex(q, p3, p3_ctx, sig, n);
 }
@@ -6239,8 +6300,9 @@ static bool bif_ecdsa_verify_4(query *q)
 	unsigned char *data, *sig;
 	size_t len, siglen;
 	sha_err e;
+	cell tmp;
 
-	if (!ec_key_term(q, p1, p1_ctx, false, &key, &e) || !ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e))
+	if (!ec_key_term(q, p1, p1_ctx, false, &key, &tmp, &e) || !ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
 	if (!hex_text(q, p3, p3_ctx, &sig, &siglen, &e)) {
@@ -6264,11 +6326,315 @@ static bool bif_ecdsa_verify_4(query *q)
 	return ok == 1;
 }
 
-// '$load_ec_key'(+Bytes, +Password, +Private, -Kind, -Curve, -PrivateHex, -PublicHex), for load_private_key/3 and
-// load_public_key/2: Kind ec with the rest bound, or a kind with them unbound, ec for another curve; fails if Bytes
-// holds no key.
+// RSA keys are private_key(rsa(N, E, D, P, Q, DP, DQ, QI)) and public_key(rsa(N, E, -, -, -, -, -, -)), each part hex,
+// as SWI's load_private_key/3 and load_public_key/2 give them. The TLS library takes and gives them as PKCS#1 DER (RFC
+// 8017, A.1), a sequence of the same integers in the same order, after a version in a private key.
 
-static bool bif_sys_load_ec_key_7(query *q)
+#define RSA_PARTS 8
+
+static size_t der_header(unsigned char *out, int tag, size_t len)
+{
+	size_t n = 0;
+	out[n++] = (unsigned char)tag;
+
+	if (len > 255)
+		out[n++] = 0x82, out[n++] = (unsigned char)(len >> 8);
+	else if (len > 127)
+		out[n++] = 0x81;
+
+	out[n++] = (unsigned char)len;
+	return n;
+}
+
+static bool der_open(const unsigned char **p, const unsigned char *end, int tag, size_t *len)
+{
+	const unsigned char *s = *p;
+
+	if (((end - s) < 2) || (*s++ != tag))
+		return false;
+
+	size_t n = *s++;
+
+	if (n > 127) {
+		size_t k = n & 127;
+
+		if (!k || (k > 2) || ((size_t)(end - s) < k))
+			return false;
+
+		for (n = 0; k; k--)
+			n = (n << 8) | *s++;
+	}
+
+	if ((size_t)(end - s) < n)
+		return false;
+
+	*p = s;
+	*len = n;
+	return true;
+}
+
+// The DER of a key given as a term into *der, which the caller wipes and frees, and its modulus's length into *bytes.
+
+static bool rsa_key_term(query *q, cell *k, pl_ctx k_ctx, bool private, unsigned char **der, size_t *derlen, size_t *bytes, cell *tmp, sha_err *e)
+{
+	const char *what = private ? "private_key" : "public_key";
+
+	if (is_var(k))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", k, k_ctx);
+
+	if (!is_compound(k) || (get_arity(k) != 1) || CMP_STRING_TO_CSTR(q, k, what))
+		return key_fail(q, k, k_ctx, private, tmp, e);
+
+	cell *rsa = deref(q, k+1, k_ctx);
+	pl_ctx rsa_ctx = q->latest_ctx;
+
+	if (is_var(rsa))
+		return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", rsa, rsa_ctx);
+
+	if (!is_compound(rsa) || (get_arity(rsa) != RSA_PARTS) || CMP_STRING_TO_CSTR(q, rsa, "rsa"))
+		return key_fail(q, k, k_ctx, private, tmp, e);
+
+	unsigned char *b[RSA_PARTS] = {0};
+	size_t len[RSA_PARTS] = {0}, skip[RSA_PARTS] = {0};
+	unsigned parts = private ? RSA_PARTS : 2, i;
+	size_t body = private ? 3 : 0;
+	bool ok = true;
+	cell *c = rsa+1;
+
+	for (i = 0; ok && (i < parts); i++, c += c->num_cells) {
+		cell *a = deref(q, c, rsa_ctx);
+		pl_ctx a_ctx = q->latest_ctx;
+
+		if (is_atom(a) && !CMP_STRING_TO_CSTR(q, a, "-"))
+			ok = key_fail(q, k, k_ctx, private, tmp, e);
+		else
+			ok = hex_text_(q, a, a_ctx, true, &b[i], &len[i], e) || key_part_fail(q, k, k_ctx, private, tmp, e);
+
+		if (!ok)
+			break;
+
+		while ((skip[i] < len[i]) && !b[i][skip[i]])
+			skip[i]++;
+
+		size_t n = len[i] - skip[i];
+
+		if (!n || (n > TLS_RSA_MAX) || (n > (len[0] - skip[0])))		// none is zero, or longer than the modulus
+			ok = key_fail(q, k, k_ctx, private, tmp, e);
+		else {
+			unsigned char hdr[4];
+			n += b[i][skip[i]] >> 7;
+			body += der_header(hdr, 2, n) + n;
+		}
+	}
+
+	if (ok && !(*der = TPL_malloc(body + 4)))
+		ok = sha_fail(e, "resource_error", "memory", k, k_ctx);
+
+	if (ok) {
+		unsigned char *p = *der;
+		p += der_header(p, 0x30, body);
+
+		if (private)
+			memcpy(p, "\x02\x01\x00", 3), p += 3;
+
+		for (i = 0; i < parts; i++) {
+			size_t n = len[i] - skip[i], pad = b[i][skip[i]] >> 7;	// a 0 keeps it from reading as negative
+			p += der_header(p, 2, n + pad);
+
+			if (pad)
+				*p++ = 0;
+
+			memcpy(p, b[i] + skip[i], n);
+			p += n;
+		}
+
+		*derlen = (size_t)(p - *der);
+		*bytes = len[0] - skip[0];
+	}
+
+	for (i = 0; i < parts; i++) {
+		if (b[i])
+			tls_cleanse(b[i], len[i]*2);
+
+		TPL_free(b[i]);
+	}
+
+	return ok;
+}
+
+// Whether DER is a key rsa_key_term() could write: a private key of more than two primes isn't.
+
+static bool rsa_parts(const unsigned char *der, size_t derlen, bool private, const unsigned char *part[], size_t len[])
+{
+	const unsigned char *p = der, *end = der + derlen;
+	size_t n;
+
+	if (!der_open(&p, end, 0x30, &n))
+		return false;
+
+	end = p + n;
+
+	if (private && (!der_open(&p, end, 2, &n) || (n != 1) || *p++))
+		return false;
+
+	for (unsigned i = 0; i < (private ? RSA_PARTS : 2); i++) {
+		if (!der_open(&p, end, 2, &n))
+			return false;
+
+		for (part[i] = p, len[i] = n, p += n; (len[i] > 1) && !*part[i]; part[i]++)
+			len[i]--;
+	}
+
+	return p == end;
+}
+
+static bool crypto_option(query *q, cell *l, pl_ctx l_ctx, const char *name, cell **arg, pl_ctx *arg_ctx);
+
+// type(T), the digest Data was made by, sha256 if not given or unbound, when *type is left for the caller to bind.
+
+static bool rsa_type(query *q, cell *opts, pl_ctx opts_ctx, enum tls_hash *algo, size_t *size, cell **type, pl_ctx *type_ctx, sha_err *e)
+{
+	static const struct { const char *name; enum tls_hash algo; size_t size; } types[] = {
+		{"sha1", TLS_SHA1, 20}, {"sha224", TLS_SHA224, 28}, {"sha256", TLS_SHA256, 32}, {"sha384", TLS_SHA384, 48},
+		{"sha512", TLS_SHA512, 64}, {NULL, TLS_SHA256, 0}
+	};
+
+	*algo = TLS_SHA256;
+	*size = 32;
+	*type = NULL;
+	cell *arg;
+	pl_ctx arg_ctx;
+
+	if (!crypto_option(q, opts, opts_ctx, "type", &arg, &arg_ctx))
+		return true;
+
+	*type = arg;
+	*type_ctx = arg_ctx;
+
+	if (is_var(arg))
+		return true;
+
+	for (int i = 0; is_atom(arg) && types[i].name; i++) {
+		if (!CMP_STRING_TO_CSTR(q, arg, types[i].name)) {
+			*algo = types[i].algo;
+			*size = types[i].size;
+			return true;
+		}
+	}
+
+	return sha_fail(e, "domain_error", "digest_type", arg, arg_ctx);
+}
+
+static bool unify_rsa_type(query *q, cell *type, pl_ctx type_ctx)
+{
+	if (!type || !is_var(type))
+		return true;
+
+	cell tmp;
+	make_atom(&tmp, new_atom(q->pl, "sha256"));
+	return unify(q, type, type_ctx, &tmp, q->st.cur_ctx);
+}
+
+// rsa_sign(+Key, +Data, -Signature, +Options), as SWI's library(crypto): Signature is the PKCS#1 v1.5 signature, a
+// string of hex, of Data, which is a hash made already, by the algorithm type(T) names: sha1, sha224, sha256 (the
+// default), sha384 or sha512. encoding(Enc) says how Data is read, hex unless given, octet, utf8 or text.
+
+static bool bif_rsa_sign_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	unsigned char *key, *data;
+	size_t keylen, bytes, len, size;
+	enum tls_hash algo;
+	cell *type;
+	pl_ctx type_ctx = 0;
+	sha_err e;
+	cell tmp;
+
+	if (!rsa_type(q, p4, p4_ctx, &algo, &size, &type, &type_ctx, &e) || !ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (len != size) {
+		TPL_free(data);
+		return throw_error(q, p2, p2_ctx, "domain_error", "digest_length");
+	}
+
+	if (!rsa_key_term(q, p1, p1_ctx, true, &key, &keylen, &bytes, &tmp, &e)) {
+		TPL_free(data);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	unsigned char *sig = TPL_malloc(TLS_RSA_MAX);
+	int n = sig ? tls_rsa_sign(algo, key, keylen, data, len, sig) : 0;
+	tls_cleanse(key, keylen);
+	TPL_free(key);
+	TPL_free(data);
+	CHECKED(sig);
+
+	if (n <= 0) {
+		TPL_free(sig);
+
+		if (n < 0)
+			return throw_error(q, type ? type : p4, type ? type_ctx : p4_ctx, "domain_error", "digest_type");
+
+		key_fail(q, p1, p1_ctx, true, &tmp, &e);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	bool ok = unify_hex(q, p3, p3_ctx, sig, (size_t)n) && unify_rsa_type(q, type, type_ctx);
+	TPL_free(sig);
+	return ok;
+}
+
+// rsa_verify(+Key, +Data, +Signature, +Options), as SWI's library(crypto): true if Signature, hex, is Data's under Key,
+// with the options of rsa_sign/4. Data or a signature of the wrong length fails.
+
+static bool bif_rsa_verify_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,list_or_nil);
+	unsigned char *key, *data, *sig;
+	size_t keylen, bytes, len, siglen, size;
+	enum tls_hash algo;
+	cell *type;
+	pl_ctx type_ctx = 0;
+	sha_err e;
+	cell tmp;
+
+	if (!rsa_type(q, p4, p4_ctx, &algo, &size, &type, &type_ctx, &e) || !ecdsa_data(q, p2, p2_ctx, p4, p4_ctx, &data, &len, &e))
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+
+	if (!hex_text(q, p3, p3_ctx, &sig, &siglen, &e)) {
+		TPL_free(data);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	if (!rsa_key_term(q, p1, p1_ctx, false, &key, &keylen, &bytes, &tmp, &e)) {
+		TPL_free(data);
+		TPL_free(sig);
+		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
+	}
+
+	int ok = (len == size) && (siglen == bytes) ? tls_rsa_verify(algo, key, keylen, data, len, sig, siglen) : 0;
+	TPL_free(key);
+	TPL_free(data);
+	TPL_free(sig);
+
+	if (ok < 0)
+		return throw_error(q, p1, p1_ctx, "domain_error", "public_key");
+
+	return (ok == 1) && unify_rsa_type(q, type, type_ctx);
+}
+
+// '$load_ec_key'(+Bytes, +Password, +Private, -Kind, -Curve, -PrivateHex, -PublicHex, -RSA), for load_private_key/3 and
+// load_public_key/2: Kind ec with the next three bound; rsa with the parts of RSA, an rsa/8 of variables, bound, those a
+// public key lacks to -; or a kind with them all unbound, ec for another curve; fails if Bytes holds no key.
+
+static bool bif_sys_load_ec_key_8(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
@@ -6277,6 +6643,7 @@ static bool bif_sys_load_ec_key_7(query *q)
 	GET_NEXT_ARG(p5,var);
 	GET_NEXT_ARG(p6,var);
 	GET_NEXT_ARG(p7,var);
+	GET_NEXT_ARG(p8,compound);
 	bool private = !CMP_STRING_TO_CSTR(q, p3, "true");
 	char *data, *pw;
 	size_t len, pwlen;
@@ -6285,14 +6652,20 @@ static bool bif_sys_load_ec_key_7(query *q)
 	if (!sha_text(q, p1, p1_ctx, true, &data, &len, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
-	if (!sha_text(q, p2, p2_ctx, false, &pw, &pwlen, &e)) {
+	cell tmp;
+
+	if (!secret_text(q, "password", p2, p2_ctx, false, &pw, &pwlen, &tmp, &e)) {
 		TPL_free(data);
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 	}
 
 	char *pwz = TPL_malloc(pwlen + 1);
+	unsigned char *rsa = TPL_malloc(TLS_RSA_DER_MAX);
+	size_t rsalen = 0;
 
-	if (!pwz) {
+	if (!pwz || !rsa) {
+		TPL_free(rsa);
+		TPL_free(pwz);
 		TPL_free(data);
 		TPL_free(pw);
 		return throw_error(q, p2, p2_ctx, "resource_error", "memory");
@@ -6303,7 +6676,7 @@ static bool bif_sys_load_ec_key_7(query *q)
 	const char *curve, *kind;
 	unsigned char priv[TLS_EC_SCALAR_MAX], pub[TLS_EC_POINT_MAX];
 	size_t privlen = 0, publen = 0;
-	int r = tls_load_ec_key(data, len, pwz, private, &curve, priv, &privlen, pub, &publen, &kind);
+	int r = tls_load_ec_key(data, len, pwz, private, &curve, priv, &privlen, pub, &publen, &kind, rsa, &rsalen);
 	tls_cleanse(pwz, pwlen);
 	tls_cleanse(pw, pwlen);
 	tls_cleanse(data, len);
@@ -6311,12 +6684,31 @@ static bool bif_sys_load_ec_key_7(query *q)
 	TPL_free(pw);
 	TPL_free(data);
 	bool ok = r >= 0;
-	cell tmp;
 
 	if (ok) {
 		make_atom(&tmp, new_atom(q->pl, r == 1 ? "ec" : kind));
 		ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
 	}
+
+	const unsigned char *part[RSA_PARTS];
+	size_t len8[RSA_PARTS];
+
+	if (ok && (r == 3) && rsa_parts(rsa, rsalen, private, part, len8)) {
+		cell *c = p8+1;
+		make_atom(&tmp, new_atom(q->pl, "-"));
+
+		for (unsigned i = 0; ok && (i < RSA_PARTS); i++, c += c->num_cells) {
+			cell *a = deref(q, c, p8_ctx);
+			pl_ctx a_ctx = q->latest_ctx;
+			ok = private || (i < 2) ? unify_hex(q, a, a_ctx, part[i], len8[i]) : unify(q, a, a_ctx, &tmp, q->st.cur_ctx);
+		}
+	}
+
+	tls_cleanse(rsa, rsalen);
+	TPL_free(rsa);
+
+	if (r == 3)
+		return ok;
 
 	// An Ed25519 key pair as SWI gives it, a PKCS#8 v2 key with its public key: its seed and public key in place.
 
@@ -6498,7 +6890,8 @@ static bool bif_crypto_data_hkdf_4(query *q)
 
 	size_t len = get_smallint(p2), datalen, saltlen = 0, infolen = 0;
 	char *data = NULL, *salt = NULL, *info = NULL;
-	bool ok = sha_text(q, p1, p1_ctx, octet, &data, &datalen, &e);
+	cell name;
+	bool ok = secret_text(q, "data", p1, p1_ctx, octet, &data, &datalen, &name, &e);
 
 	if (ok && crypto_option(q, p4, p4_ctx, "salt", &arg, &arg_ctx))
 		ok = sha_text(q, arg, arg_ctx, true, &salt, &saltlen, &e);
@@ -6634,7 +7027,9 @@ static bool password_hash(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 	if (!budget_pays(q, ((uint64_t)1 << cost) * PBKDF2_GOALS))
 		return throw_budget(q);
 
-	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
+	cell tmp;
+
+	if (!secret_text(q, "password", p1, p1_ctx, false, &pw, &pwlen, &tmp, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
 	bool ok = tls_pbkdf2(TLS_SHA512, pw, pwlen, salt, saltlen, 1U << cost, hash, PBKDF2_LEN);
@@ -6650,7 +7045,6 @@ static bool password_hash(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 	out[n++] = '$';
 	n += b64_unpadded(hash, PBKDF2_LEN, out + n);
 	tls_cleanse(hash, sizeof(hash));
-	cell tmp;
 
 	if (!make_cstringn(&tmp, out, n))		// not interned: each hash is new
 		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
@@ -6729,7 +7123,9 @@ static bool bif_crypto_password_hash_2(query *q)
 	if (!budget_pays(q, iterations * PBKDF2_GOALS))
 		return throw_budget(q);
 
-	if (!sha_text(q, p1, p1_ctx, false, &pw, &pwlen, &e))
+	cell tmp;
+
+	if (!secret_text(q, "password", p1, p1_ctx, false, &pw, &pwlen, &tmp, &e))
 		return throw_error(q, e.c, e.c_ctx, e.type, e.what);
 
 	bool ok = tls_pbkdf2(TLS_SHA512, pw, pwlen, salt, saltlen, (unsigned)iterations, hash, PBKDF2_LEN);
@@ -6883,8 +7279,9 @@ static bool crypto_crypt(query *q, bool enc)
 
 	char *text = NULL, *key = NULL, *iv = NULL, *aad = NULL, *tag = NULL;
 	size_t len = 0, keylen = 0, ivlen = 0, aadlen = 0, n = 0;
+	cell tmp;
 	bool ok = sha_text(q, p1, p1_ctx, !enc || octet, &text, &len, &e)
-		&& sha_text(q, p3, p3_ctx, true, &key, &keylen, &e)
+		&& secret_text(q, "key", p3, p3_ctx, true, &key, &keylen, &tmp, &e)
 		&& sha_text(q, p4, p4_ctx, true, &iv, &ivlen, &e);
 
 	if (ok && crypto_option(q, p6, p6_ctx, "aad", &arg, &arg_ctx))
@@ -6939,11 +7336,11 @@ static bool crypto_crypt(query *q, bool enc)
 		if (!out)
 			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
 
-		cell tmp;
-
 		switch (rc) {
 		case TLS_CRYPT_CIPHER: return throw_error(q, p2, p2_ctx, "domain_error", "cipher");
-		case TLS_CRYPT_KEY: return throw_error(q, p3, p3_ctx, "domain_error", "cipher_key_length");
+		case TLS_CRYPT_KEY:
+			make_atom(&tmp, new_atom(q->pl, "key"));
+			return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "cipher_key_length");
 		case TLS_CRYPT_IV: return throw_error(q, p4, p4_ctx, "domain_error", "cipher_iv_length");
 		case TLS_CRYPT_LENGTH:
 			return throw_ssl_error(q, "encrypt", "crypto_data_encrypt", "wrong final block length");
@@ -10143,7 +10540,9 @@ builtins g_other_bifs[] =
 	{"crypto_data_hash", 3, bif_crypto_data_hash_3, "?string,?string,?list", false, false, BLAH},
 	{"ecdsa_sign", 4, bif_ecdsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
 	{"ecdsa_verify", 4, bif_ecdsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
-	{"$load_ec_key", 7, bif_sys_load_ec_key_7, "+string,+string,+atom,-atom,-atom,-string,-string", false, false, BLAH},
+	{"rsa_sign", 4, bif_rsa_sign_4, "+term,+string,-string,+list", false, false, BLAH},
+	{"rsa_verify", 4, bif_rsa_verify_4, "+term,+string,+string,+list", false, false, BLAH},
+	{"$load_ec_key", 8, bif_sys_load_ec_key_8, "+string,+string,+atom,-atom,-atom,-string,-string,-term", false, false, BLAH},
 	{"crypto_data_hkdf", 4, bif_crypto_data_hkdf_4, "+term,+integer,-list,+list", false, false, BLAH},
 	{"crypto_password_hash", 2, bif_crypto_password_hash_2, "+term,?atom", false, false, BLAH},
 	{"crypto_password_hash", 3, bif_crypto_password_hash_3, "+term,-atom,+list", false, false, BLAH},

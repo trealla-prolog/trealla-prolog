@@ -20,14 +20,16 @@
 
 % Ed25519 (RFC 8032). A key pair is the hex of a PKCS#8 v2 key with its public key, as SWI gives it, or
 % private_key(ed25519(KeyPair)) as load_private_key/3 does; a public key the hex of its 32 bytes, or
-% public_key(ed25519(Key)). Keys and signatures given may be hex, either case, or lists of bytes.
+% public_key(ed25519(Key)). Keys and signatures given may be hex, either case, or lists of bytes. An error over one that
+% is or may be secret has SWI's form but names it, as seed, key_pair, public_key (for which a pair may be given) or
+% scalar, where SWI's holds it, as an error may be logged.
 
 ed25519_new_keypair(KeyPair) :-
 	crypto_n_random_bytes(32, Seed),
 	ed25519_seed_keypair(Seed, KeyPair).
 
 ed25519_seed_keypair(Seed0, KeyPair) :-
-	key_bytes(Seed0, 32, Seed),
+	secret_bytes(seed, Seed0, 32, Seed),
 	'$ed25519_public_key'(Seed, Public),
 	append([[0x30,81,2,1,1,0x30,5,6,3,43,101,112,4,34,4,32], Seed, [0x81,33,0], Public], Bytes),
 	hash_atom(Bytes, KeyPair).
@@ -55,7 +57,7 @@ ed25519_verify(Key, Data0, Signature0, Options) :-
 	->	true
 	;	Key1 = Key
 	),
-	key_bytes(Key1, 32, Public),
+	secret_bytes(public_key, Key1, 32, Public),
 	data_encoding(Options, Data0, Enc, Data),
 	key_bytes(Signature0, 64, Signature),
 	'$ed25519_verify'(Public, Data, Enc, Signature).
@@ -65,7 +67,7 @@ keypair_bytes(KeyPair, Bytes) :-
 	->	true
 	;	KeyPair1 = KeyPair
 	),
-	key_bytes(KeyPair1, 83, Bytes).
+	secret_bytes(key_pair, KeyPair1, 83, Bytes).
 
 data_encoding(Options, Data0, Enc, Data) :-
 	(	memberchk(encoding(Enc0), Options)
@@ -94,12 +96,12 @@ curve25519_generator(Generator) :-
 curve25519_scalar_mult(Scalar0, Point0, Result) :-
 	(	integer(Scalar0)
 	->	(	Scalar0 < 0
-		->	throw(error(type_error(nonneg, Scalar0), _))
+		->	throw(error(type_error(nonneg, scalar), _))
 		;	Scalar0 >> 256 =\= 0
-		->	throw(error(domain_error(bytes(32), Scalar0), _))
+		->	throw(error(domain_error(bytes(32), scalar), _))
 		;	integer_bytes(32, Scalar0, Scalar)
 		)
-	;	key_bytes(Scalar0, 32, Scalar)
+	;	secret_bytes(scalar, Scalar0, 32, Scalar)
 	),
 	key_bytes(Point0, 32, Point),
 	'$x25519'(Scalar, Point, Bytes),
@@ -125,6 +127,18 @@ key_bytes(Spec, Length, Bytes) :-
 	(	length(Bytes, Length)
 	->	true
 	;	throw(error(domain_error(bytes(Length), Spec), _))
+	).
+
+% The same for a secret, Name in place of what an error holds of it.
+
+secret_bytes(Name, Spec, Length, Bytes) :-
+	catch(key_bytes(Spec, Length, Bytes), error(E, Ctx), true),
+	(	var(E)
+	->	true
+	;	E =.. [F, Type, _]
+	->	E1 =.. [F, Type, Name],
+		throw(error(E1, Ctx))
+	;	throw(error(E, Ctx))
 	).
 
 :- endif.
@@ -154,7 +168,7 @@ crypto_curve_scalar_mult(Curve, Scalar, Point, Result) :-
 	->	throw(error(instantiation_error, _))
 	;	integer(Scalar)
 	->	true
-	;	throw(error(type_error(integer, Scalar), _))
+	;	throw(error(type_error(integer, scalar), _))
 	),
 	on_curve(Point, P, A, B),
 	Point = point(X, Y),

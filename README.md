@@ -1301,6 +1301,8 @@ Jump to: [Core & terms](#core--terms) · [Control](#control) · [Arithmetic](#ar
 | `prolog_load_context/2` | `prolog_load_context(+atom,?term)` |  |
 | `repeat/0` | `repeat` | ISO |
 | `replace/4` | `replace(+string,+string,+string,-string)` |  |
+| `rsa_sign/4` | `rsa_sign(+term,+string,-string,+list)` |  |
+| `rsa_verify/4` | `rsa_verify(+term,+string,+string,+list)` |  |
 | `set_prolog_flag/2` | `set_prolog_flag(+atom,+term)` | ISO |
 | `sha_hash/3` | `sha_hash(+string,-list,+list)` |  |
 | `source_info/2` | `source_info(+predicate_indicator,-list)` |  |
@@ -2273,6 +2275,11 @@ bytes. As in SWI, Ed25519, X25519 and the named curves need
 available when compiled with TLS, except the named curves, which are
 Prolog.
 
+As an error may well be logged, one over a private or secret key, a
+password or a scalar names it, as *domain_error(cipher_key_length, key)*
+or *domain_error(private_key, ec)*, where SWI's may hold the secret
+itself.
+
 Hash data to a hexadecimal string representing the cryptographic
 strength hashed value. Data is an atom, a string, or a list of codes
 or chars. The options are *algorithm(Name)* where *Name* can be
@@ -2368,11 +2375,11 @@ secp521r1 (P-521) curves, as in SWI's library(crypto) and library(ssl).
 from a stream, a private one decrypted with *Password* if it is
 encrypted ('' if it isn't). An EC key on one of these curves comes back
 as *private_key(ec(Private, Public, Curve))* or *public_key(ec(-,
-Public, Curve))*, its parts strings of hex; any other key as
-*private_key(Kind)* or *public_key(Kind)*, *Kind* an atom naming it,
-such as *rsa_key*, or *ec_key* for another curve, where SWI loads those
-in full, and an Ed25519 key as for library(crypto) above, where the
-TLS library has them. *ecdsa_sign/4* signs *Data*, meant to be a hash, giving a DER
+Public, Curve))*, its parts strings of hex; an RSA key as below; an
+Ed25519 key as for library(crypto) above, where the TLS library has
+them; and any other key as *private_key(Kind)* or *public_key(Kind)*,
+*Kind* an atom naming it, such as *dsa_key*, or *ec_key* for another
+curve, where SWI loads those in full. *ecdsa_sign/4* signs *Data*, meant to be a hash, giving a DER
 signature as a string of hex, and *ecdsa_verify/4* succeeds if
 *Signature* is *Data*'s under the public key. The option
 *encoding(Enc)* says how *Data* is read: *hex* (the default), *octet*,
@@ -2385,6 +2392,25 @@ available when compiled with TLS...
 	load_public_key/2           # load_public_key(+stream,-key)
 	ecdsa_sign/4                # ecdsa_sign(+key,+data,-signature,+options)
 	ecdsa_verify/4              # ecdsa_verify(+key,+data,+signature,+options)
+
+RSA signatures with PKCS#1 v1.5 padding, as in SWI's library(crypto).
+*load_private_key/3* gives an RSA key as *private_key(rsa(N, E, D, P, Q,
+DP, DQ, QI))*, its parts strings of hex, and *load_public_key/2* as
+*public_key(rsa(N, E, -, -, -, -, -, -))*, which can as well be made from
+an *N* and *E* had elsewhere, such as from a JSON Web Key. *rsa_sign/4*
+signs *Data*, which must be a hash already, giving a string of hex, and
+*rsa_verify/4* succeeds if *Signature* is *Data*'s under the public key.
+The option *type(Type)* says which hash *Data* is: *sha1*, *sha224*,
+*sha256* (the default), *sha384* or *sha512*, and *encoding(Enc)* is as
+for ECDSA. Signing *Data* of the wrong length for its type is a domain
+error, and verifying it fails. Signing needs all eight parts of the key.
+Keys can be up to 16384 bits, but mbed TLS and wolfSSL as usually built
+stop at 4096. A key for RSA-PSS, or of more than two primes, can't be
+used, and loads as *private_key(rsa_key)*, or not at all.
+These are only available when compiled with TLS...
+
+	rsa_sign/4                  # rsa_sign(+key,+data,-signature,+options)
+	rsa_verify/4                # rsa_verify(+key,+data,+signature,+options)
 
 SHA-1 is built in, so *sha_hash/3* and *hash_atom/2*, as in SWI's
 library(sha), work in every build. *sha_hash/3* gives the digest as a
@@ -3323,8 +3349,8 @@ goal giving each caller its own, and the public card says so.
 
 With `sign(Key, [kid(Kid)])` and `url(URL)` it signs its cards, as A2A's
 section 8.4 has it: a JWS over the card made canonical by
-*json_canonical//1*, with a P-256, P-384 or P-521 key that
-*load_private_key/3* reads, and over the Python SDK's form of it too
+*json_canonical//1*, with a P-256, P-384, P-521 or RSA key that
+*load_private_key/3* reads, an RSA one of 2048 bits or more, and over the Python SDK's form of it too
 where that differs. A client given `keys([Kid-Key, ...])` takes only a
 card that one of those keys signed.
 

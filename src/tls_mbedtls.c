@@ -972,6 +972,51 @@ bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len)
 	return true;
 }
 
+// RSA, through PSA, whose own form for a key is PKCS#1 DER.
+
+static bool rsa_import(psa_algorithm_t alg, bool private, const unsigned char *k, size_t klen, mbedtls_svc_key_id_t *id)
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_set_key_type(&attr, private ? PSA_KEY_TYPE_RSA_KEY_PAIR : PSA_KEY_TYPE_RSA_PUBLIC_KEY);
+	psa_set_key_usage_flags(&attr, private ? PSA_KEY_USAGE_SIGN_HASH : PSA_KEY_USAGE_VERIFY_HASH);
+	psa_set_key_algorithm(&attr, alg);
+	return psa_import_key(&attr, k, klen, id) == PSA_SUCCESS;
+}
+
+int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, unsigned char *sig)
+{
+	unsigned char tmp[TLS_HASH_MAX];
+	mbedtls_svc_key_id_t id;
+	size_t n = 0;
+
+	if (!tls_hash(algo, NULL, 0, "", 0, tmp))
+		return -1;
+
+	psa_algorithm_t alg = PSA_ALG_RSA_PKCS1V15_SIGN(hash_alg(algo));
+
+	if (!rsa_import(alg, true, key, keylen, &id))
+		return 0;
+
+	if (psa_sign_hash(id, alg, digest, len, sig, TLS_RSA_MAX, &n) != PSA_SUCCESS)
+		n = 0;
+
+	psa_destroy_key(id);
+	return (int)n;
+}
+
+int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, const unsigned char *sig, size_t siglen)
+{
+	psa_algorithm_t alg = PSA_ALG_RSA_PKCS1V15_SIGN(hash_alg(algo));
+	mbedtls_svc_key_id_t id;
+
+	if (!tls_start() || !rsa_import(alg, false, key, keylen, &id))
+		return -1;
+
+	int ok = psa_verify_hash(id, alg, digest, len, sig, siglen) == PSA_SUCCESS ? 1 : 0;
+	psa_destroy_key(id);
+	return ok;
+}
+
 void tls_cleanse(void *p, size_t n)
 {
 	mbedtls_platform_zeroize(p, n);
@@ -979,7 +1024,7 @@ void tls_cleanse(void *p, size_t n)
 
 // A PEM key is parsed with its terminating NUL counted, as mbed TLS asks.
 
-int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind)
+int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind, unsigned char *rsa, size_t *rsalen)
 {
 	*curve = *kind = NULL;
 
@@ -1051,7 +1096,17 @@ int tls_load_ec_key(const void *data, size_t len, const char *password, bool pri
 			*kind = (PSA_KEY_TYPE_ECC_GET_FAMILY(t) == PSA_ECC_FAMILY_MONTGOMERY) ? "x25519"
 				: (PSA_KEY_TYPE_ECC_GET_FAMILY(t) == PSA_ECC_FAMILY_TWISTED_EDWARDS) ? "ed25519" : "ec";
 		} else if (PSA_KEY_TYPE_IS_RSA(t)) {
+			mbedtls_svc_key_id_t id;
 			*kind = "rsa";
+			psa_set_key_usage_flags(&attr, psa_get_key_usage_flags(&attr) | PSA_KEY_USAGE_EXPORT);
+
+			if (!mbedtls_pk_import_into_psa(&pk, &attr, &id)) {		// not one longer than PSA takes
+				if ((private ? psa_export_key(id, rsa, TLS_RSA_DER_MAX, rsalen)
+					: psa_export_public_key(id, rsa, TLS_RSA_DER_MAX, rsalen)) == PSA_SUCCESS)
+					ok = 3;
+
+				psa_destroy_key(id);
+			}
 		} else if (PSA_KEY_TYPE_IS_DH(t)) {
 			*kind = "dh";
 		} else {

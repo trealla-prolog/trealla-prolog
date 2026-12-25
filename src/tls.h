@@ -115,16 +115,29 @@ extern int tls_ecdsa_verify(const char *curve, const unsigned char *pub, size_t 
 
 extern bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len);
 
+// RSA signatures with PKCS#1 v1.5 padding (RFC 8017) of a digest already made by algo. A key is its PKCS#1 DER, an
+// RSAPrivateKey or an RSAPublicKey, its modulus at most TLS_RSA_MAX bytes, as long as a signature is; mbed TLS and
+// wolfSSL may take less, 4096 bits as they come. tls_rsa_sign() gives the signature's length, 0 if the key won't do or
+// -1 for a digest the library won't sign with; tls_rsa_verify() 1 for a good signature, 0 for a bad one, or -1 if the
+// key doesn't load.
+
+#define TLS_RSA_MAX 2048				// 16384 bits, OpenSSL's own limit
+#define TLS_RSA_DER_MAX 12288			// room for a private key of that size
+
+extern int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, unsigned char *sig);
+extern int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, const unsigned char *sig, size_t siglen);
+
 // Zeroes key material where the compiler can't leave it out.
 
 extern void tls_cleanse(void *p, size_t n);
 
 // A key, PEM or DER, a private one decrypted with password if it is encrypted: 1 for an EC key on one of the curves
 // above, giving its curve, its point and, if private, its scalar; 2 for an Ed25519 key where the library has them,
-// giving its 32-byte public key and, if private, its 32-byte seed; 0 for another kind, named in *kind (ec for
-// another curve, rsa, ed25519, x25519, dh, dsa or unknown); -1 if it doesn't load.
+// giving its 32-byte public key and, if private, its 32-byte seed; 3 for an RSA key, giving its PKCS#1 DER in rsa,
+// which has room for TLS_RSA_DER_MAX bytes; 0 for another kind, named in *kind (ec for another curve, rsa for a PSS
+// key or one too long, ed25519, x25519, dh, dsa or unknown); -1 if it doesn't load.
 
-extern int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind);
+extern int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind, unsigned char *rsa, size_t *rsalen);
 
 #if defined(_WIN32)
 // Hands each certificate in Windows' ROOT store to add(), for a backend with no loader of its own: how many.

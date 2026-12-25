@@ -45,6 +45,11 @@ no_tag ok
 no_tag_decrypt ok
 cipher ok
 key_length ok
+key_length_decrypt ok
+key_not_text ok
+hkdf_not_text ok
+password_not_text ok
+password_not_text_checked ok
 iv_length ok
 iv_length_aead ok
 block_length ok
@@ -53,4 +58,8 @@ padding ok
 octet ok
 short_tag ok
 bad_tag ok
+bad_text ok
+bad_aad ok
+bad_tag_empty_text ok
+bad_tag_gcm ok
 bad_key ok

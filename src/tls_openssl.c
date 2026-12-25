@@ -22,10 +22,12 @@
 #include <wolfssl/openssl/pem.h>
 #include <wolfssl/openssl/ec.h>
 #include <wolfssl/openssl/ecdsa.h>
+#include <wolfssl/openssl/rsa.h>
 #include <wolfssl/openssl/objects.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
+#include <wolfssl/wolfcrypt/rsa.h>
 #else
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -33,6 +35,7 @@
 #include <openssl/hmac.h>
 #include <openssl/x509v3.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #endif
 
 // OpenSSL 3 builds EC keys from parameters, where its EC_KEY calls are deprecated; LibreSSL and wolfSSL have only those.
@@ -480,6 +483,27 @@ int tls_cipher_aead(const char *name)
 	return !cipher ? -1 : (EVP_CIPHER_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER) ? 1 : 0;
 }
 
+// In wolfSSL 5.8.4, though not 5.9.6, EVP_CipherFinal_ex() doesn't check a ChaCha20-Poly1305 tag: it puts the one it
+// computes in place of the one given and succeeds. So the one it then holds is compared here, for every AEAD cipher;
+// it is the one given where wolfSSL did check it.
+
+#if USE_WOLFSSL
+static bool wolf_tag_ok(EVP_CIPHER_CTX *ctx, const unsigned char *tag, size_t taglen)
+{
+	unsigned char held[EVP_MAX_BLOCK_LENGTH];
+	volatile unsigned char diff = 0;
+
+	if (!taglen || (taglen > sizeof(held)) || (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, (int)taglen, held) != 1))
+		return false;
+
+	for (size_t i = 0; i < taglen; i++)		// all of it, whichever byte differs
+		diff |= held[i] ^ tag[i];
+
+	OPENSSL_cleanse(held, sizeof(held));
+	return !diff;
+}
+#endif
+
 int tls_crypt(const char *name, bool enc, const unsigned char *key, size_t keylen, const unsigned char *iv, size_t ivlen, const unsigned char *aad, size_t aadlen, bool padding, const unsigned char *in, size_t len, unsigned char *out, size_t *outlen, unsigned char *tag, size_t taglen)
 {
 	const EVP_CIPHER *cipher = EVP_get_cipherbyname(name);
@@ -519,6 +543,10 @@ int tls_crypt(const char *name, bool enc, const unsigned char *key, size_t keyle
 			rc = enc ? (padding ? TLS_CRYPT_ERROR : TLS_CRYPT_LENGTH) : TLS_CRYPT_FAILED;
 		else if (aead && enc && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, (int)taglen, tag) != 1))
 			rc = TLS_CRYPT_TAG;
+#if USE_WOLFSSL
+		else if (aead && !enc && !wolf_tag_ok(ctx, tag, taglen))
+			rc = TLS_CRYPT_FAILED;
+#endif
 	}
 
 	*outlen = (size_t)n + (size_t)last;
@@ -765,6 +793,7 @@ static EC_KEY *ec_key(const char *curve, const unsigned char *priv, size_t privl
 
 	if (ok && pub)
 		ok = (pt = EC_POINT_new(EC_KEY_get0_group(k))) && EC_POINT_oct2point(EC_KEY_get0_group(k), pt, pub, publen, NULL)
+			&& (EC_POINT_is_on_curve(EC_KEY_get0_group(k), pt, NULL) == 1)		// which wolfSSL doesn't check above
 			&& EC_KEY_set_public_key(k, pt);
 
 	EC_POINT_free(pt);
@@ -911,6 +940,118 @@ bool tls_ecdsa_data_ok(const char *curve, const void *data, size_t len)
 #endif
 }
 
+// RSA. wolfSSL's EVP_PKEY_sign() signs the bare digest, without naming its algorithm in the padding, so there the
+// RSA calls, deprecated in OpenSSL 3, are used.
+
+#if USE_WOLFSSL
+
+int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, unsigned char *sig)
+{
+	const EVP_MD *md = tls_md(algo);
+
+	if (!md)
+		return -1;
+
+	const unsigned char *p = key;
+	RSA *rsa = d2i_RSAPrivateKey(NULL, &p, (long)keylen);
+	unsigned n = TLS_RSA_MAX;
+
+	if (!rsa || (RSA_size(rsa) > TLS_RSA_MAX) || (RSA_sign(EVP_MD_type(md), digest, (unsigned)len, sig, &n, rsa) != 1))
+		n = 0;
+
+	RSA_free(rsa);
+	ERR_clear_error();
+	return (int)n;
+}
+
+int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, const unsigned char *sig, size_t siglen)
+{
+	const EVP_MD *md = tls_md(algo);
+	const unsigned char *p = key;
+	RSA *rsa = d2i_RSAPublicKey(NULL, &p, (long)keylen);
+	int ok = -1;
+
+	if (rsa)
+		ok = md && (RSA_verify(EVP_MD_type(md), digest, (unsigned)len, sig, (unsigned)siglen, rsa) == 1) ? 1 : 0;
+
+	RSA_free(rsa);
+	ERR_clear_error();
+	return ok;
+}
+
+// i2d_RSAPublicKey() wraps the key as an SPKI one here, so the PKCS#1 of a public key is had from wolfCrypt.
+
+static bool rsa_der(EVP_PKEY *pkey, bool private, unsigned char *out, size_t *outlen)
+{
+	RSA *rsa = EVP_PKEY_get1_RSA(pkey);
+	int n = 0;
+
+	if (rsa && private) {
+		n = i2d_RSAPrivateKey(rsa, NULL);
+		n = (n > 0) && (n <= TLS_RSA_DER_MAX) ? i2d_RSAPrivateKey(rsa, &out) : 0;
+	} else if (rsa)
+		n = wc_RsaKeyToPublicDer_ex((RsaKey*)rsa->internal, out, TLS_RSA_DER_MAX, 0);
+
+	RSA_free(rsa);
+	*outlen = n > 0 ? (size_t)n : 0;
+	return n > 0;
+}
+
+#else
+
+int tls_rsa_sign(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, unsigned char *sig)
+{
+	const unsigned char *p = key;
+	EVP_PKEY *pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, (long)keylen);
+	EVP_PKEY_CTX *ctx = pkey ? EVP_PKEY_CTX_new(pkey, NULL) : NULL;
+	const EVP_MD *md = tls_md(algo);
+	size_t n = TLS_RSA_MAX;
+	int r = 0;
+
+	if (ctx && (EVP_PKEY_sign_init(ctx) > 0) && (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) > 0)) {
+		if (!md || (EVP_PKEY_CTX_set_signature_md(ctx, md) <= 0))	// one a security policy forbids, say
+			r = -1;
+		else if (EVP_PKEY_sign(ctx, sig, &n, digest, len) > 0)
+			r = (int)n;
+	}
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return r;
+}
+
+int tls_rsa_verify(enum tls_hash algo, const unsigned char *key, size_t keylen, const void *digest, size_t len, const unsigned char *sig, size_t siglen)
+{
+	const unsigned char *p = key;
+	EVP_PKEY *pkey = d2i_PublicKey(EVP_PKEY_RSA, NULL, &p, (long)keylen);
+	EVP_PKEY_CTX *ctx = pkey ? EVP_PKEY_CTX_new(pkey, NULL) : NULL;
+	const EVP_MD *md = tls_md(algo);
+	int ok = -1;
+
+	if (ctx && (EVP_PKEY_verify_init(ctx) > 0) && (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) > 0))
+		ok = md && (EVP_PKEY_CTX_set_signature_md(ctx, md) > 0) && (EVP_PKEY_verify(ctx, sig, siglen, digest, len) == 1) ? 1 : 0;
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	ERR_clear_error();
+	return ok;
+}
+
+static bool rsa_der(EVP_PKEY *pkey, bool private, unsigned char *out, size_t *outlen)
+{
+	int n = private ? i2d_PrivateKey(pkey, NULL) : i2d_PublicKey(pkey, NULL);
+
+	if ((n <= 0) || (n > TLS_RSA_DER_MAX))
+		return false;
+
+	n = private ? i2d_PrivateKey(pkey, &out) : i2d_PublicKey(pkey, &out);
+	*outlen = n > 0 ? (size_t)n : 0;
+	return n > 0;
+}
+
+#endif
+
 void tls_cleanse(void *p, size_t n)
 {
 	OPENSSL_cleanse(p, n);
@@ -929,7 +1070,7 @@ static int pem_password(char *buf, int size, int rwflag, void *u)
 	return n;
 }
 
-int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind)
+int tls_load_ec_key(const void *data, size_t len, const char *password, bool private, const char **curve, unsigned char *priv, size_t *privlen, unsigned char *pub, size_t *publen, const char **kind, unsigned char *rsa, size_t *rsalen)
 {
 	EVP_PKEY *pkey = NULL;
 	*curve = *kind = NULL;
@@ -960,8 +1101,10 @@ int tls_load_ec_key(const void *data, size_t len, const char *password, bool pri
 
 		if (!ok)
 			*kind = "ec";
-	} else if (id == EVP_PKEY_RSA)
+	} else if (id == EVP_PKEY_RSA) {
 		*kind = "rsa";
+		ok = rsa_der(pkey, private, rsa, rsalen) ? 3 : 0;
+	}
 #ifdef EVP_PKEY_RSA_PSS
 	else if (id == EVP_PKEY_RSA_PSS)
 		*kind = "rsa";

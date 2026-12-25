@@ -29,6 +29,7 @@ errs([
 	var_key-hmac_sha(_, d, _, [])-instantiation_error,
 	var_data-hmac_sha(k, _, _, [])-instantiation_error,
 	number_data-hmac_sha(k, 123, _, [])-type_error(string, 123),
+	number_key-hmac_sha(123, d, _, [])-type_error(string, key),
 	partial_key-hmac_sha([0'k|_], d, _, [])-instantiation_error,
 	big_code-hmac_sha(k, "ā", _, [])-representation_error(encoding),
 	big_key_code-hmac_sha([300], d, _, [])-representation_error(encoding),

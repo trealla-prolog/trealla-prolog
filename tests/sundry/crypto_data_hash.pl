@@ -40,8 +40,8 @@ hash(octet_then_utf8, abc, [encoding(octet), encoding(utf8)], 'ba7816bf8f01cfea4
 errs([
 	bad_algorithm-[algorithm(md4)]-domain_error(algorithm, md4),
 	bad_option-[salt(x)]-domain_error(hash_option, salt(x)),
-	bad_key-[hmac(f(x))]-domain_error(hash_option, hmac(f(x))),
-	big_code-[hmac([300])]-domain_error(hash_option, hmac([300])),
+	bad_key-[hmac(f(x))]-domain_error(hash_option, hmac),
+	big_code-[hmac([300])]-domain_error(hash_option, hmac),
 	partial_key-[hmac([k|_])]-instantiation_error,
 	var_key-[hmac(_)]-instantiation_error,
 	bad_encoding-[encoding(foo)]-domain_error(encoding, foo),

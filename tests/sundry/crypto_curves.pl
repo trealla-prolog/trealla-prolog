@@ -48,7 +48,7 @@ errs([
 	off_curve-(crypto_name_curve(secp256k1, C), crypto_curve_scalar_mult(C, 2, point(1, 2), _))-domain_error(point_on_curve, point(1, 2)),
 	infinity-(crypto_name_curve(secp256k1, C), crypto_curve_generator(C, G), crypto_curve_order(C, O),
 		crypto_curve_scalar_mult(C, O, G, _))-domain_error(finite_point, _),
-	scalar-(crypto_name_curve(secp256k1, C), crypto_curve_generator(C, G), crypto_curve_scalar_mult(C, x, G, _))-type_error(integer, x),
+	scalar-(crypto_name_curve(secp256k1, C), crypto_curve_generator(C, G), crypto_curve_scalar_mult(C, x, G, _))-type_error(integer, scalar),
 	not_a_curve-crypto_curve_order(foo, _)-type_error(curve, foo)
 ]).
 

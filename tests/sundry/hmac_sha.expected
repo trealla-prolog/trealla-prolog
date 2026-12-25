@@ -16,6 +16,7 @@ bound_hash ok
 var_key ok
 var_data ok
 number_data ok
+number_key ok
 partial_key ok
 big_code ok
 big_key_code ok

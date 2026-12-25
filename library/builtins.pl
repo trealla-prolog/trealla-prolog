@@ -1471,10 +1471,11 @@ sys_forall(Cond, Action) :-
 
 
 % Keys as SWI-Prolog's library(ssl) loads them: an EC key on one of the three curves in full for ecdsa_sign/4 and
-% ecdsa_verify/4, an Ed25519 one as ed25519(Hex) for library(crypto), where the TLS library has them, and any other
-% key as private_key(Kind) or public_key(Kind), Kind an atom such as rsa_key or ec_key.
+% ecdsa_verify/4, an RSA one as rsa(N, E, D, P, Q, DP, DQ, QI) for rsa_sign/4 and rsa_verify/4, a public one's last six
+% parts -, an Ed25519 one as ed25519(Hex) for library(crypto), where the TLS library has them, and any other key as
+% private_key(Kind) or public_key(Kind), Kind an atom such as dsa_key or ec_key.
 
-:- if(predicate_property('$load_ec_key'(_,_,_,_,_,_,_), built_in)).
+:- if(predicate_property('$load_ec_key'(_,_,_,_,_,_,_,_), built_in)).
 
 load_private_key(S, Password, Key) :-
 	'$key_stream'(S, load_private_key/3),
@@ -1482,12 +1483,15 @@ load_private_key(S, Password, Key) :-
 	->	throw(error(instantiation_error, load_private_key/3))
 	;	atom(Password) -> true
 	;	is_list(Password), (maplist(integer, Password) ; maplist(atom, Password)) -> true
-	;	throw(error(type_error(string, Password), load_private_key/3))
+	;	throw(error(type_error(string, password), load_private_key/3))
 	),
 	'$key_bytes'(S, Bytes),
-	(	'$load_ec_key'(Bytes, Password, true, Kind, Curve, D, Q)
+	RSA = rsa(N, _, _, _, _, _, _, _),
+	(	'$load_ec_key'(Bytes, Password, true, Kind, Curve, D, Q, RSA)
 	->	(	nonvar(Curve)
 		->	Key = private_key(ec(D, Q, Curve))
+		;	nonvar(N)
+		->	Key = private_key(RSA)
 		;	Kind == ed25519, nonvar(D)
 		->	Key = private_key(ed25519(D))
 		;	atom_concat(Kind, '_key', K),
@@ -1501,9 +1505,12 @@ load_private_key(S, Password, Key) :-
 load_public_key(S, Key) :-
 	'$key_stream'(S, load_public_key/2),
 	'$key_bytes'(S, Bytes),
-	(	'$load_ec_key'(Bytes, '', false, Kind, Curve, _, Q)
+	RSA = rsa(N, _, _, _, _, _, _, _),
+	(	'$load_ec_key'(Bytes, '', false, Kind, Curve, _, Q, RSA)
 	->	(	nonvar(Curve)
 		->	Key = public_key(ec(-, Q, Curve))
+		;	nonvar(N)
+		->	Key = public_key(RSA)
 		;	Kind == ed25519, nonvar(Q)
 		->	Key = public_key(ed25519(Q))
 		;	atom_concat(Kind, '_key', K),

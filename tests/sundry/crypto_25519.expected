@@ -12,7 +12,14 @@ scalar_zero ok
 small_order ok
 dh ok
 seed_length ok
+seed_not_bytes ok
+var_seed ok
 not_hex ok
+pair_length ok
+other_key ok
+verify_with_pair ok
+verify_with_private_key ok
+scalar_length ok
 signature_length ok
 encoding ok
 negative ok

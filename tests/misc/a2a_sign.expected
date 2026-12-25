@@ -3,18 +3,26 @@ option no_kid: existence_error(option,kid)
 option unbound_key: instantiation_error
 option not_a_key: domain_error(a2a_signing_key,foo)
 option public_key: domain_error(a2a_signing_key,public_key/1)
-option other_curve: domain_error(a2a_signing_key,private_key/1)
+option other_curve: domain_error(a2a_signing_key,ec)
 option not_a_list: type_error(list,kid(k))
 option bad_option: domain_error(a2a_sign_option,alg('ES256'))
-option bad_hex: domain_error(a2a_signing_key,private_key/1)
+option bad_hex: domain_error(a2a_signing_key,ec)
+option no_options: domain_error(a2a_option,sign(private_key(ec)))
+option key_alone: domain_error(a2a_option,private_key(ec))
+option rsa_public_key: domain_error(a2a_signing_key,public_key/1)
+option rsa_half_a_key: domain_error(a2a_signing_key,rsa)
 option unbound_kid: instantiation_error
 keys not_a_list: type_error(list,foo)
 keys not_a_pair: type_error(pair,foo)
 keys unbound: instantiation_error
 keys not_a_key: domain_error(a2a_key,foo)
-keys private_key: domain_error(a2a_key,private_key/1)
+keys private_key: domain_error(a2a_key,ec)
 keys bad_hex: domain_error(a2a_key,public_key/1)
 keys not_a_point: domain_error(a2a_key,public_key/1)
+keys rsa_1024_bits: domain_error(a2a_key,public_key/1)
+keys rsa_bad_hex: domain_error(a2a_key,public_key/1)
+keys private_no_kid: type_error(pair,ec)
+keys private_no_list: type_error(list,private_key(ec))
 keys unbound_kid: instantiation_error
 3454 signatures: 6
   {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
@@ -72,4 +80,28 @@ card sdk_wrong: permission_error(trust, a2a_card, http://127.0.0.1:3457)
 card sdk_no_keys: SDK agent ✓ "Signed by the SDK, with ünïcode 😀" skills [s] interfaces [interface("http://127.0.0.1:3483/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3483/a2a/v03","JSONRPC","0.3")]
 parts sdk_k9: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"}}}
 parts sdk_no_keys: [], schemes {"bearer":{"httpAuthSecurityScheme":{"scheme":"Bearer"},"scheme":"Bearer","type":"http"}}
-stopped: [true,true,true,true,true]
+3435 signatures: 6
+  {"alg":"RS256","kid":"r1","typ":"JOSE"}, signature 342 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"RS256","kid":"r1","typ":"JOSE"}, signature 342 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+  {"alg":"RS256","kid":"r1","typ":"JOSE"}, signature 342 characters
+  {"alg":"ES256","kid":"k1","typ":"JOSE"}, signature 86 characters
+card rsa: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+card rsa_or_p256: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+card rsa_wrong_kid: permission_error(trust, a2a_card, http://127.0.0.1:3435)
+card rsa_as_k1: permission_error(trust, a2a_card, http://127.0.0.1:3435)
+card p256_as_r1: permission_error(trust, a2a_card, http://127.0.0.1:3435)
+card rsa_other_key: permission_error(trust, a2a_card, http://127.0.0.1:3435)
+extended rsa: Zoë's agent "The fuller card" skills [s1] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+extended rsa_other_key: permission_error(trust, a2a_card, http://127.0.0.1:3435)
+card rs256: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+card rs384: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+card rs512: Zoë's agent "Signs its card "twice"" skills [] interfaces [interface("http://127.0.0.1:3435/a2a","JSONRPC","1.0"),interface("http://127.0.0.1:3435/a2a","HTTP+JSON","1.0")]
+card altered: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card rs256_of_sha512: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card none: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card ps256: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card es256: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+card hs256: permission_error(trust, a2a_card, http://127.0.0.1:3457)
+stopped: [true,true,true,true,true,true]

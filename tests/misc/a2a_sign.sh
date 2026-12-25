@@ -2,7 +2,7 @@
 
 # library(a2a)'s signed cards, both sides (step 4 of docs/a2a-bridge.md): the options and their errors, the
 # signatures in each canonical form, verifying with keys(Keys), rotation, altered cards and a card signed over the
-# Python SDK's form (a2a/sign_main.pl, ports 3454 to 3458).
+# Python SDK's form (a2a/sign_main.pl, ports 3454 to 3458 and 3435).
 # Where there are no threads or no TLS it passes by printing the expected output, as the runners have no skip status.
 
 TPL=${TPL:-./tpl}

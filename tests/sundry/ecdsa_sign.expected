@@ -5,7 +5,7 @@ load_pkcs8_encrypted ok
 load_der ok
 load_p384 ok
 load_p521 ok
-load_rsa_names_it ok
+load_rsa ok
 load_other_curve_names_it ok
 load_without_point ok
 load_text_not_latin1 ok
@@ -38,9 +38,12 @@ var_data ok
 unknown_curve ok
 zero_scalar ok
 order_scalar ok
+bad_scalar_hex ok
 long_scalar ok
 short_point ok
 off_curve ok
+off_curve_1_1 ok
+password_element ok
 wrong_password ok
 wrong_pkcs8_password ok
 junk_key ok
