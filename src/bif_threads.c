@@ -206,13 +206,20 @@ bool thread_exit_cancelled(query *q)
 
 	release_lock(&t->guard);
 	q->halt_code = 0;
-	q->halt = q->error = true;
+	q->halt = q->error = t->q->error = true;	// q can be a directive of a file that t's goal loads
 	return true;
 }
 
 thread *current_thread(prolog *pl)
 {
 	return g_self_thread ? g_self_thread : pl->main_thread;
+}
+
+// For a new query, a directive's or an expansion's say: NULL in the main thread, as what looks at thread_ptr takes it
+
+thread *created_thread(void)
+{
+	return g_self_thread;
 }
 
 // The thread whose thread_signal/2 goals q runs: its own, else the one running it, so main's queries need no
@@ -2318,7 +2325,7 @@ static bool bif_thread_exit_1(query *q)
 	t->exit_code = tmp2;
 	release_lock(&t->guard);
 	q->halt_code = 0;
-	q->halt = t->q->error = true;
+	q->halt = q->error = t->q->error = true;
 	THREAD_DEBUG DUMP_TERM(" -  ", q->st.instr, q->st.cur_ctx, 1);
 	return true;
 }

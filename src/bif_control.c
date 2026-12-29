@@ -2079,6 +2079,14 @@ static void print_trace(const query *q, const call_trace *t)
 		fprintf(stderr, "   %% ...\n");
 }
 
+// A created thread's goal leaves its uncaught ball to its status. Main's queries print it, even once thread_self/1 set
+// thread_ptr, and so do the directives of a file that a thread loads.
+
+static bool prints_ball(const query *q)
+{
+	return !q->thread_ptr || (q->thread_ptr == q->pl->main_thread) || (!q->is_thread && !q->parent);
+}
+
 // Called through find_exception_handler() in query.c, which holds back the frees an unwind would make
 
 bool find_exception_handler_(query *q, cell *ball)
@@ -2093,7 +2101,7 @@ bool find_exception_handler_(query *q, cell *ball)
 
 	// Only a ball that would be printed is traced, and not one out of a leftover cleanup, whose callers are gone.
 
-	const bool tracing = !q->is_engine && !q->is_callback && !q->noretry && (!q->thread_ptr || (q->thread_ptr == q->pl->main_thread));
+	const bool tracing = !q->is_engine && !q->is_callback && !q->noretry && prints_ball(q);
 	call_trace trace;
 	trace.num_calls = 0;
 	trace.more = false;
@@ -2247,10 +2255,7 @@ bool find_exception_handler_(query *q, cell *ball)
 	free_ball_image(q->engine_ball);
 	q->engine_ball = q->is_engine || q->is_callback ? copy_ball_image(ball) : NULL;
 
-	// A created thread's goal leaves its ball to its status; main's queries print it even once thread_self/1 set
-	// thread_ptr.
-
-	if ((!q->thread_ptr || (q->thread_ptr == q->pl->main_thread)) && !q->engine_ball) {
+	if (prints_ball(q) && !q->engine_ball) {
 		prolog_lock(q->pl);
 
 		if (!q->is_redo)

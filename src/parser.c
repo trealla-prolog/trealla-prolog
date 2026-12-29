@@ -6940,6 +6940,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 	p->in_body = true;
 	p->srcptr = SB_cstr(pr);
 	bool ok = true, ran = false;	// ok was read unset when nothing ran: -g '% x' failed or not by chance
+	const bool is_main = !created_thread();	// else it's for a file a thread loads: pl's halt, status and error are for its host
 
 	while (p->srcptr && *p->srcptr) {
 		parser_reset(p);
@@ -6951,7 +6952,9 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		tokenize(p, false, false);
 
 		if (p->error) {
-			p->pl->error = p->error;
+			if (is_main)
+				p->pl->error = p->error;
+
 			ok = false;
 			break;
 		}
@@ -6961,8 +6964,10 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		if (!p->cl->cidx) {
 			if (!ran) {
 				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
-				p->pl->error = true;
 				ok = false;
+
+				if (is_main)
+					p->pl->error = true;
 			}
 
 			break;
@@ -6976,13 +6981,17 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		if (p->error) {
 			p->pl->did_dump_vars = true;
 			p->srcptr = NULL;
-			p->pl->error = p->error;
+			if (is_main)
+				p->pl->error = p->error;
+
 			SB_free(pr);
 			return false;
 		}
 
 		if (p->skip) {
-			p->pl->status = true;
+			if (is_main)
+				p->pl->status = true;
+
 			p->srcptr = NULL;
 			SB_free(pr);
 			return true;
@@ -7021,14 +7030,17 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 		execute(q, p->cl->cells, p->cl->num_vars);
 		ran = true;
 
-		if (q->halt) {
+		if (q->halt && is_main) {
 			p->pl->halt = q->halt;
 			p->pl->halt_code = q->halt_code;
 		}
 
-		p->pl->status = q->status;
-		p->pl->error = q->error;
-		p->pl->is_redo = q->is_redo;
+		if (is_main) {
+			p->pl->status = q->status;
+			p->pl->error = q->error;
+			p->pl->is_redo = q->is_redo;
+		}
+
 		ok = !q->error;
 
 		// p->m is not taken from q->st.m: a goal ending in another module
@@ -7050,11 +7062,14 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 	// Solaris libc discard the buffered input - which is the rest of a
 	// piped query stream, so only the first query ever ran there.
 
-	stream *str = &p->pl->streams[0];
-	TPL_free(str->data);
-	str->data = NULL;
-	str->data_len = 0;
-	str->srclen = 0;
+	if (is_main) {
+		stream *str = &p->pl->streams[0];
+		TPL_free(str->data);
+		str->data = NULL;
+		str->data_len = 0;
+		str->srclen = 0;
+	}
+
 	p->srcptr = NULL;
 	SB_free(pr);
 	return ok;

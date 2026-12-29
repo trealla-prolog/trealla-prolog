@@ -5437,6 +5437,9 @@ static query *query_create_(module *m, bool is_task)
 	q->out_of = g_running;				// a directive's or an expansion's writes are its caller's output
 
 	q->pl = m->pl;
+#if USE_THREADS
+	q->thread_ptr = created_thread();
+#endif
 	acquire_lock(&q->pl->live_guard);
 	const bool is_main_root = !g_query_id;
 	q->qid = g_query_id++;

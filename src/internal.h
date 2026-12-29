@@ -1691,15 +1691,12 @@ struct prolog_ {
 	pl_atomic unsigned pred_gen;		// bumped when a module gains or loses a predicate
 	int8_t halt_code, opt, limit;
 	pl_refcnt rnd_first_time;
+	bool halt, status, error, is_redo;	// the main thread's run() sets them as others set flags, so not in their word
 	pl_atomic bool did_dump_vars;		// every thread's execute() clears it, so not in the bitfield word with trace and halt
 	bool def_quoted:1;
 	bool def_double_quotes:1;
-	bool is_redo:1;
 	bool is_query:1;
 	bool no_dump_vars:1;				// set_dump_vars(pl, 0)
-	bool halt:1;
-	bool status:1;
-	bool error:1;
 	bool autofail:1;
 	bool quiet:1;
 	bool noindex:1;
