@@ -1774,9 +1774,12 @@ module *load_library(module *m, const library *lib)
 	return m2;
 }
 
-static bool do_use_module(module *cur_m, cell *c, module **mptr)
+// *again if it is a file's module that cur_m uses already
+
+static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 {
 	*mptr = NULL;
+	*again = false;
 	cell *p1 = c + 1;
 	const char *name = C_STR(cur_m, p1);
 	char dstbuf[1024*4];
@@ -1900,6 +1903,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 	char *filename = is_library ? TPL_strdup(dstbuf) : relative_to(loading_base(cur_m), name);
 	ENSURE(filename);
 
+	const unsigned num_used = cur_m->idx_used;		// before the module/2 directive adds it
 	g_library_loads += is_library;
 	m = load_file(cur_m, filename, false, true);
 	g_library_loads -= is_library;
@@ -1912,11 +1916,22 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 
 	TPL_free(filename);
 
-	if (m != cur_m)
+	for (unsigned i = 0; (i < num_used) && !*again; i++)
+		*again = cur_m->used[i] == m;
+
+	if ((m != cur_m) && !*again)
 		module_add_use(cur_m, m);
 
 	*mptr = m;
 	return !m->error;
+}
+
+// What cur_m has come to define itself is left when a file's exports are imported again
+
+static bool is_defined_in(module *cur_m, cell *key)
+{
+	const predicate *pr = find_predicate(cur_m, key);
+	return pr && !pr->alias && pr->cnt;
 }
 
 static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *as)
@@ -2006,16 +2021,17 @@ static bool get_import_pi(module *m, const cell *pi, cell *tmp)
 bool do_use_module_1(module *cur_m, cell *c)
 {
 	module *m;
+	bool again;
 
-	if (!do_use_module(cur_m, c, &m))
+	if (!do_use_module(cur_m, c, &m, &again))
 		return false;
 
-	if (!m)
+	if (!m || (again && (m == cur_m)))
 		return true;
 
 	for (predicate *pr = list_front(&m->predicates);
 		pr; pr = list_next(pr)) {
-		if (!pr->is_public)
+		if (!pr->is_public || (again && is_defined_in(cur_m, &pr->key)))
 			continue;
 
 		if (!do_import_predicate(cur_m, m, pr, &pr->key))
@@ -2060,8 +2076,9 @@ void import_module_file(module *into, module *m)
 bool do_use_module_2(module *cur_m, cell *c)
 {
 	module *m;
+	bool again;
 
-	if (!do_use_module(cur_m, c, &m))
+	if (!do_use_module(cur_m, c, &m, &again))
 		return false;
 
 	if (!m)
@@ -2101,7 +2118,9 @@ bool do_use_module_2(module *cur_m, cell *c)
 			if (get_import_pi(m, head, &tmp)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
-				do_import_predicate(cur_m, m, pr, &pr->key);
+
+				if (!again || !is_defined_in(cur_m, &pr->key))
+					do_import_predicate(cur_m, m, pr, &pr->key);
 			}
 		}
 
@@ -4955,7 +4974,7 @@ static module *load_source(module *m, const char *filename, bool including, bool
 	if (is_loaded(m, realbuf)) {
 		module *into = find_file(m, realbuf)->module;
 
-		if (waited && into)
+		if (into)						// for its exports to be imported, as in SWI
 			save_m = into;
 	} else
 		save_m = load_realfile(l, realbuf, filename, including, reload);
