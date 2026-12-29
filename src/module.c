@@ -914,11 +914,12 @@ static int index_cmpstrings(cell *p1, cell *p2)
 
 #define INDEX_CMP_OPEN INT_MIN
 
-static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, void *l)
-{
-	cell *p1 = (cell*)ptr1;
-	cell *p2 = (cell*)ptr2;
+static int index_cmplist(cell *p1, cell *p2, void *l);
 
+// Compare any two terms but compounds of the same name and arity, which index_cmpkey_() goes into
+
+static int index_cmpcell(cell *p1, cell *p2, void *l)
+{
 	if (is_var(p1) || is_var(p2)) {
 		if (!l)
 			return 0;
@@ -958,7 +959,7 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 		} else if (is_smallint(p2)) {
 			return mp_int_compare_value(&p1->val_bigint->ival, p2->val_int);
 		} else if (is_rational(p2)) {
-			return -index_cmpkey_(p2, p1, param, l);	// by value, as rational against bigint is
+			return -index_cmpcell(p2, p1, l);	// by value, as rational against bigint is
 		} else
 			return -1;
 	} else if (is_rational(p1)) {
@@ -993,22 +994,7 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 
 		return index_cmpstrings(p1, p2);
 	} else if (is_list(p1) && is_list(p2)) {
-		PROLOG_LIST_HANDLER(p1);
-		PROLOG_LIST_HANDLER(p2);
-
-		while (is_list(p1) && is_list(p2) && !(is_string(p1) && is_string(p2))) {
-			cell *h1 = PROLOG_LIST_HEAD(p1);
-			cell *h2 = PROLOG_LIST_HEAD(p2);
-			int ok = index_cmpkey_(h1, h2, param, l);
-
-			if (ok != 0)
-				return ok;
-
-			p1 = PROLOG_LIST_TAIL(p1);
-			p2 = PROLOG_LIST_TAIL(p2);
-		}
-
-		return index_cmpkey_(p1, p2, param, l);
+		return index_cmplist(p1, p2, l);
 	} else if (is_interned(p1) && !get_arity(p1)) {
 		if (is_interned(p2) && !get_arity(p2)) {
 			if (p1->val_off == p2->val_off)
@@ -1036,23 +1022,7 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 			if (get_arity(p1) > get_arity(p2))
 				return 1;
 
-			if (p1->val_off != p2->val_off)
-				return strcmp(C_STR(m, p1), C_STR(m, p2));
-
-			uint32_t arity = get_arity(p1);
-			p1++; p2++;
-
-			while (arity--) {
-				int ok = index_cmpkey_(p1, p2, param, l);
-
-				if (ok != 0)
-					return ok;
-
-				p1 += p1->num_cells;
-				p2 += p2->num_cells;
-			}
-
-			return 0;
+			return strcmp(C_STR(m, p1), C_STR(m, p2));
 		} else
 			return 1;
 	} else if (is_blob(p1) && !is_blob(p2))
@@ -1061,9 +1031,59 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 	return 0;
 }
 
+// A string and a list, by element. A string's are atomic, so no two compounds of one name and arity meet here
+
+static int index_cmplist(cell *p1, cell *p2, void *l)
+{
+	PROLOG_LIST_HANDLER(p1);
+	PROLOG_LIST_HANDLER(p2);
+
+	while (is_list(p1) && is_list(p2) && !(is_string(p1) && is_string(p2))) {
+		int ok = index_cmpcell(PROLOG_LIST_HEAD(p1), PROLOG_LIST_HEAD(p2), l);
+
+		if (ok != 0)
+			return ok;
+
+		p1 = PROLOG_LIST_TAIL(p1);
+		p2 = PROLOG_LIST_TAIL(p2);
+	}
+
+	return index_cmpcell(p1, p2, l);
+}
+
+// While two terms are alike their cells lie in step, so they are compared cell by cell, at any depth and with no stack.
+
+static int index_cmpkey_(const void *ptr1, const void *ptr2, void *l)
+{
+	cell *p1 = (cell*)ptr1, *p2 = (cell*)ptr2;
+
+	for (pl_idx todo = 1; todo; todo--) {
+		if (is_compound(p1) && is_compound(p2) && (p1->val_off == p2->val_off) && (get_arity(p1) == get_arity(p2))) {
+			todo += get_arity(p1);
+			p1++; p2++;
+			continue;
+		}
+
+		int ok = index_cmpcell(p1, p2, l);
+
+		if (ok != 0)
+			return ok;
+
+		p1 += p1->num_cells;
+		p2 += p2->num_cells;
+	}
+
+	return 0;
+}
+
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l)
 {
-	int ok = index_cmpkey_(ptr1, ptr2, param, l);
+	const cell *p1 = ptr1, *p2 = ptr2;
+
+	if (is_smallint(p1) && is_smallint(p2))		// the commonest keys
+		return (get_smallint(p1) > get_smallint(p2)) - (get_smallint(p1) < get_smallint(p2));
+
+	int ok = index_cmpkey_(ptr1, ptr2, l);
 	return ok == INDEX_CMP_OPEN ? 0 : ok;
 }
 
@@ -1080,7 +1100,7 @@ int index_cmpkey2(const void *ptr1, const void *ptr2, const void *param, void *l
 	if (!get_arity(p1) || !get_arity(p2))
 		return index_cmpkey(ptr1, ptr2, pr->m, l);
 
-	int ok = index_cmpkey_(FIRST_ARG(p1), FIRST_ARG(p2), pr->m, l);
+	int ok = index_cmpkey_(FIRST_ARG(p1), FIRST_ARG(p2), l);
 
 	if (ok != 0)
 		return ok == INDEX_CMP_OPEN ? 0 : ok;
