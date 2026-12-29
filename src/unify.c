@@ -239,8 +239,11 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 		return is_float(p2) ? 1 : -1;
 
 	if (is_float(p1)) {
+		// A NaN, which a foreign function can return, is before the other floats, as in SWI: equal to all, it was lost by sort/2.
+
 		if (is_float(p2))
-			return p1->val_float < p2->val_float ? -1 : p1->val_float > p2->val_float ? 1 : 0;
+			return p1->val_float < p2->val_float ? -1 : p1->val_float > p2->val_float ? 1
+				: !!isnan(p2->val_float) - !!isnan(p1->val_float);
 
 		return -1;
 	}

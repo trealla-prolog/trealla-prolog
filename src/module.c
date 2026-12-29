@@ -983,7 +983,7 @@ static int index_cmpcell(cell *p1, cell *p2, void *l)
 			else if (get_float(p1) > get_float(p2))
 				return 1;
 			else
-				return 0;
+				return !!isnan(get_float(p2)) - !!isnan(get_float(p1));	// first, as compare() has it
 		} else if (is_integer(p2) || is_rational(p2))
 			return 1;					// floats order after every exact number, as those branches say
 		else
