@@ -535,6 +535,13 @@ their own. Shared and incremental are mutually exclusive: invalidation
 rewrites a table, which is exactly what publication promises never
 happens.
 
+A table is of the module that defines the predicate, as in SWI, so two
+modules can each table a predicate of one name. A module file may table
+its own, and *:- table m:p/1* does so for *m*, also after its clauses
+have been loaded. What takes a goal or a name, as *tnot/1*,
+*current_table/2* and *abolish_table/1* do, looks in the module it is
+called from, or in *M* for *M:Goal*.
+
 Tables are listed with *current_table/2* and dropped with
 *abolish_table/1* for one predicate, *abolish_table_subgoals/1* for the
 calls that unify with a goal, or *abolish_all_tables/0* for all. As in

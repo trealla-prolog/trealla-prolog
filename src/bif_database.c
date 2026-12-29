@@ -85,6 +85,9 @@ static void tbl_worker_head(query *q, cell *head)
 
 	predicate *pr = assert_target(q, head);
 
+	if (pr)
+		pr = thread_local_shadow(pr);
+
 	if (pr && pr->is_tabled && pr->is_dynamic)
 		tbl_rename(get_db_head(head), pr->tbl_worker);
 }
@@ -108,6 +111,9 @@ static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
 		return true;
 
 	predicate *pr = m ? find_predicate(m, h) : search_db_predicate(q->st.m, h);
+
+	if (pr)
+		pr = thread_local_shadow(pr);
 
 	if (!pr || !pr->is_tabled || !pr->is_dynamic)
 		return true;

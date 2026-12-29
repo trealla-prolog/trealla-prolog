@@ -1,0 +1,5 @@
+directive([1,2,3,4])
+directive([3])
+init([1,2,3,4])
+directive([1,2,3])
+later([1,2,3,4])

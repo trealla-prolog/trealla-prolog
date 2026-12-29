@@ -435,7 +435,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	pr->needs_index = pr->has_rules = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
 	pr->is_var_in_head = pr->is_var_in_first_arg = pr->is_open_first_arg = pr->is_var_in_idx2_arg = false;
 	pr->is_iso = pr->is_dirty = pr->is_incremental = pr->sig_custom = pr->is_static_noted = pr->is_bif_override = false;
-	pr->sig_chosen = pr->has_unique = pr->is_tabled = false;
+	pr->sig_chosen = pr->has_unique = pr->is_tabled = pr->tbl_specs = false;
 	pr->tbl_worker = 0;
 	pr->is_revived = is_revived;
 	pr->is_dynamic = is_dynamic;
@@ -571,6 +571,7 @@ void detach_clauses(predicate *pr)
 	}
 
 	pr->is_meta_predicate = false;			// so a reload can declare it again
+	pr->is_tabled = pr->tbl_specs = false;		// its wrapper went too
 
 	// Only now the index has gone, as it borrows keys from the clauses' cells.
 
@@ -1549,6 +1550,11 @@ predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 	} else if (!pr)
 		m->error = true;
 
+	predicate *w = pr ? tbl_worker_of(pr) : NULL;
+
+	if (w && !w->is_multifile)
+		set_multifile_in_db(w->m, C_STR(w->m, &w->key), arity);
+
 	prolog_unlock_mod(m->pl, m);
 	return pr;
 }
@@ -1592,9 +1598,9 @@ predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 }
 
 // A tabled predicate's clauses are its worker's, Name+" tabled", which
-// library(tabling) renames them to as they load. A dynamic or
-// incremental tabled predicate makes its worker so, and the database
-// operations on it go there (see bif_database.c).
+// library(tabling) renames them to as they load, the predicate's own one
+// being its wrapper. A dynamic or incremental tabled predicate makes its
+// worker so, and the database operations on it go there (see bif_database.c).
 
 predicate *tbl_worker_of(predicate *pr)
 {
@@ -1617,13 +1623,79 @@ void set_incremental_in_db(predicate *pr)
 	prolog_unlock_mod(pr->m->pl, pr->m);
 }
 
-void set_tabled_in_db(predicate *pr, pl_idx worker)
+// The tabled predicate c names in m, imported or user's as a call would find it, or NULL. Its tables go by its own
+// name, so an import under another isn't found, as in SWI.
+
+predicate *tabled_predicate(module *m, cell *c)
 {
+	predicate *pr = search_predicate(m, c);
+
+	if (pr && pr->alias)
+		pr = pr->alias->key.val_off == pr->key.val_off ? pr->alias : NULL;
+
+	if (pr)
+		pr = thread_local_shadow(pr);			// where a thread-local's wrapper is
+
+	return pr && pr->is_tabled ? pr : NULL;
+}
+
+// The goal of a table's wrapper: tabling:start_tabling(Head, Worker), or (Head, Worker, Specs), in library(tabling)
+
+static bool is_table_goal(const module *m, const cell *c)
+{
+	const cell *cm = c + 1, *goal = cm + 1;
+	return (get_arity(c) == 2) && is_atom(cm) && is_interned(goal) && ((get_arity(goal) == 2) || (get_arity(goal) == 3))
+		&& !CMP_STRING_TO_CSTR(m, goal, "start_tabling") && !CMP_STRING_TO_CSTR(m, cm, "tabling");
+}
+
+// That start_tabling goal if body is a wrapper's, else NULL. A moded table's comes after a check of its arguments, and
+// a term_expansion/2 can have put goals round it.
+
+const cell *table_goal(const module *m, const cell *body)
+{
+	const cell *end = body ? body + body->num_cells : NULL;
+
+	while (body != end) {
+		if (is_named(body, g_conjunction_s) && (get_arity(body) == 2)) {
+			body++;
+			continue;
+		}
+
+		if (is_named(body, g_colon_s) && is_table_goal(m, body))
+			return body + 2;
+
+		body += body->num_cells;
+	}
+
+	return NULL;
+}
+
+// pr is tabled from when its wrapper, whose goal this is, enters the database. A call can come as soon as that, so its
+// worker is made now, for process_clause() to bind the wrapper to: the wrapper runs in module tabling, and would look there.
+
+static void set_tabled_in_db(predicate *pr, const cell *goal)
+{
+	module *m = pr->m;
+	const cell *worker = goal + 1 + goal[1].num_cells;
+	const cell *specs = get_arity(goal) == 3 ? worker + worker->num_cells : NULL;
+
+	if (!is_interned(worker) || (get_arity(worker) != get_arity(&pr->key)))
+		return;
+
 	pr->is_tabled = true;
-	pr->tbl_worker = worker;
+	pr->tbl_worker = worker->val_off;
+	pr->tbl_specs = specs != NULL;
+
+	if (specs && is_structure(specs) && is_named(specs + 1, g_true_s))
+		m->pl->tbl_incremental = true;
+
+	tbl_worker_of(pr);
+
+	if (pr->is_multifile)
+		set_multifile_in_db(m, C_STR(m, &pr->key), get_arity(&pr->key));
 
 	if (pr->is_dynamic)
-		set_dynamic_in_db(pr->m, C_STR(pr->m, &pr->key), get_arity(&pr->key));
+		set_dynamic_in_db(m, C_STR(m, &pr->key), get_arity(&pr->key));
 
 	if (pr->is_incremental)
 		set_incremental_in_db(pr);
@@ -2995,15 +3067,6 @@ static void mark_tail_cells(clause *cl)
 	mark_tail_positions(body);
 }
 
-// The goal of a table's wrapper, tabling:start_tabling(Head, Worker), whose worker is in the wrapper's module
-
-static bool is_table_goal(const module *m, const cell *c)
-{
-	const cell *cm = c + 1, *goal = cm + 1;
-	return (get_arity(c) == 2) && is_interned(cm) && !get_arity(cm) && is_interned(goal) && (get_arity(goal) == 2)
-		&& !CMP_STRING_TO_CSTR(m, goal, "start_tabling") && !CMP_STRING_TO_CSTR(m, cm, "tabling");
-}
-
 void process_clause(module *m, clause *cl)
 {
 	cl->is_unique = false;
@@ -3028,7 +3091,7 @@ void process_clause(module *m, clause *cl)
 			const cell *cm = c + 1;
 
 			if (is_table_goal(m, c))
-				qualified_end = i + 3;			// up to start_tabling itself, which is library(tabling)'s
+				qualified_end = i + 3;			// up to start_tabling itself, which is library(tabling)'s: the worker is m's
 			else if ((get_arity(c) != 2) || !is_interned(cm) || get_arity(cm) || (cm->val_off != m->name_idx))
 				qualified_end = i + c->num_cells;
 		} else
@@ -3192,11 +3255,80 @@ static bool intern_body_goals(module *m, cell *body)
 	return any;
 }
 
+static pl_thread_local const rule *g_moved;		// that move_clauses() is copying
+
+static const char *clause_filename(const module *m)
+{
+	return g_moved ? g_moved->filename : load_filename(m);
+}
+
+// A predicate that is now tabled: its clauses are put in its worker, their own files' still. With process they are of a module that isn't being loaded, which would do it.
+
+static void move_clauses(predicate *from, predicate *to, bool process)
+{
+	module *m = from->m;
+	bool any = false;
+
+	if (!to->head)
+		to->filename = from->filename;
+
+	if (from->is_multifile)
+		set_multifile_in_db(m, C_STR(m, &to->key), get_arity(&to->key));
+
+	if (from->is_dynamic)
+		set_dynamic_in_db(m, C_STR(m, &to->key), get_arity(&to->key));
+
+	for (rule *r = from->head; r; r = r->next) {
+		if (r->dbgen_retracted || table_goal(m, get_body(r->cl.cells)))
+			continue;
+
+		const pl_idx num_cells = r->cl.cells->num_cells;
+		cell *p1 = TPL_malloc(sizeof(cell) * num_cells);
+		ENSURE(p1);
+		dup_cells(p1, r->cl.cells, num_cells);
+		cell *h = get_head(p1);
+		h->val_off = to->key.val_off;
+		h->match = NULL;
+		const rule *save_moved = g_moved;
+		g_moved = r;
+		any = true;
+
+		if (!clause_to_db(m, m, r->cl.num_vars, p1, true, false))
+			unshare_cells(p1, num_cells);
+
+		g_moved = save_moved;
+		TPL_free(p1);
+	}
+
+	if (from->is_dynamic) {
+		for (rule *r = from->head; r; r = r->next)
+			retract_from_db(r);
+	} else {
+		cell *meta_args = from->meta_args;
+		const bool is_meta_predicate = from->is_meta_predicate;
+		from->meta_args = NULL;
+		detach_clauses(from);
+		from->meta_args = meta_args;
+		from->is_meta_predicate = is_meta_predicate;
+	}
+
+	if (!any)
+		return;
+
+	to->is_processed = false;
+
+	if (process) {
+		process_predicate(to);
+		to->is_processed = false;
+	}
+}
+
 // lm is the module the clause goes in, see lock_clause_module()
 
 static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
 	bool is_dirty = false;
+	const module *from_m = m;
 	cell *c = p1;
 	g_assert_oom = false;
 
@@ -3224,9 +3356,17 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 			cell *body = head + head_num_cells;
 			move_cells(p1+1, head, head_num_cells);
 			cell *new_body = p1 + 1 + head_num_cells;
-			make_instr(new_body, g_colon_s, bif_iso_qualify_2, 2, 1+body->num_cells);
-			SET_OP(new_body, OP_XFY);
-			make_atom(new_body+1, save_m->name_idx);
+
+			if (table_goal(m, body)) {			// of no module but library(tabling)'s, and to be seen as its wrapper's
+				move_cells(new_body, body, body->num_cells);
+				p1->num_cells -= 2;
+				p1[p1->num_cells].tag = p1[p1->num_cells+1].tag = TAG_EMPTY;		// moved, so not the reader's to release
+			} else {
+				make_instr(new_body, g_colon_s, bif_iso_qualify_2, 2, 1+body->num_cells);
+				SET_OP(new_body, OP_XFY);
+				make_atom(new_body+1, save_m->name_idx);
+			}
+
 			is_dirty = true;
 			//module_dump_term(save_m, p1);
 			c = get_head(p1);
@@ -3313,6 +3453,30 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	if (is_dirty)
 		pr->is_dirty = true;
 
+	// A table's wrapper takes the place of the one before, as when :- table gives it an option it didn't have, and the
+	// clauses there already become its worker's
+
+	cell *wrapper = (cell*)table_goal(m, body);
+
+	if (wrapper) {
+		cell *worker = wrapper + 1 + wrapper[1].num_cells;
+
+		if (is_cstring(worker))
+			convert_owned_to_literal(m, worker);
+	}
+
+	if (wrapper && pr->head) {
+		predicate *w = need_predicate(m, wrapper + 1 + wrapper[1].num_cells);
+
+		if (w)
+			move_clauses(pr, w, m != from_m);
+	}
+
+	// The file a static predicate's first clause is from is its own, not one that only declared it or named it a table
+
+	if (consulting && !pr->head && !pr->is_dynamic && !pr->is_multifile)
+		pr->filename = clause_filename(m);
+
 	// Consulted clauses for a non-ISO builtin take it over, as in SWI and Scryer, but not in library code
 
 	if (consulting && !pr->head && !pr->is_bif_override
@@ -3365,10 +3529,13 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	r->cl.cidx = p1->num_cells+1;
 	r->dbgen_created = ++m->pl->dbgen;
 	pr->last_modified = r->dbgen_created;	// incremental tabling (item 3)
-	r->filename = load_filename(m);
+	r->filename = clause_filename(m);
 	r->owner = pr;
 
-	if (reprocess)
+	if (wrapper)
+		set_tabled_in_db(pr, r->cl.cells + (wrapper - p1));
+
+	if (reprocess || wrapper)
 		process_clause(m, &r->cl);
 
 	// Compiled now, as consult compiles later: run off the heap, a then-branch loop past a cut kept a frame a turn.
@@ -4695,6 +4862,7 @@ static void unload_realfile(module *m, const char *filename, load *l)
 			for (rule *r = pr->head; r; r = r->next)
 				retract_from_db(r);
 
+			pr->is_tabled = pr->tbl_specs = false;
 			pr->is_abolished = true;
 			m->pl->pred_gen++;
 			continue;

@@ -19,7 +19,7 @@ tb_last.
 
 main :-
 	( catch(tb_last, _, fail) -> writeq(rest_loaded) ; writeq(rest_lost) ), nl,
-	( catch(tabling:'$tbl_incremental_spec'(/, 2), _, fail) -> writeq(slash_recorded) ; writeq(nothing_for_slash) ), nl,
+	( '$tbl_specs'(user, _/_, _, _) -> writeq(slash_recorded) ; writeq(nothing_for_slash) ), nl,
 	( predicate_property(tb_zero, tabled) -> writeq(bare_name_tabled) ; writeq(bare_name_not_tabled) ), nl,
 	( tb_zero -> writeq(bare_name_runs) ; writeq(bare_name_fails) ), nl,
 	forall(member(Spec, [tb_e/a, 1/1, tb_e/(-1), tb_e/_, 3, (tb_f/1, 3), tb_e//x]),

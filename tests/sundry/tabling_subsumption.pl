@@ -192,8 +192,8 @@ ival(5). ival(3).
 idem(V) :- ival(V).
 
 test_idempotent :-
-	findall(A-Mask-Op, tabling:'$tbl_moded_spec'(idem,A,Mask,Op,_), Specs),
-	(	Specs == [1-1-min], findall(V, idem(V), [3]) ->
+	'$tbl_specs'(user, idem(_), user, specs(_, _, Mask, Op, _)),
+	(	Mask-Op == 1-min, predicate_property(idem(_), number_of_clauses(1)), findall(V, idem(V), [3]) ->
 		write('idempotent: ok')
 	;	write('idempotent: FAILED')
 	),

@@ -66,29 +66,28 @@ end with the reasons for leaving it out.
 
 ### 1. The declaration
 
-- `table_option(subsumptive, Name, Arity)` in `library/tabling.pl` records
-  `'$tbl_subsumptive_spec'(Name, Arity)`, alongside the incremental and
-  shared specs.
+- `table_options/5` in `library/tabling.pl` takes `subsumptive`, which goes
+  into the `specs/5` term of the wrapper clause, alongside `incremental` and
+  `shared`.
 - `tbl_pred_mode/3` reports `subsumptive`, so
   `predicate_property(_, tabled(subsumptive))` holds as in SWI.
 - The wrapper clause made for a subsumptive predicate calls
-  `start_subsumptive_tabling/2` instead of `start_tabling/2`, as SWI's
-  `'$wrap_tabled'/2` does. `wrappers(Spec as Options)` already records the
-  options before building the wrapper, so the spec is there to consult. A
-  variant predicate then never reaches the new code and pays nothing, not even
-  a bit test.
+  `start_subsumptive_tabling/3` instead of `start_tabling/2,3`, as SWI's
+  `'$wrap_tabled'/2` does. `wrapper//6` has the options when it builds the
+  wrapper. A variant predicate then never reaches the new code and pays
+  nothing, not even a bit test.
 - `shared` with `subsumptive` is refused at the directive, as `shared` with
   `incremental` is. Published tables live in a separate trie behind a lock
   (`tbl_shared_lookup()`), and searching it is not worth it in a first cut.
 - A mode spec with `subsumptive` (`:- table p(_,min) as subsumptive`) is
   refused at the directive too; Combinations below says why. The refusal must
-  come before `moded_wrapper//3` builds its wrapper, which calls
-  `start_tabling/2` as well.
+  come before `wrapper//6` builds the wrapper, which calls `start_tabling/3`
+  as well.
 
 ### 2. Finding a more general table
 
-A new builtin, `'$tbl_subsumptive_table'(+Wrapper, -Handle, -Status)`, works
-like `'$tbl_variant_table'/3` with one step added:
+A new builtin, `'$tbl_subsumptive_table'(+Wrapper, +Worker, -Handle, -Status)`,
+works like `'$tbl_variant_table'/4` with one step added:
 
 1. Look up the call's variant without creating it (`trie_lookup()`). If it
    has a table, go on as the variant path does. A leaf whose table was
@@ -204,11 +203,11 @@ simpler first cut could collect the matches into a list and enumerate it with
 ### 4. The driver
 
 ```prolog
-start_subsumptive_tabling(Wrapper, Worker) :-
+start_subsumptive_tabling(Wrapper, Worker, Specs) :-
 	(  current_prolog_flag(tabling, false) ->
 	   call(Worker)
-	;  '$tbl_subsumptive_table'(Wrapper, T, S),
-	   (  S == fresh, '$tbl_has_specs' -> apply_table_specs(Wrapper, T) ; true ),
+	;  '$tbl_subsumptive_table'(Wrapper, Worker, T, S),
+	   (  S == fresh -> apply_table_specs(Specs, Wrapper, T) ; true ),
 	   start_tabling_(S, T, Wrapper, Worker)
 	).
 

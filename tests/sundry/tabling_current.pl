@@ -35,7 +35,7 @@ test_variant_lookup :-
 test_stale :-
 	current_table(path(a,_), T),
 	abolish_all_tables,
-	\+ tabling:'$tbl_variant'(T, _),
+	\+ tabling:'$tbl_variant'(T, _, _),
 	\+ current_table(_, _).
 
 main :-

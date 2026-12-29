@@ -607,6 +607,7 @@ struct predicate_ {
 	bool is_bif_override:1;				// consulted clauses that take over a non-ISO C builtin
 	bool has_unique:1;					// check_unique() marked a clause, which an append may make stale
 	bool is_tabled:1;					// its clauses are its worker's, tbl_worker (see tbl_worker_of())
+	bool tbl_specs:1;					// and its wrapper gives start_tabling/3 the table's modes and options
 	pl_idx tbl_worker;
 	uint64_t last_modified;
 };
@@ -1280,7 +1281,7 @@ struct query_ {
 	uint8_t sched_where;				// which of the three we are queued on, or held off them all
 	unsigned sig_block;					// above 0: thread signals and time limits wait, as in a setup_call_cleanup/3 Setup
 	unsigned block_held;				// above 0: one past the sig_block level of the outermost block that trusted code opened, see block_gives_way()
-	uint32_t call_mid;					// the module the latest predicate call was made in, which '$sig_block'/1 takes as its block's opener
+	uint32_t call_mid;					// the module the latest predicate call was made in, which '$sig_block'/1 takes as its block's opener, and '$tbl_caller'/1 and '$tbl_called'/4 look from
 	pl_idx *copy_names;					// a portray subquery's goal is a copy: what each of its variables is written as (_N)
 	unsigned num_copy_names;
 
@@ -1741,7 +1742,6 @@ struct prolog_ {
 	bool float_concise:1;		// float_representation_concise flag: 1.0e15, not 1.0e+15
 	bool debug_info;			// generate_debug_info flag: kept for SWI code that sets and restores it, means nothing here
 	void *tbl_shared;
-	bool tbl_any_specs;
 	bool tbl_incremental;			// an "as incremental" table is declared
 	bool tbl_dynamic;				// a tabled predicate is dynamic, so the database goes to its worker
 

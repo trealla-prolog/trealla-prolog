@@ -9099,8 +9099,9 @@ static bool bif_sys_predicate_counts_3(query *q)
 
 	pl_int clauses = 0, rules = 0;
 	prolog_lock_mod(q->pl, pr->m);
+	predicate *worker = tbl_worker_of(pr);			// where a tabled one's clauses are
 
-	for (rule *r = pr->head; r; r = r->next) {
+	for (rule *r = worker ? worker->head : pr->head; r; r = r->next) {
 		if (r->dbgen_retracted)
 			continue;
 

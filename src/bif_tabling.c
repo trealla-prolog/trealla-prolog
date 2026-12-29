@@ -706,8 +706,11 @@ typedef struct table_ {
 
 	// Identity of the call this table answers, so abolish_table/1 can
 	// find every variant of one predicate, and the trie leaf pointing
-	// here, so it can be reset to "no table yet" when we drop it.
+	// here, so it can be reset to "no table yet" when we drop it. The
+	// module is the one that defines the predicate, wherever it was
+	// called from.
 
+	module *m;
 	pl_idx functor;
 	unsigned arity;
 	tnode *leaf;
@@ -824,6 +827,14 @@ typedef struct {
 	cell *caller_delays;
 } tscc;
 
+// The variant tries, one for each module with tables, by its id: the same
+// call in two modules is of two predicates, as in SWI.
+
+typedef struct {
+	tnode **roots;
+	unsigned n;
+} tbl_variants;
+
 // Released slot indices, so allocating a slot is O(1) rather than a scan of every slot.
 
 typedef struct {
@@ -871,7 +882,7 @@ typedef struct {
 
 	bool wfs;
 
-	tnode *variants;
+	tbl_variants variants;
 	table *all_tables, *wl_head, *fresh_head;
 	bool leader;
 	bool fresh_pending;		// a FRESH table handed out, its SCC not pushed yet: see tbl_busy()
@@ -938,6 +949,38 @@ static tbl_state *tbl(query *q)
 	return (tbl_state*)*home;
 }
 
+// Where the variant trie of m's predicates hangs, or NULL if out of memory
+
+static tnode **tbl_variants_root(tbl_variants *v, const module *m)
+{
+	if (m->id >= v->n) {
+		unsigned n = v->n ? v->n : 8;
+
+		while (n <= m->id)
+			n *= 2;
+
+		tnode **tmp = TPL_realloc(v->roots, sizeof(*tmp) * n);
+
+		if (!tmp)
+			return NULL;
+
+		memset(tmp + v->n, 0, sizeof(*tmp) * (n - v->n));
+		v->roots = tmp;
+		v->n = n;
+	}
+
+	return &v->roots[m->id];
+}
+
+static void tbl_variants_free(tbl_variants *v)
+{
+	for (unsigned i = 0; i < v->n; i++)
+		trie_free(v->roots[i]);
+
+	TPL_free(v->roots);
+	*v = (tbl_variants){0};
+}
+
 static unsigned tbl_scc_id(const tbl_state *s)
 {
 	return s->scc_depth ? s->scc[s->scc_depth-1].id : 0;
@@ -968,7 +1011,7 @@ static unsigned tbl_scc_id(const tbl_state *s)
 
 typedef struct {
 	lock guard;
-	tnode *variants;			// shared variant trie
+	tbl_variants variants;		// shared
 	table **slots;
 	unsigned nslots, slots_cap;
 	table *all;				// every table published, retired since or not
@@ -2174,8 +2217,6 @@ static void tbl_pin_answer_frame(query *q, const cell *tmp)
 	f->no_recov = true;
 }
 
-// '$tbl_variant_table'(+Variant, -Handle, -Status)
-
 // --- item 4: publication ---
 //
 // Transfer ownership of a completed table from the building thread to
@@ -2211,8 +2252,9 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 	}
 
 	bool existed = false, attvar = false, restrained = false;
-	tnode *leaf = trie_insert_(q, &sh->variants, key, q->st.cur_ctx,
-		&existed, &attvar, 0, &restrained, 0, NULL);
+	tnode **root = tbl_variants_root(&sh->variants, t->m);
+	tnode *leaf = root ? trie_insert_(q, root, key, q->st.cur_ctx,
+		&existed, &attvar, 0, &restrained, 0, NULL) : NULL;
 
 	if (!leaf || leaf->value) {
 		release_lock(&sh->guard);
@@ -2251,16 +2293,22 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 // walk; the table it returns is immutable, so nothing is held while it
 // is used.
 
-static table *tbl_shared_lookup(query *q, cell *c, pl_ctx c_ctx)
+static table *tbl_shared_lookup(query *q, const module *m, cell *c, pl_ctx c_ctx)
 {
 	tbl_shared *sh = tbl_shared_peek(q);
 
-	if (!sh || !sh->variants)
+	if (!sh || !sh->variants.n)
 		return NULL;
 
 	acquire_lock(&sh->guard);
+
+	if (m->id >= sh->variants.n) {
+		release_lock(&sh->guard);
+		return NULL;
+	}
+
 	twalk w;
-	twalk_init(&w, q, &sh->variants, false);
+	twalk_init(&w, q, &sh->variants.roots[m->id], false);
 	bool ok = trie_walk(&w, c, c_ctx);
 	tnode *leaf = w.node;
 	twalk_done(&w);
@@ -2274,9 +2322,9 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 	(void)q; (void)s; (void)t;
 }
 
-static table *tbl_shared_lookup(query *q, cell *c, pl_ctx c_ctx)
+static table *tbl_shared_lookup(query *q, const module *m, cell *c, pl_ctx c_ctx)
 {
-	(void)q; (void)c; (void)c_ctx;
+	(void)q; (void)m; (void)c; (void)c_ctx;
 	return NULL;
 }
 #endif
@@ -2714,16 +2762,33 @@ bool tbl_update_refused(query *q, predicate *pr)
 	return false;
 }
 
-static bool bif_tbl_variant_table_3(query *q)
+// The module of a tabled call's predicate, from the worker to run for it: M:Goal, or a goal its wrapper is bound to
+
+static module *tbl_worker_module(query *q, cell *c, pl_ctx ctx)
+{
+	if (is_named(c, g_colon_s) && (get_arity(c) == 2)) {
+		cell *cm = deref(q, c+1, ctx);
+		module *m = is_atom(cm) ? find_module(q->pl, C_STR(q, cm)) : NULL;
+		return m ? m : q->st.m;
+	}
+
+	return is_interned(c) && !is_builtin(c) && !is_evaluable(c) && c->match ? c->match->m : q->st.m;
+}
+
+// '$tbl_variant_table'(+Variant, +Worker, -Handle, -Status)
+
+static bool bif_tbl_variant_table_4(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
 	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(pw,callable);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
 
 	tbl_intern_atoms(q);
+	module *m = tbl_worker_module(q, pw, pw_ctx);
 
 	// Item 4: a published table answers this variant already. Take it
 	// before building anything privately - that saving IS the feature.
@@ -2731,7 +2796,7 @@ static bool bif_tbl_variant_table_3(query *q)
 	// immutable, so it is safe to hold across the unifications below.
 
 	{
-		table *sht = tbl_shared_lookup(q, p1, p1_ctx);
+		table *sht = tbl_shared_lookup(q, m, p1, p1_ctx);
 
 		if (sht) {
 			cell tmp;
@@ -2747,7 +2812,9 @@ static bool bif_tbl_variant_table_3(query *q)
 
 	bool existed = false, attvar = false, restrained = false;
 	unsigned num_vars = 0;
-	tnode *leaf = trie_insert_(q, &s->variants, p1, p1_ctx, &existed, &attvar,
+	tnode **root = tbl_variants_root(&s->variants, m);
+	CHECKED(root);
+	tnode *leaf = trie_insert_(q, root, p1, p1_ctx, &existed, &attvar,
 		q->pl->tbl_max_subgoal_size, &restrained, 0, &num_vars);
 
 	if (!leaf) {
@@ -2779,6 +2846,7 @@ static bool bif_tbl_variant_table_3(query *q)
 		// By name, as a goal read at run time may hold it as text: a tabled predicate's name is always interned
 
 		pl_idx functor = get_atom_idx(q->pl, p1);
+		t->m = m;
 		t->functor = functor != ERR_IDX ? functor : 0;
 		t->arity = get_arity(p1);
 		t->ground = !num_vars;
@@ -2837,11 +2905,16 @@ static bool bif_tbl_variant_table_3(query *q)
 // harmless no-op in practice, since the driver only calls it on the
 // fresh->active transition.
 
-// The predicate Name/Arity names, in the module being loaded, made if new.
+// '$tbl_set_pred_incremental'(+Module, +Name, +Arity) - mark a DYNAMIC
+// predicate as one whose changes invalidate tables. Backs incremental/1,
+// which is what ":- incremental(q/1)" runs (an unknown directive is
+// executed as an ordinary goal, so this needs no parser support). SWI's
+// ":- dynamic q/1 as incremental" is the parser's (dynamic_specs()).
 
-static bool tbl_directive_pred(query *q, predicate **prp)
+static bool bif_tbl_set_pred_incremental_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_ARG(pm,atom);
+	GET_NEXT_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 
 	GET_INT(arity, p2, 0, MAX_PROCEDURE_ARITY, "domain_error", "not_less_than_zero", "representation_error", "max_procedure_arity");
@@ -2852,15 +2925,8 @@ static bool tbl_directive_pred(query *q, predicate **prp)
 	CHECKED(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
 
-	// The module being CONSULTED, not q->st.m. This runs as a goal from
-	// incremental/1, which lives in module `tabling`, so q->st.m is
-	// `tabling` - resolving there missed the user's predicate entirely
-	// and silently created an empty one inside the library instead.
-	// pl->m is what the parser is loading into, which is what a
-	// directive means by an unqualified name (same answer
-	// set_dynamic_in_db gets from p->m).
-
-	module *m = q->pl->m ? q->pl->m : q->st.m;
+	module *m = module_need(q->pl, C_STR(q, pm));
+	CHECKED(m);
 
 	// Declared before any clause exists is the normal case (it follows
 	// a ":- dynamic q/1"), so create rather than complain.
@@ -2870,53 +2936,184 @@ static bool tbl_directive_pred(query *q, predicate **prp)
 	if (!pr)
 		return throw_error(q, p1, p1_ctx, "existence_error", "procedure");
 
-	*prp = pr;
-	return true;
-}
-
-// '$tbl_set_pred_incremental'(+Name, +Arity) - mark a DYNAMIC predicate
-// as one whose changes invalidate tables. Backs incremental/1, which
-// is what ":- incremental(q/1)" runs (an unknown directive is executed
-// as an ordinary goal, so this needs no parser support). SWI's
-// ":- dynamic q/1 as incremental" is the parser's (dynamic_specs()).
-
-static bool bif_tbl_set_pred_incremental_2(query *q)
-{
-	predicate *pr = NULL;
-	bool ok = tbl_directive_pred(q, &pr);
-
-	if (!pr)
-		return ok;
-
 	set_incremental_in_db(pr);
 	return true;
 }
 
-// '$tbl_set_pred_tabled'(+Name, +Arity) - what ":- table Name/Arity" runs:
-// its clauses are renamed to its worker, Name+" tabled", so the database
-// goes there too once it is dynamic (set_tabled_in_db()).
+// '$tbl_worker_head'(+Module, +Head, -Worker) - the head to give a clause
+// for Head read into Module, if a table's: its worker's. Module's own
+// predicate only, not one it imports or sees in user.
 
-static bool bif_tbl_set_pred_tabled_2(query *q)
+static bool bif_tbl_worker_head_3(query *q)
 {
-	predicate *pr = NULL;
-	bool ok = tbl_directive_pred(q, &pr);
+	GET_FIRST_ARG(pm,atom);
+	GET_NEXT_ARG(p1,callable);
+	GET_NEXT_ARG(p2,any);
+	module *m = find_module(q->pl, C_STR(q, pm));
+	predicate *pr = m ? find_predicate(m, p1) : NULL;
 
-	if (!pr)
-		return ok;
+	if (pr && !pr->alias)
+		pr = thread_local_shadow(pr);
 
-	GET_FIRST_ARG(p1,atom);
-	size_t size = C_STRLEN(q, p1) + sizeof(" tabled");
-	char *name = TPL_malloc(size);
-	CHECKED(name);
-	snprintf(name, size, "%s tabled", C_STR(q, p1));
-	pl_idx worker = new_atom(q->pl, name);
-	TPL_free(name);
-
-	if (worker == ERR_IDX)
+	if (!pr || pr->alias || !pr->is_tabled)
 		return false;
 
-	set_tabled_in_db(pr, worker);
-	return true;
+	cell *tmp = alloc_heap(q, p1->num_cells);
+	CHECKED(tmp);
+	dup_cells_by_ref(tmp, p1, p1_ctx, p1->num_cells);
+
+	if (is_cstring(tmp)) {
+		unshare_cell(tmp);
+		make_atom(tmp, pr->tbl_worker);
+	} else {
+		tmp->val_off = pr->tbl_worker;
+		tmp->match = NULL;
+		tmp->flags &= ~(FLAG_INTERNED_BUILTIN | FLAG_INTERNED_EVALUABLE);
+		CLR_OP(tmp);
+	}
+
+	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+}
+
+// The specs in pr's wrapper, as its start_tabling/3 has them, or [] for the start_tabling/2 of a table without any.
+
+static bool tbl_unify_specs(query *q, predicate *pr, cell *p, pl_ctx p_ctx)
+{
+	cell nil;
+	make_atom(&nil, g_nil_s);
+
+	if (!pr->tbl_specs)
+		return unify(q, p, p_ctx, &nil, q->st.cur_ctx);
+
+	prolog_lock_mod(q->pl, pr->m);				// a load could be replacing it
+	const cell *goal = NULL;
+
+	for (rule *r = pr->head; r && !goal; r = r->next)
+		goal = !r->dbgen_retracted ? table_goal(pr->m, get_body(r->cl.cells)) : NULL;
+
+	cell *tmp = NULL;
+	const bool found = goal && (get_arity(goal) == 3);
+
+	if (found) {
+		const cell *specs = goal + 1 + goal[1].num_cells;
+		specs += specs->num_cells;
+		tmp = alloc_heap(q, specs->num_cells);
+
+		if (tmp)
+			dup_cells(tmp, specs, specs->num_cells);
+	}
+
+	prolog_unlock_mod(q->pl, pr->m);
+
+	if (!found)
+		return unify(q, p, p_ctx, &nil, q->st.cur_ctx);
+
+	CHECKED(tmp);
+	return unify(q, p, p_ctx, tmp, q->st.cur_ctx);
+}
+
+// Is m a library's with no tables, not being loaded? What it calls is then a goal it was given, as aggregate_all/3
+// and freeze/2 are, and one without a module is user's.
+
+static bool tbl_runs_goals(module *m)
+{
+	if (!m->is_library || (m == g_load_module))
+		return false;
+
+	prolog_lock_mod(m->pl, m);
+	bool any = false;
+
+	for (predicate *pr = list_front(&m->predicates); pr && !any; pr = list_next(pr))
+		any = pr->is_tabled;
+
+	prolog_unlock_mod(m->pl, m);
+	return !any;
+}
+
+// '$tbl_caller'(-Module) - the module the clause it is first in was called from
+
+static bool bif_tbl_caller_1(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	module *m = module_by_id(q->pl, q->call_mid);
+	cell tmp;
+	make_atom(&tmp, m && !tbl_runs_goals(m) ? m->name_idx : q->pl->user_m->name_idx);
+	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+}
+
+// '$tbl_specs'(+Module, +Goal, -Defined, -Specs) - true if Goal, called in
+// Module, is of a tabled predicate, which is Defined's.
+
+static bool bif_tbl_specs_4(query *q)
+{
+	GET_FIRST_ARG(pm,atom);
+	GET_NEXT_ARG(p1,callable);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	module *m = find_module(q->pl, C_STR(q, pm));
+	predicate *pr = m ? tabled_predicate(m, p1) : NULL;
+
+	if (!pr)
+		return false;
+
+	cell tmp;
+	make_atom(&tmp, pr->m->name_idx);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx) && tbl_unify_specs(q, pr, p3, p3_ctx);
+}
+
+// '$tbl_called'(+Goal0, -Defined, -Goal, -Specs) - Goal is Goal0 without its qualification, if it is of a tabled
+// predicate, which is Defined's, as called where the clause this is in was
+
+static bool bif_tbl_called_4(query *q)
+{
+	GET_FIRST_ARG(p1,any);
+	GET_NEXT_ARG(p2,any);
+	GET_NEXT_ARG(p3,any);
+	GET_NEXT_ARG(p4,any);
+	module *m = module_by_id(q->pl, q->call_mid);
+
+	while (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
+		cell *cm = deref(q, p1+1, p1_ctx);
+		m = is_atom(cm) ? find_module(q->pl, C_STR(q, cm)) : NULL;
+
+		if (!m)
+			return false;
+
+		p1 = deref(q, p1+1+p1[1].num_cells, p1_ctx);
+		p1_ctx = q->latest_ctx;
+	}
+
+	predicate *pr = is_callable(p1) ? tabled_predicate(m ? m : q->pl->user_m, p1) : NULL;
+
+	if (!pr)
+		return false;
+
+	cell tmp;
+	make_atom(&tmp, pr->m->name_idx);
+	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx) && unify(q, p3, p3_ctx, p1, p1_ctx) && tbl_unify_specs(q, pr, p4, p4_ctx);
+}
+
+// '$tbl_table_specs'(+Handle, -Specs)
+
+static bool bif_tbl_table_specs_2(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,any);
+	table *t = tbl_handle(s, p1);
+
+	if (!t)
+		return throw_error(q, p1, p1_ctx, "type_error", "table_handle");
+
+	cell tmp = (cell){0};
+	tmp.tag = TAG_INTERNED;
+	tmp.num_cells = 1;
+	tmp.val_off = t->functor;
+	set_arity(&tmp, t->arity);
+	predicate *pr = tabled_predicate(t->m, &tmp);
+	return pr && tbl_unify_specs(q, pr, p2, p2_ctx);
 }
 
 // '$tbl_set_incremental'(+Handle) - mark a TABLE as incremental, ie.
@@ -2971,27 +3168,8 @@ static bool bif_tbl_set_incremental_1(query *q)
 	return true;
 }
 
-// '$tbl_specs_declared' / '$tbl_has_specs' - see prolog.tbl_any_specs.
-
-static bool bif_tbl_specs_declared_0(query *q)
-{
-	q->pl->tbl_any_specs = true;
-	return true;
-}
-
 // '$tbl_incremental_declared' - an "as incremental" table exists, so SCCs
 // start recording the dependencies only such tables keep.
-
-static bool bif_tbl_incremental_declared_0(query *q)
-{
-	q->pl->tbl_incremental = true;
-	return true;
-}
-
-static bool bif_tbl_has_specs_0(query *q)
-{
-	return q->pl->tbl_any_specs;
-}
 
 static bool bif_tbl_set_moded_3(query *q)
 {
@@ -3743,7 +3921,15 @@ static bool bif_tbl_delay_neg_1(query *q)
 
 // '$tbl_delem_goal'(+Element, -Goal) - item 6 stage B: a delay element
 // as the goal it stands for, tnot(Call) or the answer, for
-// call_delays/2. One naming a table since abolished reads as undefined.
+// call_delays/2, qualified with its table's module. undefined/0 is of
+// none, and one naming a table since abolished reads as it.
+
+static void tbl_make_qualifier(cell *c, const module *m, pl_idx num_cells)
+{
+	make_struct(c, g_colon_s, 2, 1+num_cells);
+	SET_OP(c, OP_XFY);
+	make_atom(c+1, m->name_idx);
+}
 
 static bool bif_tbl_delem_goal_2(query *q)
 {
@@ -3764,13 +3950,17 @@ static bool bif_tbl_delem_goal_2(query *q)
 
 	cell *tmp = NULL;
 
+	if (t && t->leaf && (t->functor == s_undefined) && !t->arity && !strcmp(t->m->name, "tabling"))
+		t = NULL;
+
 	if (t && (aid == TBL_NEG) && t->leaf) {
 		cell *img = tbl_reconstruct(q, t->leaf);
 		CHECKED(img);
-		cell *g = TPL_malloc(sizeof(cell) * (1 + img->num_cells));
+		cell *g = TPL_malloc(sizeof(cell) * (3 + img->num_cells));
 		CHECKED(g, unshare_cells(img, img->num_cells), TPL_free(img));
-		make_struct(g, s_tnot, 1, img->num_cells);
-		dup_cells(g+1, img, img->num_cells);
+		make_struct(g, s_tnot, 1, 2+img->num_cells);
+		tbl_make_qualifier(g+1, t->m, img->num_cells);
+		dup_cells(g+3, img, img->num_cells);
 		unshare_cells(img, img->num_cells);
 		TPL_free(img);
 		tmp = import_term(q, g, q->st.cur_ctx);
@@ -3778,8 +3968,12 @@ static bool bif_tbl_delem_goal_2(query *q)
 		TPL_free(g);
 		CHECKED(tmp);
 	} else if (t && (aid < t->n_cond) && !t->cond[aid]->dead) {
-		tmp = tbl_answer_term(q, t->cond[aid]);
+		cell *ans = tbl_answer_term(q, t->cond[aid]);
+		CHECKED(ans);
+		tmp = alloc_heap(q, 2 + ans->num_cells);
 		CHECKED(tmp);
+		tbl_make_qualifier(tmp, t->m, ans->num_cells);
+		dup_cells_by_ref(tmp+2, ans, q->st.cur_ctx, ans->num_cells);
 	}
 
 	if (!tmp) {
@@ -3818,27 +4012,30 @@ static const tbl_ans *tbl_cond_answer(query *q, table *t, cell *c, pl_ctx c_ctx)
 	return a && a->dl && !a->dead ? a : NULL;
 }
 
-// '$tbl_goal_delem'(+Goal, -Elem): the delay element a delay goal names,
-// neg(T) for tnot(G) and pos(T, A) for a conditional answer, looked up
-// in Goal's own table and then in any other of its predicate. Fails if
-// there is none, as for an answer that holds outright.
+// '$tbl_goal_delem'(+Module, +Goal, +Neg, -Elem): the delay element a
+// delay goal names in Module, neg(T) for tnot(Goal), which Neg true says
+// it is, and pos(T, A) for a conditional answer, looked up in Goal's own
+// table and then in any other of its predicate. Fails if there is none,
+// as for an answer that holds outright.
 
-static bool bif_tbl_goal_delem_2(query *q)
+static bool bif_tbl_goal_delem_4(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
-	GET_FIRST_ARG(p1,callable);
+	GET_FIRST_ARG(pm,atom);
+	GET_NEXT_ARG(g,callable);
+	GET_NEXT_ARG(p1,atom);
 	GET_NEXT_ARG(p2,any);
 	tbl_intern_atoms(q);
-	bool neg = (is_named(p1, s_tnot)) && (get_arity(p1) == 1);
-	cell *g = neg ? deref(q, p1+1, p1_ctx) : p1;
-	pl_ctx g_ctx = neg ? q->latest_ctx : p1_ctx;
+	const bool neg = is_named(p1, g_true_s);
+	module *m = find_module(q->pl, C_STR(q, pm));
+	predicate *pr = m ? tabled_predicate(m, g) : NULL;
 
-	if (!is_callable(g))
+	if (!pr || (pr->m->id >= s->variants.n))
 		return false;
 
-	tnode *leaf = trie_lookup(q, &s->variants, g, g_ctx);
+	tnode *leaf = trie_lookup(q, &s->variants.roots[pr->m->id], g, g_ctx);
 	table *t = leaf ? leaf->value : NULL;
 	tbl_delem d = { .aid = TBL_NEG };
 
@@ -3847,11 +4044,10 @@ static bool bif_tbl_goal_delem_2(query *q)
 			return false;
 	} else {
 		const tbl_ans *a = tbl_cond_answer(q, t, g, g_ctx);
-		pl_idx functor = get_atom_idx(q->pl, g);
-		functor = functor != ERR_IDX ? functor : 0;
 
 		for (table *t2 = s->all_tables; !a && t2; t2 = t2->all_next) {
-			if ((t2 != t) && (t2->functor == functor) && (t2->arity == get_arity(g)) && (a = tbl_cond_answer(q, t2, g, g_ctx)))
+			if ((t2 != t) && (t2->m == pr->m) && (t2->functor == pr->key.val_off) && (t2->arity == get_arity(g))
+				&& (a = tbl_cond_answer(q, t2, g, g_ctx)))
 				t = t2;
 		}
 
@@ -4347,9 +4543,9 @@ static bool bif_tbl_reset_incomplete_0(query *q)
 // generation-keyed deferred reclamation the design doc describes,
 // which is not built.
 
-static void tbl_shared_retire_all(query *q)
+static void tbl_shared_retire_all(prolog *pl)
 {
-	tbl_shared *sh = tbl_shared_peek(q);
+	tbl_shared *sh = (tbl_shared*)pl->tbl_shared;
 
 	if (!sh)
 		return;
@@ -4370,10 +4566,10 @@ static void tbl_shared_retire_all(query *q)
 #endif
 }
 
-// Drop this thread's tables, all of them or one predicate's, retiring those a live choicepoint enumerates rather
-// than freeing them: they go on with their old answers, as SWI's do. Returns how many went.
+// Drop this thread's tables, one predicate's or with no m all of them, retiring those a live choicepoint enumerates
+// rather than freeing them: they go on with their old answers, as SWI's do. Returns how many went.
 
-static unsigned tbl_abolish(tbl_state *s, bool all, pl_idx functor, unsigned arity)
+static unsigned tbl_abolish(tbl_state *s, const module *m, pl_idx functor, unsigned arity)
 {
 	unsigned dropped = 0;
 	tbl_stamp_enumerated(s);
@@ -4382,7 +4578,7 @@ static unsigned tbl_abolish(tbl_state *s, bool all, pl_idx functor, unsigned ari
 	for (table **pp = &s->all_tables; *pp; ) {
 		table *t = *pp;
 
-		if (!all && ((t->functor != functor) || (t->arity != arity))) {
+		if (m && ((t->m != m) || (t->functor != functor) || (t->arity != arity))) {
 			pp = &t->all_next;
 			continue;
 		}
@@ -4409,8 +4605,7 @@ static unsigned tbl_abolish(tbl_state *s, bool all, pl_idx functor, unsigned ari
 
 static void tbl_reset(tbl_state *s)
 {
-	trie_free(s->variants);
-	s->variants = NULL;
+	tbl_variants_free(&s->variants);
 	s->all_tables = s->wl_head = s->fresh_head = NULL;
 	s->leader = s->fresh_pending = false;
 	s->scc_depth = 0;
@@ -4496,7 +4691,7 @@ void tabling_destroy(prolog *pl)
 			t = next;
 		}
 
-		trie_free(sh->variants);
+		tbl_variants_free(&sh->variants);
 		TPL_free(sh->slots);
 #if USE_THREADS
 		if (sh->inited) deinit_lock(&sh->guard);
@@ -4514,12 +4709,13 @@ void tabling_destroy(prolog *pl)
 // call see a fresh variant. Nodes are cheap and the same call is likely
 // to come back.
 
-static bool bif_tbl_abolish_1(query *q)
+static bool bif_tbl_abolish_3(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_ARG(pm,atom);
+	GET_NEXT_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 
 	// Same rule as abolish_all_tables/0: never while a leader is
@@ -4529,13 +4725,14 @@ static bool bif_tbl_abolish_1(query *q)
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
 
 	const pl_idx functor = get_atom_idx(q->pl, p1);
+	const module *m = find_module(q->pl, C_STR(q, pm));
 
-	if ((functor == ERR_IDX) || !is_int_in(p2, 0, MAX_PROCEDURE_ARITY))
+	if (!m || (functor == ERR_IDX) || !is_int_in(p2, 0, MAX_PROCEDURE_ARITY))
 		return true;		// a name never interned names no tabled predicate, nor does an arity none has
 
 	const unsigned arity = (unsigned)get_smallint(p2);
 
-	if (tbl_abolish(s, false, functor, arity))
+	if (tbl_abolish(s, m, functor, arity))
 		s->generation++;
 
 	return true;
@@ -4621,19 +4818,26 @@ static bool bif_tbl_handles_1(query *q)
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
 }
 
-// '$tbl_variant'(+Handle, -Variant) rebuilds a table's call variant from its path in the variant trie; fails on a stale handle.
+// '$tbl_variant'(+Handle, ?Module, -Variant) rebuilds a table's call variant from its path in the variant trie; fails on a stale handle.
 
-static bool bif_tbl_variant_2(query *q)
+static bool bif_tbl_variant_3(query *q)
 {
 	tbl_state *s = tbl(q);
 	CHECKED(s);
 
 	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(pm,any);
 	GET_NEXT_ARG(p2,any);
 	table *t = tbl_handle(s, p1);
 	tnode *leaf = t ? t->leaf : NULL;		// read once, as another thread can retire a shared one
 
 	if (!leaf)
+		return false;
+
+	cell mod;
+	make_atom(&mod, t->m->name_idx);
+
+	if (!unify(q, pm, pm_ctx, &mod, q->st.cur_ctx))
 		return false;
 
 	cell *img = tbl_reconstruct(q, leaf);
@@ -4658,25 +4862,26 @@ static bool bif_tbl_abolish_all_tables_0(query *q)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "permission_error", "modify,table");
 
 	s->generation++;
-	tbl_abolish(s, true, 0, 0);
+	tbl_abolish(s, NULL, 0, 0);
 	tbl_reset(s);
-	tbl_shared_retire_all(q);	// item 4
+	tbl_shared_retire_all(q->pl);	// item 4
 	return true;
 }
 
 builtins g_tabling_bifs[] =
 {
-	{"$tbl_variant_table", 3, bif_tbl_variant_table_3, "+term,-integer,-atom", false, false, BLAH},
+	{"$tbl_variant_table", 4, bif_tbl_variant_table_4, "+term,+callable,-integer,-atom", false, false, BLAH},
 	{"$tbl_set_status", 2, bif_tbl_set_status_2, "+integer,+atom", false, false, BLAH},
 	{"$tbl_set_moded", 3, bif_tbl_set_moded_3, "+integer,+integer,+atom", false, false, BLAH},
 	{"$tbl_moded_replace", 2, bif_tbl_moded_replace_2, "+integer,+callable", false, false, BLAH},
-	{"$tbl_set_pred_incremental", 2, bif_tbl_set_pred_incremental_2, "+atom,+integer", false, false, BLAH},
-	{"$tbl_set_pred_tabled", 2, bif_tbl_set_pred_tabled_2, "+atom,+integer", false, false, BLAH},
+	{"$tbl_set_pred_incremental", 3, bif_tbl_set_pred_incremental_3, "+atom,+atom,+integer", false, false, BLAH},
+	{"$tbl_worker_head", 3, bif_tbl_worker_head_3, "+atom,+callable,-callable", false, false, BLAH},
+	{"$tbl_caller", 1, bif_tbl_caller_1, "-atom", false, false, BLAH},
+	{"$tbl_called", 4, bif_tbl_called_4, "+callable,-atom,-callable,-term", false, false, BLAH},
+	{"$tbl_specs", 4, bif_tbl_specs_4, "+atom,+callable,-atom,-term", false, false, BLAH},
+	{"$tbl_table_specs", 2, bif_tbl_table_specs_2, "+integer,-term", false, false, BLAH},
 	{"$tbl_set_incremental", 1, bif_tbl_set_incremental_1, "+integer", false, false, BLAH},
 	{"$tbl_set_shared", 2, bif_tbl_set_shared_2, "+integer,+term", false, false, BLAH},
-	{"$tbl_specs_declared", 0, bif_tbl_specs_declared_0, "", false, false, BLAH},
-	{"$tbl_has_specs", 0, bif_tbl_has_specs_0, "", false, false, BLAH},
-	{"$tbl_incremental_declared", 0, bif_tbl_incremental_declared_0, "", false, false, BLAH},
 	{"$tbl_add_answer", 2, bif_tbl_add_answer_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_get_answer", 2, bif_tbl_get_answer_2, "+integer,?term", false, false, BLAH},
 	{"$tbl_add_suspension", 2, bif_tbl_add_suspension_2, "+integer,+term", false, false, BLAH},
@@ -4690,16 +4895,16 @@ builtins g_tabling_bifs[] =
 	{"$tbl_reset_incomplete", 0, bif_tbl_reset_incomplete_0, "", false, false, BLAH},
 	{"$tbl_note_exception", 0, bif_tbl_note_exception_0, "", false, false, BLAH},
 	{"$tbl_saw_exception", 0, bif_tbl_saw_exception_0, "", false, false, BLAH},
-	{"$tbl_abolish", 2, bif_tbl_abolish_1, "+atom,+integer", false, false, BLAH},
+	{"$tbl_abolish", 3, bif_tbl_abolish_3, "+atom,+atom,+integer", false, false, BLAH},
 	{"$tbl_abolish_all_tables", 0, bif_tbl_abolish_all_tables_0, "", false, false, BLAH},
 	{"$tbl_abolish_table", 1, bif_tbl_abolish_table_1, "+integer", false, false, BLAH},
 	{"$tbl_handles", 1, bif_tbl_handles_1, "-list", false, false, BLAH},
-	{"$tbl_variant", 2, bif_tbl_variant_2, "+integer,-term", false, false, BLAH},
+	{"$tbl_variant", 3, bif_tbl_variant_3, "+integer,-atom,-term", false, false, BLAH},
 	{"$tbl_add_neg_suspension", 2, bif_tbl_add_neg_suspension_2, "+integer,+term", false, false, BLAH},
 	{"$tbl_answer_state", 2, bif_tbl_answer_state_2, "+integer,-atom", false, false, BLAH},
 	{"$tbl_delay_neg", 1, bif_tbl_delay_neg_1, "+integer", false, false, BLAH},
 	{"$tbl_delem_goal", 2, bif_tbl_delem_goal_2, "+compound,-term", false, false, BLAH},
-	{"$tbl_goal_delem", 2, bif_tbl_goal_delem_2, "+callable,-compound", false, false, BLAH},
+	{"$tbl_goal_delem", 4, bif_tbl_goal_delem_4, "+atom,+callable,+boolean,-compound", false, false, BLAH},
 	{"$tbl_delem_answers", 2, bif_tbl_delem_answers_2, "+compound,-list", false, false, BLAH},
 	{"$tbl_answer_delays", 3, bif_tbl_answer_delays_3, "+compound,+integer,-list", false, false, BLAH},
 

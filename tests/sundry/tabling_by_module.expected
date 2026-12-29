@@ -1,0 +1,39 @@
+[tm_a:p(1),tm_a:p(4),tm_a:p(6),tm_a:p(7),tm_a:p(9)]
+[tm_b:p(3),tm_b:p(5),tm_b:p(6),tm_b:p(8),tm_b:p(9)]
+[p(user)]
+[both([1,4,6,7,9]-[3,5,6,8,9])]
+[tm_a:m(a,3)]
+[tm_b:m(a,4)]
+[tm_c:k(1),tm_c:k(2),tm_c:k(3)]
+[tm_c:l(a,3)]
+[tm_c:n]
+[predicate_property(tm_c:k(A),tabled(variant))]
+[predicate_property(un(A),tabled)]
+[]
+calls([tm_a:p(A),tm_a:m(B,C)])
+calls([tm_c:n,tm_c:k(A),tm_c:l(B,C)])
+calls([])
+calls([tm_a:p(A),tm_a:m(B,C),tm_b:p(D),tm_b:m(E,F),tm_c:n,tm_c:k(G),tm_c:l(H,I)])
+[tnot tm_a:p(2)]
+[]
+[permission_error(tnot,non_tabled_procedure,p/1)]
+[]
+[]
+[notu(2)]
+[ren(c)]
+[permission_error(tnot,non_tabled_procedure,tm_b:other/1)]
+[delays(own(a),tm_a:un(a))]
+[call_delays(un(a),tm_a:un(a))]
+[call_residual_program(un(a),[(un(a):-tnot un(b)),(un(b):-tnot un(a))])]
+[answer_residual(un(a),tnot un(b))]
+calls([tm_a:m(A,B)])
+calls([tm_b:own(a),tm_b:p(A),tm_b:m(B,C)])
+calls([tm_b:own(a)])
+[existence_error(table,p/1)]
+[existence_error(table,nosuch/1)]
+calls([])
+calls([tm_b:own(a)])
+[type_error(atom,1)]
+[instantiation_error]
+[type_error(integer,a)]
+[domain_error(table_option,incremental_and_shared)]

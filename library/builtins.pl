@@ -439,7 +439,7 @@ predicate_property(P, A) :-
 % and tabled(shared) as declared, and incremental for a dynamic one too.
 
 '$derived_property'(tabled, P) :-
-	'$tabling_modes'(P, _), !.
+	'$tabling_modes'(P, _).
 '$derived_property'(tabled(Mode), P) :-
 	'$tabling_modes'(P, Modes),
 	member(Mode, Modes).
@@ -451,8 +451,7 @@ predicate_property(P, A) :-
 
 '$tabling_modes'(P, Modes) :-
 	current_module(tabling),
-	strip_module(P, _, H),
-	tabling:'$tbl_pred_modes'(H, Modes).
+	tabling:'$tbl_pred_modes'(P, Modes).
 
 % The module that defines P, if imported, else the one it was asked in.
 
