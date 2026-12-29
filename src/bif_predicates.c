@@ -4083,11 +4083,10 @@ static bool bif_sys_first_non_octet_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,integer_or_var);
-	unsigned len = C_STRLEN_UTF8(p1);
-	const char *src = C_STR(q, p1);
+	const char *src = C_STR(q, p1), *end = src + C_STRLEN(q, p1);
 
-	for (unsigned i = 0; i < len; i++) {
-		int ch = get_char_utf8(&src);
+	for (size_t i = 0; src < end; i++) {
+		int ch = get_char_utf8_to(&src, end);
 
 		if (ch > 255) {
 			cell tmp;
@@ -8275,14 +8274,13 @@ static bool bif_atom_lower_2(query *q)
 {
 	GET_FIRST_ARG(p1,iso_atom);
 	GET_NEXT_ARG(p2,iso_atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
+	const char *src = C_STR(q, p1), *end = src + C_STRLEN(q, p1);
+	char *tmps = TPL_malloc(((end - src)*MAX_BYTES_PER_CODEPOINT)+1);
 	CHECKED(tmps);
 	char *dst = tmps;
 
-	while (len--) {
-		int ch = get_char_utf8(&src);
+	while (src < end) {
+		int ch = get_char_utf8_to(&src, end);
 		ch = towlower(ch);
 		dst += put_char_utf8(dst, ch);
 	}
@@ -8300,14 +8298,13 @@ static bool bif_atom_upper_2(query *q)
 {
 	GET_FIRST_ARG(p1,iso_atom);
 	GET_NEXT_ARG(p2,iso_atom_or_var);
-	const char *src = C_STR(q, p1);
-	size_t len = substrlen_utf8(src, C_STRLEN(q, p1));
-	char *tmps = TPL_malloc((len*MAX_BYTES_PER_CODEPOINT)+1);
+	const char *src = C_STR(q, p1), *end = src + C_STRLEN(q, p1);
+	char *tmps = TPL_malloc(((end - src)*MAX_BYTES_PER_CODEPOINT)+1);
 	CHECKED(tmps);
 	char *dst = tmps;
 
-	while (len--) {
-		int ch = get_char_utf8(&src);
+	while (src < end) {
+		int ch = get_char_utf8_to(&src, end);
 		ch = towupper(ch);
 		dst += put_char_utf8(dst, ch);
 	}

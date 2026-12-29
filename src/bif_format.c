@@ -607,17 +607,16 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				TPL_free(tmpbuf);
 				return throw_error(q, c, c_ctx, "type_error", "atom");
 			} else if (is_atom(c)) {
-				int len = noargval ? (int)C_STRLEN_UTF8(c) : MIN_OF(argval, (int)C_STRLEN_UTF8(c));
-				const char *src = C_STR(q, c);
+				const char *src = C_STR(q, c), *end = src + C_STRLEN(q, c);
 
-				while (len--) {
-					int ch = get_char_utf8(&src);
+				while ((src < end) && (noargval || argval)) {
+					int ch = get_char_utf8_to(&src, end);
 					CHECK_BUF(MAX_BYTES_PER_CODEPOINT);
 					dst += put_char_utf8(dst, ch);
-					argval--;
-				}
 
-				argval -= len;
+					if (!noargval)
+						argval--;
+				}
 			} else {
 				// A list of codes or chars, all of it: a cyclic one ran memory away, and [0'a,foo] printed af
 
