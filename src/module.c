@@ -3800,15 +3800,17 @@ static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 	predicate *pr;
 	rule *r;
 
-	do {
-		r = assert_begin(m, lm, num_vars, p1, consulting);
-
-		if (!r)
+	for (;;) {
+		if (!(r = assert_begin(m, lm, num_vars, p1, consulting)))
 			return NULL;
 
 		pr = r->owner;
+
+		if (check_not_multifile(m, pr, r))
+			break;
+
+		m = lm;							// the first pass took any M: off p1
 	}
-	 while (!check_not_multifile(m, pr, r));
 
 	if (pr->head)
 		pr->head->prev = r;
@@ -3843,15 +3845,17 @@ static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 	predicate *pr;
 	rule *r;
 
-	do {
-		r = assert_begin(m, lm, num_vars, p1, consulting);
-
-		if (!r)
+	for (;;) {
+		if (!(r = assert_begin(m, lm, num_vars, p1, consulting)))
 			return NULL;
 
 		pr = r->owner;
+
+		if (check_not_multifile(m, pr, r))
+			break;
+
+		m = lm;							// the first pass took any M: off p1
 	}
-	 while (!check_not_multifile(m, pr, r));
 
 	r->prev = pr->tail;
 
