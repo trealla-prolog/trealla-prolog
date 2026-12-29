@@ -4066,10 +4066,12 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			needs_true = true;
 		}
 
-		if (unify(q, p1, p1_ctx, c, q->st.cur_ctx)) {
-			if (q->did_throw)
-				return true;
+		const bool matched = unify(q, p1, p1_ctx, c, q->st.cur_ctx);
 
+		if (q->did_throw)				// the unwind has popped our choice and more
+			return matched;
+
+		if (matched) {
 			int ok;
 
 			if (needs_true) {
@@ -4189,10 +4191,12 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		cell *head = get_head(tmp);
 		body = get_body(tmp);
 
-		if (unify(q, p1, p1_ctx, head, q->st.cur_ctx)) {
-			if (q->did_throw)
-				return true;
+		const bool matched = unify(q, p1, p1_ctx, head, q->st.cur_ctx);
 
+		if (q->did_throw)
+			return matched;
+
+		if (matched) {
 			if (ret_body)
 				*ret_body = body;
 
@@ -4386,10 +4390,12 @@ bool match_head(query *q)
 		try_me(q, cl->num_vars);
 		q->st.dbe->attempted++;
 
-		if (unify_head(q, q->st.key, q->st.key_ctx, head, q->st.fp)) {
-			if (q->did_throw)
-				return true;
+		const bool matched = unify_head(q, q->st.key, q->st.key_ctx, head, q->st.fp);
 
+		if (q->did_throw)				// the unwind has popped our choice and more
+			return matched;
+
+		if (matched) {
 			if (q->st.pr->is_dynamic)
 				touch_rule(q, q->st.dbe);
 

@@ -1,0 +1,11 @@
+fact: representation_error, 63 clauses
+rule: representation_error, 63 clauses
+clause: representation_error, 63 clauses
+clause_ref: representation_error, 63 clauses
+clause_rule: representation_error, 63 clauses
+retract: representation_error, 63 clauses
+retract_rule: representation_error, 63 clauses
+retractall: representation_error, 63 clauses
+inner_walk: representation_error, 63 clauses
+cleanup: representation_error, 63 clauses
+   Warning: Initialization goal exception: error(representation_error(term),d/3).
