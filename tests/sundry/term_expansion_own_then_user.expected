@@ -1,0 +1,4 @@
+[user(own(a)),user(b),user(own(c)),user(own(c))]
+[c-c]
+[1,2,3]
+[own(d)]

@@ -3400,24 +3400,16 @@ static bool analyze_one(parser *p, pl_idx start_idx)
 	return true;
 }
 
-// One term_expansion/2 step on p's clause: true if the hook applied and its result replaced the clause, with
+// One step of m's term_expansion/2 on p's clause: true if the hook applied and its result replaced the clause, with
 // *fixpoint set when that result reads the same as the input, both printed after the call, so any bindings agree.
 
-static bool term_expansion_once(parser *p, bool *fixpoint)
+static bool term_expansion_once(parser *p, module *m, bool *fixpoint)
 {
 	if (p->error || p->internal || !is_interned(p->cl->cells))
 		return false;
 
 	cell *c = p->cl->cells;
-
-	c = p->cl->cells;
-	module *m = p->m;
 	predicate *pr = find_functor(m, "term_expansion", 2);
-
-	if (!pr || !pr->head) {
-		m = p->pl->user_m;
-		pr = find_functor(m, "term_expansion", 2);
-	}
 
 	if (!pr || !pr->head)
 		return false;
@@ -3527,13 +3519,19 @@ static bool term_expansion_limit(parser *p)
 	return false;
 }
 
+// The module's own hook, then user's on what that made of it, as in SWI.
+
 static bool term_expansion(parser *p)
 {
-	bool fixpoint = false;
+	unsigned n = 0;
 
-	for (unsigned n = 0; !fixpoint && term_expansion_once(p, &fixpoint); ) {
-		if (++n >= MAX_TERM_EXPANSIONS)
-			return term_expansion_limit(p);
+	for (module *m = p->m; m; m = m != p->pl->user_m ? p->pl->user_m : NULL) {
+		bool fixpoint = false;
+
+		while (!fixpoint && !p->expansion_raised && term_expansion_once(p, m, &fixpoint)) {
+			if (++n >= MAX_TERM_EXPANSIONS)
+				return term_expansion_limit(p);
+		}
 	}
 
 	return !p->error;
