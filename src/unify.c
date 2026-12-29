@@ -1162,7 +1162,7 @@ static bool unify_integers(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 	}
 
 	if (is_rational(p2))
-		return !mp_int_compare_value(&p2->val_bigint->ival, p1->val_int);
+		return !mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int, 1);
 
 	if (is_bigint(p2))
 		return !mp_int_compare_value(&p2->val_bigint->ival, p1->val_int);
