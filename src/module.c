@@ -1055,7 +1055,8 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 			return 0;
 		} else
 			return 1;
-	}
+	} else if (is_blob(p1) && !is_blob(p2))
+		return is_atomic(p2) ? 1 : -1;		// between the atoms and the compounds, as those branches say
 
 	return 0;
 }
