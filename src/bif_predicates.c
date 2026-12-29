@@ -695,11 +695,37 @@ static bool bif_iso_atom_chars_2(query *q)
 		return ok;
 	}
 
+	// An atom's text is UTF-8, and read up to its NUL. So a byte string, each byte of it a character, is encoded, and a slice
+	// of a mapped file copied: T =.. [A,1] made a functor named after all the rest of the file.
+
 	if (is_string(p2)) {
+		const char *src = C_STR(q, p2);
+		uint64_t len = C_STRLEN(q, p2);
+		char *dst = NULL;
 		cell tmp;
-		CHECKED(make_slice(q, &tmp, p2, 0, C_STRLEN(q, p2)));
-		tmp.flags &= ~FLAG_CSTR_STRING;
-		set_arity(&tmp, 0);
+
+		if (is_bytes(p2)) {
+			dst = TPL_malloc(len * 2 + 1);
+			CHECKED(dst);
+			size_t n = 0;
+
+			for (size_t i = 0; i < len; i++)
+				n += put_char_utf8(dst + n, (unsigned char)src[i]);
+
+			src = dst;
+			len = n;
+		}
+
+		if (dst || is_slice(p2)) {
+			bool ok = (len <= UINT32_MAX) && make_cstringn(&tmp, src, len);
+			TPL_free(dst);
+			CHECKED(ok);
+		} else {
+			CHECKED(make_slice(q, &tmp, p2, 0, len));
+			tmp.flags &= ~FLAG_CSTR_STRING;
+			set_arity(&tmp, 0);
+		}
+
 		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 		unshare_cell(&tmp);
 		return ok;
