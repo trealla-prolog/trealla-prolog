@@ -389,9 +389,6 @@ predicate *thread_local_shadow(predicate *pr)
 	return sh;
 }
 
-static predicate *revive_buried(module *m, const cell *c);
-static void free_buried(module *m);
-
 // An abolished header for c made like new once nothing reads or waits in it, so lookups don't walk past one per abolish; last_modified and db_id carry on.
 
 static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
@@ -438,7 +435,8 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	pr->needs_index = pr->has_rules = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
 	pr->is_var_in_head = pr->is_var_in_first_arg = pr->is_open_first_arg = pr->is_var_in_idx2_arg = false;
 	pr->is_iso = pr->is_dirty = pr->is_incremental = pr->sig_custom = pr->is_static_noted = pr->is_bif_override = false;
-	pr->sig_chosen = false;
+	pr->sig_chosen = pr->has_unique = pr->is_tabled = false;
+	pr->tbl_worker = 0;
 	pr->is_revived = is_revived;
 	pr->is_dynamic = is_dynamic;
 	pr->filename = load_filename(m);
@@ -478,9 +476,7 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 		return pr;
 	}
 
-	pr = is_interned(c) ? revive_buried(m, c) : NULL;
-
-	if (!pr && !(pr = TPL_calloc(1, sizeof(predicate)))) {
+	if (!(pr = TPL_calloc(1, sizeof(predicate)))) {
 		g_assert_oom = true;
 		return NULL;
 	}
@@ -636,7 +632,7 @@ static inline bool find_goal_expansion_idx(const module *m, pl_idx off, unsigned
 		return true;
 
 	for (const pi *g = m->gex_head; g; g = g->next) {
-		if ((g->key.val_off == off) && (get_arity(&g->key) == arity))
+		if ((g->key.val_off == off) && !is_empty(&g->key) && (get_arity(&g->key) == arity))
 			return true;
 	}
 
@@ -661,7 +657,7 @@ bool find_goal_expansion_specific(module *m, cell *c)
 	pl_idx off = get_atom_idx(m->pl, c);
 
 	for (pi *g = m->gex_head; g; g = g->next) {
-		if ((g->key.val_off == off) && (get_arity(&g->key) == get_arity(c)))
+		if ((g->key.val_off == off) && !is_empty(&g->key) && (get_arity(&g->key) == get_arity(c)))
 			return true;
 	}
 
@@ -705,6 +701,15 @@ void create_goal_expansion(module *m, cell *c)
 {
 	if (find_goal_expansion(m, c))
 		return;
+
+	// The list is read without a lock, so module_empty() leaves its entries, for no goal
+
+	for (pi *g = m->gex_head; g; g = g->next) {
+		if (is_empty(&g->key)) {
+			g->key = *c;
+			return;
+		}
+	}
 
 	pi *g = TPL_calloc(1, sizeof(pi));
 	ENSURE(g);
@@ -2338,13 +2343,32 @@ static bool set_op_locked(module *m, const char *name, unsigned specifier, unsig
 	}
 
 	sl_done(iter);
+	m->user_ops = true;
+
+	// One that is no operator any more is taken again, if where a new one would go
+
+	op_table *last = NULL;
+	iter = sl_find_key(m->ops, name);
+
+	while (sl_next_key(iter, (void**)&ptr))
+		last = ptr;
+
+	sl_done(iter);
+
+	if (last && !last->priority) {
+		last->specifier = specifier;
+		last->exported = false;
+		pl_publish_barrier();
+		last->priority = priority;
+		return true;
+	}
+
 	op_table *tmp = TPL_malloc(sizeof(op_table));
 	ENSURE(tmp);
 	tmp->name = set_known(m, name);
 	tmp->priority = priority;
 	tmp->specifier = specifier;
 	tmp->exported = tmp->changed = false;
-	m->user_ops = true;
 	note_op_name(m->pl, tmp->name);
 	sl_app(m->ops, tmp->name, tmp);
 	return true;
@@ -5044,16 +5068,11 @@ bool save_file(module *m, const char *filename)
 void module_destroy(module *m)
 {
 	m->pl->ops_gen++;
-	sliter *iter = sl_first(m->defops);
-	op_table *opptr;
-
-	while (sl_next(iter, (void**)&opptr))
-		TPL_free(opptr);
-
-	sl_done(iter);
 	sl_destroy(m->props);
 	sl_destroy(m->defops);
-	iter = sl_first(m->ops);
+	TPL_free(m->std_ops);
+	sliter *iter = sl_first(m->ops);
+	op_table *opptr;
 
 	while (sl_next(iter, (void**)&opptr))
 		TPL_free(opptr);
@@ -5064,8 +5083,6 @@ void module_destroy(module *m)
 
 	while ((pr = list_front(&m->predicates)) != NULL)
 		destroy_predicate(m, pr);
-
-	free_buried(m);
 
 	while (m->gex_head) {
 		pi *save = m->gex_head;
@@ -5108,14 +5125,24 @@ void module_destroy(module *m)
 
 static void keyval_free(const void *key, const void *val, const void *p);
 
-// For destroy_module/1: its own operators and blackboard go, as code with
-// a stale pointer to the module may still look. Operators are looked up
-// without a lock, so they are zeroed, not freed (module_destroy() frees
-// them at exit), and the blackboard is swapped under the lock it is
-// always used under.
+// For destroy_module/1: all but m's clauses, which have gone. Other threads
+// can still be running in it, and its predicates, operators, files and
+// goal expansions are looked up without a lock, so none of that is freed
+// (module_destroy() does at exit) but left as no use, for the module that
+// next takes m's place: what one holds is bounded by what it has had, not
+// the times it was reused. A pointer still cached to a predicate finds it
+// abolished, and so searches again (see match_head()), and once it is
+// revived it is in m again, which a pointer cached for m's old name isn't,
+// so match_head() checks that too. The blackboard is swapped under the
+// lock it is always used under.
 
-void module_clear_tables(module *m)
+void module_empty(module *m)
 {
+	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
+		pr->filename = "";
+		pr->is_revived = true;
+	}
+
 	m->pl->ops_gen++;
 	sliter *iter = sl_first(m->ops);
 	op_table *opptr;
@@ -5126,11 +5153,30 @@ void module_clear_tables(module *m)
 	}
 
 	sl_done(iter);
+
+	if (m->std_ops)
+		memcpy(m->std_ops, g_ops, sizeof(g_ops));
+
+	for (pi *g = m->gex_head; g; g = g->next)
+		g->key.tag = TAG_EMPTY;
+
+	m->wild_goal_expansion = false;
+
+	for (loaded_file *ptr = m->loaded_files; ptr; ptr = ptr->next) {
+		ptr->is_loaded = false;
+		ptr->mtime = 0;
+		ptr->parent = NULL;
+		ptr->module = NULL;
+	}
+
 	skiplist *keyval = sl_create((void*)fake_strcmp, (void*)keyval_free, NULL);
 	prolog_lock(m->pl);
 	sl_destroy(m->keyval);
 	m->keyval = keyval;
 	prolog_unlock(m->pl);
+	sl_destroy(m->props);
+	m->props = NULL;
+	m->idx_used = 0;
 }
 
 void module_duplicate(prolog *pl, module *m, const char *name, unsigned arity)
@@ -5234,9 +5280,7 @@ static bool modmap_set(prolog *pl, unsigned id, module *m)
 // A module destroy_module/1 emptied, taken again rather than a new one
 // made, so a program that makes and destroys modules, one a request say,
 // holds as many as it has at once, not as many as it has ever made. It
-// keeps its id and its buried predicate headers (see
-// module_bury_predicates()); the rest is freed here, which assumes nothing
-// still runs in the old module.
+// keeps its id and what module_empty() left in it.
 
 static module *module_reuse(prolog *pl)
 {
@@ -5254,117 +5298,15 @@ static module *module_reuse(prolog *pl)
 	// Kept till module_create() is done with it, as another thread that found it before may yet wait for the lock
 
 	prolog_lock_mod(pl, m);
-	sliter *iter = sl_first(m->defops);
-	op_table *opptr;
-
-	while (sl_next(iter, (void**)&opptr))
-		TPL_free(opptr);
-
-	sl_done(iter);
-	sl_destroy(m->defops);
-	iter = sl_first(m->ops);
-
-	while (sl_next(iter, (void**)&opptr))
-		TPL_free(opptr);
-
-	sl_done(iter);
-	sl_destroy(m->ops);
-	sl_destroy(m->props);
-
-	while (m->gex_head) {
-		pi *save = m->gex_head;
-		m->gex_head = m->gex_head->next;
-		TPL_free(save);
-	}
-
-	if (m->fp)
-		fclose(m->fp);
-
-	sl_destroy(m->index);
-	sl_destroy(m->keyval);
-	parser_destroy(m->p);
-	clear_loaded(m);
-
 	m->dead_next = NULL;
 	m->orig = NULL;
-	m->gex_head = m->gex_tail = NULL;
-	m->p = NULL;
-	m->fp = NULL;
-	m->name = NULL;
-	m->index = m->ops = m->defops = m->keyval = m->props = NULL;
-	m->loaded_files = NULL;
-	memset(&m->flags, 0, sizeof(m->flags));
-	m->idx_used = m->arity = 0;
+	m->arity = 0;
 	m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
-	m->ignore_vars = m->wild_goal_expansion = false;
+	m->ignore_vars = false;
 	m->is_sandbox = m->is_library = m->is_destroyed = m->is_taken = false;
 	m->sandbox_tag = 0;
 	return m;
-}
-
-// For destroy_module/1: m's predicate headers, abolished, out of its index
-// and list onto m->buried. A pointer still cached to one finds it
-// abolished, and so searches again (see match_head()). When m is taken
-// again, create_predicate() revives the one of the same name and arity
-// rather than making another, so the headers a reused module holds are
-// bounded by the predicates it has had, not the times it was reused. A
-// revived one is in m again, which a pointer cached for m's old name
-// isn't, and match_head() checks that too.
-
-void module_bury_predicates(module *m)
-{
-	predicate *pr;
-
-	while ((pr = list_pop_front(&m->predicates)) != NULL) {
-		sl_rem(m->index, &pr->key, pr);
-		pr->is_abolished = true;
-		m->pl->pred_gen++;
-		pr->filename = NULL;			// a string of m's, which go when m is reused
-		list_push_back(&m->buried, pr);
-	}
-}
-
-// A buried header of m's for c, made like new.
-
-static predicate *revive_buried(module *m, const cell *c)
-{
-	for (predicate *pr = list_front(&m->buried); pr; pr = list_next(pr)) {
-		if ((pr->key.val_off != c->val_off) || (get_arity(&pr->key) != get_arity(c)))
-			continue;
-
-		// Still read, or holding clauses for the last reader to reclaim.
-
-		if (pr->refcnt || pr->head || list_count(&pr->delinked))
-			continue;
-
-		list_remove(&m->buried, pr);
-
-		if (pr->meta_args) {
-			unshare_cells(pr->meta_args, pr->meta_args->num_cells);
-			TPL_free(pr->meta_args);
-		}
-
-		memset(pr, 0, sizeof(predicate));
-		pr->is_revived = true;
-		return pr;
-	}
-
-	return NULL;
-}
-
-static void free_buried(module *m)
-{
-	predicate *pr;
-
-	while ((pr = list_pop_front(&m->buried)) != NULL) {
-		if (pr->meta_args) {
-			unshare_cells(pr->meta_args, pr->meta_args->num_cells);
-			TPL_free(pr->meta_args);
-		}
-
-		TPL_free(pr);
-	}
 }
 
 // Made only by a call or assert to M:G, so a file declaring M takes it over (#3507 asserts clpz:monotonic first)
@@ -5431,37 +5373,45 @@ module *module_create(prolog *pl, const char *name)
 		prolog_lock_mod(pl, m);			// as module_reuse() does
 	}
 
-	m->name = set_known(m, name);
+	// In place, so a thread still reading the old name of a reused one finds text there
+
+	if (strlen(name) < sizeof(m->short_name))
+		m->name = strcpy(m->short_name, name);
+	else
+		m->name = set_known(m, name);
+
 	m->name_idx = new_atom(pl, name);
-	m->flags.unknown = UNK_ERROR;
-	m->flags.syntax_error = UNK_ERROR;
-	m->flags.double_quote_chars = true;
-	m->flags.character_escapes = true;
-	m->flags.occurs_check = false;
+	m->flags = (prolog_flags){.unknown = UNK_ERROR, .syntax_error = UNK_ERROR, .double_quote_chars = true, .character_escapes = true};
 	m->error = false;
-	m->defops = sl_create((void*)fake_strcmp, NULL, NULL);
-	m->keyval = sl_create((void*)fake_strcmp, (void*)keyval_free, NULL);
 
-	if (strcmp(name, "system")) {
-		for (const op_table *ptr = g_ops; ptr->name; ptr++) {
-			op_table *tmp = TPL_malloc(sizeof(op_table));
+	if (!m->index) {
+		m->keyval = sl_create((void*)fake_strcmp, (void*)keyval_free, NULL);
+		m->ops = sl_create((void*)fake_strcmp, NULL, NULL);
+		m->defops = sl_create((void*)fake_strcmp, NULL, NULL);
 
-			if (!tmp) {
+		if (strcmp(name, "system")) {
+			m->std_ops = TPL_malloc(sizeof(g_ops));
+
+			if (!m->std_ops) {
 				prolog_unlock_mod(pl, m);
 				module_destroy(m);
 				return NULL;
 			}
 
-			memcpy(tmp, ptr, sizeof(op_table));
-			note_op_name(pl, tmp->name);
-			sl_app(m->defops, tmp->name, tmp);
+			memcpy(m->std_ops, g_ops, sizeof(g_ops));
+
+			for (op_table *ptr = m->std_ops; ptr->name; ptr++) {
+				note_op_name(pl, ptr->name);
+				sl_app(m->defops, ptr->name, ptr);
+			}
 		}
+
+		m->index = sl_create(predicate_cmpkey, NULL, m);
+		m->p = parser_create(m);
+		check_error(m->p);
 	}
 
-	m->ops = sl_create((void*)fake_strcmp, NULL, NULL);
-	m->index = sl_create(predicate_cmpkey, NULL, m);
-	m->p = parser_create(m);
-	check_error(m->p);
+	m->p->flags = m->flags;
 	set_multifile_in_db(m, "$predicate_property", 3);
 	set_dynamic_in_db(m, "$predicate_property", 3);		// as in user: a reader holds it, so purging a property waits
 

@@ -583,7 +583,7 @@ struct predicate_ {
 	bool is_multifile:1;
 	bool is_discontiguous:1;
 	bool is_abolished:1;
-	bool is_revived:1;						// buried by destroy_module/1, then taken again: see match_in_view()
+	bool is_revived:1;						// was in a module destroy_module/1 emptied: see match_in_view()
 	bool is_noindex:1;
 	bool needs_index:1;
 	bool has_rules:1;					// a clause has a body, so it waits for the larger index threshold
@@ -1616,12 +1616,13 @@ struct module_ {
 	parser *p;
 	FILE *fp;
 	const char *name;
+	char short_name[64];				// where that is, if it fits
+	op_table *std_ops;					// what defops lists
 	pl_idx name_idx;						// name as an atom, interned once so a meta call qualifying with it takes no atom table lock
 	skiplist *index, *ops, *defops, *keyval;
 	skiplist *props;					// which name/arity have $predicate_property clauses
 	loaded_file *loaded_files;
 	list predicates;
-	list buried;						// predicates abolished by destroy_module/1, see module_bury_predicates()
 	prolog_flags flags, made_flags;		// and as module_create() set them
 	pl_atomic unsigned idx_used;		// how many of used are filled in, read first by those without a lock
 	unsigned id, arity;

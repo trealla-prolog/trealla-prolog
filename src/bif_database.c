@@ -542,7 +542,6 @@ static void unlink_module(prolog *pl, module *m)
 
 static void bury_module(prolog *pl, module *m)
 {
-	module_bury_predicates(m);
 	prolog_lock(pl);
 	m->dead_next = pl->dead_modules;
 	pl->dead_modules = m;
@@ -551,9 +550,9 @@ static void bury_module(prolog *pl, module *m)
 
 // '$destroy_module'(+Name): emptied rather than freed. Code can hold a
 // cached pointer to one of its predicates, so their headers stay till
-// exit, abolished (see module_bury_predicates()). Its clauses, indexes,
-// operators, blackboard and imports go, and so does its name, for a new
-// module to take, and the module itself goes on pl->dead_modules, for
+// exit, abolished (see module_empty()). Its clauses, operators,
+// blackboard and imports go, and so does its name, for a new module to
+// take, and the module itself goes on pl->dead_modules, for
 // module_create() to take again.
 
 static bool bif_sys_destroy_module_1(query *q)
@@ -575,8 +574,7 @@ static bool bif_sys_destroy_module_1(query *q)
 	}
 
 	abolish_predicates(q, m);
-	module_clear_tables(m);
-	m->idx_used = 0;
+	module_empty(m);
 
 	// Its lock is kept till it is off the list, or another thread could assert into it as it is taken apart
 
@@ -613,6 +611,7 @@ static bool bif_sys_destroy_module_1(query *q)
 		module *tmp = attrs;
 		attrs = tmp->dead_next;
 		abolish_predicates(q, tmp);
+		module_empty(tmp);
 		bury_module(q->pl, tmp);
 	}
 

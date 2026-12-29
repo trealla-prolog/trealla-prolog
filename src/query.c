@@ -4007,12 +4007,11 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 }
 
 // A predicate cached from a module destroy_module/1 emptied may since have
-// been revived in a module that took its place (see
-// module_bury_predicates()), so a revived one is only good when its module
-// is the one running. Others are left alone: library code runs in its
-// caller's module and relies on what it cached from its own. pr->m is only
-// compared, never followed: a builtin's cell holds its bif here, which the
-// caller searches past anyway.
+// been revived in a module that took its place (see module_empty()), so
+// such a one is only good when its module is the one running. Others are
+// left alone: library code runs in its caller's module and relies on what
+// it cached from its own. pr->m is only compared, never followed: a
+// builtin's cell holds its bif here, which the caller searches past anyway.
 
 static inline bool match_in_view(const query *q, const predicate *pr)
 {
