@@ -539,20 +539,24 @@ bool sl_next_key(sliter *iter, void **val)
 
 	iter->ctx.is_find = false;
 
-	if (!iter->p)
-		return false;
+	for (slnode_t *p = iter->p; p; p = p->forward[0]) {
+		iter->ctx.wild_card = false;
 
-	iter->ctx.wild_card = false;
-	int ok = iter->l->cmpkey(iter->p->key, iter->key, iter->l->p, &iter->ctx);
+		if (!iter->l->cmpkey(p->key, iter->key, iter->l->p, &iter->ctx)) {
+			if (val)
+				*val = (void*)p->val;
 
-	if (!iter->ctx.wild_card && (ok != 0))
-		return false;
+			iter->p = p->forward[0];
+			return true;
+		}
 
-	if (val)
-		*val = (void*)iter->p->val;
+		// Past a variable in the key the entries are in no order, so a difference there rules out only the one.
 
-	iter->p = iter->p->forward[0];
-	return true;
+		if (!iter->ctx.wild_card)
+			break;
+	}
+
+	return false;
 }
 
 void sl_done(sliter *iter)

@@ -792,13 +792,26 @@ static int index_cmpdot(cell *c)
 	return strcmp(".", C_STR(m, c));
 }
 
+// A search can place a goal's f(_,b) among the clauses only as far as the variable: past it they are in no order, as in
+// f(1,a), f(1,b), f(2,a). So the comparison ends there, and every term the variable is inside returns this too.
+
+#define INDEX_CMP_OPEN INT_MIN
+
 static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, void *l)
 {
 	cell *p1 = (cell*)ptr1;
 	cell *p2 = (cell*)ptr2;
 
-	if (is_var(p1) || is_var(p2))
+	if (is_var(p1) || is_var(p2)) {
+		if (!l)
+			return 0;
+
+		if (sl_is_find(l))
+			return INDEX_CMP_OPEN;
+
+		sl_set_wild_card(l);
 		return 0;
+	}
 
 	// A string is a list, so it orders as one and never as the atom of the same text.
 
@@ -866,28 +879,13 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 		while (is_list(p1) && is_list(p2)) {
 			cell *h1 = PROLOG_LIST_HEAD(p1);
 			cell *h2 = PROLOG_LIST_HEAD(p2);
+			int ok = index_cmpkey_(h1, h2, param, l);
 
-			if (l && (is_var(h1) || is_var(h2))) {
-				if (sl_is_find(l))
-					return 0;
-
-				sl_set_wild_card(l);
-			} else {
-				int ok = index_cmpkey_(h1, h2, param, l);
-
-				if (ok != 0)
-					return ok;
-			}
+			if (ok != 0)
+				return ok;
 
 			p1 = PROLOG_LIST_TAIL(p1);
 			p2 = PROLOG_LIST_TAIL(p2);
-		}
-
-		if (l && (is_var(p1) || is_var(p2))) {
-			if (!sl_is_find(l))
-				sl_set_wild_card(l);
-
-			return 0;
 		}
 
 		return index_cmpkey_(p1, p2, param, l);
@@ -925,16 +923,6 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 			p1++; p2++;
 
 			while (arity--) {
-				if (l && (is_var(p1) || is_var(p2))) {
-					if (sl_is_find(l))
-						break;
-
-					sl_set_wild_card(l);
-					p1 += p1->num_cells;
-					p2 += p2->num_cells;
-					continue;
-				}
-
 				int ok = index_cmpkey_(p1, p2, param, l);
 
 				if (ok != 0)
@@ -954,7 +942,8 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l)
 {
-	return index_cmpkey_(ptr1, ptr2, param, l);
+	int ok = index_cmpkey_(ptr1, ptr2, param, l);
+	return ok == INDEX_CMP_OPEN ? 0 : ok;
 }
 
 // Orders whole clause heads by the first argument and idx2_arg together, so a goal with both
@@ -968,14 +957,14 @@ int index_cmpkey2(const void *ptr1, const void *ptr2, const void *param, void *l
 	cell *p1 = (cell*)ptr1, *p2 = (cell*)ptr2;
 
 	if (!get_arity(p1) || !get_arity(p2))
-		return index_cmpkey_(ptr1, ptr2, pr->m, l);
+		return index_cmpkey(ptr1, ptr2, pr->m, l);
 
 	int ok = index_cmpkey_(FIRST_ARG(p1), FIRST_ARG(p2), pr->m, l);
 
 	if (ok != 0)
-		return ok;
+		return ok == INDEX_CMP_OPEN ? 0 : ok;
 
-	return index_cmpkey_(get_nth_arg(p1, pr->idx2_arg), get_nth_arg(p2, pr->idx2_arg), pr->m, l);
+	return index_cmpkey(get_nth_arg(p1, pr->idx2_arg), get_nth_arg(p2, pr->idx2_arg), pr->m, l);
 }
 
 // Build the composite index from the clauses the predicate has now. Called from the read path
