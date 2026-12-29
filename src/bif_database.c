@@ -410,11 +410,13 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 	for (;;) {
 		bool match;
 
-		if (is_a_rule(p1) && get_logical_body(p1)) {
+		cell *body = is_a_rule(p1) ? get_logical_body(p1) : NULL;		// NULL if it is written as true
+
+		if (body && !is_named(deref(q, body, p1_ctx), g_true_s)) {
 			match = match_rule(q, m, p1, p1_ctx, is_retract, first);
 		} else {
-			cell *head = get_head(p1);
-			match = match_clause(q, m, head, p1_ctx, NULL, is_retract, first);
+			cell *head = deref(q, get_head(p1), p1_ctx);
+			match = match_clause(q, m, head, q->latest_ctx, NULL, is_retract, first);
 		}
 
 		if (!match || q->did_throw)

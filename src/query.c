@@ -4144,8 +4144,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 	}
 
 	const frame *f = GET_CURR_FRAME();
-	cell *p1_body = deref(q, get_logical_body(p1), p1_ctx);
-	cell *orig_p1 = p1;
+	const bool any_body = is_var(deref(q, get_logical_body(p1), p1_ctx));
 
 	for (; q->st.dbe; next_key(q)) {
 		if (!can_view(q, f->dbgen, q->st.dbe) || (pass_gone && q->st.dbe->dbgen_retracted))
@@ -4155,23 +4154,22 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		GET_CURR_CHOICE()->owns_pr = true;
 		clause *cl = &q->st.dbe->cl;
 		cell *c = cl->cells;
-		bool needs_true = false;
-		p1 = orig_p1;
-
 		cell *tmp = import_term_to_heap(q, c, q->st.cur_ctx);
 		CHECKED(tmp);
 		unmark_body(tmp);
 		c = tmp;
 		get_head(c)->val_off = q->st.key->val_off;	// an import can be under another name. Not p1's, which can be text
-		const cell *c_body = get_logical_body(c);
+		const bool needs_true = any_body && !get_logical_body(c);
+		cell *want = p1;
+		pl_ctx want_ctx = p1_ctx;
 
-		if (p1_body && is_var(p1_body) && !c_body) {
-			p1 = deref(q, get_head(p1), p1_ctx);
-			c = get_head(tmp);
-			needs_true = true;
+		if (needs_true) {
+			want = deref(q, get_head(p1), p1_ctx);
+			want_ctx = q->latest_ctx;
+			c = get_head(c);
 		}
 
-		const bool matched = unify(q, p1, p1_ctx, c, q->st.cur_ctx);
+		const bool matched = unify(q, want, want_ctx, c, q->st.cur_ctx);
 
 		if (q->did_throw)				// the unwind has popped our choice and more
 			return matched;
@@ -4180,7 +4178,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			int ok;
 
 			if (needs_true) {
-				p1_body = deref(q, p1_body, p1_ctx);
+				cell *p1_body = deref(q, get_logical_body(p1), p1_ctx);
 				pl_ctx p1_body_ctx = q->latest_ctx;
 				cell tmp;
 				make_instr(&tmp, g_true_s, bif_iso_true_0, 0, 0);
