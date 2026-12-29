@@ -1,7 +1,7 @@
 % Threads in different modules changing one predicate. A change took the lock of the module it was made from, not of the
 % predicate's own, so two could be made at once: most of 80,000 asserts were lost, and retract/1 went round a
 % broken chain for ever. And erase/1 took no lock, so two threads could both erase a clause. assertz/2 used its clause
-% after another thread could free it.
+% after another thread could free it, and a file was loaded without the lock.
 
 :- initialization(main).
 :- use_module(library(sandbox)).
@@ -13,6 +13,7 @@
 :- dynamic(mb:here/1).
 :- dynamic(b/2).
 :- dynamic(t/1).
+:- dynamic(rl/1).
 :- dynamic(stop/0).
 
 % Modules' own copies of the loops, over user's predicates, so that each runs with its own module.
@@ -55,6 +56,16 @@ kept(N) :-
 
 with_ref(N) :- forall(between(1, N, I), ( assertz(job(I), R), R \== I )), assertz(stop).
 take_all :- repeat, ( stop -> Last = true ; Last = fail ), ( retract(job(_)), fail ; Last ), !.
+
+% Rules, as loading a file goes over those of its module.
+
+rules :- repeat, ( between(1, 20, I), assertz((rl(I) :- I > 0, true)), fail ; retract((rl(_) :- _)), fail ; stop ), !.
+
+load(N) :-
+	File = 'tmp_db_modules.pl',
+	open(File, write, S), format(S, "loaded(1).~n", []), close(S),
+	catch(forall(between(1, N, _), consult(File)), E, ( print(E), nl )),
+	delete_file(File), assertz(stop).
 
 into(M, I) :- repeat, ( between(1, 50, K), assertz(M:f(K, I)), fail ; stop ), !.
 destroy(M, N) :- forall(between(1, N, _), '$destroy_module'(M)), assertz(stop).
@@ -139,6 +150,9 @@ t(reference) :-
 	retractall(job(_)),
 	threaded([take_all, take_all, with_ref(30000)]),
 	findall(J, job(J), L), report(reference, L).
+t(load) :-
+	threaded([rules, rules, load(600)]),
+	findall(J, loaded(J), L), report(load, L).
 t(destroy) :-
 	threaded([into(sh, 1), into(sh, 2), destroy(sh, 2000)]), write('destroy: done'), nl.
 t(temporary) :-

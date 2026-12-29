@@ -3015,6 +3015,7 @@ static void process_predicate(predicate *pr)
 	if (pr->is_processed)
 		return;
 
+	prolog_lock_mod(pr->m->pl, pr->m);		// another thread could free a clause under the walk
 	pr->is_processed = true;
 
 	for (rule *r = pr->head; r; r = r->next) {
@@ -3037,6 +3038,8 @@ static void process_predicate(predicate *pr)
 		if (body)
 			compile_clause(pr, &r->cl, body);
 	}
+
+	prolog_unlock_mod(pr->m->pl, pr->m);
 }
 
 void process_module(module *m)
@@ -4131,6 +4134,7 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
 	unsigned num_kept = 0, max_kept = 0;
+	prolog_lock_mod(m->pl, m);				// a reader enters under it, so none comes in once a predicate is found to have none
 
 	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
 		if (pr->filename && strcmp(pr->filename, filename))
@@ -4184,6 +4188,7 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 	for (unsigned i = 0; i < num_kept; i++)
 		rerecord_properties(kept[i]);
 
+	prolog_unlock_mod(m->pl, m);
 	TPL_free(kept);
 	set_unloaded(m, filename);
 	return true;
