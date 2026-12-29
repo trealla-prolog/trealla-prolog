@@ -32,8 +32,9 @@ static skiplist *g_symtab = NULL;
 static size_t s_global_atoms_size = 64000, s_global_atoms_offset = 0;
 pl_atomic int g_tpl_count = 0;
 
-// While foreign callbacks exist, C may hold an atom's text across one that grows the pool, so a superseded buffer is
-// kept, not freed, until the last instance goes. g_atom_pins counts the callbacks.
+// While foreign callbacks exist, C may hold an atom's text across one that grows the pool, and with threads another can be
+// reading one, so a superseded buffer is kept, not freed, until the last instance goes. g_atom_pins counts the callbacks
+// and the instances that have had threads.
 
 pl_atomic unsigned g_atom_pins = 0;
 static char **s_retired_atoms = NULL;
@@ -106,8 +107,9 @@ static pl_idx add_to_global_atoms(const char *name)
 		} else if (!(tmp = TPL_realloc(g_global_atoms, nbytes)))
 			return ERR_IDX;
 
+		memset(tmp + s_global_atoms_size, 0, nbytes - s_global_atoms_size);
+		pl_publish_barrier();				// other threads read it unlocked
 		g_global_atoms = tmp;
-		memset(g_global_atoms + s_global_atoms_size, 0, nbytes - s_global_atoms_size);
 		s_global_atoms_size = nbytes;
 	}
 
@@ -1376,6 +1378,9 @@ void pl_destroy(prolog *pl)
 	// After tabling_destroy(), which sweeps every thread's tables.
 
 	threads_destroy(pl);
+
+	if (pl->is_multithreaded)
+		g_atom_pins--;
 
 	// Every query has gone, so whatever they might have held can go too.
 

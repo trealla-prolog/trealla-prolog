@@ -1804,6 +1804,9 @@ static bool bif_thread_create_3(query *q)
 	// already be running, and clearing it then would switch the locking
 	// off underneath it.
 
+	if (!q->pl->is_multithreaded)
+		g_atom_pins++;					// text of an atom is read without a lock
+
 	q->pl->is_multithreaded = true;
 	t->q->inherited = inherit_capture(q);	// made inside with_output_to/2, it writes into that as in SWI
 
