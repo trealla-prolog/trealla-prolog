@@ -267,6 +267,9 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status))
 			return status;
 
+		if (is_unbound && check_body_callable(p1_clone))
+			return throw_error(q, p1, p1_ctx, "type_error", "callable");
+
 		tmp = prepare_call_body(q, CALL_SKIP, p1_clone, p1, p1_ctx, 3);
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;

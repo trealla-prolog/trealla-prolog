@@ -1,0 +1,4 @@
+conjunction: [type_error,type_error,type_error]
+disjunction: [type_error,type_error,type_error]
+nested: [type_error,type_error,type_error]
+fine: [yes,yes,yes]
