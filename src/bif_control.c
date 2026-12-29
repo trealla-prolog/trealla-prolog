@@ -1036,6 +1036,17 @@ static bool bif_reset_3(query *q)
 	if (!goal_arg_ok(q, p1, p1_ctx, &status))
 		return status;
 
+	// A continuation's M:Goal is run in M from here, as ':'/2 would copy it again and look its predicate up each time.
+
+	module *m = NULL;
+
+	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2) && is_atom(p1+1)
+		&& is_interned(p1+2) && (is_control_pair(p1+2) || (get_arity(p1+2) && !is_builtin(p1+2) && p1[2].match))) {
+		const bool is_user = is_named(p1+1, q->pl->user_m->name_idx);
+		m = is_user ? q->pl->user_m : find_module(q->pl, C_STR(q, p1+1));
+		if (m) p1 += 2;
+	}
+
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3+p3->num_cells+2);
 	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
@@ -1047,6 +1058,7 @@ static bool bif_reset_3(query *q)
 	make_call(q, tmp+num_cells);
 	CHECKED(push_reset_handler(q));
 	q->st.instr = tmp;
+	if (m) q->st.m = m;
 	return true;
 }
 
@@ -1100,22 +1112,71 @@ static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
 	return true;
 }
 
+// A goal of a continuation, or with no c the $module/1 that the next ones run in m
+
+typedef struct {
+	const cell *c;
+	const module *m;
+	pl_ctx ctx;
+} cont_goal;
+
 // Collect every pending goal from the shift point up to (but excluding)
-// the reset barrier, appending each as a (cell*, ctx) pair. Two passes:
-// pass==0 just counts (goals + total goal cells), pass==1 fills the arrays.
+// the reset barrier. Two passes: without goals it just counts (goals +
+// total goal cells), with it fills the array. m is the module the goals
+// being scanned run in, first that of the first one taken, and cur the one
+// the last leaves (NULL if that isn't known yet).
+
+typedef struct {
+	cont_goal *goals;
+	const module *m, *first, *cur;
+	unsigned n, total;
+	pl_idx reset_cp;
+	bool hit, collector;
+} cont_scan;
+
+static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
+{
+	const bool is_module = is_named(c, g_sys_module_s) && (get_arity(c) == 1) && is_builtin(c);
+	const cell *arg = is_module ? deref(q, (cell*)c+1, ctx) : NULL;
+	const bool sets = arg && is_atom(arg);
+
+	if (!cs->n)
+		cs->first = cs->cur = cs->m;
+
+	if (cs->m && (cs->m != cs->cur) && !sets) {
+		if (cs->goals) cs->goals[cs->n] = (cont_goal){ .m = cs->m };
+		cs->total += 2;
+		cs->n++;
+		cs->cur = cs->m;
+	}
+
+	if (cs->goals) cs->goals[cs->n] = (cont_goal){ .c = c, .ctx = ctx };
+	cs->total += c->num_cells;
+	cs->n++;
+
+	// It goes on in the one a M:Goal is compiled to set, or to go back to
+
+	if (is_module) {
+		cs->cur = sets ? find_module(q->pl, C_STR(q, arg)) : NULL;
+		cs->m = NULL;
+	}
+}
 
 // Scan a run of goals starting at c (in ctx cc), appending each until the
-// clause end. Stops early (and sets *hit) at the reset's $drop_barrier
+// clause end. Stops early (and sets hit) at the reset's $drop_barrier
 // instruction, which marks the boundary of the captured continuation.
 
-static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
-	cell **goals, pl_ctx *ctxs, unsigned *pn, unsigned *ptotal, bool *hit,
-	bool *collector, pl_idx reset_cp)
+static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc, const module *m)
 {
+	cs->m = m;
+
 	while (c) {
 		// A heap-built call (call/1, once/1, a soft-cut, catch/3...) ends by returning to its caller's next goal.
 
 		if (is_end(c)) {
+			if (c->ret_instr)
+				cs->m = module_by_id(q->pl, c->mid);
+
 			c = c->ret_instr;
 			continue;
 		}
@@ -1126,9 +1187,7 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 		pl_idx len;
 
 		if (is_compiled_block(c, &src, &len)) {
-			if (pass) { goals[*pn] = (cell*)src; ctxs[*pn] = cc; }
-			*ptotal += src->num_cells;
-			(*pn)++;
+			add_cont_goal(q, cs, src, cc);
 			c += len;
 			continue;
 		}
@@ -1144,7 +1203,7 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 		// findall/3's $queue: the shift is inside a collector, whose solutions are kept in C.
 
 		if (is_interned(c) && (c->val_off == g_sys_queue_s))
-			*collector = true;
+			cs->collector = true;
 
 		// $drop_barrier ends the captured continuation ONLY when it is
 		// the barrier planted by our own reset/3: its operand is the
@@ -1157,8 +1216,8 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 
 		if (is_interned(c) && (c->val_off == g_sys_drop_barrier_s)) {
 			if ((get_arity(c) == 1) && is_smallint(c+1)
-				&& (get_smallint(c+1) == (pl_int)reset_cp)) {
-				*hit = true;
+				&& (get_smallint(c+1) == (pl_int)cs->reset_cp)) {
+				cs->hit = true;
 				return;
 			}
 
@@ -1184,53 +1243,39 @@ static void scan_cont_segment(query *q, cell *c, pl_ctx cc, int pass,
 			continue;
 		}
 
-		if (pass) { goals[*pn] = c; ctxs[*pn] = cc; }
-		*ptotal += c->num_cells;
-		(*pn)++;
+		add_cont_goal(q, cs, c, cc);
 		c += c->num_cells;
 	}
 }
 
-// Collect every pending goal from the shift point up to (but excluding)
-// the nearest reset barrier. The barrier is recognised by the $drop_barrier
-// instruction that reset/3 installs after its goal. Two passes: pass==0
-// counts, pass==1 fills the arrays.
+// The barrier is recognised by the $drop_barrier instruction that
+// reset/3 installs after its goal.
 
-static unsigned collect_cont_goals(query *q, int pass,
-	cell **goals, pl_ctx *ctxs, unsigned *out_total_cells, pl_idx reset_cp, bool *out_hit,
-	bool *out_collector)
+static void collect_cont_goals(query *q, cont_scan *cs, pl_idx reset_cp, cont_goal *goals)
 {
-	unsigned n = 0, total = 0;
-	bool hit = false, collector = false;
+	*cs = (cont_scan){ .goals = goals, .reset_cp = reset_cp };
 
 	// Segment 0: the rest of the shift's own clause body.
-	scan_cont_segment(q, q->st.instr + q->st.instr->num_cells, q->st.cur_ctx,
-		pass, goals, ctxs, &n, &total, &hit, &collector, reset_cp);
+	scan_cont_segment(q, cs, q->st.instr + q->st.instr->num_cells, q->st.cur_ctx, q->st.m);
 
 	// Walk up the frame chain; each frame contributes its caller's goals
 	// *after* the call that entered it (f->instr points at the call site).
 	pl_ctx f_ctx = q->st.cur_ctx;
 
-	while (!hit) {
+	while (!cs->hit) {
 		const frame *f = GET_FRAME(f_ctx);
 
 		if (f->prev == (pl_ctx)CTX_NUL)
 			break;
 
 		if (f->instr)
-			scan_cont_segment(q, f->instr + f->instr->num_cells, f->prev,
-				pass, goals, ctxs, &n, &total, &hit, &collector, reset_cp);
+			scan_cont_segment(q, cs, f->instr + f->instr->num_cells, f->prev, module_by_id(q->pl, f->mid));
 
 		if (f->prev == f_ctx)
 			break;
 
 		f_ctx = f->prev;
 	}
-
-	if (out_total_cells) *out_total_cells = total;
-	if (out_hit) *out_hit = hit;
-	if (out_collector) *out_collector = collector;
-	return n;
 }
 
 static bool bif_shift_1(query *q)
@@ -1241,27 +1286,28 @@ static bool bif_shift_1(query *q)
 	// $drop_barrier lies ahead. One whose goal has exited but left choices is passed over.
 
 	pl_idx reset_cp = 0;
-	unsigned n = 0, total_cells = 0;
-	bool hit = false, collector = false;
+	cont_scan cs = {0};
 
-	for (pl_idx cp = q->st.cp; (cp > 0) && !hit; ) {
+	for (pl_idx cp = q->st.cp; (cp > 0) && !cs.hit; ) {
 		const choice *ch = GET_CHOICE(--cp);
 
 		if (!is_reset_handler(ch))
 			continue;
 
 		reset_cp = cp;
-		n = collect_cont_goals(q, 0, NULL, NULL, &total_cells, reset_cp, &hit, &collector);
+		collect_cont_goals(q, &cs, reset_cp, NULL);
 	}
 
 	// No reset/3 to return to: fail, as in Scryer.
 
-	if (!hit)
+	if (!cs.hit)
 		return false;
 
 	// A continuation can't take findall/3's collected solutions, or a with_output_to/2 capture, with it: raise, as SWI does.
 
-	if (collector || (open_captures(q) > GET_CHOICE(reset_cp)->capture_depth))
+	const unsigned n = cs.n, total_cells = cs.total;
+
+	if (cs.collector || (open_captures(q) > GET_CHOICE(reset_cp)->capture_depth))
 		return throw_error(q, p1, p1_ctx, "existence_error", "reset");
 
 	if (n == 0) {
@@ -1277,45 +1323,59 @@ static bool bif_shift_1(query *q)
 		return return_to_reset(q, reset_cp, p1, p1_ctx);
 	}
 
-	cell **goals = TPL_malloc(sizeof(cell*) * n);
-	pl_ctx *ctxs = TPL_malloc(sizeof(pl_ctx) * n);
+	cont_goal *goals = TPL_malloc(sizeof(cont_goal) * n);
 
-	if (!goals || !ctxs) {		// one of them alone was lost
-		TPL_free(goals);
-		TPL_free(ctxs);
+	if (!goals)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-	}
 
-	collect_cont_goals(q, 1, goals, ctxs, NULL, reset_cp, NULL, NULL);
+	collect_cont_goals(q, &cs, reset_cp, goals);
 
 	// Right-nested conjunction: (n-1) comma cells + total goal cells,
 	// wrapped in cont(...). If n==1 there are no commas.
+	// It is First:(...) unless all of user and for user, to go on in the
+	// modules its goals are of and then come back to the one it was called in.
 	unsigned conj_cells = total_cells + (n - 1);
-	cell *tmp2 = alloc_heap(q, 1 + conj_cells);
+	const module *user_m = q->pl->user_m;
+	const bool qualify = (cs.first != user_m) || (cs.cur != user_m) || (GET_CHOICE(reset_cp)->st.m != user_m);
+	cell *tmp2 = alloc_heap(q, 1 + (qualify ? 2 : 0) + conj_cells);
 
-	if (!tmp2) { TPL_free(goals); TPL_free(ctxs); return false; }
+	if (!tmp2) { TPL_free(goals); return false; }
 
-	make_instr(tmp2, g_cont_s, NULL, 1, conj_cells);
+	make_instr(tmp2, g_cont_s, NULL, 1, (qualify ? 2 : 0) + conj_cells);
 	cell *dst = tmp2 + 1;
+
+	if (qualify) {
+		make_instr(dst, g_colon_s, bif_iso_qualify_2, 2, 1 + conj_cells);
+		SET_OP(dst, OP_XFY);
+		dst++;
+		make_atom(dst++, cs.first->name_idx);
+	}
 
 	for (unsigned i = 0; i < n; i++) {
 		if (i < n - 1) {
 			// Cells after this comma header: the goals from here on, and the commas after this one
 			unsigned rest = 0;
-			for (unsigned j = i; j < n; j++) rest += goals[j]->num_cells;
+			for (unsigned j = i; j < n; j++) rest += goals[j].c ? goals[j].c->num_cells : 2;
 			rest += n - 2 - i;
 			make_instr(dst, g_conjunction_s, bif_iso_conjunction_2, 2, rest);
 			SET_OP(dst, OP_XFY);
 			dst++;
 		}
 
+		if (!goals[i].c) {
+			make_instr(dst, g_sys_module_s, bif_sys_module_1, 1, 1);
+			make_atom(dst+1, goals[i].m->name_idx);
+			dst += 2;
+			continue;
+		}
+
 		// The heap releases what it trims, so take a reference to each
 		// cell, as everything else that writes the heap does.
 
-		dst += dup_cells_by_ref(dst, goals[i], ctxs[i], goals[i]->num_cells);
+		dst += dup_cells_by_ref(dst, goals[i].c, goals[i].ctx, goals[i].c->num_cells);
 	}
 
-	TPL_free(goals); TPL_free(ctxs);
+	TPL_free(goals);
 	q->cont = tmp2;
 	q->cont_ctx = q->st.cur_ctx;
 	return return_to_reset(q, reset_cp, p1, p1_ctx);
