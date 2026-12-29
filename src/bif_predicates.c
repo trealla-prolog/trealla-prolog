@@ -4467,10 +4467,15 @@ static bool bif_split_4(query *q)
 		return unify(q, p4, p4_ctx, make_nil(), q->st.cur_ctx);
 	}
 
-	const char *start = C_STR(q, p1), *ptr;
+	const char *start = C_STR(q, p1), *end = start + C_STRLEN(q, p1), *ptr = start, *next = start;
 	int ch = peek_char_utf8(C_STR(q, p2));
 
-	if ((ptr = strchr_utf8(start, ch)) != NULL) {
+	// Only up to its end: part of a mapped file has the rest of the file after it, and the separator there gave a crash
+
+	while ((ptr < end) && ((get_char_utf8_to(&next, end) != ch) || !C_STRLEN(q, p2)))
+		ptr = next;
+
+	if (ptr < end) {
 		cell tmp;
 
 		if (ptr != start)
@@ -4484,13 +4489,12 @@ static bool bif_split_4(query *q)
 		}
 
 		unshare_cell(&tmp);
-		ptr += len_char_utf8(ptr);			// all of a multibyte separator
 
-		while (isspace((unsigned char)*ptr))
-			ptr++;
+		while ((next < end) && isspace((unsigned char)*next))
+			next++;
 
-		if (*ptr)
-			make_stringn(&tmp, ptr, C_STRLEN(q, p1)-(ptr-start));
+		if (next < end)
+			make_stringn(&tmp, next, end - next);
 		else
 			make_atom(&tmp, g_nil_s);
 
