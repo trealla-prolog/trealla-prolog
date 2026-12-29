@@ -487,6 +487,38 @@ static bool rule_head_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, 
 	return true;
 }
 
+static void abolish_predicates(query *q, module *m)
+{
+	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
+		if (pr->head || pr->cnt)
+			abolish_predicate(q, pr, true);
+		else {
+			pr->is_abolished = true;
+			q->pl->pred_gen++;
+		}
+	}
+}
+
+// Its name is free again. Call with prolog_lock() held.
+
+static void unlink_module(prolog *pl, module *m)
+{
+	list_remove(&pl->modules, m);
+	m->hdr.prev = m->hdr.next = NULL;
+	m->orig = NULL;
+}
+
+// module_create() can make another of it: it isn't freed, as others can still point to it
+
+static void bury_module(prolog *pl, module *m)
+{
+	module_bury_predicates(m);
+	prolog_lock(pl);
+	m->dead_next = pl->dead_modules;
+	pl->dead_modules = m;
+	prolog_unlock(pl);
+}
+
 // '$destroy_module'(+Name): emptied rather than freed. Code can hold a
 // cached pointer to one of its predicates, so their headers stay till
 // exit, abolished (see module_bury_predicates()). Its clauses, indexes,
@@ -507,15 +539,7 @@ static bool bif_sys_destroy_module_1(query *q)
 
 	prolog_lock_mod(q->pl, m);
 
-	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
-		if (pr->head || pr->cnt)
-			abolish_predicate(q, pr, true);
-		else {
-			pr->is_abolished = true;
-			q->pl->pred_gen++;
-		}
-	}
-
+	abolish_predicates(q, m);
 	module_clear_tables(m);
 	m->idx_used = 0;
 	prolog_unlock_mod(q->pl, m);
@@ -533,12 +557,29 @@ static bool bif_sys_destroy_module_1(query *q)
 		tmp->idx_used = j;
 	}
 
-	list_remove(&q->pl->modules, m);
-	m->hdr.prev = m->hdr.next = NULL;
-	module_bury_predicates(m);
-	m->dead_next = q->pl->dead_modules;
-	q->pl->dead_modules = m;
+	module *attrs = NULL;
+
+	for (module *tmp = list_front(&q->pl->modules), *next; tmp; tmp = next) {
+		next = list_next(tmp);
+
+		if (tmp->orig == m) {			// made for an attribute it declared
+			unlink_module(q->pl, tmp);
+			tmp->dead_next = attrs;
+			attrs = tmp;
+		}
+	}
+
+	unlink_module(q->pl, m);
 	prolog_unlock(q->pl);
+
+	while (attrs) {
+		module *tmp = attrs;
+		attrs = tmp->dead_next;
+		abolish_predicates(q, tmp);
+		bury_module(q->pl, tmp);
+	}
+
+	bury_module(q->pl, m);
 	return true;
 }
 

@@ -201,10 +201,8 @@ module *find_module(prolog *pl, const char *name)
 	for (module *m = list_front(&pl->modules);
 		m; m = list_next(m)) {
 		if (!strcmp(m->name, name)) {
-			if (m->orig)
-				return m->orig;
-			else
-				return m;
+			module *orig = m->orig;			// read once, as destroy_module/1 clears it
+			return orig ? orig : m;
 		}
 	}
 

@@ -4,13 +4,18 @@
 #include "module.h"
 #include "query.h"
 
+// Modules that declare the same attribute share it: it is the first one's, and is met by its name and arity alone, as
+// the module a value was put for can be destroyed.
+
 static const char *find_attribute(query *q, cell *attr, unsigned arity, bool *found)
 {
 	for (module *m = list_front(&q->pl->modules);
 		m; m = list_next(m)) {
-		if ((arity == m->arity) && !CMP_STRING_TO_CSTR(q, attr, m->name)) {
+		const module *orig = m->orig;		// NULL if m isn't an attribute, or no longer
+
+		if (orig && (arity == m->arity) && !CMP_STRING_TO_CSTR(q, attr, m->name)) {
 			*found = true;
-			return m->orig->name;
+			return orig->name;
 		}
 	}
 
@@ -84,8 +89,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx, bool is_minus)
 			cell *h1 = deref(q, h+1, h_ctx);
 			pl_ctx h1_ctx = q->latest_ctx;
 
-			if (CMP_STRING_TO_CSTR(q, h, m_name)
-				|| CMP_STRING_TO_STRING(q, h1, attr)
+			if (CMP_STRING_TO_STRING(q, h1, attr)
 				|| (get_arity(h1) != a_arity)) {
 				append_list(q, h);
 			} else if (is_minus) {
@@ -201,7 +205,7 @@ static bool bif_get_atts_2(query *q)
 
 	unsigned a_arity = get_arity(attr);
 	bool found;
-	const char *m_name = find_attribute(q, attr, a_arity, &found);
+	find_attribute(q, attr, a_arity, &found);
 	if (!found) return false;
 	cell *l = c->val_attrs;
 	pl_ctx l_ctx = c_ctx;
@@ -214,8 +218,7 @@ static bool bif_get_atts_2(query *q)
 		cell *h1 = deref(q, h+1, h_ctx);
 		pl_ctx h1_ctx = q->latest_ctx;
 
-		if (!CMP_STRING_TO_CSTR(q, h, m_name)
-			&& !CMP_STRING_TO_STRING(q, h1, attr)
+		if (!CMP_STRING_TO_STRING(q, h1, attr)
 			&& (get_arity(h1) == a_arity)) {
 			if (is_minus)
 				return false;
