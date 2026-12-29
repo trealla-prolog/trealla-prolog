@@ -1,0 +1,16 @@
+erase: 5000, 5000 of them different
+assert: 80000, 80000 of them different
+retract: 80000, 80000 of them different
+left: 0, 0 of them different
+front: 5000, 5000 of them different
+ma: 10000, 10000 of them different
+mb: 10000, 10000 of them different
+kept: 1000, 1000 of them different
+new_modules: 1600, 1600 of them different
+destroy: done
+temporary: 2000, 2000 of them different
+made_meanwhile: done
+sandbox: done
+same_file(60,[1])
+missing_file: done
+not_shared: 0, 0 of them different

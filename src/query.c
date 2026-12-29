@@ -1697,6 +1697,22 @@ void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
 	uncount_reader(q, pr, dbgen);
 }
 
+// The clause of pr's made at generation ref, for the caller to read and then leave_reader(): its predicate is entered,
+// or another thread could free it at once.
+
+rule *hold_clause(query *q, predicate *pr, uint64_t ref, reader *in)
+{
+	*in = (reader){ .pr = pr, .dbgen = count_reader(pr) };
+
+	for (rule *r = pr->head; r; r = r->next) {
+		if (!r->dbgen_retracted && (r->dbgen_created == ref))
+			return r;
+	}
+
+	leave_reader(q, in);
+	return NULL;
+}
+
 void leave_reader(query *q, const reader *in)
 {
 	uncount_reader(q, in->pr, in->dbgen);
@@ -4083,7 +4099,9 @@ bool sandbox_db_barred(query *q, const predicate *pr)
 
 // Match HEAD :- BODY.
 
-bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
+// pass_gone passes by a clause another thread has taken since this walk began, which can_view() still shows.
+
+bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract, bool pass_gone)
 {
 	if (!q->retry) {
 		cell *c = deref(q, get_head(p1), p1_ctx);
@@ -4130,7 +4148,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 	cell *orig_p1 = p1;
 
 	for (; q->st.dbe; next_key(q)) {
-		if (!can_view(q, f->dbgen, q->st.dbe))
+		if (!can_view(q, f->dbgen, q->st.dbe) || (pass_gone && q->st.dbe->dbgen_retracted))
 			continue;
 
 		CHECKED(push_choice(q));
@@ -4187,7 +4205,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 // Match HEAD.
 // Match HEAD :- true.
 
-bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum clause_type is_retract)
+bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body, enum clause_type is_retract, bool pass_gone)
 {
 	if (!q->retry) {
 		cell *c = p1;
@@ -4244,7 +4262,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 	const frame *f = GET_CURR_FRAME();
 
 	for (; q->st.dbe; next_key(q)) {
-		if (!can_view(q, f->dbgen, q->st.dbe))
+		if (!can_view(q, f->dbgen, q->st.dbe) || (pass_gone && q->st.dbe->dbgen_retracted))
 			continue;
 
 		clause *cl = &q->st.dbe->cl;

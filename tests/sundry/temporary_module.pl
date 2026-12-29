@@ -39,6 +39,12 @@ main :-
 	'$create_module'(tmapp), load_text(":- dynamic(store/1).", [module(tmapp)]),
 	catch(in_temporary_module(tmapp, true, true), error(E5, _), true), writeq(E5), nl,
 	( predicate_property(tmapp:store(_), dynamic) -> writeln(tmapp_kept) ; writeln(tmapp_lost) ),
+	assertz(tmkey:x), abolish(tmkey:x/0), bb_put(tmkey:k, 1), tmops:op(700, xfx, ===>), dynamic(tmdecl:term_expansion/4),
+	tmflag:set_prolog_flag(double_quotes, atom),
+	forall(member(M9, [tmops,tmkey,tmdecl,tmflag]), ( catch(in_temporary_module(M9, true, true), error(E9, _), true), writeq(E9), nl )),
+	% but one that a load which failed left behind can be
+	catch(consult(tmf:'no_such_file.pl'), error(E7, _), true), writeq(E7), nl,
+	in_temporary_module(tmf, assertz(p(4)), (p(Y7), writeq(Y7), nl)),
 	% destroyed modules are reused, as many times as asked
 	forall(between(1, 3000, I), in_temporary_module(_, assertz(r(I)), r(I))),
 	in_temporary_module(tm5, assertz(p(old)), named),

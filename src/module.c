@@ -1137,35 +1137,6 @@ void build_predicate_composite_index(predicate *pr)
 	pr->idx3 = idx3;
 }
 
-// A clause is identified by the generation it was created in: dbgen is a global atomic counter
-// bumped once per assert, so that stamp is unique and monotonic. It used to carry a uuid as well,
-// which cost a global lock and a clock read on every assert for an id this already provides.
-
-rule *find_in_db(module *m, uint64_t ref)
-{
-	if (!ref)
-		return NULL;
-
-	for (module *tmp_m = list_front(&m->pl->modules);
-		tmp_m; tmp_m = list_next(tmp_m)) {
-		for (predicate *pr = list_front(&tmp_m->predicates);
-			pr; pr = list_next(pr)) {
-			if (!pr->is_dynamic)
-				continue;
-
-			for (rule *r = pr->head ; r; r = r->next) {
-				if (r->dbgen_retracted)
-					continue;
-
-				if (r->dbgen_created == ref)
-					return r;
-			}
-		}
-	}
-
-	return NULL;
-}
-
 // --- key chains (docs/DESIGN-key-chains.md, and module.h) ---
 
 // Keys for which "equal under index_cmpkey()" is an equivalence. A compound (f(X) is equal to f(a) and
@@ -1528,7 +1499,7 @@ void clear_property(module *m, const char *name, unsigned arity)
 		r = r->next;
 
 		if (pr->refcnt)
-			retract_from_db(m, save);
+			retract_from_db(save);
 		else {
 			predicate_delink(pr, save);
 			clear_clause(&save->cl);
@@ -1897,7 +1868,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		    || !strcmp(name, "terms")
 		    ) {
 			// Made real but empty on first use, so M:G finds them (clpz expands X in 1..9 to between:between/3)
-			if (strcmp(name, "loader") && !m && !module_create(cur_m->pl, name))
+			if (strcmp(name, "loader") && !m && !module_need(cur_m->pl, name))
 				return false;
 
 			return true;
@@ -3185,7 +3156,9 @@ static bool intern_body_goals(module *m, cell *body)
 	return any;
 }
 
-static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consulting)
+// lm is the module the clause goes in, see lock_clause_module()
+
+static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
 	bool is_dirty = false;
 	cell *c = p1;
@@ -3204,17 +3177,8 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 		// Remove module from head if present...
 
 		if (is_named(p1, g_neck_s) && is_named(c, g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
-			const char *name = C_STR(m, FIRST_ARG(c));
-			module *tmp_m = find_module(m->pl, name), *save_m = m;
-
-			// As in SWI, a clause for a module that doesn't exist yet creates it.
-
-			if (!tmp_m && !(tmp_m = module_create(m->pl, name))) {
-				g_assert_oom = true;
-				return NULL;
-			}
-
-			m = tmp_m;
+			module *save_m = m;
+			m = lm;
 
 			// The module name is overwritten here, so let go of the string it may hold
 			unshare_cell(FIRST_ARG(c));
@@ -3239,15 +3203,7 @@ static rule *assert_begin(module *m, unsigned num_vars, cell *p1, bool consultin
 			}
 
 		} else if (is_named(c, g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c))) {
-			const char *name = C_STR(m, FIRST_ARG(c));
-			module *tmp_m = find_module(m->pl, name);
-
-			if (!tmp_m && !(tmp_m = module_create(m->pl, name))) {
-				g_assert_oom = true;
-				return NULL;
-			}
-
-			m = tmp_m;
+			m = lm;
 
 			if (!is_callable(p1+2) || is_iso_list(p1+2)) {
 				if (consulting)
@@ -3754,13 +3710,51 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 	}
 }
 
-rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
+// The module atom c names, made if there is none, locked. NULL if out of memory.
+
+module *lock_module(module *m, const cell *c)
+{
+	for (;;) {
+		module *lm = module_need(m->pl, C_STR(m, c));
+
+		if (!lm) {
+			g_assert_oom = true;
+			return NULL;
+		}
+
+		prolog_lock_mod(m->pl, lm);
+
+		// It could have been destroyed before we had its lock. An attribute's name finds the module that declared it.
+		// The name is read again, as the atom table can have moved.
+
+		if (!lm->is_destroyed && (!strcmp(lm->name, C_STR(m, c)) || (find_module(m->pl, C_STR(m, c)) == lm)))
+			return lm;
+
+		prolog_unlock_mod(m->pl, lm);
+	}
+}
+
+// The module clause p1 goes in, locked: its head's M: if it has one, made if there is none, as in SWI, else m. NULL if
+// out of memory.
+
+static module *lock_clause_module(module *m, cell *p1)
+{
+	const cell *c = is_check_directive(p1) ? NULL : get_head(p1);
+
+	if (c && is_named(c, g_colon_s) && (get_arity(c) == 2) && is_atom(FIRST_ARG(c)))
+		return lock_module(m, FIRST_ARG(c));
+
+	prolog_lock_mod(m->pl, m);
+	return m;
+}
+
+static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
 	predicate *pr;
 	rule *r;
 
 	do {
-		r = assert_begin(m, num_vars, p1, consulting);
+		r = assert_begin(m, lm, num_vars, p1, consulting);
 
 		if (!r)
 			return NULL;
@@ -3797,13 +3791,13 @@ rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
 	return r;
 }
 
-rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
+static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
 	predicate *pr;
 	rule *r;
 
 	do {
-		r = assert_begin(m, num_vars, p1, consulting);
+		r = assert_begin(m, lm, num_vars, p1, consulting);
 
 		if (!r)
 			return NULL;
@@ -3852,6 +3846,30 @@ rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
 	return r;
 }
 
+// Under the lock of the module it goes in, not of the one asserting it, or threads in two modules can break its chain.
+
+static rule *clause_to_db(module *m, unsigned num_vars, cell *p1, bool consulting, bool at_front)
+{
+	module *lm = lock_clause_module(m, p1);
+
+	if (!lm)
+		return NULL;
+
+	rule *r = at_front ? asserta_to_db_(m, lm, num_vars, p1, consulting) : assertz_to_db_(m, lm, num_vars, p1, consulting);
+	prolog_unlock_mod(m->pl, lm);
+	return r;
+}
+
+rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
+{
+	return clause_to_db(m, num_vars, p1, consulting, true);
+}
+
+rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
+{
+	return clause_to_db(m, num_vars, p1, consulting, false);
+}
+
 static bool remove_from_predicate(module *m, predicate *pr, rule *r)
 {
 	if (r->dbgen_retracted)
@@ -3864,15 +3882,21 @@ static bool remove_from_predicate(module *m, predicate *pr, rule *r)
 	return true;
 }
 
-void retract_from_db(module *m, rule *r)
+// False if it had gone already: under its own module's lock, so of two threads only one takes it.
+
+bool retract_from_db(rule *r)
 {
 	predicate *pr = r->owner;
+	module *m = pr->m;
+	prolog_lock_mod(m->pl, m);
+	const bool ok = remove_from_predicate(m, pr, r);
 
-	if (remove_from_predicate(m, pr, r))
+	if (ok)
 		list_push_back(&pr->dirty, r);
+
+	prolog_unlock_mod(m->pl, m);
+	return ok;
 }
-
-
 
 // Retract and run the initialization goals recorded while loading, in
 // the order they were seen. Shared by the two load paths below.
@@ -3992,7 +4016,7 @@ static void purge_properties(module *m, skiplist *keys)
 			continue;
 
 		if (pr->refcnt)
-			retract_from_db(m, r);			// on dirty, for the last reader out to reclaim
+			retract_from_db(r);				// on dirty, for the last reader out to reclaim
 		else {
 			if (pr->idx1)
 				index_remove_clause(pr, r);
@@ -4129,7 +4153,7 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 
 		if (pr->refcnt) {
 			for (rule *r = pr->head; r; r = r->next)
-				retract_from_db(m, r);
+				retract_from_db(r);
 
 			pr->is_abolished = true;
 			m->pl->pred_gen++;
@@ -4759,6 +4783,9 @@ static module *module_reuse(prolog *pl)
 	if (!m)
 		return NULL;
 
+	// Kept till module_create() is done with it, as another thread that found it before may yet wait for the lock
+
+	prolog_lock_mod(pl, m);
 	sliter *iter = sl_first(m->defops);
 	op_table *opptr;
 
@@ -4810,7 +4837,7 @@ static module *module_reuse(prolog *pl)
 	m->in_quad = m->quad_recorded = m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = m->wild_goal_expansion = m->run_init = m->reading_file = false;
-	m->is_sandbox = m->is_library = false;
+	m->is_sandbox = m->is_library = m->is_destroyed = m->is_taken = false;
 	m->sandbox_tag = 0;
 	return m;
 }
@@ -4886,6 +4913,38 @@ bool module_is_implicit(prolog *pl, const module *m)
 	return !m->from_file && !m->prebuilt && !m->orig && (m != pl->user_m) && (m != pl->system_m);
 }
 
+// The module of that name, made if there is none, under a lock of its own, or two threads could each make one. Not
+// called with a module's lock held, as making one takes the new one's.
+
+module *module_need(prolog *pl, const char *name)
+{
+	const unsigned gen = pl->mods_gen;
+	module *m = find_module(pl, name);
+
+	if (m)
+		return m;
+
+	char *tmp = TPL_strdup(name);			// the atom table can move while we wait
+
+	if (!tmp)
+		return NULL;
+
+	acquire_lock(&pl->create_guard);
+	prolog_lock(pl);						// the list changes under it, so none is missed
+
+	if (pl->mods_gen != gen)
+		m = find_module(pl, tmp);
+
+	prolog_unlock(pl);
+
+	if (!m)
+		m = module_create(pl, tmp);
+
+	release_lock(&pl->create_guard);
+	TPL_free(tmp);
+	return m;
+}
+
 module *module_create(prolog *pl, const char *name)
 {
 	pl->ops_gen++;
@@ -4907,6 +4966,8 @@ module *module_create(prolog *pl, const char *name)
 			TPL_free(m);
 			return NULL;
 		}
+
+		prolog_lock_mod(pl, m);			// as module_reuse() does
 	}
 
 	m->filename = set_known(m, name);
@@ -4926,6 +4987,7 @@ module *module_create(prolog *pl, const char *name)
 			op_table *tmp = TPL_malloc(sizeof(op_table));
 
 			if (!tmp) {
+				prolog_unlock_mod(pl, m);
 				module_destroy(m);
 				return NULL;
 			}
@@ -4951,6 +5013,7 @@ module *module_create(prolog *pl, const char *name)
 	}
 
 	if (!m->name || (m->name_idx == ERR_IDX) || !m->p || m->error || !p) {
+		prolog_unlock_mod(pl, m);
 		module_destroy(m);
 		m = NULL;
 		return m;
@@ -4968,9 +5031,12 @@ module *module_create(prolog *pl, const char *name)
 	set_dynamic_in_db(m, "goal_expansion", 2);
 	set_dynamic_in_db(m, "$directive", 1);
 
+	memcpy(&m->made_flags, &m->flags, sizeof(prolog_flags));
 	pl_publish_barrier();				// find_module() walks the list unlocked
 	prolog_lock(pl);
 	list_push_back(&pl->modules, m);
+	pl->mods_gen++;
 	prolog_unlock(pl);
+	prolog_unlock_mod(pl, m);
 	return m;
 }

@@ -236,7 +236,7 @@ void thread_local_release(thread *t)
 
 		for (rule *r = pr->head; r; r = r->next) {
 			if (!r->dbgen_retracted)
-				retract_from_db(m, r);
+				retract_from_db(r);
 		}
 
 		prolog_unlock_mod(m->pl, m);

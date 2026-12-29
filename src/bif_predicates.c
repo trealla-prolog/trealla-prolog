@@ -4601,7 +4601,7 @@ static bool bif_load_text_2(query *q)
 					if (q->top && q->top->is_command && !q->run_init)
 						fprintf(stdout, "Info: created module '%s'\n", name_s);
 
-					m = module_create(q->pl, name_s);
+					m = module_need(q->pl, name_s);
 					CHECKED(m);
 				}
 			} else {
@@ -9878,7 +9878,7 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 			if (!is_atom(pm))
 				return throw_error(q, pm, pm_ctx, "type_error", "atom");
 
-			if (!(m = find_module(q->pl, C_STR(q, pm))) && !(m = module_create(q->pl, C_STR(q, pm))))
+			if (!(m = module_need(q->pl, C_STR(q, pm))))
 				return throw_error(q, pm, pm_ctx, "resource_error", "memory");
 
 			p1 = rhs;
@@ -10133,7 +10133,7 @@ bool bif_sys_module_1(query *q)
 		if (q->top && q->top->is_command && !q->run_init)
 			fprintf(stdout, "Info: created module '%s'\n", name);
 
-		m = module_create(q->pl, name);
+		m = module_need(q->pl, name);
 		CHECKED(m);
 	}
 

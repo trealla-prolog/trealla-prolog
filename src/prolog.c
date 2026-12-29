@@ -1540,6 +1540,7 @@ prolog *pl_create()
 	pl->streams[2].fd = pl->streams[2].idx = 2;
 
 	init_lock(&pl->guard);
+	init_lock(&pl->create_guard);
 	init_lock(&pl->live_guard);
 
 	// Unconditional: the thread table holds the main thread, and

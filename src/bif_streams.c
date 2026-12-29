@@ -6196,13 +6196,11 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	if (!is_atom(mod) || !is_atom(file))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-	// Into the module of that name if there is one: a new one each time made a second user, which user code never saw
+	// Into the module of that name if there is one: a new one each time made a second user, which user code never saw. One
+	// made here stays if the load fails, as in SWI, as another thread can have found it.
 
-	module *tmp_m = find_module(q->pl, C_STR(q, mod));
-	const bool made = !tmp_m;
-
-	if (made)
-		CHECKED(tmp_m = module_create(q->pl, C_STR(q, mod)));
+	module *tmp_m = module_need(q->pl, C_STR(q, mod));
+	CHECKED(tmp_m);
 
 	char *src = DUP_STRING(q, file);
 	char *filename = relative_to(loading_base(q->st.m), src);
@@ -6211,12 +6209,8 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	module *m = reload ? reload_file(tmp_m, filename) : load_file(tmp_m, filename, false, true);
 	TPL_free(filename);
 
-	if (!m) {
-		if (made)
-			module_destroy(tmp_m);
-
+	if (!m)
 		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
-	}
 
 	import_module_file(tmp_m, m);
 	return true;

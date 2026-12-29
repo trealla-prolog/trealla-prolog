@@ -154,7 +154,7 @@ static void make_clause_ref(rule *r, cell *c)
 // Anything that is not one of these handles matches no clause. When the named predicate does not
 // hold it (a module copy, say, or a handle with no suffix), every dynamic clause is searched as before.
 
-static rule *find_clause_ref(module *m, const char *s)
+static rule *hold_clause_ref(query *q, module *m, const char *s, reader *in)
 {
 	if (!s || !*s)
 		return NULL;
@@ -183,17 +183,27 @@ static rule *find_clause_ref(module *m, const char *s)
 			TPL_free(mod);
 			predicate *pr = pm ? find_functor(pm, s+n+mod_len, arity) : NULL;
 
-			if (pr && pr->is_dynamic) {
-				for (rule *r = pr->head; r; r = r->next) {
-					if (!r->dbgen_retracted && (r->dbgen_created == ref))
-						return r;
-				}
-			}
+			rule *r = pr && pr->is_dynamic ? hold_clause(q, pr, ref, in) : NULL;
+
+			if (r)
+				return r;
 		}
 	} else if (*s)
 		return NULL;
 
-	return find_in_db(m, ref);
+	if (!ref)
+		return NULL;
+
+	for (module *tmp_m = list_front(&q->pl->modules); tmp_m; tmp_m = list_next(tmp_m)) {
+		for (predicate *pr = list_front(&tmp_m->predicates); pr; pr = list_next(pr)) {
+			rule *r = pr->is_dynamic ? hold_clause(q, pr, ref, in) : NULL;
+
+			if (r)
+				return r;
+		}
+	}
+
+	return NULL;
 }
 
 static bool bif_clause_3(query *q)
@@ -219,17 +229,19 @@ static bool bif_clause_3(query *q)
 		cell *body;
 
 		if (!is_var(p3)) {
-			rule *r = find_clause_ref(m ? m : q->st.m, C_STR(q, p3));
+			reader in;
+			rule *r = hold_clause_ref(q, m ? m : q->st.m, C_STR(q, p3), &in);
 
 			if (!r)
 				break;
 
-			CHECKED(push_choice(q));
+			CHECKED(push_choice(q), leave_reader(q, &in));
 			q->st.dbe = r;
 
 			// A renamed copy, as match_clause() makes, so the clause's variables are not the caller's slots.
 
 			cell *tmp = import_term_to_heap(q, r->cl.cells, q->st.cur_ctx);
+			leave_reader(q, &in);
 			CHECKED(tmp);
 			unmark_body(tmp);
 			body = get_body(tmp);
@@ -241,7 +253,7 @@ static bool bif_clause_3(query *q)
 
 			if (q->did_throw) return true;
 		} else {
-			if (match_clause(q, m, p1, p1_ctx, &body, DO_CLAUSE) != true)
+			if (match_clause(q, m, p1, p1_ctx, &body, DO_CLAUSE, false) != true)
 				break;
 
 			if (q->did_throw) return true;	// q->st.dbe and body are unset when unifying the head threw
@@ -314,7 +326,7 @@ static bool do_clause_2(query *q, enum clause_type type)
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	cell *body;
 
-	while (match_clause(q, m, p1, p1_ctx, &body, type)) {
+	while (match_clause(q, m, p1, p1_ctx, &body, type, false)) {
 		if (q->did_throw) return true;
 		bool ok;
 
@@ -363,22 +375,21 @@ static bool bif_sys_clause_2(query *q)
 	return do_clause_2(q, DO_CLAUSE_STATIC);
 }
 
-// '$retract_erase'(Ref): retract/1's erase, once the hooks its match woke have accepted it. A clause gone meanwhile
-// fails it, and retract/1 tries the next.
+// Fails for a reference to a clause already gone, erased, retracted or abolished, as in SWI. It is '$retract_erase'/1
+// too, retract/1's erase once the hooks its match woke have accepted it, which fails for retract/1 to try the next.
 
-static bool bif_sys_retract_erase_1(query *q)
+static bool bif_erase_1(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
-	rule *r = find_clause_ref(q->st.m, C_STR(q, p1));
+	reader in;
+	rule *r = hold_clause_ref(q, q->st.m, C_STR(q, p1), &in);
 
 	if (!r)
 		return false;
 
-	module *m = r->owner->m;
-	prolog_lock_mod(q->pl, m);
-	retract_from_db(m, r);
-	prolog_unlock_mod(q->pl, m);
-	return true;
+	const bool ok = (r->owner->is_incremental && tbl_update_refused(q, r->owner)) || retract_from_db(r);
+	leave_reader(q, &in);
+	return ok;
 }
 
 bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract)
@@ -393,33 +404,49 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			return throw_error(q, head, q->latest_ctx, "type_error", "callable");
 	}
 
-	bool match;
+	const bool first = !q->retry;
+	rule *r;
 
-	if (is_a_rule(p1) && get_logical_body(p1)) {
-		match = match_rule(q, m, p1, p1_ctx, is_retract);
-	} else {
-		cell *head = get_head(p1);
-		match = match_clause(q, m, head, p1_ctx, NULL, is_retract);
+	for (;;) {
+		bool match;
+
+		if (is_a_rule(p1) && get_logical_body(p1)) {
+			match = match_rule(q, m, p1, p1_ctx, is_retract, first);
+		} else {
+			cell *head = get_head(p1);
+			match = match_clause(q, m, head, p1_ctx, NULL, is_retract, first);
+		}
+
+		if (!match || q->did_throw)
+			return match;
+
+		r = q->st.dbe;
+
+		if (r->owner->is_incremental && tbl_update_refused(q, r->owner))
+			return true;
+
+		// A clause another thread takes first is passed by. On a retry one found gone may have been taken since by the
+		// goals that follow, and still succeeds: it was there when retract/1 was called.
+
+		const bool gone = !first && r->dbgen_retracted;
+
+		if (q->run_hook || retract_from_db(r) || gone)
+			break;
+
+		q->retry = QUERY_RETRY;
+		q->total_backtracks++;
+		retry_choice(q);
 	}
-
-	if (!match || q->did_throw)
-		return match;
-
-	rule *r = q->st.dbe;
-
-	if (r->owner->is_incremental && tbl_update_refused(q, r->owner))
-		return true;
 
 	// A hook the match woke may refuse it, so the clause goes only once the hook has run: retract/1 queues its erase
 	// after the hook, and retractall/1, seeing q->run_hook still set, hands the rest of its work to retract/1.
 
-	if (!q->run_hook)
-		retract_from_db(r->owner->m, r);
-	else if (is_retract == DO_RETRACTALL)
+	if (q->run_hook && (is_retract == DO_RETRACTALL))
 		return true;
-	else {
+
+	if (q->run_hook) {
 		cell goal[2];
-		make_instr(goal, new_atom(q->pl, "$retract_erase"), bif_sys_retract_erase_1, 1, 1);
+		make_instr(goal, new_atom(q->pl, "$retract_erase"), bif_erase_1, 1, 1);
 		make_clause_ref(r, goal+1);
 		const bool ok = do_post_unify_hook_then(q, true, goal);
 		unshare_cell(goal+1);
@@ -505,6 +532,7 @@ static void unlink_module(prolog *pl, module *m)
 {
 	list_remove(&pl->modules, m);
 	m->hdr.prev = m->hdr.next = NULL;
+	m->is_destroyed = true;
 	m->orig = NULL;
 }
 
@@ -539,10 +567,16 @@ static bool bif_sys_destroy_module_1(query *q)
 
 	prolog_lock_mod(q->pl, m);
 
+	if (m->is_destroyed || strcmp(m->name, C_STR(q, p1))) {		// by another thread, as we waited
+		prolog_unlock_mod(q->pl, m);
+		return true;
+	}
+
 	abolish_predicates(q, m);
 	module_clear_tables(m);
 	m->idx_used = 0;
-	prolog_unlock_mod(q->pl, m);
+
+	// Its lock is kept till it is off the list, or another thread could assert into it as it is taken apart
 
 	prolog_lock(q->pl);
 
@@ -570,6 +604,7 @@ static bool bif_sys_destroy_module_1(query *q)
 	}
 
 	unlink_module(q->pl, m);
+	q->pl->mods_gen++;
 	prolog_unlock(q->pl);
 
 	while (attrs) {
@@ -580,36 +615,46 @@ static bool bif_sys_destroy_module_1(query *q)
 	}
 
 	bury_module(q->pl, m);
+	prolog_unlock_mod(q->pl, m);
 	return true;
+}
+
+// module_create() declares these in every module
+
+static bool is_module_hook(const char *name, unsigned arity)
+{
+	return (arity == 2) ? !strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")
+		: (arity == 1) && !strcmp(name, "$directive");
 }
 
 // '$create_module'(+Name): an empty module, for in_temporary_module/3,
 // which destroys it after. One that exists already is only taken if it
 // is still empty, as a call to M:G makes one: no predicates, not even
-// declared ones, and no imports.
+// declared ones, no imports, no operators or flags, and nothing from
+// bb_put/2.
 
 static bool bif_sys_create_module_1(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
-	module *m = find_module(q->pl, C_STR(q, p1));
+	module *m = lock_module(q->st.m, p1);
+	CHECKED(m);
 
-	if (m) {
-		bool in_use = (m == q->pl->user_m) || (m == q->pl->system_m)
-			|| m->prebuilt || m->orig || m->from_file || m->idx_used;
+	// Taken but once, as two threads that took it would each destroy it
 
-		for (predicate *pr = list_front(&m->predicates); pr && !in_use; pr = list_next(pr)) {
-			if (!pr->is_abolished && strcmp(C_STR(q, &pr->key), "$predicate_property"))
-				in_use = true;
-		}
+	bool in_use = m->is_taken || (m == q->pl->user_m) || (m == q->pl->system_m)
+		|| m->prebuilt || strcmp(m->name, C_STR(q, p1)) || m->from_file || m->idx_used
+		|| m->user_ops || sl_count(m->keyval) || memcmp(&m->flags, &m->made_flags, sizeof(prolog_flags));
 
-		if (in_use)
-			return throw_error(q, p1, p1_ctx, "permission_error", "create,module");
-
-		return true;
+	for (predicate *pr = list_front(&m->predicates); pr && !in_use; pr = list_next(pr)) {
+		const char *name = C_STR(q, &pr->key);
+		in_use = !pr->is_abolished && strcmp(name, "$predicate_property") && (pr->cnt || !is_module_hook(name, get_arity(&pr->key)));
 	}
 
-	CHECKED(module_create(q->pl, C_STR(q, p1)));
-	return true;
+	if (!in_use)
+		m->is_taken = true;
+
+	prolog_unlock_mod(q->pl, m);
+	return !in_use ? true : throw_error(q, p1, p1_ctx, "permission_error", "create,module");
 }
 
 #if TPL_FEATURE_NODES
@@ -630,7 +675,7 @@ static bool bif_sys_sandbox_module_2(query *q)
 	module *m = find_module(q->pl, C_STR(q, p1));
 
 	if (!m)
-		CHECKED(m = module_create(q->pl, C_STR(q, p1)));
+		CHECKED(m = module_need(q->pl, C_STR(q, p1)));
 
 	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file
 		|| (m->is_sandbox && (m->sandbox_tag != tag)))
@@ -691,9 +736,9 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 		if (!is_atom(cm))
 			return throw_error(q, cm, q->latest_ctx, "type_error", "module");
 
-		module *m2 = find_module(q->pl, C_STR(q, cm));
+		module *m2 = module_need(q->pl, C_STR(q, cm));
 
-		if (!m2 && !(m2 = module_create(q->pl, C_STR(q, cm))))
+		if (!m2)
 			return throw_error(q, cm, q->latest_ctx, "resource_error", "memory");
 
 		cell *spec = c + 1;
@@ -734,6 +779,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 	key.tag = TAG_INTERNED;
 	key.val_off = new_atom(q->pl, src);
 	set_arity(&key, n);
+
 	prolog_lock_mod(q->pl, m);
 	predicate *pr = find_predicate(m, &key);
 
@@ -776,11 +822,7 @@ static bool bif_iso_retract_1(query *q)
 		return status;
 
 	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
-	module *lm = m ? m : q->st.m;
-	prolog_lock_mod(q->pl, lm);
-	bool ok = do_retract(q, m, p1, p1_ctx, DO_RETRACT);
-	prolog_unlock_mod(q->pl, lm);
-	return ok;
+	return do_retract(q, m, p1, p1_ctx, DO_RETRACT);
 }
 
 static bool bif_iso_retractall_1(query *q)
@@ -818,14 +860,11 @@ static bool bif_iso_retractall_1(query *q)
 	if (!pr->cnt)
 		return true;
 
-	prolog_lock_mod(q->pl, lm);
 	bool hooked = false;
 
 	while (do_retract(q, m, p1, p1_ctx, DO_RETRACTALL)) {
-		if (q->did_throw) {
-			prolog_unlock_mod(q->pl, lm);
+		if (q->did_throw)
 			return true;
-		}
 
 		hooked = q->run_hook;
 		q->retry = QUERY_RETRY;
@@ -838,8 +877,12 @@ static bool bif_iso_retractall_1(query *q)
 		}
 	}
 
+	if (q->did_throw)
+		return false;
+
+	prolog_lock_mod(q->pl, pr->m);
 	pr->is_processed = false;
-	prolog_unlock_mod(q->pl, lm);
+	prolog_unlock_mod(q->pl, pr->m);
 
 	if (!hooked)
 		return true;
@@ -862,9 +905,11 @@ static bool bif_iso_retractall_1(query *q)
 
 static void abolish_predicate(query *q, predicate *pr, bool hard)
 {
+	prolog_lock_mod(q->pl, pr->m);
+
 	if (pr->is_dynamic) {
 		for (rule *r = pr->head; r; r = r->next)
-			retract_from_db(r->owner->m, r);
+			retract_from_db(r);
 	} else
 		detach_clauses(pr);			// static, as destroy_module/1 finds, with no readers counted
 
@@ -877,11 +922,13 @@ static void abolish_predicate(query *q, predicate *pr, bool hard)
 
 	if (pr->is_dynamic && !pr->refcnt)
 		reclaim_predicate(q, pr);
+
+	prolog_unlock_mod(q->pl, pr->m);
 }
 
-static bool abolish_in(query *q, module *m, cell *c_orig, cell *c_pi, bool hard)
+bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
 {
-	predicate *pr = search_db_predicate(m, c_pi);
+	predicate *pr = search_db_predicate(q->st.m, c_pi);
 	if (!pr) return true;
 
 	if (!pr->is_dynamic)
@@ -889,11 +936,6 @@ static bool abolish_in(query *q, module *m, cell *c_orig, cell *c_pi, bool hard)
 
 	abolish_predicate(q, pr, hard);
 	return true;
-}
-
-bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)
-{
-	return abolish_in(q, q->st.m, c_orig, c_pi, hard);
 }
 
 // Abolish Name/Arity, Name//Arity being Name/Arity+2. With force, as SICStus's
@@ -921,18 +963,15 @@ static bool abolish_pi(query *q, module *m, cell *pi, pl_ctx pi_ctx, cell *p_nam
 	if (!m)
 		return true;		// in a module there isn't
 
-	prolog_lock_mod(q->pl, m);
-	predicate *pr = force ? search_db_predicate(m, &tmp) : NULL;
+	predicate *pr = search_db_predicate(m, &tmp);
 
-	if (pr && pr->is_builtin)
-		ok = throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
-	else if (pr)
+	if (pr && (force ? pr->is_builtin : !pr->is_dynamic))
+		return throw_error(q, pi, pi_ctx, "permission_error", "modify,static_procedure");
+
+	if (pr)
 		abolish_predicate(q, pr, true);
-	else
-		ok = abolish_in(q, m, pi, &tmp, true);
 
-	prolog_unlock_mod(q->pl, m);
-	return ok;
+	return true;
 }
 
 // Name/Arity or Name//Arity, after any M:
@@ -1121,10 +1160,8 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 		}
 	}
 
-	prolog_lock_mod(q->pl, q->st.m);
 	rule *r = at_front ? asserta_to_db(q->st.m, p->cl->num_vars, p->cl->cells, false)
 		: assertz_to_db(q->st.m, p->cl->num_vars, p->cl->cells, false);
-	prolog_unlock_mod(q->pl, q->st.m);
 
 	p->cl->cidx = 0;
 
@@ -1528,30 +1565,6 @@ static bool bif_abolish_2(query *q)
 	return abolish_indicator(q, p1, p1_ctx, force);
 }
 
-// Fails for a reference to a clause already gone, erased, retracted or abolished, as in SWI.
-
-bool do_erase(module* m, const char *str)
-{
-	rule *r = find_clause_ref(m, str);
-
-	if (!r)
-		return false;
-
-	retract_from_db(m, r);
-	return true;
-}
-
-static bool bif_erase_1(query *q)
-{
-	GET_FIRST_ARG(p1,atom);
-	rule *r = find_clause_ref(q->st.m, C_STR(q, p1));
-
-	if (r && r->owner->is_incremental && tbl_update_refused(q, r->owner))
-		return true;
-
-	return do_erase(q->st.m, C_STR(q, p1));
-}
-
 static bool do_dump_term(query *q, cell *p1x, pl_ctx p1x_ctx, cell *p1, pl_ctx p1_ctx, bool deref, int depth)
 {
 	if (!depth) {
@@ -1834,7 +1847,7 @@ builtins g_database_bifs[] =
 	{"asserta", 2, bif_asserta_2, "+term,-string", false, false, BLAH},
 	{"assertz", 2, bif_assertz_2, "+term,-string", false, false, BLAH},
 	{"erase", 1, bif_erase_1, "+string", false, false, BLAH},
-	{"$retract_erase", 1, bif_sys_retract_erase_1, "+string", false, false, BLAH},
+	{"$retract_erase", 1, bif_erase_1, "+string", false, false, BLAH},
 	{"clause", 3, bif_clause_3, "?term,?term,-string", false, false, BLAH},
 	{"abolish", 2, bif_abolish_2, "+callable,+term", false, false, BLAH},
 

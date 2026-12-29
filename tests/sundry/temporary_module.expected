@@ -11,6 +11,12 @@ permission_error(destroy,module,user)
 permission_error(destroy,module,lists)
 permission_error(create,module,tmapp)
 tmapp_kept
+permission_error(create,module,tmops)
+permission_error(create,module,tmkey)
+permission_error(create,module,tmdecl)
+permission_error(create,module,tmflag)
+existence_error(source_sink,tmf:'no_such_file.pl')
+4
 named(old)
 existence_error(procedure,p/1)
 tm6(new)

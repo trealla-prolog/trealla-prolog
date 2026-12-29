@@ -1136,7 +1136,7 @@ safe_load(M, Source, Options) :-
 	must_be(atom, M),
 	must_be(list, Options),
 	(	current_module(M) -> true
-	;	'$create_module'(M)
+	;	catch('$create_module'(M), error(permission_error(_, _, _), _), true)	% another thread has just made it
 	),
 	setup_call_cleanup(
 		open_source(Source, In, Close),

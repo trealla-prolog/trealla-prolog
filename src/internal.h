@@ -1612,7 +1612,7 @@ struct module_ {
 	kept_clause *kept_head, *kept_tail;	// not from a file being reloaded, to go back after it, see unload_for_reload()
 	list predicates;
 	list buried;						// predicates abolished by destroy_module/1, see module_bury_predicates()
-	prolog_flags flags;
+	prolog_flags flags, made_flags;		// and as module_create() set them
 	unsigned id, idx_used, arity;
 	int if_depth;
 	bool ifs_blocked[MAX_IF_DEPTH];
@@ -1634,6 +1634,8 @@ struct module_ {
 	bool wild_goal_expansion:1;
 	bool run_init:1;
 	bool reading_file;					// its module/2 file is being read: filename is that file, not its name
+	bool is_destroyed;					// by destroy_module/1, till another is made of it
+	bool is_taken;						// by '$create_module'/1, for one caller to destroy
 	bool bif_overrides;					// some predicate here is_bif_override, read unlocked by get_builtin_term()
 	bool is_sandbox;					// a sandbox's ('$sandbox_module'/2): database builtins here see its own predicates only
 	unsigned sandbox_tag;				// which sandbox's, if is_sandbox
@@ -1663,6 +1665,8 @@ struct prolog_ {
 	pl_atomic unsigned ops_gen;			// moved on by every change to any op table, for parser_search_op()
 	pl_idx rebase_names[MAX_VARS];		// see rebase_var()
 	lock guard;
+	lock create_guard;					// held to make a module, see module_need()
+	pl_atomic unsigned mods_gen;		// bumped when one has been added or destroyed
 	lock live_guard;					// live_queries, every query's adopted and retained
 	query *live_queries;
 	list retained;						// clauses waiting for every query alive when they came here to end
@@ -1730,7 +1734,6 @@ extern pl_idx g_gt_s, g_eq_s, g_sys_elapsed_s, g_sys_queue_s, g_braces_s;
 extern pl_idx g_sys_stream_property_s, g_unify_s, g_on_s, g_off_s, g_sys_var_s;
 extern pl_idx g_call_s, g_braces_s, g_plus_s, g_minus_s, g_post_unify_hook_s;
 extern pl_idx g_quad_s, g_sys_quad_s;
-extern bool do_erase(module *m, const char *str);
 extern void tabling_destroy(prolog *pl);
 extern void tabling_destroy_thread(thread *t);
 extern void tabling_forget_query(query *q);

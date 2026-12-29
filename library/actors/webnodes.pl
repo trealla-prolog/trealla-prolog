@@ -2519,7 +2519,9 @@ exported_pi(Es, N/A) :-
 
 check_text(M, Text, L) :-
 	atom_concat('$node_check_', M, C),
-	(current_module(C) -> true ; '$create_module'(C)),
+	(	current_module(C) -> true
+	;	catch('$create_module'(C), error(permission_error(_, _, _), _), true)	% another thread has just made it
+	),
 	setup_call_cleanup(open_string(Text, S), check_terms(S, C, M, L, first), close(S)).
 
 check_terms(S, C, M, L, First) :-

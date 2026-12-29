@@ -2061,7 +2061,7 @@ static bool directive_term(parser *p, cell *c)
 			p->m = tmp_m;
 			return true;
 		} else {
-			if (!tmp_m) tmp_m = module_create(p->pl, name);
+			if (!tmp_m) tmp_m = module_create(p->pl, name);	// not module_need(): two threads loading it each fill their own
 			if (tmp_m) tmp_m->from_file = true;
 			if (tmp_m) tmp_m->is_library = module_library_loading();
 
@@ -2407,10 +2407,7 @@ static bool directive_term(parser *p, cell *c)
 			if (!is_atom(c_mod))
 				return true;
 
-			m = find_module(p->pl, C_STR(p, c_mod));
-
-			if (!m)
-				m = module_create(p->pl, C_STR(p, c_mod));
+			m = module_need(p->pl, C_STR(p, c_mod));
 
 			if (!m) {
 				p->error = true;

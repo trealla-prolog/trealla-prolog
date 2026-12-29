@@ -6,6 +6,7 @@
 
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l);
 module *module_create(prolog *pl, const char *name);
+module *module_need(prolog *pl, const char *name);
 bool module_is_implicit(prolog *pl, const module *m);
 bool module_library_loading(void);
 #if TPL_FEATURE_NODES
@@ -69,7 +70,7 @@ void format_property(module *m, char *tmpbuf, size_t buflen, const char *name, u
 void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, unsigned arity, const builtins *ptr, bool function, bool alt);
 void push_property(module *m, const char *name, unsigned arity, const char *type);
 void push_template(module *m, const char *name, unsigned arity, const builtins *ptr);
-void retract_from_db(module *m, rule *r);
+bool retract_from_db(rule *r);
 void clear_property(module *m, const char *name, unsigned arity);
 void detach_clauses(predicate *pr);
 bool do_use_module_1(module *m, cell *p);
@@ -82,9 +83,9 @@ void build_predicate_index(predicate *pr);
 void build_predicate_composite_index(predicate *pr);
 void index_free(predicate *pr);
 int index_cmpkey2(const void *ptr1, const void *ptr2, const void *param, void *l);
+module *lock_module(module *m, const cell *c);
 rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
 rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
-rule *find_in_db(module *m, uint64_t ref);
 void set_meta_predicate_in_db(module *m, cell *c);
 const char *meta_spec_error(module *m, const cell *a, const char **type);
 predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity);

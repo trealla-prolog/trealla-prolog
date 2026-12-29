@@ -81,8 +81,8 @@ int retry_choice(query *q);
 void abandon_choice(query *q, choice *ch, pl_idx cp);
 void assign_vars(parser *p, unsigned start, bool rebase);
 bool start(query *q);
-bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);
-bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract);
+bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract, bool pass_gone);
+bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **body, enum clause_type retract, bool pass_gone);
 void call_attrs(query *q, cell *attrs);
 bool check_redo(query *q);
 const char *cycle_slot_name(query *q, unsigned n, char tmpbuf[256]);
@@ -255,6 +255,7 @@ static inline bool resuming_write(const query *q)
 void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final);
 void leave_predicate_and_drop(query *q, predicate *pr, bool is_final);
 void reclaim_predicate(query *q, predicate *pr);
+rule *hold_clause(query *q, predicate *pr, uint64_t ref, reader *in);
 void leave_reader(query *q, const reader *in);
 void retain_rule(prolog *pl, rule *r);
 void release_rule(prolog *pl, rule *r);
