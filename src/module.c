@@ -4131,7 +4131,7 @@ static load *load_begin(module *m, const char *path, bool init, bool *waited)
 	l->filename = load_filename(m);
 	l->outer = g_load;
 	l->path = path ? TPL_strdup(path) : NULL;
-	l->init_by = init || !g_load ? l : g_load->init_by;
+	l->init_by = init || !g_load ? l : g_load->module ? g_load : g_load->init_by;
 	acquire_lock(&pl->load_guard);
 
 #if USE_THREADS

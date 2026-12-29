@@ -1772,10 +1772,10 @@ static bool directive_term(parser *p, cell *c)
 
 	// include/1 and ensure_loaded/1 hand theirs up, since they load
 	// with init false and leave their goals for the load still going on
-	// to run.
+	// to run. A module file's are its own.
 
 	if (!strcmp(dirname, "initialization") && (get_arity(c) == 1)) {
-		load *l = p->load ? p->load->init_by : NULL;
+		load *l = p->load && p->load->module ? p->load : p->load ? p->load->init_by : NULL;
 
 		if (l) {
 			l->saw_initialization = true;
