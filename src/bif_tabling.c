@@ -969,10 +969,9 @@ static unsigned tbl_scc_id(const tbl_state *s)
 typedef struct {
 	lock guard;
 	tnode *variants;			// shared variant trie
-	struct { table *t; uint32_t serial; } *slots;
+	table **slots;
 	unsigned nslots, slots_cap;
-	tbl_freelist free;
-	table *all;				// every published table, for teardown
+	table *all;				// every table published, retired since or not
 	bool inited;
 } tbl_shared;
 
@@ -1436,13 +1435,6 @@ static bool tbl_slot_alloc(tbl_state *s, table *t)
 
 static bool tbl_shared_slot_alloc(tbl_shared *sh, table *t)
 {
-	if (sh->free.n) {
-		unsigned i = sh->free.idx[--sh->free.n];
-		sh->slots[i].t = t;
-		t->slot = i;
-		return true;
-	}
-
 	if (sh->nslots >= sh->slots_cap) {
 		unsigned cap = sh->slots_cap ? sh->slots_cap * 2 : 16;
 
@@ -1454,13 +1446,10 @@ static bool tbl_shared_slot_alloc(tbl_shared *sh, table *t)
 		void *tmp = TPL_realloc(sh->slots, sizeof(*sh->slots) * cap);
 		if (!tmp) return false;
 		sh->slots = tmp;
-		memset(&sh->slots[sh->slots_cap], 0,
-			sizeof(*sh->slots) * (cap - sh->slots_cap));
 		sh->slots_cap = cap;
 	}
 
-	sh->slots[sh->nslots].t = t;
-	sh->slots[sh->nslots].serial = 1;
+	sh->slots[sh->nslots] = t;
 	t->slot = sh->nslots++;
 	return true;
 }
@@ -1478,12 +1467,13 @@ static void tbl_slot_release(tbl_state *s, const table *t)
 
 // A published table's slot lives in the shared registry, so its handle
 // carries TBL_SHARED_BIT and every resolver routes on it. t->is_shared
-// is set only once ownership has actually transferred.
+// is set only once ownership has actually transferred. A shared slot is
+// never used again, so its serial is always 1.
 
 static void make_tbl_handle_(tbl_state *s, tbl_shared *sh, cell *tmp, const table *t)
 {
 	if (t->is_shared && sh)
-		make_uint(tmp, TBL_HANDLE(t->slot | TBL_SHARED_BIT, sh->slots[t->slot].serial));
+		make_uint(tmp, TBL_HANDLE(t->slot | TBL_SHARED_BIT, 1));
 	else
 		make_uint(tmp, TBL_HANDLE(t->slot, s->slots[t->slot].serial));
 
@@ -1499,7 +1489,7 @@ static void make_tbl_handle_(tbl_state *s, tbl_shared *sh, cell *tmp, const tabl
 static uint64_t tbl_handle_value_(const tbl_state *s, const tbl_shared *sh, const table *t)
 {
 	if (t->is_shared && sh)
-		return TBL_HANDLE(t->slot | TBL_SHARED_BIT, sh->slots[t->slot].serial);
+		return TBL_HANDLE(t->slot | TBL_SHARED_BIT, 1);
 
 	return TBL_HANDLE(t->slot, s->slots[t->slot].serial);
 }
@@ -1523,8 +1513,7 @@ static table *tbl_resolve(tbl_state *s, tbl_shared *sh, uint64_t v)
 			return NULL;
 
 		acquire_lock(&sh->guard);
-		table *t = ((idx < sh->nslots) && sh->slots[idx].t
-			&& (sh->slots[idx].serial == ser)) ? sh->slots[idx].t : NULL;
+		table *t = idx < sh->nslots ? sh->slots[idx] : NULL;
 		release_lock(&sh->guard);
 		return t;
 	}
@@ -4348,9 +4337,10 @@ static bool bif_tbl_reset_incomplete_0(query *q)
 // thread may be reading one right now, and freeing under a live reader
 // is the silent, intermittent use-after-free this whole design exists
 // to avoid. Instead it is unpublished: dropped from the shared variant
-// trie so the next call misses and recomputes, and its slot serial
-// bumped so outstanding handles stop validating. The memory is
-// reclaimed at pl_destroy(), when every thread is provably done.
+// trie so the next call misses and recomputes. A handle another thread
+// has to it is good still, as that may be about to read its answers, or
+// be part way through them. The memory is reclaimed at pl_destroy(),
+// when every thread is provably done.
 //
 // So abolish gets correct SEMANTICS at the cost of holding the old
 // table's memory until teardown. Freeing it earlier needs the
@@ -4369,21 +4359,10 @@ static void tbl_shared_retire_all(query *q)
 #endif
 
 	for (table *t = sh->all; t; t = t->all_next) {
-		if (!t->is_shared)
-			continue;
-
 		if (t->leaf) {
 			t->leaf->value = NULL;
 			t->leaf = NULL;
 		}
-
-		if (t->slot < sh->nslots && sh->slots[t->slot].t == t) {
-			sh->slots[t->slot].t = NULL;
-			sh->slots[t->slot].serial++;
-			tbl_free_push(&sh->free, t->slot);
-		}
-
-		t->is_shared = false;		// retired; awaiting teardown
 	}
 
 #if USE_THREADS
@@ -4519,7 +4498,6 @@ void tabling_destroy(prolog *pl)
 
 		trie_free(sh->variants);
 		TPL_free(sh->slots);
-		TPL_free(sh->free.idx);
 #if USE_THREADS
 		if (sh->inited) deinit_lock(&sh->guard);
 #endif
@@ -4626,7 +4604,7 @@ static bool bif_tbl_handles_1(query *q)
 #endif
 
 		for (table *t = sh->all; t; t = t->all_next) {
-			if (!t->is_shared || !t->leaf)
+			if (!t->leaf)
 				continue;
 
 			make_tbl_handle_(s, sh, &tmp, t);
@@ -4653,11 +4631,12 @@ static bool bif_tbl_variant_2(query *q)
 	GET_FIRST_ARG(p1,integer);
 	GET_NEXT_ARG(p2,any);
 	table *t = tbl_handle(s, p1);
+	tnode *leaf = t ? t->leaf : NULL;		// read once, as another thread can retire a shared one
 
-	if (!t || !t->leaf)
+	if (!leaf)
 		return false;
 
-	cell *img = tbl_reconstruct(q, t->leaf);
+	cell *img = tbl_reconstruct(q, leaf);
 	CHECKED(img);
 	cell *tmp = import_term(q, img, q->st.cur_ctx);
 	unshare_cells(img, img->num_cells);
