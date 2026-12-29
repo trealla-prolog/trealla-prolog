@@ -791,8 +791,10 @@ static bool bif_iso_retractall_1(query *q)
 		q->total_backtracks++;
 		retry_choice(q);
 
-		if (hooked)
+		if (hooked) {
+			abandon_choice(q, GET_CHOICE(q->st.cp), q->st.cp);		// '$retractall_hooked'/2 starts afresh
 			break;
+		}
 	}
 
 	pr->is_processed = false;

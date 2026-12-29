@@ -78,6 +78,8 @@ void cut(query *q);
 bool execute(query *q, cell *cells, unsigned num_vars);
 void undo_me(query *q);
 int retry_choice(query *q);
+void release_prefetch(query *q, choice *ch, pl_idx cp);
+void abandon_choice(query *q, choice *ch, pl_idx cp);
 void assign_vars(parser *p, unsigned start, bool rebase);
 bool start(query *q);
 bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type is_retract);

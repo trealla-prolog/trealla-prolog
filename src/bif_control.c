@@ -2103,7 +2103,11 @@ bool find_exception_handler_(query *q, cell *ball)
 	q->cleanup_due = false;
 
 	while (retry_choice(q)) {
-		const choice *ch = GET_CHOICE(q->st.cp);
+		choice *ch = GET_CHOICE(q->st.cp);
+
+		// Its predicate stays entered, as leaving takes a module's lock and a throw can come from under another's
+
+		release_prefetch(q, ch, q->st.cp);
 
 		// Unwinding to a cleanup noretry is to run: the ball, a cleanup's, waits for the older ones, as in SWI.
 

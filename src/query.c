@@ -2628,7 +2628,7 @@ static void undo_list_drain(undo_list *l)
 // the decrement comes after; q->st.cp - 1 in drop_choice, where it comes
 // before), which looked like a discrepancy and was not.
 
-static void release_prefetch(query *q, choice *ch, pl_idx cp)
+void release_prefetch(query *q, choice *ch, pl_idx cp)
 {
 	if (!ch->st.iter || (ch->st.iter_owner != cp))
 		return;
@@ -2640,6 +2640,16 @@ static void release_prefetch(query *q, choice *ch, pl_idx cp)
 
 	sl_done(ch->st.iter);
 	ch->st.iter = NULL;
+}
+
+// Let go of what a popped choice held that is not to be retried
+
+void abandon_choice(query *q, choice *ch, pl_idx cp)
+{
+	release_prefetch(q, ch, cp);
+
+	if (ch->owns_pr)
+		leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
 }
 
 int retry_choice(query *q)
@@ -2671,12 +2681,7 @@ int retry_choice(query *q)
 		// Every choice carries the st.pr current when it was pushed, but only a clause matcher's entered it.
 
 		if (ch->catchme_exception || ch->fail_on_retry) {
-			// Choice abandoned without drop_choice(); free its prefetch.
-			release_prefetch(q, ch, cp);
-
-			if (ch->owns_pr)
-				leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
-
+			abandon_choice(q, ch, cp);
 			continue;
 		}
 
@@ -2684,11 +2689,7 @@ int retry_choice(query *q)
 
 		if (q->noretry && (cp < q->noretry_cp)) {
 			if (!ch->register_cleanup) {
-				release_prefetch(q, ch, cp);
-
-				if (ch->owns_pr)
-					leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
-
+				abandon_choice(q, ch, cp);
 				continue;
 			}
 
@@ -3359,6 +3360,11 @@ static void next_key(query *q)
 	}
 
 	if (!sl_next(q->st.iter, (void*)&q->st.dbe)) {
+		// The choice it was built for frees it (see release_prefetch()), but match_clause() and match_rule() have popped theirs
+
+		if (q->st.cp <= q->st.iter_owner)
+			sl_done(q->st.iter);
+
 		q->st.dbe = NULL;
 		q->st.iter = NULL;
 	}
