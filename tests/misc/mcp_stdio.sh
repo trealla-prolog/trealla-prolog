@@ -15,7 +15,8 @@ fi
 ERR=mcp_stdio.err
 trap 'rm -f $ERR' EXIT
 
-timeout 60 $TPL -q -f tests/misc/mcp/tools.pl -g "serve_stdio, halt" 2>$ERR <<'IN'
+{
+cat <<'IN'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"two","method":"initialize","params":{"protocolVersion":"1999-01-01"}}
@@ -53,6 +54,9 @@ timeout 60 $TPL -q -f tests/misc/mcp/tools.pl -g "serve_stdio, halt" 2>$ERR <<'I
 []
 {"jsonrpc":"2.0","id":18}
 IN
+# not UTF-8
+printf '{"jsonrpc":"2.0","id":32,"method":"\374ber"}\n{"jsonrpc":"2.0","id":33,"method":"\240"}\n'
+} | timeout 60 $TPL -q -f tests/misc/mcp/tools.pl -g "serve_stdio, halt" 2>$ERR
 echo "exit: $?"
 echo "stderr:"
 cat $ERR

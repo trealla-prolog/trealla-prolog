@@ -767,50 +767,35 @@ size_t len_char_utf8(const char *_src)
 	return src - _src;
 }
 
-int get_char_utf8(const char **_src)
+// A lead byte takes the continuation bytes that are there, up to as many as it announces, and any other byte is its own code,
+// as in Latin-1. So a character has 1 to 6 bytes whatever the text is, and none is read past end (NULL if there is a NUL).
+
+static inline int decode_utf8(const char **_src, const char *end)
 {
-	const unsigned char *src = (const unsigned char *)*_src;
-	int expect = 1;
-	unsigned int n = 0, cnt = 0;
+	const char *src = *_src;
+	unsigned n = (unsigned char)*src++;
 
-	while (expect--) {
-		if (cnt++ > MAX_BYTES_PER_CODEPOINT)
-			return EOF;
+	if ((n >= 0xC0) && (src != end) && ((*src & 0xC0) == 0x80)) {
+		int expect = n >= 0xFC ? 5 : n >= 0xF8 ? 4 : n >= 0xF0 ? 3 : n >= 0xE0 ? 2 : 1;
+		n &= 0x3F >> expect;
 
-		// A lead byte may announce more continuation bytes than the
-		// buffer holds. Being liberal means accepting what is there,
-		// not reading whatever follows the terminator.
-
-		if ((cnt > 1) && !*src)
-			break;
-
-		unsigned char ch = *src++;
-
-		if ((ch & 0b11111100) == 0b11111100) {
-			n = ch & 0b00000001;
-			expect = 5;
-		} else if ((ch & 0b11111000) == 0b11111000) {
-			n = ch & 0b00000011;
-			expect = 4;
-		} else if ((ch & 0b11110000) == 0b11110000) {
-			n = ch & 0b00000111;
-			expect = 3;
-		} else if ((ch & 0b11100000) == 0b11100000) {
-			n = ch & 0b00001111;
-			expect = 2;
-		} else if ((ch & 0b11000000) == 0b11000000) {
-			n = ch & 0b00011111;
-			expect = 1;
-		} else if ((ch & 0b10000000) == 0b10000000) {
-			n <<= 6;
-			n |= ch & 0b00111111;
-		} else {
-			n = ch;
-		}
+		do
+			n = (n << 6) | (*src++ & 0x3F);
+		while (--expect && (src != end) && ((*src & 0xC0) == 0x80));
 	}
 
-	*_src = (const char *)src;
+	*_src = src;
 	return (int)n;
+}
+
+int get_char_utf8(const char **src)
+{
+	return decode_utf8(src, NULL);
+}
+
+int get_char_utf8_to(const char **src, const char *end)
+{
+	return decode_utf8(src, end);
 }
 
 // Note: 'fn' is a byte-getter function (eg. fgetc)

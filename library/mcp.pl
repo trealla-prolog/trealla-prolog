@@ -115,9 +115,14 @@ server_info(Os, Ctx, info(Name, Version, Instructions)) :-
 % the HTTP one, or list(Replies).
 
 answer(S, Cs, Reply) :-
-	(	catch(phrase(json_chars(J), Cs), _, fail) -> handle(S, J, Reply)
+	(	json_in(Cs, J) -> handle(S, J, Reply)
 	;	Reply = error(null, -32700, "Parse error", none, 200)
 	).
+
+% Text as JSON, which must be UTF-8: a byte that is no part of a character is written as the one it is in Latin-1
+
+json_in(Cs, J) :-
+	catch((format(string(S), "~s", [Cs]), S == Cs, phrase(json_chars(J), Cs)), _, fail).
 
 handle(S, list(Ms), Reply) :-
 	!,
@@ -324,7 +329,7 @@ http_request(S, Path, Want, Origins, Request) :-
 
 post_reply(S, Request) :-
 	http_read_data(Request, Body, [to(chars)]),
-	(catch(phrase(json_chars(J), Body), _, fail) -> true ; J = none),
+	(json_in(Body, J) -> true ; J = none),
 	catch((http_check(S, Request, J), E = none), mcp_error(C, M, D, St), E = error(C, M, D, St)),
 	(	E = error(C, M, D, St) ->
 		(J = pairs(Ps), memberchk(string("id")-Id, Ps) -> true ; Id = null),

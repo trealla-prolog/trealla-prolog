@@ -49,6 +49,7 @@ extern const char *strrchr_utf8(const char *s, int ch);
  */
 
 extern int get_char_utf8(const char **src);
+extern int get_char_utf8_to(const char **src, const char *end);	// reads nothing at or past end
 extern int peek_char_utf8(const char *src);
 
 // ...and the strict forms, which return UTF8_INVALID where

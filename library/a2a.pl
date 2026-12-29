@@ -1146,11 +1146,15 @@ endpoint(Url0, Path, Request, Url) :-
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % JSON-RPC
 
-% Text as JSON, failing if it isn't: json_chars//1 raises on some text it can't read, invalid UTF-8 among it, and
-% any other ball goes on, so that a time limit or a signal isn't taken for bad JSON.
+% Text as JSON, failing if it isn't, or isn't UTF-8: json_chars//1 raises on some text it can't read, and any other
+% ball goes on, so that a time limit or a signal isn't taken for bad JSON.
 
 json_in(Cs, J) :-
-	catch(phrase(json_chars(J), Cs), E, (unreadable(E) -> fail ; throw(E))).
+	catch((utf8(Cs), phrase(json_chars(J), Cs)), E, (unreadable(E) -> fail ; throw(E))).
+
+% A byte that is no part of a UTF-8 character is written as the one it is in Latin-1, so the text differs
+
+utf8(Cs) :- format(string(S), "~s", [Cs]), S == Cs.
 
 unreadable(error(E, _)) :-
 	(	E == instantiation_error ; E = type_error(_, _) ; E = domain_error(_, _) ; E = representation_error(_)

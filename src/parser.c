@@ -43,12 +43,22 @@ int slicecmp(const char *s1, size_t len1, const char *s2, size_t len2)
 	return len1 < len2 ? -1 : len1 > len2 ? 1 : 0;
 }
 
+// The next character of a string. A slice has no NUL after it, so its last can be cut short by its end.
+
+static size_t string_char(const cell *l, const char *src, int *ch)
+{
+	const char *s = src;
+	*ch = is_slice(l) ? get_char_utf8_to(&s, src + l->str_len) : get_char_utf8(&s);
+	return s - src;
+}
+
 cell *list_head(cell *l, cell *tmp)
 {
 	if (!is_string(l))
 		return l + 1;
 
 	const char *src = is_slice(l) ? l->val_str : is_strbuf(l) ? (char*)l->val_strb->cstr + l->strb_off : (char*)l->val_chr + l->val_off;
+	int ch;
 	tmp->num_cells = 1;
 	tmp->flags = 0;
 
@@ -56,11 +66,17 @@ cell *list_head(cell *l, cell *tmp)
 
 	if (is_codes(l)) {
 		tmp->tag = TAG_INT;
-		tmp->val_int = is_bytes(l) ? (unsigned char)*src : peek_char_utf8(src);
+
+		if (is_bytes(l))
+			ch = (unsigned char)*src;
+		else
+			string_char(l, src, &ch);
+
+		tmp->val_int = ch;
 	} else {
 		size_t char_len = is_bytes(l)
 			? (size_t)put_char_utf8(tmp->val_chr, (unsigned char)*src)
-			: len_char_utf8(src);
+			: string_char(l, src, &ch);
 
 		if (char_len <= MAX_SMALL_STRING) {
 			tmp->tag = TAG_CSTR;
@@ -89,7 +105,8 @@ cell *list_tail(cell *l, cell *tmp)
 	}
 
 	const char *src = is_slice(l) ? l->val_str : is_strbuf(l) ? (char*)l->val_strb->cstr + l->strb_off : (char*)l->val_chr;
-	size_t char_len = is_bytes(l) ? 1 : len_char_utf8(src);
+	int ch;
+	size_t char_len = is_bytes(l) ? 1 : string_char(l, src, &ch);
 	size_t str_len = is_slice(l) ? (size_t)l->str_len : is_strbuf(l) ? (size_t)l->val_strb->len - l->strb_off : (unsigned)l->chr_len;
 
 	if (str_len == char_len) {
@@ -5071,8 +5088,8 @@ char *eat_space(parser *p)
 
 		done = true;
 
-		// The lax decoder reads past an ill-formed byte and can return the
-		// layout behind it, which would skip the byte as space (issue #1099).
+		// The lax decoder gives an ill-formed byte its own code, which can be
+		// a space's, such as 0xA0, and would skip it (issue #1099).
 
 		if (not_a_character(src))
 			return (char*)src;
@@ -5595,7 +5612,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	int ch = peek_char_utf8(src);
 
 	if (uni_isalpha(ch) || (ch == '_')) {
-		while (uni_isidcont(ch)) {
+		while (uni_isidcont(ch) && !not_a_character(src)) {
 			get_char_utf8(&src);
 			SB_putchar(p->token, ch);
 			ch = peek_char_utf8(src);

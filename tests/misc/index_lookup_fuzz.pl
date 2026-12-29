@@ -25,7 +25,8 @@ shape(5, D, [A,B]) :- !, shape(D, A), shape(D, B).
 shape(6, D, [A|B]) :- !, shape(D, A), shape(D, B).
 shape(_, _, _).
 
-leaves([a, b, c, 0, 1, 2, 1r3, 2r3, 1.0, 12345678901234567890, 12345678901234567891, "a", "ab", "abc", [], 'a b']).
+leaves([a, b, c, 0, 1, 2, 1r3, 2r3, 1.0, 12345678901234567890, 12345678901234567891, "a", "ab", "abc", [], 'a b', 97, 98 | Cs]) :-
+	findall(C, (member(A, [a, b, ab, abc]), atom_codes(A, C)), Cs).
 
 % A seed's clauses use a few shapes and leaves, so that many share the start of a key.
 

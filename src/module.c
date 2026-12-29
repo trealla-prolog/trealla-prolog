@@ -792,6 +792,123 @@ static int index_cmpdot(cell *c)
 	return strcmp(".", C_STR(m, c));
 }
 
+// How many bytes two texts of at least len bytes start alike
+
+static size_t index_alike(const char *s1, const char *s2, size_t len)
+{
+	size_t n = 0;
+
+	while (((n + 8) <= len) && !memcmp(s1 + n, s2 + n, 8))
+		n += 8;
+
+	while ((n < len) && (s1[n] == s2[n]))
+		n++;
+
+	return n;
+}
+
+// The start of the character that s[n] continues, or n if it continues none
+
+static size_t index_charstart(const char *s, size_t n)
+{
+	for (size_t i = 1; (i <= n) && (i <= 5) && (s[n-i] & 0x80); i++) {
+		const unsigned char ch = s[n-i];
+
+		if (ch >= 0xC0)
+			return i <= (ch >= 0xFC ? 5 : ch >= 0xF8 ? 4 : ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1) ? n - i : n;
+	}
+
+	return n;
+}
+
+#define IS_CONT(ch) (((ch) & 0xC0) == 0x80)
+
+// Two strings of chars, by element as each goes against a list. That is as their bytes go, but where text is ill-formed, such
+// as a Latin-1 file's, one character can end where the other goes on, and then the one that ends is first.
+
+static int index_cmpchars(cell *p1, cell *p2)
+{
+	const char *s1 = C_STR(m, p1), *s2 = C_STR(m, p2);
+	const size_t len1 = C_STRLEN(m, p1), len2 = C_STRLEN(m, p2), len = len1 < len2 ? len1 : len2;
+	const size_t n = index_alike(s1, s2, len);
+
+	if (n == len)
+		return (len1 > len2) - (len1 < len2);
+
+	const unsigned char ch1 = s1[n], ch2 = s2[n];
+
+	if ((ch1 & ch2 & 0x80) && (IS_CONT(ch1) != IS_CONT(ch2)) && (index_charstart(s1, n) != n))
+		return IS_CONT(ch1) ? 1 : -1;
+
+	return ch1 < ch2 ? -1 : 1;
+}
+
+// Two strings of codes likewise. Only the character where they first differ is decoded. Ill-formed text can have different
+// bytes for the same code, and then this goes on after them.
+
+static int index_cmpcodes(cell *p1, cell *p2)
+{
+	const char *s1 = C_STR(m, p1), *s2 = C_STR(m, p2);
+	const char *end1 = s1 + C_STRLEN(m, p1), *end2 = s2 + C_STRLEN(m, p2);
+
+	while (true) {
+		const size_t len1 = end1 - s1, len2 = end2 - s2;
+		size_t n = index_alike(s1, s2, len1 < len2 ? len1 : len2);
+
+		if (((n < len1) && IS_CONT(s1[n])) || ((n < len2) && IS_CONT(s2[n])))
+			n = index_charstart(s1, n);
+
+		s1 += n; s2 += n;
+
+		if ((s1 == end1) || (s2 == end2))
+			return (s1 < end1) - (s2 < end2);
+
+		if (!((*s1 | *s2) & 0x80))
+			return *s1 < *s2 ? -1 : 1;
+
+		const int ch1 = get_char_utf8_to(&s1, end1), ch2 = get_char_utf8_to(&s2, end2);
+
+		if (ch1 != ch2)
+			return ch1 < ch2 ? -1 : 1;
+	}
+}
+
+// A byte string, each byte of it a character, and a string of text
+
+static int index_cmpbytes(cell *p1, cell *p2)
+{
+	const char *s1 = C_STR(m, p1), *s2 = C_STR(m, p2);
+	const char *end1 = s1 + C_STRLEN(m, p1), *end2 = s2 + C_STRLEN(m, p2);
+
+	for (; (s1 < end1) && (s2 < end2); s1++) {
+		const char *save_s2 = s2;
+		const int ch1 = (unsigned char)*s1, ch2 = get_char_utf8_to(&s2, end2);
+		char tmp[MAX_BYTES_PER_CODEPOINT+1];
+		int ok = is_codes(p1) ? (ch1 > ch2) - (ch1 < ch2) : slicecmp(tmp, put_char_utf8(tmp, ch1), save_s2, s2 - save_s2);
+
+		if (ok != 0)
+			return ok;
+	}
+
+	return (s1 < end1) - (s2 < end2);
+}
+
+// Two strings, by element as each goes against a list
+
+static int index_cmpstrings(cell *p1, cell *p2)
+{
+	if (is_codes(p1) != is_codes(p2))
+		return is_codes(p1) ? -1 : 1;			// a number and an atom
+
+	if (is_bytes(p1) != is_bytes(p2))
+		return is_bytes(p1) ? index_cmpbytes(p1, p2) : -index_cmpbytes(p2, p1);
+
+	if (is_bytes(p1))
+		return _CMP_SLICES(m, p1, p2);
+
+	return is_codes(p1) ? index_cmpcodes(p1, p2) : index_cmpchars(p1, p2);
+}
+
 // A search can place a goal's f(_,b) among the clauses only as far as the variable: past it they are in no order, as in
 // f(1,a), f(1,b), f(2,a). So the comparison ends there, and every term the variable is inside returns this too.
 
@@ -871,12 +988,15 @@ static int index_cmpkey_(const void *ptr1, const void *ptr2, const void *param, 
 		else
 			return -1;
 	} else if (is_string(p1) && is_string(p2)) {
-		return _CMP_SLICES(m, p1, p2);		// slices are not NUL-terminated
+		if (!((p1->flags | p2->flags) & (FLAG_CSTR_CODES | FLAG_CSTR_BYTES)))
+			return index_cmpchars(p1, p2);		// the commonest strings
+
+		return index_cmpstrings(p1, p2);
 	} else if (is_list(p1) && is_list(p2)) {
 		PROLOG_LIST_HANDLER(p1);
 		PROLOG_LIST_HANDLER(p2);
 
-		while (is_list(p1) && is_list(p2)) {
+		while (is_list(p1) && is_list(p2) && !(is_string(p1) && is_string(p2))) {
 			cell *h1 = PROLOG_LIST_HEAD(p1);
 			cell *h2 = PROLOG_LIST_HEAD(p2);
 			int ok = index_cmpkey_(h1, h2, param, l);

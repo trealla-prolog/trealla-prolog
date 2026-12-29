@@ -1290,7 +1290,7 @@ static void *mmap(void *start, size_t length, int prot, int flags, int fd, off_t
 		return MAP_FAILED;
 
 	HANDLE hfile = (HANDLE)_get_osfhandle(fd);
-	char *dst = TPL_malloc(length);
+	char *dst = TPL_malloc(length + 1);			// with a NUL after it, see bif_iso_open_4()
 
 	if (!dst || (hfile == INVALID_HANDLE_VALUE)) {
 		TPL_free(dst);
@@ -1330,6 +1330,7 @@ static void *mmap(void *start, size_t length, int prot, int flags, int fd, off_t
 		return MAP_FAILED;
 	}
 
+	dst[length] = '\0';
 	return dst;
 }
 
@@ -1829,13 +1830,26 @@ static bool bif_iso_open_4(query *q)
 			tmp.val_str = (char*)addr + offset;
 			tmp.str_len = len - offset;
 
+			// Text is read up to a NUL, or to what goes on with its last character. Past a file's end its last page reads as
+			// zeros, but a file that fills the page has nothing after it, and wasi-libc's copy anything, so that text is copied.
+
+#if defined(_WIN32)
+			const bool ends = true;
+#elif defined(__wasi__)
+			const bool ends = false;
+#else
+			const bool ends = len % sysconf(_SC_PAGESIZE);
+#endif
+
 			// The query owns this mapping, not the stream: a slice
 			// carries no refcount, so close/1 unmapping it would leave
 			// every term holding one pointing at nothing. It goes
 			// instead when the open/4 is backtracked over, by which
 			// point no binding can reach it, or when the query ends.
 
-			if (!undo_mmap_on_backtrack(q, addr, len)) {
+			if (!ends && unslice_cells(&tmp, 1)) {
+				munmap(addr, len);
+			} else if (!undo_mmap_on_backtrack(q, addr, len)) {
 				munmap(addr, len);
 				unwind_stream(q, n);
 				return throw_error(q, p1, p1_ctx, "resource_error", "memory");
@@ -1843,6 +1857,7 @@ static bool bif_iso_open_4(query *q)
 		}
 
 		unify(q, mmap_var, mmap_ctx, &tmp, q->st.cur_ctx);
+		unshare_cell(&tmp);
 	}
 #endif
 
@@ -4186,9 +4201,8 @@ static bool bif_iso_put_byte_2(query *q)
 // off the stream, and those bytes are the stream's bytes: an
 // ill-formed sequence among them is no more a character there than it
 // is when read directly (issue #1099). The liberal in-memory decoder
-// cannot say so - it decodes 0xff to 0, and the caller then reads on
-// past the buffer and reports the end of the file - so the buffer is
-// decoded strictly here too.
+// cannot say so - it gives such a byte its own code, as in Latin-1 -
+// so the buffer is decoded strictly here too.
 //
 // Unlike the stream, the buffer can hold an ill-formed sequence back:
 // a peek simply does not advance srcptr, so repeated peeks throw
