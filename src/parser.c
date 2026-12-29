@@ -651,7 +651,7 @@ static bool directive_arity(parser *p, const cell *c, bool dcg, unsigned *arity)
 	if (!p->do_read_term)
 		fprintf(stderr, "Error: %s, %s:%d\n", !is_integer(c) ? "type error integer"
 			: is_negative(c) ? "domain error not_less_than_zero" : "representation error max_procedure_arity",
-			get_loaded(p->m, p->m->filename), p->line_num);
+			get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 	p->error = true;
 	return false;
@@ -663,7 +663,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 	if (!is_integer(p1) || !is_interned(p2) || (!is_atom(p3) && !is_list(p3))) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: unknown op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: unknown op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error = true;
 		return;
@@ -671,7 +671,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 	if (!is_int_in(p1, 0, 1200)) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: domain error operator_priority, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: domain error operator_priority, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		return;
 	}
@@ -695,7 +695,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 		specifier = OP_YFX;
 	else {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: unknown op spec tag, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: unknown op spec tag, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		TPL_free(spec);
 		return;
@@ -715,7 +715,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 			if (IS_INFIX(specifier) && IS_POSTFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				TPL_free(name);
 				return;
@@ -723,7 +723,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 			if (IS_POSTFIX(specifier) && IS_INFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				TPL_free(name);
 				return;
@@ -731,7 +731,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 			if (!set_op(p->m, name, specifier, get_smallint(p1))) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				TPL_free(name);
 				continue;
@@ -743,7 +743,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 			if (make_public) {
 				if (!set_op(p->pl->user_m, name, specifier, get_smallint(p1))) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					TPL_free(name);
 					continue;
@@ -763,7 +763,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 		if (IS_INFIX(specifier) && IS_POSTFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			TPL_free(name);
 			return;
@@ -771,7 +771,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 		if (IS_POSTFIX(specifier) && IS_INFIX(tmp_optype) && (true || p->m->flags.strict_iso)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: permission error set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			TPL_free(name);
 			return;
@@ -779,7 +779,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 		if (!set_op(p->m, name, specifier, get_smallint(p1))) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: could not set op, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			TPL_free(name);
 			return;
@@ -791,7 +791,7 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 		if (make_public) {
 			if (!set_op(p->pl->user_m, name, specifier, get_smallint(p1))) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: could not set op, %s:%u\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: could not set op, %s:%u\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				TPL_free(name);
 				return;
@@ -837,7 +837,7 @@ static bool declares_iso_builtin(parser *p, cell *c_name, unsigned arity)
 
 	if (!p->do_read_term) {
 		fflush(stdout);
-		fprintf(stderr, "Error: no permission to modify static procedure %s/%u, %s:%d\n", C_STR(p, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: no permission to modify static procedure %s/%u, %s:%d\n", C_STR(p, c_name), arity, get_loaded(p->m, load_filename(p->m)), p->line_num);
 	}
 
 	return true;
@@ -911,9 +911,10 @@ static bool goal_run(parser *p, cell *goal)
 
 static bool conditionals(parser *p, cell *d)
 {
+	load *l = p->load;
 	p->skip = false;
 
-	if (!is_interned(d))
+	if (!l || !is_interned(d))
 		return false;
 
 	if (strcmp(C_STR(p, d), ":-"))
@@ -934,55 +935,55 @@ static bool conditionals(parser *p, cell *d)
 	// A stray elif, else or endif took the depth below zero, or blocked everything after it, and too many ifs ran
 	// past the arrays: as in SWI, reported and ignored
 
-	if (is_if && (p->m->if_depth >= (MAX_IF_DEPTH - 1))) {
-		fprintf(stderr, "Error: conditional compilation nested too deeply, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+	if (is_if && (l->if_depth >= (MAX_IF_DEPTH - 1))) {
+		fprintf(stderr, "Error: conditional compilation nested too deeply, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 		return true;
 	}
 
-	if ((is_elif || is_else || is_endif) && (p->m->if_depth <= 0)) {
-		fprintf(stderr, "Error: :- %s without :- if, %s:%d\n", dirname, get_loaded(p->m, p->m->filename), p->line_num);
+	if ((is_elif || is_else || is_endif) && (l->if_depth <= 0)) {
+		fprintf(stderr, "Error: :- %s without :- if, %s:%d\n", dirname, get_loaded(p->m, load_filename(p->m)), p->line_num);
 		return true;
 	}
 
-	if (!strcmp(dirname, "if") && (get_arity(c) == 1) && !p->m->ifs_blocked[p->m->if_depth]) {
+	if (!strcmp(dirname, "if") && (get_arity(c) == 1) && !l->ifs_blocked[l->if_depth]) {
 		bool ok = goal_run(p, FIRST_ARG(c));
-		p->m->ifs_blocked[++p->m->if_depth] = !ok;
-		p->m->ifs_done[p->m->if_depth] = ok;
+		l->ifs_blocked[++l->if_depth] = !ok;
+		l->ifs_done[l->if_depth] = ok;
 		return true;
 	}
 
 	if (!strcmp(dirname, "if") && (get_arity(c) == 1)) {
-		bool save1 = p->m->ifs_blocked[p->m->if_depth];
-		p->m->ifs_blocked[++p->m->if_depth] = save1;
-		p->m->ifs_done[p->m->if_depth] = true;
+		bool save1 = l->ifs_blocked[l->if_depth];
+		l->ifs_blocked[++l->if_depth] = save1;
+		l->ifs_done[l->if_depth] = true;
 		return true;
 	}
 
-	if (!strcmp(dirname, "elif") && (get_arity(c) == 1) && !p->m->ifs_done[p->m->if_depth] && p->m->ifs_blocked[p->m->if_depth]) {
+	if (!strcmp(dirname, "elif") && (get_arity(c) == 1) && !l->ifs_done[l->if_depth] && l->ifs_blocked[l->if_depth]) {
 		bool ok = goal_run(p, FIRST_ARG(c));
-		p->m->ifs_blocked[p->m->if_depth] = !ok;
-		p->m->ifs_done[p->m->if_depth] = ok;
+		l->ifs_blocked[l->if_depth] = !ok;
+		l->ifs_done[l->if_depth] = ok;
 		return true;
 	}
 
 	if (!strcmp(dirname, "elif") && (get_arity(c) == 1)) {
-		p->m->ifs_blocked[p->m->if_depth] = true;
+		l->ifs_blocked[l->if_depth] = true;
 		return true;
 	}
 
-	if (!strcmp(dirname, "else") && (get_arity(c) == 0) && !p->m->ifs_done[p->m->if_depth] && p->m->ifs_blocked[p->m->if_depth]) {
-		p->m->ifs_blocked[p->m->if_depth] = false;
-		p->m->ifs_done[p->m->if_depth] = true;
+	if (!strcmp(dirname, "else") && (get_arity(c) == 0) && !l->ifs_done[l->if_depth] && l->ifs_blocked[l->if_depth]) {
+		l->ifs_blocked[l->if_depth] = false;
+		l->ifs_done[l->if_depth] = true;
 		return true;
 	}
 
 	if (!strcmp(dirname, "else") && (get_arity(c) == 0)) {
-		p->m->ifs_blocked[p->m->if_depth] = true;
+		l->ifs_blocked[l->if_depth] = true;
 		return true;
 	}
 
 	if (!strcmp(dirname, "endif") && (get_arity(c) == 0)) {
-		--p->m->if_depth;
+		--l->if_depth;
 		return true;
 	}
 
@@ -996,34 +997,34 @@ static bool conditionals(parser *p, cell *d)
 // so that library(quads) can interpret them as tests at run time.
 // Nothing is executed at load time.
 
-void quad_reset(module *m)
+void quad_reset(load *l)
 {
-	if (m->quad_query) {
-		cell *c = m->quad_query;
+	if (l->quad_query) {
+		cell *c = l->quad_query;
 		pl_idx num_cells = c->num_cells;
 
 		for (pl_idx i = 0; i < num_cells; i++, c++)
 			unshare_cell(c);
 
-		TPL_free(m->quad_query);
-		m->quad_query = NULL;
+		TPL_free(l->quad_query);
+		l->quad_query = NULL;
 	}
 
-	if (m->quad_name) {
-		cell *c = m->quad_name;
+	if (l->quad_name) {
+		cell *c = l->quad_name;
 		pl_idx num_cells = c->num_cells;
 
 		for (pl_idx i = 0; i < num_cells; i++, c++)
 			unshare_cell(c);
 
-		TPL_free(m->quad_name);
-		m->quad_name = NULL;
+		TPL_free(l->quad_name);
+		l->quad_name = NULL;
 	}
 
-	m->quad_recorded = false;
+	l->quad_recorded = false;
 
-	m->quad_num_vars = 0;
-	m->in_quad = false;
+	l->quad_num_vars = 0;
+	l->in_quad = false;
 }
 
 // A quad may be labelled: 'Name ?- Query.' names the query with a
@@ -1257,12 +1258,13 @@ static enum answer_kind answer_one(parser *p, const cell *c, answer_vars *seen)
 static void quad_record(parser *p, cell *ad)
 {
 	module *m = p->m;
-	cell *q = m->quad_query;
-	cell *id = m->quad_name;
+	load *l = p->load;
+	cell *q = l->quad_query;
+	cell *id = l->quad_name;
 	pl_idx q_num_cells = q->num_cells;
 	pl_idx ad_num_cells = ad->num_cells;
 	pl_idx id_num_cells = id ? id->num_cells : 1;
-	unsigned q_num_vars = m->quad_num_vars;
+	unsigned q_num_vars = l->quad_num_vars;
 	unsigned ad_num_vars = p->cl->num_vars;
 	unsigned total_vars = q_num_vars + ad_num_vars;
 	unsigned id_var_num = total_vars;
@@ -1376,12 +1378,12 @@ static void quad_record(parser *p, cell *ad)
 	dst += ad_num_cells;
 
 	dst->tag = TAG_INTERNED;
-	dst->val_off = new_atom(p->pl, get_loaded(m, m->filename));
+	dst->val_off = new_atom(p->pl, get_loaded(m, load_filename(m)));
 	dst->num_cells = 1;
 	dst++;
 
 	dst->tag = TAG_INT;
-	set_smallint(dst, m->quad_line_num);
+	set_smallint(dst, l->quad_line_num);
 	dst->num_cells = 1;
 
 	TPL_free(vt);
@@ -1395,7 +1397,7 @@ static void quad_record(parser *p, cell *ad)
 	set_dynamic_in_db(m, "$quad", 6);
 
 	if (!assertz_to_db(m, total_vars, tmp, true)) {
-		fprintf(stderr, "Warning: could not record quad, %s:%d\n", get_loaded(m, m->filename), m->quad_line_num);
+		fprintf(stderr, "Warning: could not record quad, %s:%d\n", get_loaded(m, load_filename(m)), l->quad_line_num);
 		cell *c = tmp;
 
 		for (pl_idx i = 0; i < total; i++, c++)
@@ -1410,8 +1412,9 @@ static void quad_record(parser *p, cell *ad)
 static bool quads(parser *p, cell *d)
 {
 	module *m = p->m;
+	load *l = p->load;
 
-	if (p->internal || p->error)
+	if (!l || p->internal || p->error)
 		return false;
 
 	if (!is_interned(d))
@@ -1429,18 +1432,18 @@ static bool quads(parser *p, cell *d)
 		// following answer terms must still be consumed, and
 		// library(quads) reports the bad identifier as failed.
 
-		if (m->quad_query && !m->quad_recorded)
-			fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(m, m->filename), m->quad_line_num);
+		if (l->quad_query && !l->quad_recorded)
+			fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(m, load_filename(m)), l->quad_line_num);
 
-		quad_reset(m);
-		m->quad_query = TPL_malloc(sizeof(cell) * q->num_cells);
+		quad_reset(l);
+		l->quad_query = TPL_malloc(sizeof(cell) * q->num_cells);
 
-		if (!m->quad_query) {
+		if (!l->quad_query) {
 			p->error = true;
 			return true;
 		}
 
-		dup_cells(m->quad_query, q, q->num_cells);
+		dup_cells(l->quad_query, q, q->num_cells);
 
 		if (id) {
 			// A non-ground label cannot be stored as-is: a variable
@@ -1448,29 +1451,29 @@ static bool quads(parser *p, cell *d)
 			// retrieved. Record a ground sentinel so the load can
 			// continue (issue #1078) and library(quads) reports it.
 			if (!is_ground_term(id)) {
-				m->quad_name = TPL_malloc(sizeof(cell));
+				l->quad_name = TPL_malloc(sizeof(cell));
 
-				if (!m->quad_name) {
+				if (!l->quad_name) {
 					p->error = true;
 					return true;
 				}
 
-				make_atom(m->quad_name, new_atom(p->pl, "$bad_quad_identifier"));
+				make_atom(l->quad_name, new_atom(p->pl, "$bad_quad_identifier"));
 			} else {
-				m->quad_name = TPL_malloc(sizeof(cell) * id->num_cells);
+				l->quad_name = TPL_malloc(sizeof(cell) * id->num_cells);
 
-				if (!m->quad_name) {
+				if (!l->quad_name) {
 					p->error = true;
 					return true;
 				}
 
-				dup_cells(m->quad_name, id, id->num_cells);
+				dup_cells(l->quad_name, id, id->num_cells);
 			}
 		}
 
-		m->quad_num_vars = p->cl->num_vars;
-		m->quad_line_num = p->line_num_start ? p->line_num_start : p->line_num;
-		m->in_quad = true;
+		l->quad_num_vars = p->cl->num_vars;
+		l->quad_line_num = p->line_num_start ? p->line_num_start : p->line_num;
+		l->in_quad = true;
 		p->line_num_start = 0;
 
 		// Release the parser's own reference on the consumed term.
@@ -1484,17 +1487,17 @@ static bool quads(parser *p, cell *d)
 		return true;
 	}
 
-	if (!m->in_quad)
+	if (!l->in_quad)
 		return false;
 
 	answer_vars seen = {0};
 	enum answer_kind kind = answer_one(p, d, &seen);
 
 	if (kind == ANSWER_NO) {
-		if (m->quad_query && !m->quad_recorded)
-			fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(m, m->filename), m->quad_line_num);
+		if (l->quad_query && !l->quad_recorded)
+			fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(m, load_filename(m)), l->quad_line_num);
 
-		quad_reset(m);
+		quad_reset(l);
 		return false;
 	}
 
@@ -1509,10 +1512,10 @@ static bool quads(parser *p, cell *d)
 	// as a permission error on (=)/2. library(quads) repeats the shape
 	// check, so nothing is lost by not reporting it now.
 
-	if (m->quad_query) {
+	if (l->quad_query) {
 		quad_record(p, d);
-		m->quad_recorded = true;
-		m->in_quad = true;		// keep consuming answer-shaped terms
+		l->quad_recorded = true;
+		l->in_quad = true;		// keep consuming answer-shaped terms
 	}
 
 	p->line_num_start = 0;
@@ -1589,28 +1592,6 @@ static bool has_initialization(parser *p, cell *c)
 static bool directive_term(parser *p, cell *c);
 
 
-// A module/2 directive inside an :- if goes on with the file in another module: this file's open conditionals go with it
-
-static void move_open_ifs(parser *p, module *to)
-{
-	module *from = p->m;
-	int n = from->if_depth - p->if_base, base = to->if_depth;
-
-	if ((to == from) || (n <= 0))
-		return;
-
-	if (base + n > MAX_IF_DEPTH - 1)
-		n = MAX_IF_DEPTH - 1 - base;
-
-	for (int i = 1; i <= n; i++) {
-		to->ifs_blocked[base+i] = from->ifs_blocked[p->if_base+i];
-		to->ifs_done[base+i] = from->ifs_done[p->if_base+i];
-	}
-
-	to->if_depth = base + n;
-	from->if_depth = p->if_base;
-	p->if_base = base;
-}
 static bool directives(parser *p, cell *d)
 {
 	p->skip = false;
@@ -1636,6 +1617,8 @@ static bool directives(parser *p, cell *d)
 		return false;
 
 	// A :- [File] directive is a goal like any other, so it loads relative to this file, as in SWI
+
+	// Its cells hold '$directive'(Id, Goal) as well, which initialization/1 makes of them
 
 	d->val_off = new_atom(p->pl, "$directive");
 	CLR_OP(d);
@@ -1674,7 +1657,7 @@ static bool dynamic_option(parser *p, cell *o, bool *incremental)
 	else if (!(is_compound(o) && (get_arity(o) == 1) && !strcmp(name, "abstract")
 		&& is_smallint(arg) && !get_smallint(arg))) {
 		if (!p->do_read_term && !p->pl->quiet)
-			fprintf(stderr, "Error: dynamic option %s, %s:%d\n", *name ? name : "?", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: dynamic option %s, %s:%d\n", *name ? name : "?", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error = true;
 		return false;
@@ -1748,7 +1731,7 @@ static bool dynamic_with_options(parser *p, cell *c)
 
 		if (!is_nil(l)) {
 			if (!p->do_read_term && !p->pl->quiet)
-				fprintf(stderr, "Error: dynamic options not a list, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: dynamic options not a list, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error = true;
 			return true;
@@ -1763,7 +1746,7 @@ static bool dynamic_with_options(parser *p, cell *c)
 // giving them separately, so ':- dynamic(a/1), dynamic(b/1).' recurses
 // into each conjunct rather than trying to read ',' as a declaration.
 // initialization/1 is excluded: its goal is recorded as a whole
-// '$directive'(initialization(G)) fact for the end-of-load runner to
+// '$directive'(Id, G) fact for the end-of-load runner to
 // retract, which a conjunction would not match.
 
 static bool directive_term(parser *p, cell *c)
@@ -1787,16 +1770,19 @@ static bool directive_term(parser *p, cell *c)
 		return directive_term(p, c);
 	}
 
-	// run_init lives on the module, and a load whose file has no module
-	// directive of its own shares one with whatever consulted it, so
-	// the module flag alone cannot say whose goals are pending. The
-	// parser flag says this load has some of its own; include/1 and
-	// ensure_loaded/1 hand theirs up, since they load with init false
-	// and leave their goals for the load still going on to run.
+	// include/1 and ensure_loaded/1 hand theirs up, since they load
+	// with init false and leave their goals for the load still going on
+	// to run.
 
 	if (!strcmp(dirname, "initialization") && (get_arity(c) == 1)) {
-		p->m->run_init = true;
-		p->saw_initialization = true;
+		load *l = p->load ? p->load->init_by : NULL;
+
+		if (l) {
+			l->saw_initialization = true;
+			set_arity(c-1, 2);
+			make_int(c, l->id);
+		}
+
 		return false;
 	}
 
@@ -1812,7 +1798,7 @@ static bool directive_term(parser *p, cell *c)
 			fprintf(stderr, "Warning: directive %s: %s/%u, %s:%d\n",
 				raised ? "raised an exception" : "failed",
 				dirname, (unsigned)get_arity(c),
-				get_loaded(p->m, p->m->filename), p->line_num);
+				get_loaded(p->m, load_filename(p->m)), p->line_num);
 		}
 
 		return true;
@@ -1942,10 +1928,8 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
-		set_parent(p->m, p->m->actual_filename, p->m->filename);
 		TPL_free(filename);
 		p->line_num = save_line_nbr;
-		p->saw_initialization |= p->m->run_init;
 		return true;
 	}
 
@@ -1969,7 +1953,6 @@ static bool directive_term(parser *p, cell *c)
 		import_module_file(p->m, loaded_m);
 		TPL_free(filename);
 		p->line_num = save_line_nbr;
-		p->saw_initialization |= p->m->run_init;
 		return true;
 	}
 
@@ -2024,7 +2007,7 @@ static bool directive_term(parser *p, cell *c)
 		char tmpbuf[1024];
 
 		if (is_var(p1)) {
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s", p->m->filename);
+			snprintf(tmpbuf, sizeof(tmpbuf), "%s", load_filename(p->m));
 			char *ptr = tmpbuf + strlen(tmpbuf) - 1;
 
 			while (*ptr && (*ptr != '.') && (ptr != tmpbuf))
@@ -2036,53 +2019,33 @@ static bool directive_term(parser *p, cell *c)
 			name = tmpbuf;
 		} else if (!is_atom(p1)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: module name not an atom, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: module name not an atom, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error = true;
 			return true;
 		} else
 			name = C_STR(p, p1);
 
-		// The file being loaded, not an included one, for the module's clauses to be from
+		bool is_loaded, reload;
+		module *tmp_m = p->load ? load_module(p, name, &is_loaded, &reload) : NULL;
 
-		const char *file = p->m->filename;
-		module *tmp_m = find_module(p->pl, name);
+		if (!tmp_m) {
+			if (!p->do_read_term)
+				fprintf(stderr, "Error: module creation failed: %s, %s:%d\n", name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
-		// Its own file read again, by make/0 or consult/1 (not an import, #1176), and not from within itself
-
-		bool reload = p->is_reconsult && tmp_m && !tmp_m->reading_file && is_known(tmp_m, file);
-
-		if (reload) {
-			unload_for_reload(tmp_m, file);		// what the old copy put there, not what was asserted since
-		} else if (tmp_m && !module_is_implicit(p->pl, tmp_m)) {
-			p->already_loaded_error = true;
-			p->m->if_depth = p->if_base;		// the rest of the file is not read, so neither are its endifs
-			p->if_base = tmp_m->if_depth;
-			p->m = tmp_m;
+			p->error = true;
 			return true;
-		} else {
-			if (!tmp_m) tmp_m = module_create(p->pl, name);	// not module_need(): two threads loading it each fill their own
-			if (tmp_m) tmp_m->from_file = true;
-			if (tmp_m) tmp_m->is_library = module_library_loading();
-
-			if (!tmp_m) {
-				if (!p->do_read_term)
-					fprintf(stderr, "Error: module creation failed: %s, %s:%d\n", name, get_loaded(p->m, p->m->filename), p->line_num);
-
-				p->error = true;
-				return true;
-			}
-
-			if (tmp_m != p->m)
-				module_add_use(p->m, tmp_m);
 		}
 
-		// Its file while being read, so its clauses are from it, and its name again after
+		if (is_loaded) {
+			p->already_loaded_error = true;
+			p->m = tmp_m;
+			return true;
+		}
 
-		module_load_done(p);
-		tmp_m->filename = set_known(tmp_m, file);
-		tmp_m->reading_file = p->switched_module = true;
-		move_open_ifs(p, tmp_m);
+		if (!reload && (tmp_m != p->m))
+			module_add_use(p->m, tmp_m);
+
 		p->m = tmp_m;
 
 		if (get_arity(c) == 1)
@@ -2122,7 +2085,7 @@ static bool directive_term(parser *p, cell *c)
 
 					if (!pr) {
 						if (!p->do_read_term)
-							fprintf(stderr, "Error: predicate creation failed, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+							fprintf(stderr, "Error: predicate creation failed, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 						p->error = true;		// the module is kept: destroyed, it was read by the error's own way out
 						return true;
@@ -2134,7 +2097,7 @@ static bool directive_term(parser *p, cell *c)
 					do_op(p, head, false, true);
 				} else {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: predicate export failed, '%s' in %s:%d\n", C_STR(p, head), get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: predicate export failed, '%s' in %s:%d\n", C_STR(p, head), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error = true;
 					return true;
@@ -2212,7 +2175,7 @@ static bool directive_term(parser *p, cell *c)
 				p->m->flags.double_quote_chars = true;
 			} else {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: unknown value, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: unknown value, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error = true;
 				return true;
@@ -2254,7 +2217,7 @@ static bool directive_term(parser *p, cell *c)
 				fprintf(stderr, "Warning: directive %s: %s/%u, %s:%d\n",
 					raised ? "raised an exception" : "failed",
 					dirname, (unsigned)get_arity(c),
-					get_loaded(p->m, p->m->filename), p->line_num);
+					get_loaded(p->m, load_filename(p->m)), p->line_num);
 			}
 		}
 
@@ -2291,7 +2254,7 @@ static bool directive_term(parser *p, cell *c)
 				}
 
 				if (!is_atom(c_name)) {
-					fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 					p->error = true;
 					return true;
 				}
@@ -2299,7 +2262,7 @@ static bool directive_term(parser *p, cell *c)
 				cell *c_arity = h + 2;
 
 				if (!is_integer(c_arity)) {
-					fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 					p->error = true;
 					return true;
 				}
@@ -2325,7 +2288,7 @@ static bool directive_term(parser *p, cell *c)
 
 					if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled) {
 						if (!p->do_read_term)
-							fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", p->m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
+							fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", p->m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 						p->error = true;
 						return true;
@@ -2430,7 +2393,7 @@ static bool directive_term(parser *p, cell *c)
 			}
 
 			if (!is_atom(c_name)) {
-				fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 				p->error = true;
 				return true;
 			}
@@ -2438,7 +2401,7 @@ static bool directive_term(parser *p, cell *c)
 			cell *c_arity = c_id + 2;
 
 			if (!is_integer(c_arity)) {
-				fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: predicate-indicator %s, %s:%d\n", p->m->name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 				p->error = true;
 				return true;
 			}
@@ -2472,7 +2435,7 @@ static bool directive_term(parser *p, cell *c)
 
 				if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: no permission to modify static predicate %s:%s/%u, %s:%d\n", m->name, C_STR(p->m, c_name), arity, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error = true;
 					return true;
@@ -2501,7 +2464,7 @@ static bool directive_term(parser *p, cell *c)
 
 				if (meta_spec_error(m, a, &type)) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: meta_predicate argument specifier, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: meta_predicate argument specifier, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error = true;
 					return true;
@@ -2719,7 +2682,7 @@ static pl_idx get_varno(parser *p, const char *src, bool in_body, unsigned depth
 	}
 
 	if (i >= MAX_VARS) {
-		fprintf(stderr, "Error: too many vars, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: too many vars, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 		p->error = true;
 		return 0;
 	}
@@ -2727,14 +2690,14 @@ static pl_idx get_varno(parser *p, const char *src, bool in_body, unsigned depth
 	size_t len = strlen(src);
 
 	if ((offset+len+1) >= MAX_VAR_POOL_SIZE) {
-		fprintf(stderr, "Error: var pool exhausted, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: var pool exhausted, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 		p->error = true;
 		return 0;
 	}
 
 	// One past the name's own NUL, so the scan still finds a terminator.
 	if (!vartab_pool_room(p, offset+len+2) || !vartab_entry_room(p, i)) {
-		fprintf(stderr, "Error: out of memory, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: out of memory, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 		p->error = true;
 		return 0;
 	}
@@ -2855,7 +2818,7 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 		c->var_num += start;
 
 		if (c->var_num == MAX_VARS) {
-			fprintf(stderr, "Error: max vars reached, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: max vars reached, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 			p->error = true;
 			return;
 		}
@@ -2890,7 +2853,7 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 		c->var_num += start;
 
 		if (c->var_num == MAX_VARS) {
-			fprintf(stderr, "Error: max vars reached, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: max vars reached, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 			p->error = true;
 			return;
 		}
@@ -2970,8 +2933,8 @@ void assign_vars(parser *p, unsigned start, bool rebase)
 			if (!p->pl->quiet
 				&& !(is_named(cl->cells, g_neck_s) && get_arity(cl->cells) == 1)
 				&& !(is_named(cl->cells, g_quad_s) && ((get_arity(cl->cells) == 1) || (get_arity(cl->cells) == 2)))
-				&& !p->m->in_quad)
-				fprintf(stderr, "Warning: singleton: %s, near %s:%d\n", GET_POOL(p, vartab_off(p, i)), get_loaded(p->m, p->m->filename), p->line_num);
+				&& !(p->load && p->load->in_quad))
+				fprintf(stderr, "Warning: singleton: %s, near %s:%d\n", GET_POOL(p, vartab_off(p, i)), get_loaded(p->m, load_filename(p->m)), p->line_num);
 		}
 	}
 
@@ -3066,7 +3029,7 @@ typedef struct reduce_item_ {
 static bool reduce_error(parser *p, char *desc, const char *what)
 {
 	if (!p->do_read_term)
-		fprintf(stderr, "Error: syntax error, %s, %s:%d\n", what, get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: syntax error, %s, %s:%d\n", what, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 	p->error_desc = desc;
 	p->error = true;
@@ -3427,7 +3390,7 @@ static bool analyze_one(parser *p, pl_idx start_idx)
 
 	if ((start_idx < p->cl->cidx) && (p->cl->cells[start_idx].num_cells < (p->cl->cidx - start_idx))) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "operator_expected";
 		p->error = true;
@@ -3680,7 +3643,7 @@ static void report_expansion_error(parser *p)
 		return;
 
 	const char *desc = p->error_desc;
-	const char *filename = get_loaded(p->m, p->m->filename);
+	const char *filename = get_loaded(p->m, load_filename(p->m));
 
 	if (desc && !strcmp(desc, "goal_expansion_limit"))
 		fprintf(stderr, "Error: goal_expansion/2 did not terminate, %s:%d\n", filename, p->line_num);
@@ -4300,6 +4263,7 @@ bool virtual_term(parser *p, const char *src)
 {
 	parser *p2 = parser_create(p->m);
 	check_error(p2);
+	p2->load = p->load;
 	p2->is_consulting = true;
 	p2->srcptr = (char*)src;
 	tokenize(p2, false, false);
@@ -4486,7 +4450,7 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 
 		if (spacers > 1) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, illegal character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, illegal character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			*srcptr = src;
 			p->error = true;
@@ -4518,7 +4482,7 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 
 	if (spacers) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, illegal character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, illegal character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		*srcptr = src;
 		p->error = true;
@@ -4593,7 +4557,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if ((*s == '.') && isdigit((unsigned char)s[1])) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "number";
 		p->error = true;
@@ -4608,7 +4572,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if ((s[0] == '0') && (s[1] == '\'') && iscntrl((unsigned char)s[2])) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "number";
 		p->error = true;
@@ -4621,7 +4585,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		&& (isspace((unsigned char)s[3]) || (s[3] == '.') || (s[3] == ',') || (s[3] == ';') || !s[3])
 		&& !parser_search_op(p, "", NULL, false)) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "number";
 		p->error = true;
@@ -4630,7 +4594,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if ((s[0] == '0') && (s[1] == '\'') && (s[2] == '\\') && !s[3]) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "number";
 		p->error = true;
@@ -4643,7 +4607,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 		if ((*s2 != '\\') || (v > 0x10FFFF)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "number";
 			p->error = true;
@@ -4659,7 +4623,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if ((s[0] == '0') && (s[1] == '\'') && (s[2] == '\\') && ((s[3] == '+') || (s[3] == '-'))) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing octal, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "number";
 		p->error = true;
@@ -4670,7 +4634,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		&& (!parser_search_op(p, "", NULL, false) || ((s[2] == '\'') && (s[3] == '\'')))) {
 		if (!s[2] || (s[2] == '\n')) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "number";
 			p->error = true;
@@ -4691,7 +4655,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 				if (*s != '\'') {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "number";
 					p->error = true;
@@ -4710,7 +4674,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 				//printf("*** *s=%d, iscntrl=%d, save_ch=%d, v=%d\n", *s, iscntrl(*s), save_ch, v);
 
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "number";
 				p->error = true;
@@ -4722,7 +4686,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			v = *s++;
 		} else if (*s == '\'') {	// 0'' before anything but a quote is no character literal (#766, #798)
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "number";
 			p->error = true;
@@ -4730,7 +4694,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 		} else if (((unsigned char)*s >= 0x80) && (peek_char_utf8_strict(s) == UTF8_INVALID)) {
 			// No character, as elsewhere in a read (issue #1099): decoded leniently, it was a syntax error
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "character";
 			p->error_type = "representation_error";
@@ -4742,7 +4706,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 		if (p->error) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "number";
 			p->error = true;
@@ -4858,7 +4822,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 		if (isinf(v) && (errno == ERANGE)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: float overflow, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: float overflow, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = neg ? "min_float" : "max_float";
 			p->error_type = "representation_error";
@@ -4893,7 +4857,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 		if (isinf(v) && (errno == ERANGE)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: float overflow, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: float overflow, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = neg ? "min_float" : "max_float";
 			p->error_type = "representation_error";
@@ -4924,7 +4888,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 		if (p->error || !mp_int_compare_zero(&rat->irat.den)) {
 			if (!p->error && !p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			mp_rat_clear(&rat->irat);
 			TPL_free(rat);
@@ -4980,7 +4944,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	if (ch == '(') {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		release_token_value(p);			// no cell will take the bigint now
 		p->error_desc = "unexpected_char";
@@ -5083,7 +5047,7 @@ char *eat_space(parser *p)
 		if (!src) {
 			if (p->no_fp || getline_interruptible(p) == -1) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error = true;
 				return p->srcptr = "";
@@ -5187,7 +5151,7 @@ char *eat_space(parser *p)
 			if ((!src || !*src) && p->is_comment && (p->fp || p->strm)) {
 				if (p->no_fp || getline_interruptible(p) == -1) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error = true;
 					return p->srcptr = "";
@@ -5236,7 +5200,7 @@ static bool check_space_before_function(parser *p, int ch, const char *src)
 
 		if ((!src || !*src) && !nl) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "incomplete_statement";
 			p->error = true;
@@ -5245,7 +5209,7 @@ static bool check_space_before_function(parser *p, int ch, const char *src)
 
 		if (!p->is_op && (*src == '(')) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, operator expected before parens, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, operator expected before parens, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "operator_expected";
 			p->error = true;
@@ -5304,7 +5268,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 	if (peek_char_utf8_strict(src) == UTF8_INVALID) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "character";
 		p->error_type = "representation_error";
@@ -5371,7 +5335,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 		if (ch == '(') {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "number";
 			p->error = true;
@@ -5394,7 +5358,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 	if ((*src == '`') && p->flags.strict_iso) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, back quoted string, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, back quoted string, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "back_quoted_string";
 		p->error = true;
@@ -5418,7 +5382,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 				if (not_a_character(src)) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "character";
 					p->error_type = "representation_error";
@@ -5432,7 +5396,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 				if (ch == '\n') {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, unterminated quoted atom, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: syntax error, unterminated quoted atom, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "unterminated_quoted_atom";
 					p->error = true;
@@ -5507,7 +5471,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 				if (ch < ' ') {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, invalid quoted character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: syntax error, invalid quoted character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "invalid_quoted_character";
 					p->error = true;
@@ -5526,7 +5490,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 						}
 					} else {
 						if (!p->do_read_term)
-							fprintf(stderr, "Error: syntax error, illegal character escape <<%s>>, %s:%d\n", p->srcptr, get_loaded(p->m, p->m->filename), p->line_num);
+							fprintf(stderr, "Error: syntax error, illegal character escape <<%s>>, %s:%d\n", p->srcptr, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 						p->error_desc = "illegal_character_escape";
 						p->error = true;
@@ -5545,7 +5509,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 					p->srcptr = "";
 
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, unterminated quoted atom, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						fprintf(stderr, "Error: syntax error, unterminated quoted atom, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "unterminated_quoted_atom";
 					p->error = true;
@@ -5589,7 +5553,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 			if (!src || !*src || !ch) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, %s, %s:%d\n", closed ? "incomplete" : "unterminated quoted atom", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, %s, %s:%d\n", closed ? "incomplete" : "unterminated quoted atom", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = closed ? "incomplete" : "unterminated_quoted_atom";
 				p->error = true;
@@ -5647,7 +5611,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 
 	if ((ch >= 0x80) && ((uni_class(ch) == UNI_DIGIT) || (uni_class(ch) == UNI_MARK))) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, unexpected character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, unexpected character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "unexpected_char";
 		p->error = true;
@@ -5701,7 +5665,7 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		is_matching_pair(ch, next_ch, '}','(') ||
 		is_matching_pair(ch, next_ch, '}','(')) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "operator_expected";
 		p->error = true;
@@ -5771,7 +5735,7 @@ static bool process_term(parser *p, cell *p1)
 	if (conditionals(p, p1))
 		return true;
 
-	if (p->m->ifs_blocked[p->m->if_depth])
+	if (p->load && p->load->ifs_blocked[p->load->if_depth])
 		return true;
 
 	if (quads(p, p1))
@@ -5779,7 +5743,7 @@ static bool process_term(parser *p, cell *p1)
 
 	// A directive that the loader has fully handled needs no clause in
 	// the database. The exception is initialization/1, which returns
-	// false here so that it is stored as '$directive'(initialization(G))
+	// false here so that it is stored as '$directive'(Id, G)
 	// for the end-of-load runner to retract and call; plain clauses
 	// return false too, and are stored as themselves.
 
@@ -5794,14 +5758,14 @@ static bool process_term(parser *p, cell *p1)
 
 	if (is_var(h)) {
 		if (!p->do_read_term)
-			printf("Error: instantiation error, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			printf("Error: instantiation error, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "instantiation_error";
 		p->error = true;
 		return false;
 	} else if (is_number(h)) {
 		if (!p->do_read_term)
-			printf("Error: type error, callable, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			printf("Error: type error, callable, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "type_error";
 		p->error = true;
@@ -5835,7 +5799,7 @@ static bool process_term(parser *p, cell *p1)
 
 	if (!r) {
 		if ((!p->do_read_term) && 0)
-			printf("Error: assertion failed '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+			printf("Error: assertion failed '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error = true;
 		return false;
@@ -5856,6 +5820,7 @@ static bool expand_term(parser *p, cell *c, unsigned depth)
 		cell *h = PROLOG_LIST_HEAD(c);
 		parser *p2 = parser_create(p->m);
 		check_error(p2);
+		p2->load = p->load;
 		TPL_free(p2->cl);
 		p2->cl = TPL_calloc(1, sizeof(clause) + (sizeof(cell)*h->num_cells+1));
 		check_error(p2->cl, parser_destroy(p2));
@@ -6075,7 +6040,7 @@ static bool finish_frame(parser *p, const tok_frame *f, unsigned tmp_arity)
 
 	if ((tail + tail->num_cells) != (p->cl->cells + p->cl->cidx)) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+			fprintf(stderr, "Error: syntax error, operator expected, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "operator_expected";
 		p->error = true;
@@ -6135,7 +6100,7 @@ next_token:
 
 			if (peek_char_utf8_strict(p->srcptr) == UTF8_INVALID) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: not a character, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "character";
 				p->error_type = "representation_error";
@@ -6145,7 +6110,7 @@ next_token:
 
 			if (p->nesting_parens || p->nesting_brackets || p->nesting_braces) {
 				if (!p->do_read_term)
-					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "mismatched_parens_or_brackets_or_braces";
 				p->error = true;
@@ -6154,7 +6119,7 @@ next_token:
 
 			if (!p->cl->cidx) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "incomplete_statement";
 				p->error = true;
@@ -6164,7 +6129,7 @@ next_token:
 			if (analyze(p, 0)) {
 				if (p->cl->cells->num_cells < p->cl->cidx) {
 					if (!p->do_read_term)
-						printf("Error: syntax error, operator expected unfinished input '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+						printf("Error: syntax error, operator expected unfinished input '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "operator_expected";
 					p->error = true;
@@ -6221,7 +6186,7 @@ next_token:
 
 				if (p->is_consulting && !p->skip && check_body_callable(p->cl->cells)) {
 					if (!p->do_read_term)
-						printf("Error: type error, not callable, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+						printf("Error: type error, not callable, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 					p->error_desc = "callable";
 					p->error = true;
@@ -6273,10 +6238,13 @@ next_token:
 						p->end_of_term = true;
 						p->end_of_file = true;
 
-						if (p->m->quad_query && !p->m->quad_recorded)
-							fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(p->m, p->m->filename), p->m->quad_line_num);
+						if (p->load) {
+							if (p->load->quad_query && !p->load->quad_recorded)
+								fprintf(stderr, "Warning: quad query without answer description, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->load->quad_line_num);
 
-						quad_reset(p->m);
+							quad_reset(p->load);
+						}
+
 						process_module(p->m);
 						return 0;
 					}
@@ -6320,7 +6288,7 @@ next_token:
 		if (!p->quote_char && !last_op &&
 			(!SB_strcmp(p->token, "[") || !SB_strcmp(p->token, "{"))) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, needs operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, needs operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "needs_operator";
 			p->error = true;
@@ -6329,7 +6297,7 @@ next_token:
 
 		if (!p->quote_char && p->last_close && !SB_strcmp(p->token, "(")) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, needs operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, needs operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "needs_operator";
 			p->error = true;
@@ -6382,7 +6350,7 @@ next_token:
 
 		if (!p->quote_char && !st.is_arg_processing && !st.is_consing && last_op && !st.last_postfix && !SB_strcmp(p->token, ",")) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, quotes needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, quotes needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "quotes_needed";
 			p->error = true;
@@ -6397,7 +6365,7 @@ next_token:
 
 			if (!last_op && (priority > 999)) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "parens_needed";
 				p->error = true;
@@ -6408,7 +6376,7 @@ next_token:
 		if (!p->quote_char && st.is_consing && !SB_strcmp(p->token, ",")) {
 			if ((st.arg_idx == p->cl->cidx) || !p->cl->cidx) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6417,7 +6385,7 @@ next_token:
 
 			if ((*p->srcptr == ',') && !p->flags.double_quote_codes) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing element '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing element '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "missing_element";
 				p->error = true;
@@ -6428,7 +6396,7 @@ next_token:
 
 			if (p->was_consing || (last_op && !st.last_postfix)) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "list";
 				p->error = true;
@@ -6464,7 +6432,7 @@ next_token:
 			)) {
 			if ((st.arg_idx == p->cl->cidx) || !p->cl->cidx) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6478,7 +6446,7 @@ next_token:
 
 			if (*p->srcptr == ',') {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6503,7 +6471,7 @@ next_token:
 
 		if (!p->is_quoted /*&& st.is_consing*/ && (p->start_term || (last_op && !st.last_postfix)) && !SB_strcmp(p->token, "|")) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "list";
 			p->error = true;
@@ -6512,7 +6480,7 @@ next_token:
 
 		if (!p->is_quoted && p->was_consing && st.is_consing && !SB_strcmp(p->token, "|")) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "list";
 			p->error = true;
@@ -6521,7 +6489,7 @@ next_token:
 
 		if (!p->is_quoted && p->was_consing && last_bar && !SB_strcmp(p->token, "]")) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parsing list '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "list";
 			p->error = true;
@@ -6538,7 +6506,7 @@ next_token:
 		if (!p->quote_char && p->start_term && !empty_arglist &&
 			(!SB_strcmp(p->token, "]") || !SB_strcmp(p->token, ")") || !SB_strcmp(p->token, "}"))) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, start of rule expected, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, start of rule expected, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "start_expected";
 			p->error = true;
@@ -6548,7 +6516,7 @@ next_token:
 		if (!p->quote_char && !SB_strcmp(p->token, ")")) {
 			if ((st.arg_idx == p->cl->cidx) && !empty_arglist) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6557,7 +6525,7 @@ next_token:
 
 			if (st.entered != '(') {
 				if (!p->do_read_term)
-					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "mismatched_parens_or_brackets_or_braces";
 				p->error = true;
@@ -6576,7 +6544,7 @@ next_token:
 		if (!p->quote_char && !SB_strcmp(p->token, "]")) {
 			if (st.arg_idx == p->cl->cidx) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6585,7 +6553,7 @@ next_token:
 
 			if (st.entered != '[') {
 				if (!p->do_read_term)
-					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					printf("Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "mismatched_parens_or_brackets_or_braces";
 				p->error = true;
@@ -6603,7 +6571,7 @@ next_token:
 		if (!p->quote_char && !SB_strcmp(p->token, "}")) {
 			if (st.arg_idx == p->cl->cidx) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, missing arg '%s', %s:%d\n", p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "args";
 				p->error = true;
@@ -6612,7 +6580,7 @@ next_token:
 
 			if (st.entered != '{') {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, mismatched parens/brackets/braces, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "mismatched_parens_or_brackets_or_braces";
 				p->error = true;
@@ -6631,7 +6599,7 @@ next_token:
 
 		if (p->is_var && paren_next) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, var as functor, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, var as functor, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "variable_cannot_be_functor";
 			p->error = true;
@@ -6646,7 +6614,7 @@ next_token:
 
 			if (!s || !*s) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, incomplete, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, incomplete, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "incomplete";
 				p->error = true;
@@ -6659,7 +6627,7 @@ next_token:
 
 			if (noneg && !p->is_string) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, incomplete, needs parenthesis, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, incomplete, needs parenthesis, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "incomplete";
 				p->error = true;
@@ -6698,7 +6666,7 @@ next_token:
 
 			if (!s || !*s) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, incomplete, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, incomplete, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "error_incomplete";
 				p->error = true;
@@ -6752,7 +6720,7 @@ next_token:
 
 			if (st.prev_operator || ((nextch != ',') && (nextch != ')') && (nextch != ']') && (nextch != '|') && (nextch != '}'))) {
 				if (!p->do_read_term)
-					fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+					fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 				p->error_desc = "parens_needed";
 				p->error = true;
@@ -6762,7 +6730,7 @@ next_token:
 
 		if (!is_func && last_op && (st.is_arg_processing && priority >= 1200) && !p->is_quoted) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, parens needed around operator '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "parens_needed";
 			p->error = true;
@@ -6771,7 +6739,7 @@ next_token:
 
 		if ((p->was_string || p->is_string) && is_func) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, near \"%s\", expected atom, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, near \"%s\", expected atom, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "expected_atom";
 			p->error = true;
@@ -6786,7 +6754,7 @@ next_token:
 
 		if (!p->is_op && !is_func && last_op && st.last_postfix && 0) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, near '%s', operator expected postfix '%s', %s:%d\n", SB_cstr(p->token), p->save_line?p->save_line:"", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, near '%s', operator expected postfix '%s', %s:%d\n", SB_cstr(p->token), p->save_line?p->save_line:"", get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "operator_expected";
 			p->error = true;
@@ -6795,7 +6763,7 @@ next_token:
 
 		if (st.is_consing && IS_INFIX(specifier) && (priority >= 1000)) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, near '%s', expected, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, near '%s', expected, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "operator_expected";
 			p->error = true;
@@ -6804,7 +6772,7 @@ next_token:
 
 		if ((!p->is_op || IS_PREFIX(specifier)) && !is_func && !last_op) {
 			if (!p->do_read_term)
-				fprintf(stderr, "Error: syntax error, near '%s', operator expected, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, near '%s', operator expected, %s:%d\n", SB_cstr(p->token), get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error_desc = "operator_expected";
 			p->error = true;
@@ -6927,7 +6895,7 @@ unsigned tokenize(parser *p, bool is_arg_processing, bool is_consing)
 bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned int yield_time_in_ms)
 {
 	if ((*prolog_src == '.') && !prolog_src[1]) {
-		fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 		return false;
 	}
 
@@ -6963,7 +6931,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 
 		if (!p->cl->cidx) {
 			if (!ran) {
-				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+				fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 				ok = false;
 
 				if (is_main)
@@ -6973,8 +6941,8 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 			break;
 		}
 
-		if (!p->error && !p->end_of_term && !p->m->run_init) {
-			fprintf(stderr, "Error: syntax error, missing operand or operator, %s:%d\n", get_loaded(p->m, p->m->filename), p->line_num);
+		if (!p->error && !p->end_of_term && !p->run_init) {
+			fprintf(stderr, "Error: syntax error, missing operand or operator, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
 			p->error = true;
 		}
 
@@ -7026,7 +6994,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 
 		q->top = p;
 		q->do_dump_vars = dump;
-		q->run_init = p->m->run_init;
+		q->run_init = p->run_init;
 		execute(q, p->cl->cells, p->cl->num_vars);
 		ran = true;
 

@@ -382,6 +382,7 @@ typedef struct slot_page_ slot_page;
 typedef struct frame_page_ frame_page;
 typedef struct frame_ frame;
 typedef struct parser_ parser;
+typedef struct load_ load;
 typedef struct page_ page;
 typedef struct stream_ stream;
 typedef struct ws_state_ ws_state;
@@ -1532,7 +1533,7 @@ struct parser_ {
 	pl_idx reduce_cells_max;
 	int quote_char, entered;
 	bool error;
-	int if_base;						// p->m's if_depth before this file's conditionals
+	load *load;							// what it reads the file or text of, if it does
 	op_lookup op_lookups[16];			// see parser_search_op()
 	atom_lookup atom_lookups[16];		// see parser_new_atom()
 	bool was_consing:1;
@@ -1543,7 +1544,6 @@ struct parser_ {
 	bool already_loaded_error:1;
 	bool is_reconsult:1;				// consult/1 or make/0, not an import, may reload a module's file
 	bool v_owned:1;						// v holds a bigint or rational no cell has taken yet
-	bool switched_module:1;				// a module/2 directive set p->m->reading_file
 	bool do_read_term:1;
 	bool internal:1;
 	bool one_shot:1;
@@ -1556,7 +1556,7 @@ struct parser_ {
 	bool is_consulting:1;
 	bool expand_dcg:1;			// re-parse of term_expansion/2 output: translate a --> result
 	bool expansion_raised:1;		// term_expansion/2 raised on this term, so it is dropped
-	bool saw_initialization:1;		// this load recorded a goal of its own
+	bool run_init:1;				// it is running a load's initialization goals
 	bool dyn_incremental:1;			// dynamic/1 is marking incremental too (SWI's options)
 	bool is_symbol:1;
 	bool is_string:1;
@@ -1610,26 +1610,16 @@ struct module_ {
 	pi *gex_head, *gex_tail;			// goal expansion ??? (see pi_ above, why not use list?)
 	parser *p;
 	FILE *fp;
-	const char *filename, *name, *actual_filename;
+	const char *name;
 	pl_idx name_idx;						// name as an atom, interned once so a meta call qualifying with it takes no atom table lock
 	skiplist *index, *ops, *defops, *keyval;
 	skiplist *props;					// which name/arity have $predicate_property clauses
 	loaded_file *loaded_files;
-	kept_clause *kept_head, *kept_tail;	// not from a file being reloaded, to go back after it, see unload_for_reload()
 	list predicates;
 	list buried;						// predicates abolished by destroy_module/1, see module_bury_predicates()
 	prolog_flags flags, made_flags;		// and as module_create() set them
 	pl_atomic unsigned idx_used;		// how many of used are filled in, read first by those without a lock
 	unsigned id, arity;
-	int if_depth;
-	bool ifs_blocked[MAX_IF_DEPTH];
-	bool ifs_done[MAX_IF_DEPTH];
-	cell *quad_query;					// pending '?- Query' awaiting its answer description
-	cell *quad_name;					// its identifier, for 'Name ?- Query', else NULL
-	unsigned quad_num_vars;				// number of vars in quad_query
-	unsigned quad_line_num;				// line the pending quad query started on
-	bool in_quad:1;						// consuming answer-description terms after '?- Query'
-	bool quad_recorded:1;				// at least one answer description seen for quad_query
 	bool user_ops:1;
 	bool prebuilt:1;
 	bool from_file:1;					// made by a module/2 directive
@@ -1639,14 +1629,35 @@ struct module_ {
 	bool error:1;
 	bool ignore_vars:1;
 	bool wild_goal_expansion:1;
-	bool run_init:1;
-	bool reading_file;					// its module/2 file is being read: filename is that file, not its name
 	bool is_destroyed;					// by destroy_module/1, till another is made of it
 	bool is_taken;						// by '$create_module'/1, for one caller to destroy
 	bool bif_overrides;					// some predicate here is_bif_override, read unlocked by get_builtin_term()
 	bool is_sandbox;					// a sandbox's ('$sandbox_module'/2): database builtins here see its own predicates only
 	unsigned sandbox_tag;				// which sandbox's, if is_sandbox
 	bool is_library;					// declared by a library's text ('$stateless_library'/1)
+};
+
+// A file or text being read into a module. What it needs is kept here and not in the module, as another thread may
+// be reading something else into that.
+
+struct load_ {
+	load *outer;						// the one on this thread that it is in the middle of
+	module *m, *module;					// what it is read into, and the one its module/2 directive names
+	const char *filename, *module_filename;	// the file the clauses it adds to each are from
+	load *init_by;						// the load that runs its initialization goals: itself, or one outside it
+	kept_clause *kept_head, *kept_tail;	// not from the file being reloaded, to go back after it
+	cell *quad_query;					// pending '?- Query' awaiting its answer description
+	cell *quad_name;					// its identifier, for 'Name ?- Query', else NULL
+	unsigned quad_num_vars;				// number of vars in quad_query
+	unsigned quad_line_num;				// line the pending quad query started on
+	unsigned id;
+	int if_depth;
+	bool in_quad:1;						// consuming answer-description terms after '?- Query'
+	bool quad_recorded:1;				// at least one answer description seen for quad_query
+	bool saw_initialization:1;			// there are goals for it to run
+	bool ok:1;							// read to the end
+	bool ifs_blocked[MAX_IF_DEPTH];
+	bool ifs_done[MAX_IF_DEPTH];
 };
 
 #define OP_NAMES_BITS 8192
@@ -1673,6 +1684,8 @@ struct prolog_ {
 	pl_idx rebase_names[MAX_VARS];		// see rebase_var()
 	lock guard;
 	lock create_guard;					// held to make a module, see module_need()
+	lock load_guard;					// next_load_id
+	unsigned next_load_id;
 	pl_atomic unsigned mods_gen;		// bumped when one has been added or destroyed
 	lock live_guard;					// live_queries, every query's adopted and retained
 	query *live_queries;
@@ -1913,7 +1926,7 @@ extern pl_thread_local const module *g_load_module;
 
 inline static const char *loading_base(const module *m)
 {
-	return g_load_base ? g_load_base : m->filename;
+	return g_load_base ? g_load_base : m->name;
 }
 size_t sprint_uint(char *dst, size_t size, pl_uint n, int base);
 void format_double(double num, char *res, size_t reslen);

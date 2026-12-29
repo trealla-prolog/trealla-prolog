@@ -1541,6 +1541,7 @@ prolog *pl_create()
 
 	init_lock(&pl->guard);
 	init_lock(&pl->create_guard);
+	init_lock(&pl->load_guard);
 	init_lock(&pl->live_guard);
 
 	// Unconditional: the thread table holds the main thread, and
@@ -1606,7 +1607,6 @@ prolog *pl_create()
 	set_dynamic_in_db(pl->user_m, "$current_prolog_flag", 2);
 
 	pl->user_m->prebuilt = true;
-	const char *save_filename = pl->user_m->filename;
 
 	// Load some common libraries...
 
@@ -1648,7 +1648,6 @@ prolog *pl_create()
 		}
 	}
 
-	pl->user_m->filename = save_filename;
 	pl->user_m->prebuilt = false;
 	return pl;
 }

@@ -625,8 +625,7 @@ static bool bif_sys_destroy_module_1(query *q)
 
 static bool is_module_hook(const char *name, unsigned arity)
 {
-	return (arity == 2) ? !strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")
-		: (arity == 1) && !strcmp(name, "$directive");
+	return (arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion") || !strcmp(name, "$directive"));
 }
 
 // '$create_module'(+Name): an empty module, for in_temporary_module/3,
@@ -689,7 +688,7 @@ static bool bif_sys_sandbox_module_2(query *q)
 }
 
 // '$stateless_library'(+Name): Name was declared by a library's text, embedded or found as library(...), and has no
-// dynamic predicate but the expansion hooks, '$directive'/1 and '$predicate_property'/3 each module is made with, as a
+// dynamic predicate but the expansion hooks, '$directive'/2 and '$predicate_property'/3 each module is made with, as a
 // library would keep a process's state in one. For library(actors/webnodes), whose sandboxes may reach such a module
 // but not the node's own.
 

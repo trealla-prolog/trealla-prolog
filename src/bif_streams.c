@@ -6173,7 +6173,6 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 		char *src = DUP_STRING(q, p1);
 		char *filename = relative_to(loading_base(q->st.m), src);
 		TPL_free(src);
-		if (reload) unload_for_reload(q->st.m, filename);
 		module *m = reload ? reload_file(q->st.m, filename) : load_file(q->st.m, filename, false, true);
 		TPL_free(filename);
 
@@ -6205,7 +6204,6 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	char *src = DUP_STRING(q, file);
 	char *filename = relative_to(loading_base(q->st.m), src);
 	TPL_free(src);
-	if (reload) unload_for_reload(tmp_m, filename);
 	module *m = reload ? reload_file(tmp_m, filename) : load_file(tmp_m, filename, false, true);
 	TPL_free(filename);
 

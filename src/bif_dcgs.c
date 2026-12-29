@@ -1428,12 +1428,12 @@ bool dcg_expand_clause(parser *p)
 
 		if (c.oom)
 			fprintf(stderr, "Error: DCG translation out of memory, %s:%d\n",
-				get_loaded(p->m, p->m->filename), p->line_num);
+				get_loaded(p->m, load_filename(p->m)), p->line_num);
 		else
 			fprintf(stderr, "Error: %s in DCG rule, %s:%d\n",
 				c.has_ball ? "representation_error(dcg_body) or type_error" :
 				c.err_type ? c.err_type : "malformed DCG rule",
-				get_loaded(p->m, p->m->filename), p->line_num);
+				get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 		p->error_desc = "dcg_body";
 		p->error = true;

@@ -4618,7 +4618,7 @@ static bool bif_load_text_2(query *q)
 		p2_ctx = q->latest_ctx;
 	}
 
-	load_text(m, src, q->st.m->filename);
+	load_text(m, src, load_filename(q->st.m));
 	if (src_alloced) TPL_free((void*)src);	// FIX: free owned buffer
 	return true;
 }

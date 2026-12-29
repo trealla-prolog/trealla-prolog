@@ -21,7 +21,7 @@ struct loaded_file_ {
 	loaded_file *next;
 	char *filename;
 	char *orig_filename;
-	const char *parent;
+	const char *parent;					// the file that includes it
 	time_t mtime;						// the file's when last loaded, 0 if never loaded into this module
 	bool is_loaded:1;
 };
@@ -128,133 +128,85 @@ builtins *get_module_help(module *m, const char *name, unsigned arity, bool *fou
 	return NULL;
 }
 
-const char *set_known(module *m, const char *filename)
+static pl_thread_local load *g_load;			// what this thread is reading into a module
+
+// The file that clauses this thread adds to m are from: the one it is reading into it, else m's name
+
+const char *load_filename(const module *m)
 {
-	loaded_file *ptr = m->loaded_files;
+	for (const load *l = g_load; l; l = l->outer) {
+		if (l->module == m)
+			return l->module_filename;
 
-	while (ptr) {
-		if (!strcmp(ptr->filename, filename))
-			return ptr->filename;
-
-		ptr = ptr->next;
+		if (l->m == m)
+			return l->filename;
 	}
 
-	ptr = TPL_malloc(sizeof(loaded_file));
-	ENSURE(ptr);
-	ptr->next = m->loaded_files;
-	ptr->orig_filename = TPL_strdup(filename);
-	ptr->filename = TPL_strdup(filename);
-	ptr->mtime = 0;
-	ptr->is_loaded = false;
-	ptr->parent = NULL;
-	m->loaded_files = ptr;
-	return ptr->filename;
+	return m->name;
 }
 
-bool is_known(const module *m, const char *filename)
+static loaded_file *find_file(const module *m, const char *filename)
 {
-	for (const loaded_file *ptr = m->loaded_files; ptr; ptr = ptr->next) {
+	for (loaded_file *ptr = m->loaded_files; ptr; ptr = ptr->next) {
 		if (!strcmp(ptr->filename, filename))
-			return true;
+			return ptr;
 	}
 
-	return false;
+	return NULL;
+}
+
+// The list only grows, at the front, and is read without the lock
+
+static loaded_file *need_file(module *m, const char *filename, const char *orig_filename)
+{
+	prolog_lock_mod(m->pl, m);
+	loaded_file *ptr = find_file(m, filename);
+
+	if (!ptr) {
+		ptr = TPL_calloc(1, sizeof(loaded_file));
+		ENSURE(ptr);
+		ptr->next = m->loaded_files;
+		ptr->orig_filename = TPL_strdup(orig_filename);
+		ptr->filename = TPL_strdup(filename);
+		pl_publish_barrier();
+		m->loaded_files = ptr;
+	}
+
+	prolog_unlock_mod(m->pl, m);
+	return ptr;
+}
+
+static const char *set_known(module *m, const char *filename)
+{
+	return need_file(m, filename, filename)->filename;
 }
 
 static const char *set_loaded(module *m, const char *filename, const char *orig_filename, time_t mtime)
 {
-	loaded_file *ptr = m->loaded_files;
-
-	while (ptr) {
-		if (!strcmp(ptr->filename, filename)) {
-			ptr->mtime = mtime;				// a reload, or make/0 sees it as changed ever after
-			ptr->is_loaded = true;
-			return ptr->filename;
-		}
-
-		ptr = ptr->next;
-	}
-
-	ptr = TPL_malloc(sizeof(loaded_file));
-	ENSURE(ptr);
-	ptr->next = m->loaded_files;
-	ptr->orig_filename = TPL_strdup(orig_filename);
-	ptr->filename = TPL_strdup(filename);
-	ptr->mtime = mtime;
+	loaded_file *ptr = need_file(m, filename, orig_filename);
+	ptr->mtime = mtime;						// a reload, or make/0 sees it as changed ever after
 	ptr->is_loaded = true;
-	ptr->parent = NULL;
-	m->loaded_files = ptr;
 	return ptr->filename;
 }
 
-void set_unloaded(module *m, const char *filename)
+static void set_unloaded(module *m, const char *filename)
 {
-	loaded_file *ptr = m->loaded_files;
+	loaded_file *ptr = find_file(m, filename);
 
-	while (ptr) {
-		if (!strcmp(ptr->filename, filename)) {
-			ptr->is_loaded = false;
-			return;
-		}
-
-		ptr = ptr->next;
-	}
+	if (ptr)
+		ptr->is_loaded = false;
 }
 
 static bool is_loaded(const module *m, const char *filename)
 {
-	loaded_file *ptr = m->loaded_files;
-
-	while (ptr) {
-		if (ptr->is_loaded && !strcmp(ptr->filename, filename))
-			return true;
-
-		ptr = ptr->next;
-	}
-
-	return false;
+	const loaded_file *ptr = find_file(m, filename);
+	return ptr && ptr->is_loaded;
 }
 
 const char *get_loaded(const module *m, const char *filename)
 {
-	loaded_file *ptr = m->loaded_files;
-
-	while (ptr) {
-		if (ptr->is_loaded && !strcmp(ptr->filename, filename))
-			return ptr->orig_filename;
-
-		ptr = ptr->next;
-	}
-
-	return filename;
-}
-
-const char *get_parent(const module *m, const char *filename)
-{
-	loaded_file *ptr = m->loaded_files;
-
-	while (ptr) {
-		if (ptr->is_loaded && !strcmp(ptr->filename, filename))
-			return ptr->parent ? ptr->parent : filename;
-
-		ptr = ptr->next;
-	}
-
-	return filename;
-}
-
-void set_parent(const module *m, const char *filename, const char *parent)
-{
-	loaded_file *ptr = m->loaded_files;
-
-	while (ptr) {
-		if (ptr->is_loaded && !strcmp(ptr->filename, filename)) {
-			ptr->parent = parent;
-			return;
-		}
-
-		ptr = ptr->next;
-	}
+	const loaded_file *ptr = find_file(m, filename);
+	return ptr && ptr->is_loaded ? ptr->orig_filename : filename;
 }
 
 static void clear_loaded(const module *m)
@@ -283,15 +235,13 @@ void make(module *m)
 
 		if (ptr->mtime && (stat(ptr->filename, &st) == 0)) {
 			if (st.st_mtime != ptr->mtime) {
-				char *parent_filename = TPL_strdup(get_parent(m, ptr->filename));
 				printf("%% %s changed\n", ptr->filename);
 
-				if (strcmp(parent_filename, ptr->filename))
-					unload_for_reload(m, ptr->filename);
-
-				unload_for_reload(m, parent_filename);
-				reload_file(m, parent_filename);
-				TPL_free(parent_filename);
+				if (ptr->is_loaded && ptr->parent) {
+					set_unloaded(m, ptr->filename);
+					reload_file(m, ptr->parent);
+				} else
+					reload_file(m, ptr->filename);
 			}
 		}
 
@@ -490,7 +440,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	pr->sig_chosen = false;
 	pr->is_revived = is_revived;
 	pr->is_dynamic = is_dynamic;
-	pr->filename = m->filename;
+	pr->filename = load_filename(m);
 	pr->is_noindex = m->pl->noindex || !get_arity(&pr->key);
 	list_remove(&m->predicates, pr);
 	list_push_back(&m->predicates, pr);		// where a new one would go
@@ -539,7 +489,7 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 	if (created)
 		*created = true;
 
-	pr->filename = m->filename;
+	pr->filename = load_filename(m);
 	pr->m = m;
 	pr->key = *c;
 	pr->key.tag = TAG_INTERNED;
@@ -1760,7 +1710,7 @@ static pl_thread_local unsigned g_library_loads;		// library code being loaded o
 bool module_library_loading(void) { return g_library_loads > 0; }
 
 #if TPL_FEATURE_NODES
-// A library's module with no dynamic predicate but the expansion hooks, '$directive'/1 and '$predicate_property'/3
+// A library's module with no dynamic predicate but the expansion hooks, '$directive'/2 and '$predicate_property'/3
 // every module is given.
 
 bool module_keeps_no_state(const module *m)
@@ -1775,8 +1725,7 @@ bool module_keeps_no_state(const module *m)
 		const char *name = C_STR(m, &pr->key);
 		unsigned arity = get_arity(&pr->key);
 
-		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion")))
-			|| ((arity == 1) && !strcmp(name, "$directive"))
+		if (((arity == 2) && (!strcmp(name, "term_expansion") || !strcmp(name, "goal_expansion") || !strcmp(name, "$directive")))
 			|| ((arity == 3) && !strcmp(name, "$predicate_property")))
 			continue;
 
@@ -1787,36 +1736,39 @@ bool module_keeps_no_state(const module *m)
 }
 #endif
 
+static void unload_realfile(module *m, const char *filename, load *l);
+static load *load_begin(module *m, bool init);
+static void load_end(load *l);
+static module *load_source_text(load *l, const char *src, const char *filename);
+
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 
 module *load_library(module *m, const library *lib)
 {
-	SB(s1);
-	SB_sprintf(s1, "library/%s", lib->name);
-
-	if (is_loaded(m, SB_cstr(s1))) {
-		SB_free(s1);
-		return m;
-	}
-
 	char *src = TPL_malloc(*lib->len+1);
 
-	if (!src) {
-		SB_free(s1);
+	if (!src)
 		return NULL;
-	}
 
 	memcpy(src, lib->start, *lib->len);
 	src[*lib->len] = '\0';
-	g_library_loads++;
-	module *m2 = load_text(m, src, SB_cstr(s1));
-	g_library_loads--;
-	TPL_free(src);
+	SB(s1);
+	SB_sprintf(s1, "library/%s", lib->name);
+	load *l = load_begin(m, true);
+	module *m2 = m;
 
-	if ((m2 == m) && !m2->error)
-		set_loaded(m, SB_cstr(s1), SB_cstr(s1), 0);		// mtime 0: make/0 has no file to check
+	if (!is_loaded(m, SB_cstr(s1))) {
+		g_library_loads++;
+		m2 = load_source_text(l, src, SB_cstr(s1));
+		g_library_loads--;
 
+		if ((m2 == m) && !m2->error)
+			set_loaded(m, SB_cstr(s1), SB_cstr(s1), 0);		// mtime 0: make/0 has no file to check
+	}
+
+	load_end(l);
 	SB_free(s1);
+	TPL_free(src);
 	return m2;
 }
 
@@ -2099,20 +2051,6 @@ void import_module_file(module *into, module *m)
 	module_import_new_exports(into, m);
 }
 
-// A module a module/2 directive in this parse switched to goes back to its name once its file is read
-
-void module_load_done(parser *p)
-{
-	module *m = p->m;
-
-	if (!m || !p->switched_module)
-		return;
-
-	m->filename = set_known(m, m->name);
-	m->reading_file = false;
-	p->switched_module = false;
-}
-
 bool do_use_module_2(module *cur_m, cell *c)
 {
 	module *m;
@@ -2193,7 +2131,7 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 
 	if (!handle) {
 		if (report) {
-			fprintf(stderr, "Error: foreign module creation failed: %s, %s: %s\n", name, get_loaded(m, m->filename), do_dlopen_error());
+			fprintf(stderr, "Error: foreign module creation failed: %s, %s: %s\n", name, get_loaded(m, load_filename(m)), do_dlopen_error());
 			m->error = true;
 		}
 
@@ -3376,7 +3314,7 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	r->cl.cidx = p1->num_cells+1;
 	r->dbgen_created = ++m->pl->dbgen;
 	pr->last_modified = r->dbgen_created;	// incremental tabling (item 3)
-	r->filename = m->filename;
+	r->filename = load_filename(m);
 	r->owner = pr;
 
 	if (reprocess)
@@ -3947,14 +3885,86 @@ bool retract_from_db(rule *r)
 	return ok;
 }
 
-// Retract and run the initialization goals recorded while loading, in
-// the order they were seen. Shared by the two load paths below.
-//
-// run_init lives on the module, and library(builtins) and
-// library(iso_ext) have no module directive of their own, so they load
-// into whatever module is consulting them. A file that recorded a goal
-// and then used one of those would have it run at the end of *that*
-// nested load - before the rest of the file defining it had been read:
+static load *load_begin(module *m, bool init)
+{
+	prolog *pl = m->pl;
+	load *l = TPL_calloc(1, sizeof(load));
+	ENSURE(l);
+	l->m = m;
+	l->filename = load_filename(m);
+	l->outer = g_load;
+	l->init_by = init || !g_load ? l : g_load->init_by;
+	acquire_lock(&pl->load_guard);
+	l->id = ++pl->next_load_id;
+	release_lock(&pl->load_guard);
+	g_load = l;
+	return l;
+}
+
+static void load_end(load *l)
+{
+	quad_reset(l);
+	g_load = l->outer;
+	TPL_free(l);
+}
+
+// The module a module/2 directive names, for the load to read the rest into. If it is one already then *is_loaded, or
+// *is_reload if this is its own file read again, by make/0 or consult/1, not an import (#1176) nor from within itself.
+// Found and taken under one lock, or two threads could each make it.
+
+module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reload)
+{
+	prolog *pl = p->pl;
+	load *l = p->load;
+	const char *file = load_filename(p->m);		// not an included one, for the module's clauses to be from
+	module *m;
+	*is_loaded = *is_reload = false;
+
+	acquire_lock(&pl->create_guard);
+	prolog_lock(pl);
+	m = find_module(pl, name);
+	prolog_unlock(pl);
+
+	if (m && !module_is_implicit(pl, m)) {
+		bool reading = false;
+
+		for (const load *l2 = g_load; l2; l2 = l2->outer)
+			reading |= l2->module == m;
+
+		*is_reload = p->is_reconsult && !reading && find_file(m, file);
+		*is_loaded = !*is_reload;
+	} else {
+		if (!m)
+			m = module_create(pl, name);
+
+		if (m) {
+			m->from_file = true;
+			m->is_library = module_library_loading();
+		}
+	}
+
+	if (m && !*is_loaded) {
+		const char *filename = set_known(m, file);
+		l->module = m;
+		l->module_filename = filename;
+	}
+
+	release_lock(&pl->create_guard);
+
+	if (*is_reload)
+		unload_realfile(m, file, l);			// what the old copy put there, not what was asserted since
+
+	return m;
+}
+
+// Retract and run the initialization goals the load recorded, in the
+// order they were seen. Each is kept with the id of the load that is to
+// run it, as library(builtins) and library(iso_ext) have no module of
+// their own, so they load into whatever module is consulting them, and
+// another thread may be loading a file into it as well. A file that
+// recorded a goal and then used one of those would have it run at the
+// end of *that* nested load - before the rest of the file defining it
+// had been read:
 //
 //     :- initialization(main).
 //     :- use_module(library(iso_ext)).
@@ -3962,16 +3972,13 @@ bool retract_from_db(rule *r)
 //
 //         Warning: Initialization goal exception:
 //             error(existence_error(procedure,main/0),main/0).
-//
-// So the callers ask the parser as well: a load runs the goals only if
-// it recorded one itself.
 
 static void run_initialization_goals(parser *p)
 {
 	p->is_consulting = false;
-	p->is_command = true;
+	p->is_command = p->run_init = true;
 	SB(src);
-	SB_sprintf(src, "sys_forall(%s:retract(('$directive'(initialization(__G_)))), (once(__G_); format('Error: ~w~n', [__G_])))", p->m->name);
+	SB_sprintf(src, "sys_forall(%s:retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", p->m->name, p->load->id);
 	const char *save_source = g_load_source, *save_file = g_load_file;
 	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;
@@ -3984,48 +3991,68 @@ static void run_initialization_goals(parser *p)
 	g_load_file = save_file;
 	g_load_module = save_module;
 	SB_free(src);
-	p->m->run_init = false;
+	p->run_init = false;
 }
 
-module *load_text(module *m, const char *src, const char *filename)
+// All of it read, or as far as an error
+
+static void load_finish(parser *p)
 {
-	parser *p = parser_create(m);
-	check_error(p);
-	const char *save_filename = p->m->filename;
-	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
-	g_load_base = g_load_source = g_load_file = p->m->filename = set_known(m, filename);
-	p->is_consulting = true;
-	p->srcptr = (char*)src;
-	tokenize(p, false, false);
+	load *l = p->load;
 
 	if (!p->error && !p->already_loaded_error && !p->end_of_term && p->cl->cidx) {
 		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", filename, p->line_num);
+			fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", g_load_file, p->line_num);
 
 		p->error = true;
 	}
+
+	// An if left open blocked all that was loaded into the module after this file: as in SWI, reported
+
+	if (!p->already_loaded_error && l->if_depth)
+		fprintf(stderr, "Error: unterminated conditional compilation, %s:%d\n", g_load_file, p->line_num);
 
 	if (!p->error) {
 		process_module(p->m);
 		p->is_directive = true;
 
-		if (!created_thread())
-			p->pl->halt = false;
-
-		if (p->m->run_init && p->saw_initialization) {
+		if (l->saw_initialization)
 			run_initialization_goals(p);
-		}
 
 		p->is_command = p->is_directive = false;
 	}
 
+	l->ok = !p->error;
+}
+
+static module *load_source_text(load *l, const char *src, const char *filename)
+{
+	parser *p = parser_create(l->m);
+	check_error(p);
+	p->load = l;
+	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
+	g_load_base = g_load_source = g_load_file = l->filename = set_known(l->m, filename);
+	p->is_consulting = true;
+	p->srcptr = (char*)src;
+	tokenize(p, false, false);
+
+	if (!created_thread())
+		p->pl->halt = false;
+
+	load_finish(p);
 	module *save_m = p->m;
-	module_load_done(p);
-	m->filename = save_filename;
 	g_load_base = save_base;
 	g_load_source = save_source;
 	g_load_file = save_file;
 	parser_destroy(p);
+	return save_m;
+}
+
+module *load_text(module *m, const char *src, const char *filename)
+{
+	load *l = load_begin(m, true);
+	module *save_m = load_source_text(l, src, filename);
+	load_end(l);
 	return save_m;
 }
 
@@ -4107,6 +4134,7 @@ static void rerecord_properties(predicate *pr)
 
 struct kept_clause_ {
 	kept_clause *next;
+	module *m;
 	const char *filename;
 	unsigned num_vars;
 	cell cells[];
@@ -4114,7 +4142,7 @@ struct kept_clause_ {
 
 // A copy of each live clause of pr that filename did not put there, asserted or from another file
 
-static void keep_clauses(module *m, predicate *pr, const char *filename)
+static void keep_clauses(load *l, module *m, predicate *pr, const char *filename)
 {
 	for (rule *r = pr->head; r; r = r->next) {
 		if (r->dbgen_retracted || (r->filename && !strcmp(r->filename, filename)))
@@ -4127,56 +4155,46 @@ static void keep_clauses(module *m, predicate *pr, const char *filename)
 			continue;
 
 		dup_cells(k->cells, r->cl.cells, num_cells);
+		k->m = m;
 		k->filename = r->filename;
 		k->num_vars = r->cl.num_vars;
 		k->next = NULL;
 
-		if (m->kept_tail)
-			m->kept_tail->next = k;
+		if (l->kept_tail)
+			l->kept_tail->next = k;
 		else
-			m->kept_head = k;
+			l->kept_head = k;
 
-		m->kept_tail = k;
+		l->kept_tail = k;
 	}
-}
-
-static void drop_kept(module *m)
-{
-	kept_clause *k;
-
-	while ((k = m->kept_head) != NULL) {
-		m->kept_head = k->next;
-		unshare_cells(k->cells, k->cells->num_cells);
-		TPL_free(k);
-	}
-
-	m->kept_tail = NULL;
 }
 
 // After the file's own, as SWI's reload leaves them
 
-static void restore_kept(module *m)
+static void restore_kept(load *l)
 {
 	kept_clause *k;
-	prolog_lock_mod(m->pl, m);
 
-	while ((k = m->kept_head) != NULL) {
-		m->kept_head = k->next;
-		rule *r = clause_to_db(m, m, k->num_vars, k->cells, false, false);
+	while ((k = l->kept_head) != NULL) {
+		l->kept_head = k->next;
+		prolog_lock_mod(k->m->pl, k->m);
+		rule *r = clause_to_db(k->m, k->m, k->num_vars, k->cells, false, false);
 
 		if (r)
 			r->filename = k->filename;
 		else
 			unshare_cells(k->cells, k->cells->num_cells);
 
+		prolog_unlock_mod(k->m->pl, k->m);
 		TPL_free(k);
 	}
 
-	m->kept_tail = NULL;
-	prolog_unlock_mod(m->pl, m);
+	l->kept_tail = NULL;
 }
 
-static bool unload_realfile(module *m, const char *filename, bool keep)
+// With l, a reload, it puts back what was asserted into the file's dynamic predicates since
+
+static void unload_realfile(module *m, const char *filename, load *l)
 {
 	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
@@ -4187,8 +4205,8 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 		if (pr->filename && strcmp(pr->filename, filename))
 			continue;
 
-		if (keep && pr->is_dynamic && !pr->is_thread_local && !pr->is_abolished)
-			keep_clauses(m, pr, filename);
+		if (l && pr->is_dynamic && !pr->is_thread_local && !pr->is_abolished)
+			keep_clauses(l, m, pr, filename);
 
 		const uint64_t k = property_key(m, C_STR(m, &pr->key), get_arity(&pr->key));
 
@@ -4238,7 +4256,6 @@ static bool unload_realfile(module *m, const char *filename, bool keep)
 	prolog_unlock_mod(m->pl, m);
 	TPL_free(kept);
 	set_unloaded(m, filename);
-	return true;
 }
 
 // Search order for a consulted name that may or may not carry an
@@ -4332,12 +4349,11 @@ void forget_file(module *m, const char *filename)
 #endif
 }
 
-static bool unload_source(module *m, const char *filename, bool keep)
+bool unload_file(module *m, const char *filename)
 {
 #if !TPL_FEATURE_FILESYSTEM
 	(void)m;
 	(void)filename;
-	(void)keep;
 	return false;
 #else
 	// Found as load_file finds it, or unloading `f` would miss the `f.pl` that consulting `f` loaded
@@ -4347,34 +4363,20 @@ static bool unload_source(module *m, const char *filename, bool keep)
 	if (!realbuf)
 		return false;
 
-	filename = realbuf;
-	bool ok = unload_realfile(m, filename, keep);
+	unload_realfile(m, realbuf, NULL);
 	TPL_free(realbuf);
-	return ok;
+	return true;
 #endif
 }
 
-bool unload_file(module *m, const char *filename)
+static module *load_source_fp(load *l, FILE *fp, const char *filename, bool including, bool reload)
 {
-	return unload_source(m, filename, false);
-}
-
-// Before reload_file(), which puts back what was asserted into the file's dynamic predicates since
-
-bool unload_for_reload(module *m, const char *filename)
-{
-	return unload_source(m, filename, true);
-}
-
-static module *load_source_fp(module *m, FILE *fp, const char *filename, bool including, bool init, bool reload)
-{
-	parser *p = parser_create(m);
+	parser *p = parser_create(l->m);
 	if (!p) return NULL;
+	p->load = l;
 	p->is_reconsult = reload;
-	p->if_base = m->if_depth;
-	const char *save_filename = m->filename;
 	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
-	if (!including) m->filename = g_load_source = set_known(m, filename);
+	if (!including) l->filename = g_load_source = set_known(l->m, filename);
 	g_load_base = g_load_file = filename;
 	p->is_consulting = true;
 	p->fp = fp;
@@ -4398,60 +4400,118 @@ static module *load_source_fp(module *m, FILE *fp, const char *filename, bool in
 	}
 	 while (ok && !p->already_loaded_error && !g_tpl_interrupt);
 
-	if (g_tpl_interrupt) {
-		module_load_done(p);
-		m->filename = save_filename;
-		g_load_base = save_base;
-		g_load_source = save_source;
-		g_load_file = save_file;
-		return NULL;
+	module *save_m = NULL;
+
+	if (!g_tpl_interrupt) {
+		load_finish(p);
+		save_m = p->m;
+		parser_destroy(p);
+
+		if (!l->ok)
+			unload_realfile(l->m, filename, NULL);
 	}
 
-	if (!p->error && !p->already_loaded_error && !p->end_of_term && p->cl->cidx) {
-		if (!p->do_read_term)
-			fprintf(stderr, "Error: syntax error, incomplete statement, %s:%d\n", filename, p->line_num);
-
-		p->error = true;
-	}
-
-	// An if left open blocked all that was loaded into the module after this file: as in SWI, reported and closed
-
-	if (!g_tpl_interrupt && (p->m->if_depth > p->if_base)) {
-		fprintf(stderr, "Error: unterminated conditional compilation, %s:%d\n", filename, p->line_num);
-		p->m->if_depth = p->if_base;
-	}
-
-	module *save_m = p->m;
-
-	if (!p->error && !p->already_loaded_error) {
-		process_module(p->m);
-		p->is_directive = true;
-
-		if (p->m->run_init && p->saw_initialization && init) {
-			run_initialization_goals(p);
-		}
-
-		p->is_command = p->is_directive = false;
-	}
-
-	ok = !p->error;
-	module_load_done(p);
-	parser_destroy(p);
-	m->filename = save_filename;
 	g_load_base = save_base;
 	g_load_source = save_source;
 	g_load_file = save_file;
-
-	if (!ok)
-		unload_realfile(m, filename, false);
-
 	return save_m;
 }
 
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init)
 {
-	return load_source_fp(m, fp, filename, including, init, false);
+	load *l = load_begin(m, init);
+	module *save_m = load_source_fp(l, fp, filename, including, false);
+	load_end(l);
+	return save_m;
 }
+
+#if TPL_FEATURE_FILESYSTEM
+
+// What was typed after [user]. on its line, then the lines of standard input
+
+static module *load_user(module *m, bool including, bool init)
+{
+	for (int i = 0; i < MAX_STREAMS; i++) {
+		stream *str = &m->pl->streams[i];
+		const char *filename = set_loaded(m, "user", "user", 0);
+
+		prolog_lock(m->pl);
+		bool is_input = sl_get(str->alias, "user_input", NULL);
+		prolog_unlock(m->pl);
+
+		if (!is_input)
+			continue;
+
+		for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr))
+			pr->is_reload = true;
+
+		load *l = load_begin(m, init);
+		l->filename = filename;
+		parser *top = m->pl->p;
+
+		while (top && top->srcptr && *top->srcptr) {
+			parser *p = parser_create(m);
+			ENSURE(p);
+			p->load = l;
+			p->srcptr = top->srcptr;
+			p->is_consulting = true;
+			const bool ok = tokenize(p, false, false);
+
+			if (!ok && (p->end_of_file || p->error)) {
+				top->srcptr = p->end_of_file ? p->srcptr : NULL;
+				parser_destroy(p);
+				load_end(l);
+				return m;
+			}
+
+			top->srcptr = p->srcptr;
+			parser_destroy(p);
+		}
+
+		module *save_m = load_source_fp(l, str->fp, filename, including, false);
+		load_end(l);
+		clearerr(str->fp);
+		return save_m;
+	}
+
+	return NULL;
+}
+
+static module *load_realfile(load *l, const char *filename, const char *orig_filename, bool including, bool reload)
+{
+	module *m = l->m;
+	struct stat st = {0};
+	stat(filename, &st);
+	filename = set_loaded(m, filename, orig_filename, st.st_mtime);
+	FILE *fp = fopen(filename, "r");
+
+	if (!fp)
+		return NULL;
+
+#if !defined(_WIN32) && !defined(__wasi__)
+	// This stays open for directives/initialization goals run while
+	// loading, so without this a process_create/3 child spawned from
+	// one of them would inherit it too, for no reason (#1153).
+	fcntl(fileno(fp), F_SETFD, FD_CLOEXEC);
+#endif
+
+	if (including)
+		find_file(m, filename)->parent = l->filename;
+
+	// Check for a BOM
+
+	int ch = getc_utf8(fp);
+
+	if ((unsigned)ch != 0xFEFF)
+		fseek(fp, 0, SEEK_SET);
+
+	clearerr(fp);
+	module *save_m = load_source_fp(l, fp, filename, including, reload);
+	fclose(fp);
+
+	return save_m;
+}
+#endif
 
 static module *load_source(module *m, const char *filename, bool including, bool init, bool reload)
 {
@@ -4463,59 +4523,11 @@ static module *load_source(module *m, const char *filename, bool including, bool
 	(void)reload;
 	return NULL;
 #else
-	const char *orig_filename = filename;
-
 	if (!strcmp(filename, "user")) {
-		m = m->pl->user_m;
+		module *save_m = load_user(m->pl->user_m, including, init);
 
-		for (int i = 0; i < MAX_STREAMS; i++) {
-			stream *str = &m->pl->streams[i];
-			char tmpbuf[256];
-			snprintf(tmpbuf, sizeof(tmpbuf), "user");
-			filename = set_loaded(m, tmpbuf, orig_filename, 0);
-
-			prolog_lock(m->pl);
-			bool is_input = sl_get(str->alias, "user_input", NULL);
-			prolog_unlock(m->pl);
-
-			if (!is_input)
-				continue;
-
-			for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr))
-				pr->is_reload = true;
-
-			// Process extra input line text...
-
-			while (m->pl->p && m->pl->p->srcptr && *m->pl->p->srcptr) {
-				m->filename = filename;
-				parser *p = parser_create(m);
-				if (!p) return NULL;
-				p->srcptr = m->pl->p->srcptr;
-				p->is_consulting = true;
-				p->m = m;
-
-				if (!tokenize(p, false, false)) {
-					if (p->end_of_file) {
-						m->pl->p->srcptr = p->srcptr;
-						parser_destroy(p);
-						return m;
-					}
-
-					if (p->error) {
-						m->pl->p->srcptr = NULL;
-						parser_destroy(p);
-						return m;
-					}
-				}
-
-				m->pl->p->srcptr = p->srcptr;
-				parser_destroy(p);
-			}
-
-			module *save_m = load_source_fp(m, str->fp, filename, including, init, reload);
-			clearerr(str->fp);
+		if (save_m)
 			return save_m;
-		}
 	}
 
 	char *realbuf = find_source(filename);
@@ -4523,57 +4535,33 @@ static module *load_source(module *m, const char *filename, bool including, bool
 	if (!realbuf)
 		return NULL;
 
-	if (including)
-		set_unloaded(m, realbuf);
-
-	else if (is_loaded(m, realbuf)) {
-		TPL_free(realbuf);
-		return m;
-	}
-
 	struct stat st = {0};
 	stat(filename, &st);
 
 	if ((st.st_mode & S_IFMT) == S_IFDIR) {
-		size_t size = strlen(orig_filename) + 20;
+		size_t size = strlen(filename) + 20;
 		char *tmpbuf = TPL_malloc(size);
 		ENSURE(tmpbuf);
-		snprintf(tmpbuf, size, "%s.pl", orig_filename);
+		snprintf(tmpbuf, size, "%s.pl", filename);
 		m = load_source(m, tmpbuf, including, init, reload);
 		TPL_free(tmpbuf);
 		TPL_free(realbuf);
 		return m;
 	}
 
-	struct stat rst = {0};
-	stat(realbuf, &rst);
-	filename = set_loaded(m, realbuf, orig_filename, rst.st_mtime);
-	FILE *fp = fopen(filename, "r");
+	load *l = load_begin(m, init);
+	module *save_m = m;
 
-	if (!fp) {
-		TPL_free(realbuf);
-		return NULL;
-	}
+	if (including)
+		set_unloaded(m, realbuf);
+	else if (reload)
+		unload_realfile(m, realbuf, l);
 
-#if !defined(_WIN32) && !defined(__wasi__)
-	// This stays open for directives/initialization goals run while
-	// loading, so without this a process_create/3 child spawned from
-	// one of them would inherit it too, for no reason (#1153).
-	fcntl(fileno(fp), F_SETFD, FD_CLOEXEC);
-#endif
+	if (!is_loaded(m, realbuf))
+		save_m = load_realfile(l, realbuf, filename, including, reload);
 
-	m->actual_filename = filename;
-
-	// Check for a BOM
-
-	int ch = getc_utf8(fp);
-
-	if ((unsigned)ch != 0xFEFF)
-		fseek(fp, 0, SEEK_SET);
-
-	clearerr(fp);
-	module *save_m = load_source_fp(m, fp, filename, including, init, reload);
-	fclose(fp);
+	restore_kept(l);
+	load_end(l);
 	TPL_free(realbuf);
 	return save_m;
 #endif
@@ -4584,17 +4572,12 @@ module *load_file(module *m, const char *filename, bool including, bool init)
 	return load_source(m, filename, including, init, false);
 }
 
-// As consult/1 and make/0 do, re-reading a module's own file into it
+// As consult/1 and make/0 do, re-reading a module's own file into it. What was asserted into its dynamic predicates
+// since is put back.
 
 module *reload_file(module *m, const char *filename)
 {
-	module *save_m = load_source(m, filename, false, true, true);
-	restore_kept(m);
-
-	if (save_m && (save_m != m))
-		restore_kept(save_m);			// a module file's, unloaded by its module/2 directive
-
-	return save_m;
+	return load_source(m, filename, false, true, true);
 }
 
 static void module_save_fp(module *m, FILE *fp, int canonical, int dq)
@@ -4676,7 +4659,6 @@ void module_destroy(module *m)
 
 	sl_destroy(m->index);
 	sl_destroy(m->keyval);
-	quad_reset(m);
 	parser_destroy(m->p);
 
 	while (m->used_blocks) {
@@ -4686,7 +4668,6 @@ void module_destroy(module *m)
 	}
 
 	clear_loaded(m);
-	drop_kept(m);
 
 	// module_create() links the module only once it is fully built, so a
 	// failure part-way through leaves an unlinked node here.
@@ -4882,29 +4863,22 @@ static module *module_reuse(prolog *pl)
 
 	sl_destroy(m->index);
 	sl_destroy(m->keyval);
-	quad_reset(m);
 	parser_destroy(m->p);
 	clear_loaded(m);
-	drop_kept(m);
 
 	m->dead_next = NULL;
 	m->orig = NULL;
 	m->gex_head = m->gex_tail = NULL;
 	m->p = NULL;
 	m->fp = NULL;
-	m->filename = m->name = m->actual_filename = NULL;
+	m->name = NULL;
 	m->index = m->ops = m->defops = m->keyval = m->props = NULL;
 	m->loaded_files = NULL;
 	memset(&m->flags, 0, sizeof(m->flags));
 	m->idx_used = m->arity = 0;
-	m->if_depth = 0;
-	memset(m->ifs_blocked, 0, sizeof(m->ifs_blocked));
-	memset(m->ifs_done, 0, sizeof(m->ifs_done));
-	m->quad_query = m->quad_name = NULL;
-	m->quad_num_vars = m->quad_line_num = 0;
-	m->in_quad = m->quad_recorded = m->user_ops = m->prebuilt = m->from_file = false;
+	m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
-	m->ignore_vars = m->wild_goal_expansion = m->run_init = m->reading_file = false;
+	m->ignore_vars = m->wild_goal_expansion = false;
 	m->is_sandbox = m->is_library = m->is_destroyed = m->is_taken = false;
 	m->sandbox_tag = 0;
 	return m;
@@ -4927,7 +4901,7 @@ void module_bury_predicates(module *m)
 		sl_rem(m->index, &pr->key, pr);
 		pr->is_abolished = true;
 		m->pl->pred_gen++;
-		pr->filename = NULL;			// m->filename goes when m is reused
+		pr->filename = NULL;			// a string of m's, which go when m is reused
 		list_push_back(&m->buried, pr);
 	}
 }
@@ -5038,7 +5012,6 @@ module *module_create(prolog *pl, const char *name)
 		prolog_lock_mod(pl, m);			// as module_reuse() does
 	}
 
-	m->filename = set_known(m, name);
 	m->name = set_known(m, name);
 	m->name_idx = new_atom(pl, name);
 	m->flags.unknown = UNK_ERROR;
@@ -5089,15 +5062,15 @@ module *module_create(prolog *pl, const char *name)
 
 	set_discontiguous_in_db(m, "term_expansion", 2);
 	set_discontiguous_in_db(m, "goal_expansion", 2);
-	set_discontiguous_in_db(m, "$directive", 1);
+	set_discontiguous_in_db(m, "$directive", 2);
 
 	set_multifile_in_db(m, "term_expansion", 2);
 	set_multifile_in_db(m, "goal_expansion", 2);
-	set_multifile_in_db(m, "$directive", 1);
+	set_multifile_in_db(m, "$directive", 2);
 
 	set_dynamic_in_db(m, "term_expansion", 2);
 	set_dynamic_in_db(m, "goal_expansion", 2);
-	set_dynamic_in_db(m, "$directive", 1);
+	set_dynamic_in_db(m, "$directive", 2);
 
 	memcpy(&m->made_flags, &m->flags, sizeof(prolog_flags));
 	pl_publish_barrier();				// find_module() walks the list unlocked
