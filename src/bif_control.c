@@ -102,6 +102,43 @@ bool control_has_var(const cell *c)
 	return false;
 }
 
+// Binds p1, a goal's first cell, to what m has for it. Not a cell of a clause, which other modules and threads run.
+
+void bind_goal(query *q, module *m, cell *p1)
+{
+	// A goal built at run time is looked up on every call, so the lookups that found something are kept
+
+	unsigned gen = q->pl->pred_gen, arity = get_arity(p1);
+	lookup_entry *e = is_interned(p1) ? &q->lookup_cache[(p1->val_off + arity) % LOOKUP_CACHE_SIZE] : NULL;
+	bool found = false;
+
+	if (e && (e->m == m) && (e->val_off == p1->val_off) && (e->arity == arity) && (e->gen == gen)) {
+		if (e->is_builtin) {
+			p1->bif_ptr = e->bif_ptr;
+			p1->flags |= FLAG_INTERNED_BUILTIN;
+		} else {
+			p1->match = e->match;
+			p1->flags &= ~FLAG_INTERNED_BUILTIN;
+		}
+	} else if ((p1->match = search_predicate(m, p1)) != NULL) {
+		builtins *b = builtin_behind(p1->match);
+
+		if (b) {
+			p1->bif_ptr = b;
+			p1->flags |= FLAG_INTERNED_BUILTIN;
+			if (e) *e = (lookup_entry){ .m = m, .bif_ptr = b, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
+		} else {
+			p1->flags &= ~FLAG_INTERNED_BUILTIN;
+			if (e) *e = (lookup_entry){ .m = m, .match = p1->match, .gen = gen, .arity = arity, .val_off = p1->val_off };
+		}
+	} else if ((p1->bif_ptr = get_builtin_term(m, p1, &found, NULL)), found) {
+		p1->flags |= FLAG_INTERNED_BUILTIN;
+		if (e) *e = (lookup_entry){ .m = m, .bif_ptr = p1->bif_ptr, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
+	} else {
+		p1->flags &= ~FLAG_INTERNED_BUILTIN;
+	}
+}
+
 bool call_check(query *q, cell *p1, bool *status, bool calln)
 {
 	cell *save_p1 = p1;
@@ -111,39 +148,8 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 	if (is_cstring(p1) && !is_string(p1))
 		convert_to_literal(q->st.m, p1);
 
-	if (calln || !get_arity(p1)) {
-		// A goal built at run time is looked up on every call, so the lookups that found something are kept
-
-		unsigned gen = q->pl->pred_gen, arity = get_arity(p1);
-		lookup_entry *e = is_interned(p1) ? &q->lookup_cache[(p1->val_off + arity) % LOOKUP_CACHE_SIZE] : NULL;
-		bool found = false;
-
-		if (e && (e->m == q->st.m) && (e->val_off == p1->val_off) && (e->arity == arity) && (e->gen == gen)) {
-			if (e->is_builtin) {
-				p1->bif_ptr = e->bif_ptr;
-				p1->flags |= FLAG_INTERNED_BUILTIN;
-			} else {
-				p1->match = e->match;
-				p1->flags &= ~FLAG_INTERNED_BUILTIN;
-			}
-		} else if ((p1->match = search_predicate(q->st.m, p1)) != NULL) {
-			builtins *b = builtin_behind(p1->match);
-
-			if (b) {
-				p1->bif_ptr = b;
-				p1->flags |= FLAG_INTERNED_BUILTIN;
-				if (e) *e = (lookup_entry){ .m = q->st.m, .bif_ptr = b, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
-			} else {
-				p1->flags &= ~FLAG_INTERNED_BUILTIN;
-				if (e) *e = (lookup_entry){ .m = q->st.m, .match = p1->match, .gen = gen, .arity = arity, .val_off = p1->val_off };
-			}
-		} else if ((p1->bif_ptr = get_builtin_term(q->st.m, p1, &found, NULL)), found) {
-			p1->flags |= FLAG_INTERNED_BUILTIN;
-			if (e) *e = (lookup_entry){ .m = q->st.m, .bif_ptr = p1->bif_ptr, .gen = gen, .arity = arity, .val_off = p1->val_off, .is_builtin = true };
-		} else {
-			p1->flags &= ~FLAG_INTERNED_BUILTIN;
-		}
-	}
+	if (calln || !get_arity(p1))
+		bind_goal(q, q->st.m, p1);
 
 	if ((get_arity(p1) == 2) && is_builtin(p1)
 		&& (is_named(p1, g_conjunction_s)
@@ -232,13 +238,17 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 	if (!is_callable(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
-	// A text atom's characters overlay match; match_head() interns it, as call_check() takes only a cell owning nothing
+	// A text atom's characters overlay match; match_head() interns it. What the goal is bound to here goes in the copy
+	// run below, as p1 can be in a clause: another module's call of it, or another thread's, would take it for its own.
 
-	if (!is_cstring(p1) && !p1->match) {
-		bool status;
+	cell bound = *p1;
+	const bool is_unbound = !is_cstring(p1) && !p1->match;
 
-		if (!call_check(q, p1, &status, true))
-			return status;
+	if (is_unbound) {
+		bind_goal(q, q->st.m, &bound);
+
+		if (is_control_pair(p1) && is_builtin(&bound) && check_body_callable(p1))
+			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 	}
 
 	// A control construct with a variable in a goal position runs as its
@@ -264,6 +274,11 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		tmp = prepare_goal(q, CALL_SKIP, p1, p1_ctx, 3);
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;
+
+		if (is_unbound) {
+			tmp->match = bound.match;
+			tmp->flags = bound.flags;
+		}
 	}
 
 	// A variable can't carry the tail mark, so ask whether the frame ends after it. The mark's bit is a text cell's

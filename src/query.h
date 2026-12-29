@@ -141,6 +141,7 @@ pl_idx shared_args_size(const cell *c);
 cell *prepare_call_body(query *q, bool noskip, cell *clone, cell *p1, pl_ctx p1_ctx, unsigned extras);
 bool is_control_functor(pl_idx val_off, unsigned arity);
 bool is_control_pair(const cell *c);
+void bind_goal(query *q, module *m, cell *p1);
 bool call_check(query *q, cell *tmp2, bool *status, bool calln);
 bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);

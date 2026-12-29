@@ -9676,8 +9676,13 @@ bool bif_iso_qualify_2(query *q)
 	GET_NEXT_ARG(p2,callable);
 	module *m = q->st.m;
 
-	if (is_cstring(p2))
-		convert_owned_to_literal(m, p2);
+	cell atom;
+
+	if (is_cstring(p2)) {				// not in place, as it can be in a clause that other threads run
+		atom = *p2;
+		convert_to_literal(m, &atom);
+		p2 = &atom;
+	}
 
 	if (is_cyclic_qualified(q, p2, p2_ctx))
 		return throw_error(q, p2, p2_ctx, "type_error", "acyclic_term");
@@ -9694,7 +9699,7 @@ bool bif_iso_qualify_2(query *q)
 
 	bool status;
 
-	if (!call_check(q, p2, &status, false))
+	if (get_arity(p2) && !call_check(q, p2, &status, false))
 		return status;
 
 	// A cut in Goal cuts the clause, as in SWI: M:Goal sets the module, it isn't a meta-call. A Goal that was a
@@ -9716,11 +9721,13 @@ bool bif_iso_qualify_2(query *q)
 	// resolving the goal itself, so the qualification is lost whenever
 	// the calling module happens to define that name.
 
-	if (is_builtin(p2) && m->bif_overrides && is_bif_overridden(m, p2))
+	if (!get_arity(p2))
+		bind_goal(q, m, tmp);
+	else if (is_builtin(p2) && m->bif_overrides && is_bif_overridden(m, p2))
 		tmp->flags &= ~FLAG_INTERNED_BUILTIN;		// that module's clauses, not the builtin bound in the caller
 
-	if (!is_builtin(tmp))
-		tmp[num_cells].match = search_predicate(m, p2);
+	if (get_arity(p2) && !is_builtin(tmp))
+		tmp->match = search_predicate(m, p2);
 
 	num_cells += p2->num_cells;
 	make_instr(tmp+num_cells++, g_true_s, bif_iso_true_0, 0, 0); // see query fact matching

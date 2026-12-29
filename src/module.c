@@ -2832,7 +2832,7 @@ typedef struct {
 
 #define CELL_LOOKUPS 16
 
-static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, bool is_directive, pl_idx *next_var, cell_lookup *lookups)
+static void process_cell(module *m, clause *cl, cell *c, bool qualified, bool is_directive, pl_idx *next_var, cell_lookup *lookups)
 {
 	cell *body = cl->cells;
 	unsigned arity = get_arity(c);
@@ -2871,7 +2871,7 @@ static void process_cell(module *m, clause *cl, cell *c, int last_was_colon, boo
 	} else {
 		c->flags &= ~FLAG_INTERNED_BUILTIN;		// bound before a user definition overrode it
 
-		if (last_was_colon < 1) {
+		if (!qualified) {
 			if (!e->match_done) {
 				e->match = search_predicate(m, c);
 				e->match_done = true;
@@ -2991,6 +2991,15 @@ static void mark_tail_cells(clause *cl)
 	mark_tail_positions(body);
 }
 
+// The goal of a table's wrapper, tabling:start_tabling(Head, Worker), whose worker is in the wrapper's module
+
+static bool is_table_goal(const module *m, const cell *c)
+{
+	const cell *cm = c + 1, *goal = cm + 1;
+	return (get_arity(c) == 2) && is_interned(cm) && !get_arity(cm) && is_interned(goal) && (get_arity(goal) == 2)
+		&& !CMP_STRING_TO_CSTR(m, goal, "start_tabling") && !CMP_STRING_TO_CSTR(m, cm, "tabling");
+}
+
 void process_clause(module *m, clause *cl)
 {
 	cl->is_unique = false;
@@ -3000,7 +3009,7 @@ void process_clause(module *m, clause *cl)
 		return;
 
 	bool is_directive = is_check_directive(c);
-	int last_was_colon = 0;
+	pl_idx qualified_end = 0;
 	pl_idx next_var = 0;	// first var after the cell last checked for groundness
 	cell_lookup lookups[CELL_LOOKUPS] = {0};
 
@@ -3008,15 +3017,18 @@ void process_clause(module *m, clause *cl)
 		if (!is_interned(c))
 			continue;
 
-		// Don't want to match on module qualified predicates
+		// What is inside M:Goal is M's to find, however deep, as in m:(foo, bar) or m:retract(foo(X)), unless M is this module
 
-		if (is_named(c, g_colon_s)) {
-			process_cell(m, cl, c, 0, is_directive, &next_var, lookups);
-			last_was_colon = 3;
-		} else {
-			last_was_colon--;
-			process_cell(m, cl, c, last_was_colon, is_directive, &next_var, lookups);
-		}
+		if (is_named(c, g_colon_s) && ((i + c->num_cells) > qualified_end)) {
+			process_cell(m, cl, c, false, is_directive, &next_var, lookups);
+			const cell *cm = c + 1;
+
+			if (is_table_goal(m, c))
+				qualified_end = i + 3;			// up to start_tabling itself, which is library(tabling)'s
+			else if ((get_arity(c) != 2) || !is_interned(cm) || get_arity(cm) || (cm->val_off != m->name_idx))
+				qualified_end = i + c->num_cells;
+		} else
+			process_cell(m, cl, c, i < qualified_end, is_directive, &next_var, lookups);
 	}
 
 	if (!is_directive) {

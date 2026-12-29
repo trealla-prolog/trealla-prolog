@@ -986,6 +986,18 @@ static void resolve_control(query *q, cell *c)
 	}
 }
 
+// The same for all the control constructs of goal c, whose goals follow each one
+
+static void resolve_controls(query *q, cell *c)
+{
+	for (const cell *end = c + c->num_cells; c < end;) {
+		if (is_control_pair(c))
+			resolve_control(q, c++);
+		else
+			c += c->num_cells;
+	}
+}
+
 // The clone and the original are walked together, the clone's control constructs copied and the original's goals taken
 // by reference. A construct's right argument waits on a stack, as does its header for its length, so neither a long
 // conjunction nor a deep left nesting uses the C stack. Zero if a stack can't grow.
@@ -3487,7 +3499,19 @@ bool has_next_key(query *q)
 				continue;
 		}
 
-		if (q->st.key_args_checked || (index_cmpkey(q->st.key, dkey, q->st.m, NULL) == 0))
+		if (q->st.key_args_checked)
+			return true;
+
+		// The arguments only: a goal of an import made under another name has that one
+
+		unsigned n = get_arity(q->st.key);
+
+		for (cell *ka = FIRST_ARG(q->st.key), *da = FIRST_ARG(dkey); n && !index_cmpkey(ka, da, q->st.m, NULL); n--) {
+			ka += ka->num_cells;
+			da += da->num_cells;
+		}
+
+		if (!n)
 			return true;
 	}
 
@@ -3979,6 +4003,24 @@ static inline bool match_in_view(const query *q, const predicate *pr)
 	return !pr->is_revived || (pr->m == q->st.m);
 }
 
+// search_predicate(), kept with the goals bind_goal() looked up
+
+static predicate *search_cached(query *q, cell *c)
+{
+	const unsigned gen = q->pl->pred_gen, arity = get_arity(c);
+	lookup_entry *e = is_interned(c) ? &q->lookup_cache[(c->val_off + arity) % LOOKUP_CACHE_SIZE] : NULL;
+
+	if (e && (e->m == q->st.m) && (e->val_off == c->val_off) && (e->arity == arity) && (e->gen == gen) && !e->is_builtin)
+		return e->match;
+
+	predicate *pr = search_predicate(q->st.m, c);
+
+	if (pr && e && !builtin_behind(pr))
+		*e = (lookup_entry){ .m = q->st.m, .match = pr, .gen = gen, .arity = arity, .val_off = c->val_off };
+
+	return pr;
+}
+
 // The predicate clause/retract act on. An explicit module, from M:Head,
 // is looked up every time: M may be bound at run time, so the head cell's
 // cached match could belong to another module. Reading it, clause/2 sees
@@ -4008,18 +4050,10 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 		return pr ? thread_local_shadow(pr) : NULL;
 	}
 
-	if (pr && pr->is_abolished) {
-		if ((pr = search_predicate(q->st.m, c)) != NULL)
-			c->match = pr;
-	} else if (pr && !match_in_view(q, pr))
-		pr = search_predicate(q->st.m, c);
+	// What is found isn't kept in c, which can be in a clause run in other modules too
 
-	if (!pr || is_evaluable(c) || is_builtin(c)) {
-		pr = search_predicate(q->st.m, c);
-
-		if (pr)
-			c->match = pr;
-	}
+	if (!pr || is_evaluable(c) || is_builtin(c) || pr->is_abolished || !match_in_view(q, pr))
+		pr = search_cached(q, c);
 
 	return pr ? thread_local_shadow(pr) : NULL;
 }
@@ -4069,10 +4103,8 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			return false;
 		}
 
-		if (pr->alias) {
-			c->val_off = pr->alias->key.val_off;
+		if (pr->alias)
 			pr = pr->alias;
-		}
 
 		if (!pr->is_dynamic)
 			return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
@@ -4112,7 +4144,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		CHECKED(tmp);
 		unmark_body(tmp);
 		c = tmp;
-		cell *head = get_head(c);
+		get_head(c)->val_off = q->st.key->val_off;	// an import can be under another name. Not p1's, which can be text
 		const cell *c_body = get_logical_body(c);
 
 		if (p1_body && is_var(p1_body) && !c_body) {
@@ -4183,10 +4215,8 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 			return false;
 		}
 
-		if (pr->alias) {
-			c->val_off = pr->alias->key.val_off;
+		if (pr->alias)
 			pr = pr->alias;
-		}
 
 		if (!pr->is_dynamic && (is_retract != DO_CLAUSE_STATIC)) {
 			if (is_retract == DO_CLAUSE)
@@ -4234,8 +4264,9 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		// as unify() copies those values, so it matches the clause itself; clause/2 always copies, for the body.
 
 		cell *tmp;
+		const bool renamed = get_head(c)->val_off != q->st.key->val_off;	// an import under another name
 
-		if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC) && cl->is_purgeable) {
+		if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC) && cl->is_purgeable && !renamed) {
 			tmp = c;
 		} else {
 			tmp = import_term_to_heap(q, c, q->st.cur_ctx);
@@ -4245,6 +4276,9 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 
 		cell *head = get_head(tmp);
 		body = get_body(tmp);
+
+		if (renamed)
+			head->val_off = q->st.key->val_off;
 
 		const bool matched = unify(q, p1, p1_ctx, head, q->st.cur_ctx);
 
@@ -4289,6 +4323,16 @@ static bool rebind_builtin(query *q, cell *c, const predicate *pr)
 	if (!b)
 		return false;
 
+	// Another thread running this clause could see the one without the other, so run a copy of the goal instead
+
+	if (q->pl->is_multithreaded) {
+		cell *tmp = prepare_goal(q, CALL_SKIP, c, q->st.cur_ctx, 1);
+		CHECKED(tmp);
+		resolve_controls(q, tmp);			// or each would copy the rest of a conjunction again
+		make_call(q, tmp + tmp->num_cells);
+		q->st.instr = c = tmp;
+	}
+
 	c->bif_ptr = b;
 	c->flags |= FLAG_INTERNED_BUILTIN;
 	return true;
@@ -4315,7 +4359,7 @@ bool match_head(query *q)
 			pr = search_predicate(q->st.m, c);
 
 		if (!pr || is_evaluable(c) || is_builtin(c)) {
-			pr = search_predicate(q->st.m, c);
+			pr = search_cached(q, c);
 
 			if (pr) {
 				c->match = pr;
