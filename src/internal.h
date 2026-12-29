@@ -745,7 +745,7 @@ static inline pl_idx stack_frames(pl_idx fp) { return fp > MAX_GLOBAL_CHUNKS ? f
 
 struct run_state_ {
 	predicate *pr;
-	uint64_t pr_dbgen;					// the generation pr was entered at, for leave_predicate()'s drains
+	uint64_t pr_dbgen;					// the generation pr was entered at, for leave_predicate()'s drains, or 0 if static
 	cell *instr;
 	rule *dbe;
 	sliter *iter;
@@ -807,6 +807,13 @@ typedef struct {
 	list items;
 	uint64_t num_cells;
 } undo_list;
+
+// A predicate entered, and the generation it was entered at.
+
+typedef struct {
+	predicate *pr;
+	uint64_t dbgen;
+} reader;
 
 struct choice_ {
 	run_state st;
@@ -1395,7 +1402,9 @@ struct query_ {
 	unsigned unify_seen_size, unify_seen_used, unify_seen_pairs;
 	int8_t halt_code;
 	int8_t quoted;
-	bool deferred_frees;					// an unwind kept bigints back, or a builtin holds streams, for the run loop to release
+	bool deferred_frees;					// an unwind kept bigints or leaves back, or a builtin holds streams, for the run loop to release
+	unsigned left_cnt, left_max;
+	reader *left;						// the predicates an unwind has yet to leave, see defer_leave()
 	int held_streams[8];					// the streams the builtin running holds, see stream_hold()
 	unsigned held_cnt;
 	bool oom:1;

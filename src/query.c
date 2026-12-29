@@ -1352,6 +1352,26 @@ int create_vars(query *q, unsigned cnt)
 	return var_num;
 }
 
+// One reader more, returning the generation it entered at: under the lock a leave counts under, so a drain's count of
+// the readers present is exact.
+
+static uint64_t count_reader(predicate *pr)
+{
+	prolog *pl = pr->m->pl;
+	const bool mt = pl->is_multithreaded;
+
+	if (mt)
+		prolog_lock_mod(pl, pr->m);
+
+	const uint64_t dbgen = pl->dbgen;
+	pr->refcnt++;
+
+	if (mt)
+		prolog_unlock_mod(pl, pr->m);
+
+	return dbgen;
+}
+
 static void enter_predicate(query *q, predicate *pr, bool called)
 {
 	frame *f = GET_FRAME(q->st.cur_ctx);
@@ -1367,22 +1387,11 @@ static void enter_predicate(query *q, predicate *pr, bool called)
 
 	if (!pr->is_dynamic) {
 		f->dbgen = q->pl->dbgen;
+		q->st.pr_dbgen = 0;				// not counted, so nothing to leave, even if it is dynamic by then
 		return;
 	}
 
-	// Under the lock a leave counts under, so a drain's count of the readers present is exact.
-
-	const bool mt = q->pl->is_multithreaded;
-
-	if (mt)
-		prolog_lock_mod(pr->m->pl, pr->m);
-
-	f->dbgen = q->pl->dbgen;
-	q->st.pr_dbgen = f->dbgen;
-	pr->refcnt++;
-
-	if (mt)
-		prolog_unlock_mod(pr->m->pl, pr->m);
+	f->dbgen = q->st.pr_dbgen = count_reader(pr);
 }
 
 void leave_predicate_and_drop(query *q, predicate *pr, bool is_final)
@@ -1628,15 +1637,11 @@ void reclaim_predicate(query *q, predicate *pr)
 	}
 }
 
-void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
+// One reader fewer, which entered at dbgen, 0 if it wasn't counted
+
+static void uncount_reader(query *q, predicate *pr, uint64_t dbgen)
 {
-	if (!pr)
-		return;
-
-	q->st.iter = NULL;
-	q->st.kchain = false;
-
-	if (!pr->is_dynamic || !pr->refcnt)
+	if (!dbgen || !pr->refcnt)
 		return;
 
 	// Must span the decrement, not just the purge: shrinking it lets a
@@ -1668,6 +1673,54 @@ void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
 
 	if (mt)
 		prolog_unlock_mod(pr->m->pl, pr->m);
+}
+
+void leave_predicate(query *q, predicate *pr, uint64_t dbgen, bool is_final)
+{
+	if (!pr)
+		return;
+
+	q->st.iter = NULL;
+	q->st.kchain = false;
+	uncount_reader(q, pr, dbgen);
+}
+
+void leave_reader(query *q, const reader *in)
+{
+	uncount_reader(q, in->pr, in->dbgen);
+}
+
+// An unwind's leaves wait for the builtin that threw to return: it may hold a module's lock, and be reading a clause
+// one would free. Without the memory to note one, its predicate stays entered.
+
+static void defer_leave(query *q, predicate *pr, uint64_t dbgen)
+{
+	if (!pr || !dbgen)
+		return;
+
+	if (q->left_cnt == q->left_max) {
+		const unsigned n = q->left_max ? q->left_max * 2 : 16;
+		reader *l = TPL_realloc(q->left, sizeof(*l) * n);
+
+		if (!l)
+			return;
+
+		q->left = l;
+		q->left_max = n;
+	}
+
+	q->left[q->left_cnt++] = (reader){ .pr = pr, .dbgen = dbgen };
+	q->deferred_frees = true;
+}
+
+static void leave_deferred(query *q)
+{
+	for (unsigned i = 0; i < q->left_cnt; i++)
+		leave_reader(q, &q->left[i]);
+
+	TPL_free(q->left);
+	q->left = NULL;
+	q->left_cnt = q->left_max = 0;
 }
 
 // Free what is on q->dirty and can be proved unreachable now, rather than waiting for the query
@@ -2628,7 +2681,7 @@ static void undo_list_drain(undo_list *l)
 // the decrement comes after; q->st.cp - 1 in drop_choice, where it comes
 // before), which looked like a discrepancy and was not.
 
-void release_prefetch(query *q, choice *ch, pl_idx cp)
+static void release_prefetch(query *q, choice *ch, pl_idx cp)
 {
 	if (!ch->st.iter || (ch->st.iter_owner != cp))
 		return;
@@ -2648,7 +2701,9 @@ void abandon_choice(query *q, choice *ch, pl_idx cp)
 {
 	release_prefetch(q, ch, cp);
 
-	if (ch->owns_pr)
+	if (ch->owns_pr && g_unwinding)
+		defer_leave(q, ch->st.pr, ch->st.pr_dbgen);
+	else if (ch->owns_pr)
 		leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, true);
 }
 
@@ -4555,6 +4610,9 @@ static void release_deferred(query *q)
 	q->deferred_frees = false;
 	stream_release(q);
 
+	if (q->left_cnt)
+		leave_deferred(q);
+
 	for (size_t i = 0; i < g_deferred_cnt; i++) {
 		bigint *b = g_deferred[i].b;
 
@@ -4809,6 +4867,11 @@ static bool start_(query *q)
 				q->goal_trap = 0;
 
 			if (ball) {
+				// A redo has popped its choice, which the unwind won't see
+
+				if (q->retry)
+					abandon_choice(q, GET_CHOICE(q->st.cp), q->st.cp);
+
 				q->did_throw = true;
 				find_exception_handler_text(q, ball);
 
@@ -4922,6 +4985,9 @@ static bool start_(query *q)
 			}
 
 			if (q->did_throw) {
+				if (q->deferred_frees)
+					release_deferred(q);
+
 				if (q->abort)
 					break;
 
@@ -4965,6 +5031,9 @@ static bool start_(query *q)
 			break;
 		}
 	}
+
+	if (q->deferred_frees)
+		release_deferred(q);
 
 	if (q->error || q->abort)
 		drop_alarms(q);
@@ -5195,6 +5264,17 @@ void query_destroy(query *q)
 	// or simply succeeded - with choicepoints outstanding leaked
 	// whatever they were holding. Deepest first, the order backtracking
 	// would have taken. Each also lets go of the clause prefetch it owns.
+	// First they leave the predicates they were reading, which can add to
+	// any of the lists.
+
+	leave_deferred(q);
+
+	for (pl_idx i = q->st.cp; i > 0; i--) {
+		choice *ch = GET_CHOICE(i - 1);
+
+		if (ch->owns_pr)
+			uncount_reader(q, ch->st.pr, ch->st.pr_dbgen);
+	}
 
 	for (pl_idx i = q->st.cp; i > 0; i--) {
 		choice *ch = GET_CHOICE(i - 1);
