@@ -559,6 +559,17 @@ predicate *create_predicate(module *m, cell *c, bool *created)
 	return create_predicate_(m, c, created, false);
 }
 
+// The one c names, made if there is none, under one lock, or two threads could each make one.
+
+predicate *need_predicate(module *m, cell *c)
+{
+	prolog_lock_mod(m->pl, m);
+	predicate *pr = find_predicate(m, c);
+	if (!pr) pr = create_predicate(m, c, NULL);
+	prolog_unlock_mod(m->pl, m);
+	return pr;
+}
+
 // Dynamic from the moment another thread can find it, or a lock-free reader sees it static (private_procedure).
 
 predicate *create_dynamic_predicate(module *m, cell *c, bool *created)
@@ -1401,14 +1412,15 @@ static void add_key(skiplist *s, uint64_t k)
 
 static void note_property(module *m, const char *name, unsigned arity)
 {
-	if (!m->props) {
+	prolog_lock_mod(m->pl, m);
+
+	if (!m->props)
 		m->props = create_key_set();
 
-		if (!m->props)
-			return;
-	}
+	if (m->props)
+		add_key(m->props, property_key(m, name, arity));
 
-	add_key(m->props, property_key(m, name, arity));
+	prolog_unlock_mod(m->pl, m);
 }
 
 static bool any_property(module *m, const char *name, unsigned arity)
@@ -1545,6 +1557,7 @@ predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 	tmp.val_off = new_atom(m->pl, name);
 	ENSURE(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
+	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
 
@@ -1554,6 +1567,7 @@ predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 	} else if (!pr)
 		m->error = true;
 
+	prolog_unlock_mod(m->pl, m);
 	return pr;
 }
 
@@ -1569,6 +1583,7 @@ predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 	tmp.val_off = new_atom(m->pl, name);
 	ENSURE(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
+	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
 
@@ -1578,6 +1593,7 @@ predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 	} else if (!pr)
 		m->error = true;
 
+	prolog_unlock_mod(m->pl, m);
 	return pr;
 }
 
@@ -1593,6 +1609,7 @@ predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 	tmp.val_off = new_atom(m->pl, name);
 	ENSURE(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
+	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	bool created = false;
 	if (!pr) pr = create_dynamic_predicate(m, &tmp, &created);
@@ -1614,6 +1631,7 @@ predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 		m->pl->tbl_dynamic = true;
 	}
 
+	prolog_unlock_mod(m->pl, m);
 	return pr;
 }
 
@@ -1631,15 +1649,16 @@ predicate *tbl_worker_of(predicate *pr)
 	tmp.tag = TAG_INTERNED;
 	tmp.val_off = pr->tbl_worker;
 	set_arity(&tmp, get_arity(&pr->key));
-	predicate *w = find_predicate(pr->m, &tmp);
-	return w ? w : create_predicate(pr->m, &tmp, NULL);
+	return need_predicate(pr->m, &tmp);
 }
 
 void set_incremental_in_db(predicate *pr)
 {
+	prolog_lock_mod(pr->m->pl, pr->m);
 	pr->is_incremental = true;
 	predicate *w = tbl_worker_of(pr);
 	if (w) w->is_incremental = true;
+	prolog_unlock_mod(pr->m->pl, pr->m);
 }
 
 void set_tabled_in_db(predicate *pr, pl_idx worker)
@@ -1695,6 +1714,7 @@ void set_meta_predicate_in_db(module *m, cell *c)
 	tmp.val_off = new_atom(m->pl, name);
 	ENSURE(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
+	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
 
@@ -1723,6 +1743,8 @@ void set_meta_predicate_in_db(module *m, cell *c)
 		dup_cells(pr->meta_args, c, c->num_cells);
 	} else if (!pr)
 		m->error = true;
+
+	prolog_unlock_mod(m->pl, m);
 }
 
 static bool is_check_directive(const cell *c)
@@ -1941,13 +1963,16 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 
 static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *as)
 {
+	prolog_lock_mod(cur_m->pl, cur_m);		// another thread could be making or declaring predicates in it
 	clear_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key));
 	predicate *pr2 = find_predicate(cur_m, as);
 	//if (pr2) printf("*** %s:%s/%u => %s\n", cur_m->name, C_STR(q,&pr2->key), get_arity(&pr2->key), m->name);
 	if (!pr2) pr2 = create_predicate(cur_m, as, NULL);
 
-	if (!pr2)
+	if (!pr2) {
+		prolog_unlock_mod(cur_m->pl, cur_m);
 		return false;
+	}
 
 	pr2->alias = pr->alias ? pr->alias : pr;
 
@@ -1961,8 +1986,10 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 	if (pr->is_dynamic)
 		push_property(cur_m, C_STR(m, as), get_arity(as), "dynamic");
 
-	if (!pr->meta_args)
+	if (!pr->meta_args) {
+		prolog_unlock_mod(cur_m->pl, cur_m);
 		return true;
+	}
 
 	SB(pr);
 	char *qname = formatted(C_STR(m, as), C_STRLEN(m, as));
@@ -1984,6 +2011,7 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 	SB_strcat(pr, "))");
 	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(pr));
 	SB_free(pr);
+	prolog_unlock_mod(cur_m->pl, cur_m);
 	return true;
 }
 
@@ -2242,12 +2270,20 @@ static void op_name_bits(const char *name, unsigned *h1, unsigned *h2)
 	*h2 = b % OP_NAMES_BITS;
 }
 
+static void note_op_bit(prolog *pl, unsigned h)
+{
+	const uint8_t bit = 1 << (h%8);
+
+	if (!(pl->op_names[h/8] & bit))
+		pl->op_names[h/8] |= bit;		// atomic, as threads can be adding operators to other modules
+}
+
 static void note_op_name(prolog *pl, const char *name)
 {
 	unsigned h1, h2;
 	op_name_bits(name, &h1, &h2);
-	pl->op_names[h1/8] |= 1 << (h1%8);
-	pl->op_names[h2/8] |= 1 << (h2%8);
+	note_op_bit(pl, h1);
+	note_op_bit(pl, h2);
 	pl_publish_barrier();		// the bits before the entry they describe
 }
 
@@ -2280,9 +2316,8 @@ static bool op_visible(const op_table *ptr, op_mode mode, bool is_default)
 	return mode == OPS_CHANGED ? changed : !changed;
 }
 
-static bool set_op_internal(module *m, const char *name, unsigned specifier, unsigned priority)
+static bool set_op_locked(module *m, const char *name, unsigned specifier, unsigned priority)
 {
-	m->pl->ops_gen++;
 	sliter *iter = sl_find_key(m->ops, name);
 	op_table *ptr;
 
@@ -2350,6 +2385,15 @@ static bool set_op_internal(module *m, const char *name, unsigned specifier, uns
 	note_op_name(m->pl, tmp->name);
 	sl_app(m->ops, tmp->name, tmp);
 	return true;
+}
+
+static bool set_op_internal(module *m, const char *name, unsigned specifier, unsigned priority)
+{
+	prolog_lock_mod(m->pl, m);
+	const bool ok = set_op_locked(m, name, specifier, priority);
+	m->pl->ops_gen++;						// after it, or another thread could keep the old one as current
+	prolog_unlock_mod(m->pl, m);
+	return ok;
 }
 
 bool set_op(module *m, const char *name, unsigned specifier, unsigned priority)
@@ -4633,7 +4677,13 @@ void module_destroy(module *m)
 	sl_destroy(m->keyval);
 	quad_reset(m);
 	parser_destroy(m->p);
-	TPL_free(m->used);
+
+	while (m->used_blocks) {
+		used_block *save = m->used_blocks;
+		m->used_blocks = save->prev;
+		TPL_free(save);
+	}
+
 	clear_loaded(m);
 	drop_kept(m);
 
@@ -4707,25 +4757,37 @@ static void keyval_free(const void *key, const void *val, const void *p)
 
 bool module_add_use(module *m, module *used)
 {
-	if (m->idx_used >= m->used_alloc) {
-		if (m->idx_used >= MAX_MODULES)
+	prolog_lock(m->pl);						// destroy_module/1 changes them under it
+	unsigned n = 0;
+
+	while ((n < m->idx_used) && (m->used[n] != used))
+		n++;
+
+	if ((n == m->idx_used) && (n >= m->used_alloc)) {
+		const unsigned wanted = !n ? 8 : (n * 2) > MAX_MODULES ? MAX_MODULES : n * 2;
+		used_block *tmp = n < wanted ? TPL_malloc(sizeof(used_block) + (wanted * sizeof(module*))) : NULL;
+
+		if (!tmp) {
+			prolog_unlock(m->pl);
 			return false;
+		}
 
-		unsigned wanted = m->used_alloc ? m->used_alloc * 2 : 8;
+		for (unsigned i = 0; i < n; i++)
+			tmp->used[i] = m->used[i];
 
-		if (wanted > MAX_MODULES)
-			wanted = MAX_MODULES;
-
-		module **tmp = TPL_realloc(m->used, wanted * sizeof(module*));
-
-		if (!tmp)
-			return false;
-
-		m->used = tmp;
+		tmp->prev = m->used_blocks;
+		m->used_blocks = tmp;
 		m->used_alloc = wanted;
+		pl_publish_barrier();
+		m->used = tmp->used;
 	}
 
-	m->used[m->idx_used++] = used;
+	if (n == m->idx_used) {
+		m->used[n] = used;
+		m->idx_used = n + 1;
+	}
+
+	prolog_unlock(m->pl);
 
 	if (used != m)
 		import_ops(m, used);

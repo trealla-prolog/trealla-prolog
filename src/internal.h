@@ -1593,9 +1593,15 @@ typedef struct pi_ {
 	cell key;
 } pi;
 
+typedef struct used_block_ {
+	struct used_block_ *prev;
+	module *used[];
+} used_block;
+
 struct module_ {
 	lnode hdr;							// must be first
-	module **used;
+	module **used;						// the modules in used_blocks->used
+	struct used_block_ *used_blocks;	// newest first, the older ones kept as other threads can be reading them
 	unsigned used_alloc;
 	module *orig;
 	module *dead_next;					// on pl->dead_modules once destroy_module/1 has emptied it
@@ -1613,7 +1619,8 @@ struct module_ {
 	list predicates;
 	list buried;						// predicates abolished by destroy_module/1, see module_bury_predicates()
 	prolog_flags flags, made_flags;		// and as module_create() set them
-	unsigned id, idx_used, arity;
+	pl_atomic unsigned idx_used;		// how many of used are filled in, read first by those without a lock
+	unsigned id, arity;
 	int if_depth;
 	bool ifs_blocked[MAX_IF_DEPTH];
 	bool ifs_done[MAX_IF_DEPTH];
@@ -1661,7 +1668,7 @@ struct prolog_ {
 	skiplist *biftab, *help, *fortab, *alias;
 	struct ffi_callback_ *ffi_callbacks;	// foreign_callback/4's, freed with the instance; under prolog_lock()
 	skiplist *flagtab;					// flag/3 values, keyed by flag_key()
-	uint8_t op_names[OP_NAMES_BYTES];	// see note_op_name()
+	pl_atomic uint8_t op_names[OP_NAMES_BYTES];	// see note_op_name()
 	pl_atomic unsigned ops_gen;			// moved on by every change to any op table, for parser_search_op()
 	pl_idx rebase_names[MAX_VARS];		// see rebase_var()
 	lock guard;

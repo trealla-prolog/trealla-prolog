@@ -7,11 +7,15 @@ ma: 10000, 10000 of them different
 mb: 10000, 10000 of them different
 kept: 1000, 1000 of them different
 new_modules: 1600, 1600 of them different
+declare: 8000, 8000 of them different
 reference: 0, 0 of them different
 load: 1, 1 of them different
 destroy: done
+declare_destroyed: done
 temporary: 2000, 2000 of them different
+import: done
 made_meanwhile: done
+use: done
 sandbox: done
 same_file(60,[1])
 missing_file: done

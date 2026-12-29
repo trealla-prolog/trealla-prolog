@@ -2118,7 +2118,7 @@ static bool directive_term(parser *p, cell *c)
 						continue;
 					}
 
-					if (!pr) pr = create_predicate(p->m, &tmp, NULL);
+					if (!pr) pr = need_predicate(p->m, &tmp);
 
 					if (!pr) {
 						if (!p->do_read_term)

@@ -51,6 +51,7 @@ predicate *search_predicate(module *m, cell *c);
 predicate *search_db_predicate(module *m, cell *c);
 builtins *builtin_behind(const predicate *pr);
 predicate *create_predicate(module *m, cell *c, bool *created);
+predicate *need_predicate(module *m, cell *c);
 predicate *create_dynamic_predicate(module *m, cell *c, bool *created);
 predicate *thread_local_shadow(predicate *pr);
 void module_clear_tables(module *m);

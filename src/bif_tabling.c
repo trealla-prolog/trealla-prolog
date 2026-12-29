@@ -2872,12 +2872,11 @@ static bool tbl_directive_pred(query *q, predicate **prp)
 	// set_dynamic_in_db gets from p->m).
 
 	module *m = q->pl->m ? q->pl->m : q->st.m;
-	predicate *pr = find_predicate(m, &tmp);
 
 	// Declared before any clause exists is the normal case (it follows
 	// a ":- dynamic q/1"), so create rather than complain.
 
-	if (!pr) pr = create_predicate(m, &tmp, NULL);
+	predicate *pr = need_predicate(m, &tmp);
 
 	if (!pr)
 		return throw_error(q, p1, p1_ctx, "existence_error", "procedure");

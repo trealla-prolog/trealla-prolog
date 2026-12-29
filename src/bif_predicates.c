@@ -9837,11 +9837,40 @@ static bool dynamic_option(query *q, cell *o, pl_ctx o_ctx, bool *incremental)
 
 typedef enum { DECL_DYNAMIC, DECL_MULTIFILE, DECL_DISCONTIGUOUS } decl_kind;
 
-// One Spec of dynamic/1, multifile/1 or discontiguous/1 in module m: N/A, N//A, M:Spec, a conjunction or list of them,
-// and for dynamic Spec as Opts, walked in a loop. A caught throw returns true, so each part's result is passed on as
-// soon as it fails or threw.
+typedef enum { DECL_OK, DECL_STATIC, DECL_NO_MEMORY } decl_result;
 
-static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind kind, bool incremental)
+// Declares Name/Arity in m, whose lock the caller holds, so this doesn't throw
+
+static decl_result decl_one(query *q, module *m, cell *pn, unsigned arity, decl_kind kind, bool incremental)
+{
+	if (kind == DECL_MULTIFILE)
+		return set_multifile_in_db(m, C_STR(q, pn), arity) ? DECL_OK : DECL_NO_MEMORY;
+
+	if (kind == DECL_DISCONTIGUOUS)
+		return set_discontiguous_in_db(m, C_STR(q, pn), arity) ? DECL_OK : DECL_NO_MEMORY;
+
+	// A static predicate with clauses stays static, as in the directive; a tabled one's clauses are its worker's
+
+	cell key = pi_key(q, pn, arity);
+	predicate *pr = find_predicate(m, &key);
+
+	if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled)
+		return DECL_STATIC;
+
+	if (!(pr = set_dynamic_in_db(m, C_STR(q, pn), arity)))
+		return DECL_NO_MEMORY;
+
+	if (incremental)
+		set_incremental_in_db(pr);
+
+	return DECL_OK;
+}
+
+// One Spec of dynamic/1, multifile/1 or discontiguous/1 in module m, which pm named if given: N/A, N//A, M:Spec, a
+// conjunction or list of them, and for dynamic Spec as Opts, walked in a loop. A caught throw returns true, so each
+// part's result is passed on as soon as it fails or threw.
+
+static bool decl_spec(query *q, module *m, const cell *pm, cell *p1, pl_ctx p1_ctx, decl_kind kind, bool incremental)
 {
 	for (;;) {
 		p1 = deref(q, p1, p1_ctx);
@@ -9859,7 +9888,7 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 		cell *rhs = p1 + 1 + p1[1].num_cells;
 
 		if (is_named(p1, g_conjunction_s) || is_named(p1, g_dot_s)) {
-			bool ok = decl_spec(q, m, p1 + 1, p1_ctx, kind, incremental);
+			bool ok = decl_spec(q, m, pm, p1 + 1, p1_ctx, kind, incremental);
 
 			if (!ok || q->did_throw)
 				return ok;
@@ -9869,18 +9898,19 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 		}
 
 		if (is_named(p1, g_colon_s)) {
-			cell *pm = deref(q, p1 + 1, p1_ctx);
-			pl_ctx pm_ctx = q->latest_ctx;
+			cell *p = deref(q, p1 + 1, p1_ctx);
+			pl_ctx p_ctx = q->latest_ctx;
 
-			if (is_var(pm))
-				return throw_error(q, pm, pm_ctx, "instantiation_error", "not_sufficiently_instantiated");
+			if (is_var(p))
+				return throw_error(q, p, p_ctx, "instantiation_error", "not_sufficiently_instantiated");
 
-			if (!is_atom(pm))
-				return throw_error(q, pm, pm_ctx, "type_error", "atom");
+			if (!is_atom(p))
+				return throw_error(q, p, p_ctx, "type_error", "atom");
 
-			if (!(m = module_need(q->pl, C_STR(q, pm))))
-				return throw_error(q, pm, pm_ctx, "resource_error", "memory");
+			if (!(m = module_need(q->pl, C_STR(q, p))))
+				return throw_error(q, p, p_ctx, "resource_error", "memory");
 
+			pm = p;
 			p1 = rhs;
 			continue;
 		}
@@ -9922,28 +9952,22 @@ static bool decl_spec(query *q, module *m, cell *p1, pl_ctx p1_ctx, decl_kind ki
 		if (iso_builtin_pi(q, m, pn, arity))
 			return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
 
-		if (kind != DECL_DYNAMIC) {
-			predicate *pr = kind == DECL_MULTIFILE ? set_multifile_in_db(m, C_STR(q, pn), arity)
-				: set_discontiguous_in_db(m, C_STR(q, pn), arity);
+		// Another thread can destroy the module that was named, so it is found again and locked
 
-			return pr ? true : throw_error(q, p1, p1_ctx, "resource_error", "memory");
-		}
+		if (pm)
+			m = lock_module(m, pm);
+		else
+			prolog_lock_mod(q->pl, m);
 
-		// A static predicate with clauses stays static, as in the directive; a tabled one's clauses are its worker's
+		decl_result res = m ? decl_one(q, m, pn, arity, kind, incremental) : DECL_NO_MEMORY;
 
-		cell key = pi_key(q, pn, arity);
-		predicate *pr = find_predicate(m, &key);
+		if (m)
+			prolog_unlock_mod(q->pl, m);
 
-		if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled)
+		if (res == DECL_STATIC)
 			return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
 
-		if (!(pr = set_dynamic_in_db(m, C_STR(q, pn), arity)))
-			return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-
-		if (incremental)
-			set_incremental_in_db(pr);
-
-		return true;
+		return (res == DECL_OK) ? true : throw_error(q, p1, p1_ctx, "resource_error", "memory");
 	}
 }
 
@@ -9952,7 +9976,7 @@ static bool decl_specs(query *q, cell *p1, pl_ctx p1_ctx, decl_kind kind)
 	if (is_cyclic_term(q, p1, p1_ctx))
 		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
 
-	return decl_spec(q, q->st.m, p1, p1_ctx, kind, false);
+	return decl_spec(q, q->st.m, NULL, p1, p1_ctx, kind, false);
 }
 
 // multifile/1 as a goal takes what the directive takes, where conjunctions, lists and N//A failed, a negative or

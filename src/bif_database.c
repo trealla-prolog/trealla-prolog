@@ -703,7 +703,9 @@ static bool bif_sys_stateless_library_1(query *q)
 // or conjunction of them, or M:Spec. Each becomes dynamic, with the clauses
 // each thread asserts kept to itself (see thread_local_shadow()).
 
-static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
+// mc is the atom naming m, if it had one: another thread can destroy it before we have its lock
+
+static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const cell *mc)
 {
 	// A list or conjunction's tail is looped rather than recursed, so a long one can't exhaust the C stack
 
@@ -719,7 +721,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 
 		cell *h = c + 1, *t = h + h->num_cells;
 
-		bool ok = do_thread_local(q, h, c_ctx, m);
+		bool ok = do_thread_local(q, h, c_ctx, m, mc);
 
 		if (!ok || q->did_throw)		// a caught error comes back true
 			return ok;
@@ -743,7 +745,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 
 		cell *spec = c + 1;
 		spec += spec->num_cells;
-		return do_thread_local(q, spec, c_ctx, m2);
+		return do_thread_local(q, spec, c_ctx, m2, cm);
 	}
 
 	if (!is_interned(c) || (get_arity(c) != 2) || CMP_STRING_TO_CSTR(q, c, "/"))
@@ -780,7 +782,11 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 	key.val_off = new_atom(q->pl, src);
 	set_arity(&key, n);
 
-	prolog_lock_mod(q->pl, m);
+	if (!mc)
+		prolog_lock_mod(q->pl, m);
+	else
+		CHECKED(m = lock_module(m, mc));
+
 	predicate *pr = find_predicate(m, &key);
 
 	if (pr && !pr->is_dynamic && pr->head) {
@@ -807,7 +813,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m)
 static bool bif_thread_local_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	return do_thread_local(q, p1, p1_ctx, q->st.m);
+	return do_thread_local(q, p1, p1_ctx, q->st.m, NULL);
 }
 
 static bool bif_iso_retract_1(query *q)
