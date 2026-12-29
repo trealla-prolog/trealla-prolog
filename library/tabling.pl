@@ -19,7 +19,7 @@
 :- use_module(library(dcgs)).
 :- use_module(library(lists)).
 
-:- dynamic('$tabled'/1).
+:- dynamic('$tabled'/2).		% '$tabled'(Head, Module)
 :- dynamic('$tbl_moded_spec'/5).
 :- dynamic('$tbl_incremental_spec'/2).
 :- dynamic('$tbl_shared_spec'/2).
@@ -84,7 +84,7 @@ abolish_table_(Name//Arity) :-
 abolish_table_(Name/Arity) :-
 	atom(Name), integer(Arity), Arity >= 0, !,
 	functor(Test, Name, Arity),
-	(  '$tabled'(Test) ->
+	(  '$tabled'(Test, _) ->
 	   '$tbl_abolish'(Name, Arity)
 	;  % Silently doing nothing here hides a typo, and the caller
 	   % believes stale answers were dropped when they were not.
@@ -354,13 +354,13 @@ tnot(Goal) :-
 	tnot_goal(Goal, G),
 	functor(G, Name, Arity),
 	functor(Test, Name, Arity),
-	(  '$tabled'(Test) ->
+	(  '$tabled'(Test, M) ->
 	   true
 	;  tnot_culprit(Goal, Name/Arity, PI),
 	   throw(error(permission_error((tnot), non_tabled_procedure, PI), (tnot)/1))
 	),
 	current_prolog_flag(tabling, Flag),
-	tnot_(Flag, G, Name).
+	tnot_(Flag, G, M:Name).
 
 tnot_goal(Goal, _) :-
 	var(Goal), !,
@@ -379,8 +379,8 @@ tnot_culprit(M:_, PI, M:PI) :-
 	M \== user, !.
 tnot_culprit(_, PI, PI).
 
-tnot_(false, G, _) :-
-	\+ G.
+tnot_(false, G, M:_) :-
+	\+ M:G.
 tnot_(true, G, Name) :-
 	'$tbl_variant_table'(G, T, S),
 	tnot_status_(S, T, G, Name).
@@ -393,14 +393,15 @@ tnot_status_(active, T, _, _) :-
 	tnot_incomplete_(A, T).
 % A copy of start_tabling_(fresh, ...) that negates where that one
 % answers: kept apart so the positive path gains no frame per level.
-tnot_status_(fresh, T, G, Name) :-
+tnot_status_(fresh, T, G, M:Name) :-
 	(  '$tbl_has_specs' ->
 	   apply_table_specs(G, T)
 	;  true
 	),
 	G =.. [_|Args],
 	atom_concat(Name, ' tabled', WrapName),
-	Worker =.. [WrapName|Args],
+	Worker0 =.. [WrapName|Args],
+	Worker = M:Worker0,
 	'$tbl_push_scc'(T),
 	'$call_cleanup'(( '$tbl_set_status'(T, active),
 	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
@@ -484,7 +485,7 @@ answer_residual(Goal0, Residual) :-
 	),
 	functor(Goal, Name, Arity),
 	functor(Test, Name, Arity),
-	(  '$tabled'(Test) -> true
+	(  '$tabled'(Test, _) -> true
 	;  throw(error(permission_error(answer_residual, non_tabled_procedure, Goal0), answer_residual/2))
 	),
 	'$tbl_handles'(Hs0),
@@ -622,7 +623,7 @@ residual_goal(G) :-
 % false. Tabled by hand, since this library's own clauses load before
 % its term_expansion does.
 
-'$tabled'(undefined).
+'$tabled'(undefined, tabling).
 
 undefined :-
 	start_tabling(undefined, 'undefined tabled').
@@ -636,7 +637,7 @@ undefined :-
 '$tbl_pred_modes'(Head, Modes) :-
 	functor(Head, Name, Arity),
 	functor(Test, Name, Arity),
-	'$tabled'(Test), !,
+	'$tabled'(Test, _), !,
 	findall(M, tbl_pred_mode(Name, Arity, M), Modes).
 
 tbl_pred_mode(_, _, variant).
@@ -648,7 +649,7 @@ tbl_pred_mode(Name, Arity, shared) :- '$tbl_shared_spec'(Name, Arity).
 rename_head(Head, NewHead) :-
 	functor(Head, Name, Arity),
 	functor(Test, Name, Arity),
-	'$tabled'(Test),
+	'$tabled'(Test, _),
 	atom_concat(Name, ' tabled', WrapName),
 	Head =.. [_|Args],
 	NewHead =.. [WrapName|Args].
@@ -669,7 +670,7 @@ wrappers(Name//Arity) -->
 wrappers(Name/Arity) -->
 	{ atom(Name), integer(Arity), Arity >= 0,
 	  functor(Test, Name, Arity),
-	  '$tabled'(Test), ! },
+	  '$tabled'(Test, _), ! },
 	[].
 wrappers(Name/Arity) -->
 	{ atom(Name), integer(Arity), Arity >= 0, !,
@@ -677,12 +678,15 @@ wrappers(Name/Arity) -->
 	  functor(Head, Name, Arity),
 	  atom_concat(Name, ' tabled', WrapName),
 	  Head =.. [Name|Args],
-	  WrappedHead =.. [WrapName|Args] },
+	  WrappedHead =.. [WrapName|Args],
+	  loading_module(M) },
 	% The wrapper rule must precede the '$tabled' marker: each emitted
 	% element is itself term_expanded, and once the marker is asserted
 	% the rename rule would rewrite the wrapper's own head.
+	%
+	% The worker is found in the module the wrapper is loaded into, see process_clause().
 	[ (Head :- tabling:start_tabling(Head, WrappedHead)),
-	  tabling:'$tabled'(Head) ].
+	  tabling:'$tabled'(Head, M) ].
 
 % ":- table Spec as Options" takes `incremental` and `shared`; anything else is a domain_error, not silently ignored.
 %
@@ -800,7 +804,7 @@ wrappers(Spec) -->
 	{ table_mode_spec(Spec), !,
 	  functor(Spec, Name, Arity),
 	  functor(Test, Name, Arity) },
-	(  { '$tabled'(Test) } ->
+	(  { '$tabled'(Test, _) } ->
 	   []
 	;  { Spec =.. [Name|SpecArgs],
 	     table_modes(SpecArgs, 1, Modes) },
@@ -853,7 +857,13 @@ mode_pred(PI, N, Kind, M:Name) :-
 	;  N0 == N -> true
 	;  throw(error(domain_error(Kind, N0), (table)/1))
 	),
-	(  prolog_load_context(module, M) -> true ; M = user ).
+	loading_module(M).
+
+loading_module(M) :-
+	prolog_load_context(module, M),
+	M \== tabling,					% as it is when a program expands the directive itself, with expand_term/2
+	!.
+loading_module(user).
 
 % Mask has a bit per moded argument. C does a single first, last, min or
 % max itself and leaves the rest to '$tbl_moded_join'.
@@ -881,9 +891,10 @@ moded_wrapper(Name, Arity, Modes) -->
 	  WrappedHead =.. [WrapName|Args],
 	  findall(P, member(P-_, Modes), Ps),
 	  moded_args(Ps, Head, Vs),
-	  vars_test(Vs, Test) },
+	  vars_test(Vs, Test),
+	  loading_module(M) },
 	[ (Head :- (Test -> true ; tabling:moded_unbound(Vs, Name/Arity)), tabling:start_tabling(Head, WrappedHead)),
-	  tabling:'$tabled'(Head) ].
+	  tabling:'$tabled'(Head, M) ].
 
 moded_args([], _, []).
 moded_args([P|Ps], Head, [V|Vs]) :-
