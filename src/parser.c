@@ -1394,7 +1394,7 @@ static void quad_record(parser *p, cell *ad)
 
 	set_dynamic_in_db(m, "$quad", 6);
 
-	if (assertz_to_db(m, total_vars, tmp, true) == NULL) {
+	if (!assertz_to_db(m, total_vars, tmp, true)) {
 		fprintf(stderr, "Warning: could not record quad, %s:%d\n", get_loaded(m, m->filename), m->quad_line_num);
 		cell *c = tmp;
 
@@ -5822,9 +5822,18 @@ static bool process_term(parser *p, cell *p1)
 		set_arity(h, 0);
 	}
 
-	rule *r;
+	module *lm = lock_clause_module(p->m, p1);
+	rule *r = lm ? clause_to_db(p->m, lm, p->cl->num_vars, p1, consulting, false) : NULL;
 
-	if ((r = assertz_to_db(p->m, p->cl->num_vars, p1, consulting)) == NULL) {
+	if (r) {
+		r->line_num_start = p->line_num_start;
+		r->line_num_end = p->line_num;
+	}
+
+	if (lm)
+		prolog_unlock_mod(p->pl, lm);
+
+	if (!r) {
 		if ((!p->do_read_term) && 0)
 			printf("Error: assertion failed '%s', %s:%d\n", SB_cstr(p->token), get_loaded(p->m, p->m->filename), p->line_num);
 
@@ -5832,8 +5841,6 @@ static bool process_term(parser *p, cell *p1)
 		return false;
 	}
 
-	r->line_num_start = p->line_num_start;
-	r->line_num_end = p->line_num;
 	p->line_num_start = 0;
 	return true;
 }

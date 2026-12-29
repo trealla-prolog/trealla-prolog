@@ -1,6 +1,7 @@
 % Threads in different modules changing one predicate. A change took the lock of the module it was made from, not of the
 % predicate's own, so two could be made at once: most of 80,000 asserts were lost, and retract/1 went round a
-% broken chain for ever. And erase/1 took no lock, so two threads could both erase a clause.
+% broken chain for ever. And erase/1 took no lock, so two threads could both erase a clause. assertz/2 used its clause
+% after another thread could free it.
 
 :- initialization(main).
 :- use_module(library(sandbox)).
@@ -51,6 +52,9 @@ kept(N) :-
 	forall(between(1, 1000, I), assertz(k(old(I)))),
 	run([forall(between(1, 30000, I), assertz(k(new(I)))), forall(between(1, N, _), consult(File))]),
 	delete_file(File).
+
+with_ref(N) :- forall(between(1, N, I), ( assertz(job(I), R), R \== I )), assertz(stop).
+take_all :- repeat, ( stop -> Last = true ; Last = fail ), ( retract(job(_)), fail ; Last ), !.
 
 into(M, I) :- repeat, ( between(1, 50, K), assertz(M:f(K, I)), fail ; stop ), !.
 destroy(M, N) :- forall(between(1, N, _), '$destroy_module'(M)), assertz(stop).
@@ -131,6 +135,10 @@ t(kept) :-
 t(new_modules) :-
 	run([new_modules(1), new_modules(2), new_modules(3), new_modules(4)]),
 	findall(K-I, ( between(1, 400, K), atomic_concat(new_, K, M), M:n(I) ), L), report(new_modules, L).
+t(reference) :-
+	retractall(job(_)),
+	threaded([take_all, take_all, with_ref(30000)]),
+	findall(J, job(J), L), report(reference, L).
 t(destroy) :-
 	threaded([into(sh, 1), into(sh, 2), destroy(sh, 2000)]), write('destroy: done'), nl.
 t(temporary) :-

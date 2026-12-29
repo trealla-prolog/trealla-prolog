@@ -1115,9 +1115,9 @@ static bool throw_expansion_error(query *q, parser *p, cell *tmp)
 	return throw_error(q, tmp, q->st.cur_ctx, "syntax_error", desc);
 }
 
-// Compiles the clause copied into tmp and stores it first or last. *rp, when given, is the new rule, and stays NULL if this threw.
+// Compiles the clause copied into tmp and stores it first or last. ref, when given, is set to its reference, unless this threw.
 
-static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
+static bool assert_clause(query *q, cell *tmp, bool at_front, cell *ref)
 {
 	pl_idx num_cells = tmp->num_cells;
 	parser *p = parser_create_sized(q->st.m, num_cells);
@@ -1160,8 +1160,14 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 		}
 	}
 
-	rule *r = at_front ? asserta_to_db(q->st.m, p->cl->num_vars, p->cl->cells, false)
-		: assertz_to_db(q->st.m, p->cl->num_vars, p->cl->cells, false);
+	module *lm = lock_clause_module(q->st.m, p->cl->cells);
+	rule *r = lm ? clause_to_db(q->st.m, lm, p->cl->num_vars, p->cl->cells, false, at_front) : NULL;
+
+	if (r && ref)
+		make_clause_ref(r, ref);
+
+	if (lm)
+		prolog_unlock_mod(q->pl, lm);
 
 	p->cl->cidx = 0;
 
@@ -1184,10 +1190,6 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, rule **rp)
 	}
 
 	parser_destroy(p);
-
-	if (rp)
-		*rp = r;
-
 	return true;
 }
 
@@ -1361,14 +1363,12 @@ static bool do_asserta_2(query *q)
 
 	tbl_worker_head(q, get_head(tmp));
 
-	rule *r = NULL;
-	bool ok = assert_clause(q, tmp, true, &r);
+	cell ref = {0};
+	bool ok = assert_clause(q, tmp, true, &ref);
 
-	if (!r)
+	if (is_empty(&ref))
 		return ok;
 
-	cell ref;
-	make_clause_ref(r, &ref);
 	ok = unify(q, p2, p2_ctx, &ref, q->st.cur_ctx);
 	unshare_cell(&ref);
 	return ok;
@@ -1440,14 +1440,12 @@ static bool do_assertz_2(query *q)
 
 	tbl_worker_head(q, get_head(tmp));
 
-	rule *r = NULL;
-	bool ok = assert_clause(q, tmp, false, &r);
+	cell ref = {0};
+	bool ok = assert_clause(q, tmp, false, &ref);
 
-	if (!r)
+	if (is_empty(&ref))
 		return ok;
 
-	cell ref;
-	make_clause_ref(r, &ref);
 	ok = unify(q, p2, p2_ctx, &ref, q->st.cur_ctx);
 	unshare_cell(&ref);
 	return ok;

@@ -3735,9 +3735,9 @@ module *lock_module(module *m, const cell *c)
 }
 
 // The module clause p1 goes in, locked: its head's M: if it has one, made if there is none, as in SWI, else m. NULL if
-// out of memory.
+// out of memory. The caller holds the lock while it uses the clause, which another thread could retract and free.
 
-static module *lock_clause_module(module *m, cell *p1)
+module *lock_clause_module(module *m, cell *p1)
 {
 	const cell *c = is_check_directive(p1) ? NULL : get_head(p1);
 
@@ -3846,28 +3846,26 @@ static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 	return r;
 }
 
-// Under the lock of the module it goes in, not of the one asserting it, or threads in two modules can break its chain.
+// m is the module asserting it, and lm the one it goes in, which lock_clause_module() gave and has locked: with m's lock
+// instead, threads in two modules could break a predicate's chain.
 
-static rule *clause_to_db(module *m, unsigned num_vars, cell *p1, bool consulting, bool at_front)
+rule *clause_to_db(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting, bool at_front)
+{
+	return at_front ? asserta_to_db_(m, lm, num_vars, p1, consulting) : assertz_to_db_(m, lm, num_vars, p1, consulting);
+}
+
+// False if it couldn't be. Its clause isn't returned, as another thread could have freed it.
+
+bool assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
 {
 	module *lm = lock_clause_module(m, p1);
 
 	if (!lm)
-		return NULL;
+		return false;
 
-	rule *r = at_front ? asserta_to_db_(m, lm, num_vars, p1, consulting) : assertz_to_db_(m, lm, num_vars, p1, consulting);
+	const bool ok = clause_to_db(m, lm, num_vars, p1, consulting, false) != NULL;
 	prolog_unlock_mod(m->pl, lm);
-	return r;
-}
-
-rule *asserta_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
-{
-	return clause_to_db(m, num_vars, p1, consulting, true);
-}
-
-rule *assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
-{
-	return clause_to_db(m, num_vars, p1, consulting, false);
+	return ok;
 }
 
 static bool remove_from_predicate(module *m, predicate *pr, rule *r)
@@ -4110,10 +4108,11 @@ static void drop_kept(module *m)
 static void restore_kept(module *m)
 {
 	kept_clause *k;
+	prolog_lock_mod(m->pl, m);
 
 	while ((k = m->kept_head) != NULL) {
 		m->kept_head = k->next;
-		rule *r = assertz_to_db(m, k->num_vars, k->cells, false);
+		rule *r = clause_to_db(m, m, k->num_vars, k->cells, false, false);
 
 		if (r)
 			r->filename = k->filename;
@@ -4124,6 +4123,7 @@ static void restore_kept(module *m)
 	}
 
 	m->kept_tail = NULL;
+	prolog_unlock_mod(m->pl, m);
 }
 
 static bool unload_realfile(module *m, const char *filename, bool keep)
