@@ -435,7 +435,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	pr->needs_index = pr->has_rules = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
 	pr->is_var_in_head = pr->is_var_in_first_arg = pr->is_open_first_arg = pr->is_var_in_idx2_arg = false;
 	pr->is_iso = pr->is_dirty = pr->is_incremental = pr->sig_custom = pr->is_static_noted = pr->is_bif_override = false;
-	pr->sig_chosen = pr->has_unique = pr->is_tabled = pr->tbl_specs = false;
+	pr->sig_chosen = pr->has_unique = pr->is_tabled = pr->tbl_specs = pr->is_tbl_worker = false;
 	pr->tbl_worker = 0;
 	pr->is_revived = is_revived;
 	pr->is_dynamic = is_dynamic;
@@ -1689,7 +1689,10 @@ static void set_tabled_in_db(predicate *pr, const cell *goal)
 	if (specs && is_structure(specs) && is_named(specs + 1, g_true_s))
 		m->pl->tbl_incremental = true;
 
-	tbl_worker_of(pr);
+	predicate *w = tbl_worker_of(pr);
+
+	if (w)
+		w->is_tbl_worker = true;
 
 	if (pr->is_multifile)
 		set_multifile_in_db(m, C_STR(m, &pr->key), get_arity(&pr->key));
@@ -2839,6 +2842,7 @@ static bool check_not_multifile(module *m, predicate *pr, rule *r)
 				fprintf(stderr, "Warning: overwriting '%s'/%u\n", C_STR(m, &pr->key), get_arity(&pr->key));
 
 			detach_clauses(pr);			// code from the old file may still be running
+			tabling_reloaded(m->pl);
 			pr->is_processed = false;
 			pr->is_reload = false;
 			pr->alias = NULL;
@@ -3262,7 +3266,8 @@ static const char *clause_filename(const module *m)
 	return g_moved ? g_moved->filename : load_filename(m);
 }
 
-// A predicate that is now tabled: its clauses are put in its worker, their own files' still. With process they are of a module that isn't being loaded, which would do it.
+// A predicate that is now tabled or no longer: its clauses are put in its worker, or its worker's in it, their own files'
+// still. With process they are of a module that isn't being loaded, which would do it.
 
 static void move_clauses(predicate *from, predicate *to, bool process)
 {
@@ -4774,14 +4779,29 @@ struct kept_clause_ {
 	kept_clause *next;
 	module *m;
 	const char *filename;
+	pl_idx tabled;						// the predicate it is of, if a table's worker's, else ERR_IDX
 	unsigned num_vars;
 	cell cells[];
 };
+
+static pl_idx tabled_name(module *m, const predicate *worker)
+{
+	const char *name = C_STR(m, &worker->key);
+	const size_t len = strlen(name) - strlen(" tabled");
+	char *tmpbuf = TPL_strdup(name);
+	ENSURE(tmpbuf);
+	tmpbuf[len] = 0;
+	const pl_idx off = new_atom(m->pl, tmpbuf);
+	TPL_free(tmpbuf);
+	return off;
+}
 
 // A copy of each live clause of pr that filename did not put there, asserted or from another file
 
 static void keep_clauses(load *l, module *m, predicate *pr, const char *filename)
 {
+	const pl_idx tabled = pr->is_tbl_worker ? tabled_name(m, pr) : ERR_IDX;
+
 	for (rule *r = pr->head; r; r = r->next) {
 		if (r->dbgen_retracted || (r->filename && !strcmp(r->filename, filename)))
 			continue;
@@ -4794,6 +4814,7 @@ static void keep_clauses(load *l, module *m, predicate *pr, const char *filename
 
 		dup_cells(k->cells, r->cl.cells, num_cells);
 		k->m = m;
+		k->tabled = tabled;
 		k->filename = r->filename;
 		k->num_vars = r->cl.num_vars;
 		k->next = NULL;
@@ -4807,6 +4828,28 @@ static void keep_clauses(load *l, module *m, predicate *pr, const char *filename
 	}
 }
 
+// If the file tables the predicate of a clause it kept now, or doesn't any more, the clause goes with its others
+
+static void rename_kept(kept_clause *k)
+{
+	if (table_goal(k->m, get_body(k->cells)))
+		return;
+
+	cell *h = get_head(k->cells);
+	cell key = *h;
+
+	if (k->tabled != ERR_IDX)
+		key.val_off = k->tabled;
+
+	const predicate *pr = find_predicate(k->m, &key);
+	const pl_idx name = pr && pr->is_tabled ? pr->tbl_worker : key.val_off;
+
+	if (h->val_off != name) {
+		h->val_off = name;
+		h->match = NULL;
+	}
+}
+
 // After the file's own, as SWI's reload leaves them
 
 static void restore_kept(load *l)
@@ -4816,6 +4859,7 @@ static void restore_kept(load *l)
 	while ((k = l->kept_head) != NULL) {
 		l->kept_head = k->next;
 		prolog_lock_mod(k->m->pl, k->m);
+		rename_kept(k);
 		rule *r = clause_to_db(k->m, k->m, k->num_vars, k->cells, false, false);
 
 		if (r)
@@ -4830,6 +4874,24 @@ static void restore_kept(load *l)
 	l->kept_tail = NULL;
 }
 
+// The wrapper filename gave another file's predicate, dynamic or multifile, for it to be tabled again or not
+
+static bool drop_wrapper(predicate *pr, const char *filename)
+{
+	if (!pr->is_tabled)
+		return false;
+
+	for (rule *r = pr->head; r; r = r->next) {
+		if (!r->dbgen_retracted && r->filename && !strcmp(r->filename, filename) && table_goal(pr->m, get_body(r->cl.cells))) {
+			retract_from_db(r);
+			pr->is_tabled = pr->tbl_specs = false;
+			return true;
+		}
+	}
+
+	return false;
+}
+
 // With l, a reload, it puts back what was asserted into the file's dynamic predicates since
 
 static void unload_realfile(module *m, const char *filename, load *l)
@@ -4837,14 +4899,19 @@ static void unload_realfile(module *m, const char *filename, load *l)
 	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
 	unsigned num_kept = 0, max_kept = 0;
+	bool any = false;
 	prolog_lock_mod(m->pl, m);				// a reader enters under it, so none comes in once a predicate is found to have none
 
 	for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr)) {
-		if (pr->filename && strcmp(pr->filename, filename))
+		if (pr->filename && strcmp(pr->filename, filename)) {
+			any |= drop_wrapper(pr, filename);
 			continue;
+		}
 
 		if (l && pr->is_dynamic && !pr->is_thread_local && !pr->is_abolished)
 			keep_clauses(l, m, pr, filename);
+
+		any |= pr->head != NULL;
 
 		const uint64_t k = property_key(m, C_STR(m, &pr->key), get_arity(&pr->key));
 
@@ -4892,9 +4959,26 @@ static void unload_realfile(module *m, const char *filename, load *l)
 	for (unsigned i = 0; i < num_kept; i++)
 		rerecord_properties(kept[i]);
 
+	// One this file tabled, but not its clauses, has them back, if only until this file tables it again
+
+	for (predicate *w = list_front(&m->predicates); w; w = list_next(w)) {
+		if (!w->is_tbl_worker || w->is_abolished || !w->head)
+			continue;
+
+		cell key = w->key;
+		key.val_off = tabled_name(m, w);
+		predicate *pr = need_predicate(m, &key);
+
+		if (pr && !pr->is_tabled && !pr->is_thread_local)
+			move_clauses(w, pr, false);
+	}
+
 	prolog_unlock_mod(m->pl, m);
 	TPL_free(kept);
 	set_unloaded(m, filename);
+
+	if (any)
+		tabling_reloaded(m->pl);
 }
 
 // Search order for a consulted name that may or may not carry an
@@ -5193,6 +5277,7 @@ static module *load_source(module *m, const char *filename, bool including, bool
 
 	bool waited = false;
 	load *l = load_begin(m, including ? NULL : realbuf, init, &waited);
+	const unsigned reloads = m->pl->tbl_reloads;
 	module *save_m = m;
 
 	// Another thread has just read it, so it is loaded, as in SWI, even for consult/1
@@ -5214,6 +5299,10 @@ static module *load_source(module *m, const char *filename, bool including, bool
 		save_m = load_realfile(l, realbuf, filename, including, reload);
 
 	restore_kept(l);
+
+	if (reloads != m->pl->tbl_reloads)
+		tabling_reloaded(m->pl);				// again, as a table made meanwhile, on another thread too, is of half the file
+
 	load_end(l);
 	TPL_free(realbuf);
 	return save_m;

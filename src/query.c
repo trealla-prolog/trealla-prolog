@@ -4012,12 +4012,14 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 // been revived in a module that took its place (see module_empty()), so
 // such a one is only good when its module is the one running. Others are
 // left alone: library code runs in its caller's module and relies on what
-// it cached from its own. pr->m is only compared, never followed: a
-// builtin's cell holds its bif here, which the caller searches past anyway.
+// it cached from its own. So is a table's worker, called from module
+// tabling, as the wrapper that names it went with its module. pr->m is only
+// compared, never followed: a builtin's cell holds its bif here, which the
+// caller searches past anyway.
 
 static inline bool match_in_view(const query *q, const predicate *pr)
 {
-	return !pr->is_revived || (pr->m == q->st.m);
+	return !pr->is_revived || (pr->m == q->st.m) || pr->is_tbl_worker;
 }
 
 // search_predicate(), kept with the goals bind_goal() looked up
@@ -4370,7 +4372,7 @@ bool match_head(query *q)
 		// One abolished and since redefined is cached afresh, or every call here would search for it.
 
 		if (pr && pr->is_abolished) {
-			if ((pr = search_predicate(q->st.m, c)) != NULL)
+			if ((pr = search_predicate(pr->is_tbl_worker ? pr->m : q->st.m, c)) != NULL)
 				c->match = pr;
 		} else if (pr && !match_in_view(q, pr))
 			pr = search_predicate(q->st.m, c);

@@ -608,6 +608,7 @@ struct predicate_ {
 	bool has_unique:1;					// check_unique() marked a clause, which an append may make stale
 	bool is_tabled:1;					// its clauses are its worker's, tbl_worker (see tbl_worker_of())
 	bool tbl_specs:1;					// and its wrapper gives start_tabling/3 the table's modes and options
+	bool is_tbl_worker:1;				// a wrapper calls it, from module tabling
 	pl_idx tbl_worker;
 	uint64_t last_modified;
 };
@@ -1742,6 +1743,7 @@ struct prolog_ {
 	bool float_concise:1;		// float_representation_concise flag: 1.0e15, not 1.0e+15
 	bool debug_info;			// generate_debug_info flag: kept for SWI code that sets and restores it, means nothing here
 	void *tbl_shared;
+	pl_atomic unsigned tbl_reloads;	// tables made before the latest are of what a file loaded again has replaced
 	bool tbl_incremental;			// an "as incremental" table is declared
 	bool tbl_dynamic;				// a tabled predicate is dynamic, so the database goes to its worker
 
@@ -1778,6 +1780,7 @@ extern void tbl_note_predicate_dep(query *q, predicate *pr, bool called);
 extern bool tbl_update_refused(query *q, predicate *pr);
 extern bool tbl_answer_undefined(query *q);
 extern bool tbl_busy(query *q);
+extern void tabling_reloaded(prolog *pl);
 
 extern unsigned g_max_os_threads;
 extern unsigned g_cpu_count_performance;

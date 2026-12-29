@@ -623,6 +623,7 @@ static bool bif_sys_destroy_module_1(query *q)
 
 	bury_module(q->pl, m);
 	prolog_unlock_mod(q->pl, m);
+	tabling_reloaded(q->pl);			// the next to take its place has its id, and so its tables
 	return true;
 }
 
@@ -918,6 +919,7 @@ static bool bif_iso_retractall_1(query *q)
 static void abolish_predicate(query *q, predicate *pr, bool hard)
 {
 	prolog_lock_mod(q->pl, pr->m);
+	predicate *worker = tbl_worker_of(pr);			// where a tabled one's clauses are
 
 	if (pr->is_dynamic) {
 		for (rule *r = pr->head; r; r = r->next)
@@ -925,7 +927,7 @@ static void abolish_predicate(query *q, predicate *pr, bool hard)
 	} else
 		detach_clauses(pr);			// static, as destroy_module/1 finds, with no readers counted
 
-	pr->is_processed = false;
+	pr->is_processed = pr->is_tabled = pr->tbl_specs = false;
 
 	if (hard) {
 		pr->is_abolished = true;
@@ -936,6 +938,11 @@ static void abolish_predicate(query *q, predicate *pr, bool hard)
 		reclaim_predicate(q, pr);
 
 	prolog_unlock_mod(q->pl, pr->m);
+
+	if (worker) {
+		abolish_predicate(q, worker, hard);
+		tabling_reloaded(q->pl);
+	}
 }
 
 bool do_abolish(query *q, cell *c_orig, cell *c_pi, bool hard)

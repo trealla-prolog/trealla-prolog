@@ -882,6 +882,8 @@ typedef struct {
 
 	bool wfs;
 
+	unsigned reloads;		// pl->tbl_reloads when these tables were begun
+	unsigned hidden;		// and when those complete were last hidden from a leader
 	tbl_variants variants;
 	table *all_tables, *wl_head, *fresh_head;
 	bool leader;
@@ -943,6 +945,7 @@ static tbl_state *tbl(query *q)
 		if (!s) return NULL;
 		s->generation = 1;
 		s->scc_next_id = 1;
+		s->reloads = s->hidden = q->pl->tbl_reloads;
 		*home = s;
 	}
 
@@ -2239,6 +2242,13 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 
 	acquire_lock(&sh->guard);
 
+	// Of what a file loaded again since has replaced
+
+	if (s->reloads != q->pl->tbl_reloads) {
+		release_lock(&sh->guard);
+		return;
+	}
+
 	// Someone else got there first with this variant.
 
 	// The stored image is detached, so bring it back onto the heap
@@ -2762,6 +2772,37 @@ bool tbl_update_refused(query *q, predicate *pr)
 	return false;
 }
 
+static unsigned tbl_abolish(tbl_state *s, const module *m, pl_idx functor, unsigned arity);
+static void tbl_reset(tbl_state *s);
+
+// Tables made before a file was loaded again may be of what it replaced, so they go, as those SWI finds to depend on it
+// do. While a leader runs its own complete ones are only found no more.
+
+static void tbl_check_reloads(query *q, tbl_state *s)
+{
+	const unsigned reloads = q->pl->tbl_reloads;
+
+	if (s->reloads == reloads)
+		return;
+
+	if (s->in_use) {
+		for (table *t = s->hidden != reloads ? s->all_tables : NULL; t; t = t->all_next) {
+			if ((t->status == TBL_COMPLETE) && t->leaf) {
+				t->leaf->value = NULL;
+				t->leaf = NULL;
+			}
+		}
+
+		s->hidden = reloads;
+		return;
+	}
+
+	s->reloads = reloads;
+	s->generation++;
+	tbl_abolish(s, NULL, 0, 0);
+	tbl_reset(s);
+}
+
 // The module of a tabled call's predicate, from the worker to run for it: M:Goal, or a goal its wrapper is bound to
 
 static module *tbl_worker_module(query *q, cell *c, pl_ctx ctx)
@@ -2788,6 +2829,7 @@ static bool bif_tbl_variant_table_4(query *q)
 	GET_NEXT_ARG(p3,any);
 
 	tbl_intern_atoms(q);
+	tbl_check_reloads(q, s);
 	module *m = tbl_worker_module(q, pw, pw_ctx);
 
 	// Item 4: a published table answers this variant already. Take it
@@ -4641,6 +4683,15 @@ static void tbl_clear_all(tbl_state *s)
 	tbl_reset(s);
 }
 
+// A file's clauses have gone, for it to be loaded again or not: tables may be of them, directly or not. Published ones
+// go now, and each thread's own as it next looks (tbl_check_reloads()).
+
+void tabling_reloaded(prolog *pl)
+{
+	pl->tbl_reloads++;
+	tbl_shared_retire_all(pl);
+}
+
 static void tbl_state_free(tbl_state *s)
 {
 	tbl_clear_all(s);
@@ -4782,6 +4833,7 @@ static bool bif_tbl_handles_1(query *q)
 	CHECKED(s);
 
 	GET_FIRST_ARG(p1,var);
+	tbl_check_reloads(q, s);
 	CHECKED(init_tmp_heap(q));
 	cell tmp;
 
