@@ -10,6 +10,8 @@ included directory = load_context
 included module = user
 included dialect = trealla
 included no_such_key: fails
+directive module, asked in another = user
+term_expansion module, asked in another = user
 term_expansion source = 'load_context.pl'
 term_expansion file = 'load_context.pl'
 term_expansion directory = sundry

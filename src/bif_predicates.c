@@ -10031,7 +10031,7 @@ static bool bif_prolog_load_context_2(query *q)
 	// As in SWI, module and dialect hold at any time; the others only while a file loads
 
 	if (!strcmp(key, "module"))
-		val = q->st.m->name;
+		val = g_load_module ? g_load_module->name : q->st.m->name;
 	else if (!strcmp(key, "dialect"))
 		val = "trealla";
 	else if (!strcmp(key, "source"))

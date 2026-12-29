@@ -843,6 +843,16 @@ static bool declares_iso_builtin(parser *p, cell *c_name, unsigned arity)
 	return true;
 }
 
+// For a directive or an expansion hook: prolog_load_context/2 gives p's module, whichever module asks
+
+static void execute_loading(const parser *p, query *q, cell *goal, unsigned num_vars)
+{
+	const module *save = g_load_module;
+	g_load_module = p->m;
+	execute(q, goal, num_vars);
+	g_load_module = save;
+}
+
 // Runs a directive's goal, distinguishing a goal that raised from one
 // that merely failed so the two can be reported differently...
 
@@ -860,7 +870,7 @@ static bool goal_run_reporting(parser *p, cell *goal, bool *raised)
 		return false;
 	}
 
-	execute(q, goal, p->cl->num_vars);
+	execute_loading(p, q, goal, p->cl->num_vars);
 	bool ok = (q->retry == QUERY_OK);
 
 	if (!ok)
@@ -888,7 +898,7 @@ static bool goal_run(parser *p, cell *goal)
 		return false;
 	}
 
-	execute(q, goal, p->cl->num_vars);
+	execute_loading(p, q, goal, p->cl->num_vars);
 
 	if (q->retry != QUERY_OK) {
 		query_destroy(q);
@@ -3481,7 +3491,7 @@ static bool term_expansion_once(parser *p, bool *fixpoint)
 	num_cells += c->num_cells;
 	make_ref(tmp+num_cells++, p->cl->num_vars, 0);
 	make_end(tmp+num_cells);
-	execute(q, tmp, p->cl->num_vars+1);
+	execute_loading(p, q, tmp, p->cl->num_vars+1);
 
 	// A builtin's error leaves retry at QUERY_OK, so it was taken as an expansion to an unbound term, and the load
 	// stopped with an instantiation error
@@ -3810,7 +3820,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	}
 
 	process_clause(p2->m, p2->cl);
-	execute(q, p2->cl->cells, p2->cl->num_vars);
+	execute_loading(p, q, p2->cl->cells, p2->cl->num_vars);
 	SB_free(s);
 	s_in_goal_expansion = false;
 

@@ -1900,6 +1900,7 @@ extern pl_thread_local bool g_assert_oom;
 
 // For prolog_load_context/2: the file being loaded and the one being read, NULL outside loading and, as in SWI, its initialization goals
 extern pl_thread_local const char *g_load_source, *g_load_file;
+extern pl_thread_local const module *g_load_module;
 
 // What a relative file name in m resolves against: the file being read, else m's own
 

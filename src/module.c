@@ -3888,13 +3888,16 @@ static void run_initialization_goals(parser *p)
 	SB(src);
 	SB_sprintf(src, "sys_forall(%s:retract(('$directive'(initialization(__G_)))), (once(__G_); format('Error: ~w~n', [__G_])))", p->m->name);
 	const char *save_source = g_load_source, *save_file = g_load_file;
+	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;
+	g_load_module = NULL;
 
 	if (run(p, SB_cstr(src), false, NULL, 0))
 		p->pl->status = false;
 
 	g_load_source = save_source;
 	g_load_file = save_file;
+	g_load_module = save_module;
 	SB_free(src);
 	p->m->run_init = false;
 }
@@ -4159,6 +4162,7 @@ static const char *g_src_suffixes[] = {
 
 pl_thread_local const char *g_load_base;
 pl_thread_local const char *g_load_source, *g_load_file;
+pl_thread_local const module *g_load_module;		// whose directive or expansion hook is being run
 
 #if TPL_FEATURE_FILESYSTEM
 // The real path of the source file a consulted name means, ~ expanded and the suffixes tried in order, or NULL
