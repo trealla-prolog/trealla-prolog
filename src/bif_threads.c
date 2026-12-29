@@ -495,6 +495,7 @@ void threads_destroy(prolog *pl)
 		sched_destroy(t);
 		gvars_destroy(t);
 		thread_free_leftovers(t);
+		TPL_free(t->in_loads);
 		TPL_free(t);
 	}
 
@@ -504,6 +505,7 @@ void threads_destroy(prolog *pl)
 		sched_destroy(t);
 		gvars_destroy(t);
 		thread_free_leftovers(t);
+		TPL_free(t->in_loads);
 		TPL_free(t);
 	}
 
@@ -842,7 +844,7 @@ void suspend_thread(thread *t, int ms)
 	pthread_mutex_unlock(&t->mutex);
 }
 
-static void resume_thread(thread *t)
+void resume_thread(thread *t)
 {
 	pthread_mutex_lock(&t->mutex);
 	pthread_cond_broadcast(&t->cond);
@@ -1815,6 +1817,7 @@ static bool bif_thread_create_3(query *q)
 		g_atom_pins++;					// text of an atom is read without a lock
 
 	q->pl->is_multithreaded = true;
+	load_inherit(t);
 	t->q->inherited = inherit_capture(q);	// made inside with_output_to/2, it writes into that as in SWI
 
 	if (pthread_create((pthread_t*)&t->id, &sa, (void*)start_routine_thread_create, (void*)t) != 0) {

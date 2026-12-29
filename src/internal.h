@@ -1122,6 +1122,11 @@ struct thread_ {
 	gvar_store gvars;						// b_setval/nb_setval, this thread's own
 	predicate **tl_shadows, **tl_origs;		// this thread's shadows of thread_local/1 predicates, and theirs
 	unsigned tl_shadows_n, tl_shadows_cap;
+	load *load_wait;						// what it waits for, while on pl->load_waiters
+	thread *load_wait_next;
+	bool load_wait_ok;						// it ended well
+	module *load_wait_into;					// the module it read a file with none of its own into
+	unsigned *in_loads, num_in_loads;		// ids of the loads it was made in, see needs_thread()
 	volatile int timedout;   // set by SIGALRM handler s_sigfn(); thread-lived
 	alarm_entry *timedout_by;				// the alarm behind timedout, while sig_atomic/1 holds it
 	bool is_init:1;
@@ -1642,8 +1647,11 @@ struct module_ {
 
 struct load_ {
 	load *outer;						// the one on this thread that it is in the middle of
+	load *next;							// on pl->loads, or pl->ended
+	thread *owner;
 	module *m, *module;					// what it is read into, and the one its module/2 directive names
 	const char *filename, *module_filename;	// the file the clauses it adds to each are from
+	char *path;							// what another thread wanting the same waits for, if anything
 	load *init_by;						// the load that runs its initialization goals: itself, or one outside it
 	kept_clause *kept_head, *kept_tail;	// not from the file being reloaded, to go back after it
 	cell *quad_query;					// pending '?- Query' awaiting its answer description
@@ -1651,11 +1659,14 @@ struct load_ {
 	unsigned quad_num_vars;				// number of vars in quad_query
 	unsigned quad_line_num;				// line the pending quad query started on
 	unsigned id;
+	unsigned *needs, num_needs;			// ids of those on pl->loads that it used what they read of, see load_end()
+	unsigned mark, seen;				// for all_needed() and needs_thread()
 	int if_depth;
 	bool in_quad:1;						// consuming answer-description terms after '?- Query'
 	bool quad_recorded:1;				// at least one answer description seen for quad_query
 	bool saw_initialization:1;			// there are goals for it to run
-	bool ok:1;							// read to the end
+	bool ok, ended;						// read to the end, and on pl->ended: others read these
+	bool is_needed;						// by one on either list
 	bool ifs_blocked[MAX_IF_DEPTH];
 	bool ifs_done[MAX_IF_DEPTH];
 };
@@ -1684,8 +1695,10 @@ struct prolog_ {
 	pl_idx rebase_names[MAX_VARS];		// see rebase_var()
 	lock guard;
 	lock create_guard;					// held to make a module, see module_need()
-	lock load_guard;					// next_load_id
-	unsigned next_load_id;
+	lock load_guard;					// loads, load_waiters and what threads have of them; taken last
+	load *loads, *ended;				// every thread's, and those done but for others they need
+	thread *load_waiters;				// threads waiting for another's load to end
+	unsigned next_load_id, load_mark, load_seen;
 	pl_atomic unsigned mods_gen;		// bumped when one has been added or destroyed
 	lock live_guard;					// live_queries, every query's adopted and retained
 	query *live_queries;

@@ -1,0 +1,8 @@
+same-[1-2,1-2,1-2]
+plain-[1-1,1-1,1-1]
+library-[[a-[]]-[a-[]],[a-[]]-[a-[]],[a-[]]-[a-[]]]
+[ugraphs]
+ring-[1,2]
+used(1)
+true
+made(1)

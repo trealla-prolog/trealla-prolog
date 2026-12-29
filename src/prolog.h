@@ -96,6 +96,8 @@ extern void threads_destroy(prolog *pl);
 extern thread *get_self_query(const query *q);
 extern thread *current_thread(prolog *pl);
 extern thread *created_thread(void);
+extern void suspend_thread(thread *t, int ms);
+extern void resume_thread(thread *t);
 extern thread *signal_thread(const query *q);
 extern void thread_local_release(thread *t);
 

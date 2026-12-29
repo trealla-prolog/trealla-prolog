@@ -22,6 +22,7 @@ struct loaded_file_ {
 	char *filename;
 	char *orig_filename;
 	const char *parent;					// the file that includes it
+	module *module;						// the one it made, if not only read into this
 	time_t mtime;						// the file's when last loaded, 0 if never loaded into this module
 	bool is_loaded:1;
 };
@@ -1737,9 +1738,10 @@ bool module_keeps_no_state(const module *m)
 #endif
 
 static void unload_realfile(module *m, const char *filename, load *l);
-static load *load_begin(module *m, bool init);
+static load *load_begin(module *m, const char *path, bool init, bool *waited);
 static void load_end(load *l);
 static module *load_source_text(load *l, const char *src, const char *filename);
+static void load_wait_module(module *m);
 
 // library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
 
@@ -1754,7 +1756,7 @@ module *load_library(module *m, const library *lib)
 	src[*lib->len] = '\0';
 	SB(s1);
 	SB_sprintf(s1, "library/%s", lib->name);
-	load *l = load_begin(m, true);
+	load *l = load_begin(m, SB_cstr(s1), true, NULL);
 	module *m2 = m;
 
 	if (!is_loaded(m, SB_cstr(s1))) {
@@ -1808,6 +1810,8 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 		module *m;
 
 		if (((m = find_module(cur_m->pl, name)) != NULL) && !module_is_implicit(cur_m->pl, m)) {
+			load_wait_module(m);
+
 			if (m != cur_m) {
 				bool found = false;
 
@@ -1868,6 +1872,8 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr)
 	module *m;
 
 	if (((m = find_module(cur_m->pl, name)) != NULL) && !module_is_implicit(cur_m->pl, m)) {
+		load_wait_module(m);
+
 		if (m != cur_m)
 			module_add_use(cur_m, m);
 
@@ -3885,32 +3891,392 @@ bool retract_from_db(rule *r)
 	return ok;
 }
 
-static load *load_begin(module *m, bool init)
+#if USE_THREADS
+
+static bool made_in(const thread *t, const load *l)
+{
+	for (unsigned i = 0; i < t->num_in_loads; i++) {
+		if (t->in_loads[i] == l->id)
+			return true;
+	}
+
+	return false;
+}
+
+// l if it is going on, what it needs, and what that does
+
+static load **all_needed(prolog *pl, load *l, unsigned *num)
+{
+	const unsigned mark = ++pl->load_mark;
+	unsigned max = 0;
+
+	for (const load *l2 = pl->loads; l2; l2 = l2->next)
+		max++;
+
+	load **all = TPL_malloc(sizeof(load*) * (max + 1));
+	ENSURE(all);
+	*num = 0;
+
+	if (!l->ended) {
+		l->mark = mark;
+		all[(*num)++] = l;
+	}
+
+	for (unsigned i = 0; l; l = i < *num ? all[i++] : NULL) {
+		for (load *l2 = pl->loads; l2 && l->num_needs; l2 = l2->next) {
+			for (unsigned j = 0; (l2->mark != mark) && (j < l->num_needs); j++) {
+				if (l->needs[j] == l2->id) {
+					l2->mark = mark;
+					all[(*num)++] = l2;
+				}
+			}
+		}
+	}
+
+	return all;
+}
+
+// Whether l may not end till this thread goes on: it is this thread's, or this was made by a directive or initialization
+// goal of it, which may be joining it, or the thread of l, or one so made in it, waits for a load of which that is so.
+
+static bool needs_thread(prolog *pl, const thread *me, load *l)
+{
+	if ((l->owner == me) || made_in(me, l))
+		return true;
+
+	if (l->seen == pl->load_seen)
+		return false;
+
+	l->seen = pl->load_seen;
+	bool found = false;
+
+	for (const thread *t = pl->load_waiters; t && !found; t = t->load_wait_next) {
+		if (!t->load_wait || ((t != l->owner) && !made_in(t, l)))		// it is over, but t has yet to wake
+			continue;
+
+		unsigned num;
+		load **all = all_needed(pl, t->load_wait, &num);
+
+		for (unsigned i = 0; (i < num) && !found; i++)
+			found = (all[i]->owner != t) && !made_in(t, all[i]) && needs_thread(pl, me, all[i]);
+
+		TPL_free(all);
+	}
+
+	return found;
+}
+
+// Whether l, or a load it needs, is still going on and can end without this thread. As in SWI a thread doesn't wait for
+// what may be waiting for it, but goes on with what there is so far, as one does when two files load each other. Only
+// waits for a load or in one are known of: a directive that wants a mutex this thread has, say, is waited for for ever,
+// as it is there.
+
+static bool should_wait(prolog *pl, const thread *me, load *l)
+{
+	unsigned num;
+	load **all = all_needed(pl, l, &num);
+	bool wait = false;
+
+	for (unsigned i = 0; (i < num) && !wait; i++) {
+		pl->load_seen++;
+		wait = !needs_thread(pl, me, all[i]);
+	}
+
+	TPL_free(all);
+	return wait;
+}
+
+// l is not done until l2, which is going on, is
+
+static void add_need(load *l, load *l2)
+{
+	if (l == l2)
+		return;
+
+	for (unsigned i = 0; i < l->num_needs; i++) {
+		if (l->needs[i] == l2->id)
+			return;
+	}
+
+	l->needs = TPL_realloc(l->needs, sizeof(unsigned) * (l->num_needs + 1));
+	ENSURE(l->needs);
+	l->needs[l->num_needs++] = l2->id;
+	l2->is_needed = true;
+}
+
+// Nor until what l2 needs is
+
+static void add_needs_of(prolog *pl, load *l, const load *l2)
+{
+	for (load *l3 = pl->loads; l3 && l2->num_needs; l3 = l3->next) {
+		for (unsigned i = 0; i < l2->num_needs; i++) {
+			if (l2->needs[i] == l3->id)
+				add_need(l, l3);
+		}
+	}
+}
+
+// A load of path, or into m by its module/2 directive, to wait for. This thread's own needs any there's no waiting for.
+
+static load *load_to_wait(prolog *pl, const char *path, const module *m)
+{
+	for (int ended = 0; ended <= 1; ended++) {
+		for (load *l = ended ? pl->ended : pl->loads; l; l = l->next) {
+			if (path ? !l->path || strcmp(l->path, path) : l->module != m)
+				continue;
+
+			if (should_wait(pl, current_thread(pl), l))
+				return l;
+
+			if (g_load && ended)
+				add_needs_of(pl, g_load, l);
+			else if (g_load)
+				add_need(g_load, l);
+		}
+	}
+
+	return NULL;
+}
+
+// For t, which waits for l
+
+static void load_result(thread *t, const load *l)
+{
+	t->load_wait_ok = l->ok;
+	t->load_wait_into = l->module ? NULL : l->m;
+}
+
+// Under load_guard, which it lets go of meanwhile. True if l ended well. As in SWI, signals are for after it.
+
+static bool load_wait(prolog *pl, load *l)
+{
+	thread *me = current_thread(pl);
+	me->load_wait = l;
+	me->load_wait_next = pl->load_waiters;
+	pl->load_waiters = me;
+
+	while (me->load_wait && !g_tpl_interrupt && should_wait(pl, me, l)) {
+		release_lock(&pl->load_guard);
+		suspend_thread(me, 10);
+		acquire_lock(&pl->load_guard);
+	}
+
+	thread **tp = &pl->load_waiters;
+
+	while (*tp != me)
+		tp = &(*tp)->load_wait_next;
+
+	*tp = me->load_wait_next;
+
+	if (me->load_wait)
+		load_result(me, l);
+
+	me->load_wait = NULL;
+	return me->load_wait_ok;
+}
+
+// For a thread about to be made by this one, the loads going on that this is in, or was made in
+
+void load_inherit(thread *t)
+{
+	prolog *pl = t->pl;
+	const thread *me = current_thread(pl);
+	acquire_lock(&pl->load_guard);
+	TPL_free(t->in_loads);
+	t->in_loads = NULL;
+	t->num_in_loads = 0;
+	unsigned n = 0;
+
+	for (const load *l = pl->loads; l; l = l->next)
+		n += (l->owner == me) || made_in(me, l);
+
+	if (n) {
+		t->in_loads = TPL_malloc(sizeof(unsigned) * n);
+		ENSURE(t->in_loads);
+	}
+
+	for (const load *l = pl->loads; n && l; l = l->next) {
+		if ((l->owner == me) || made_in(me, l))
+			t->in_loads[t->num_in_loads++] = l->id;
+	}
+
+	release_lock(&pl->load_guard);
+}
+#endif
+
+// Waits for another thread reading m, as its module/2 directive names it
+
+static void load_wait_module(module *m)
+{
+#if USE_THREADS
+	load *l;
+	acquire_lock(&m->pl->load_guard);
+
+	while (!g_tpl_interrupt && ((l = load_to_wait(m->pl, NULL, m)) != NULL))
+		load_wait(m->pl, l);
+
+	release_lock(&m->pl->load_guard);
+#endif
+}
+
+// With a path, waits for another thread's load of the same, *waited if there was one that will do for m and ended well
+
+static load *load_begin(module *m, const char *path, bool init, bool *waited)
 {
 	prolog *pl = m->pl;
 	load *l = TPL_calloc(1, sizeof(load));
 	ENSURE(l);
+	l->owner = current_thread(pl);
 	l->m = m;
 	l->filename = load_filename(m);
 	l->outer = g_load;
+	l->path = path ? TPL_strdup(path) : NULL;
 	l->init_by = init || !g_load ? l : g_load->init_by;
 	acquire_lock(&pl->load_guard);
+
+#if USE_THREADS
+	load *l2;
+
+	while (path && !g_tpl_interrupt && ((l2 = load_to_wait(pl, path, NULL)) != NULL)) {
+		const bool ok = load_wait(pl, l2);
+		const module *into = l->owner->load_wait_into;
+
+		if (waited)
+			*waited = ok && (!into || (into == m));
+	}
+#endif
+
 	l->id = ++pl->next_load_id;
+	l->next = pl->loads;
+	pl->loads = l;
 	release_lock(&pl->load_guard);
 	g_load = l;
 	return l;
 }
 
+static void load_free(load *l)
+{
+	TPL_free(l->needs);
+	TPL_free(l->path);
+	TPL_free(l);
+}
+
+static void load_unlink(load **lp, load *l)
+{
+	while (*lp != l)
+		lp = &(*lp)->next;
+
+	*lp = l->next;
+}
+
+#if USE_THREADS
+// One no more is needed for, under load_guard
+
+static void load_done(prolog *pl, load *l)
+{
+	load_unlink(&pl->ended, l);
+
+	for (thread *t = pl->load_waiters; t; t = t->load_wait_next) {
+		if (t->load_wait == l) {
+			load_result(t, l);
+			t->load_wait = NULL;
+		}
+	}
+
+	load_free(l);
+}
+
+static void wake_waiters(prolog *pl)
+{
+	for (thread *t = pl->load_waiters; t; t = t->load_wait_next)
+		resume_thread(t);
+}
+
+// What needed l, which has ended, now needs what that does
+
+static void pass_on_needs(prolog *pl, const load *l)
+{
+	for (int ended = 0; l->is_needed && (ended <= 1); ended++) {
+		for (load *l2 = ended ? pl->ended : pl->loads, *next; l2; l2 = next) {
+			next = l2->next;
+			unsigned i = 0;
+
+			while ((i < l2->num_needs) && (l2->needs[i] != l->id))
+				i++;
+
+			if (i == l2->num_needs)
+				continue;
+
+			l2->needs[i] = l2->needs[--l2->num_needs];
+			add_needs_of(pl, l2, l);
+
+			if (ended && !l2->num_needs && (l2 != l))
+				load_done(pl, l2);
+		}
+	}
+}
+#endif
+
+// One that needs others still going on is kept, for other threads to wait for: files that load each other are done
+// together. So this waits for that too, if it can. The load it is in then needs them as well.
+
 static void load_end(load *l)
 {
+	prolog *pl = l->m->pl;
 	quad_reset(l);
 	g_load = l->outer;
-	TPL_free(l);
+	acquire_lock(&pl->load_guard);
+	load_unlink(&pl->loads, l);
+
+#if USE_THREADS
+	const unsigned id = l->id;
+	l->next = pl->ended;
+	pl->ended = l;
+	l->ended = true;
+	pass_on_needs(pl, l);
+
+	if (g_load)
+		add_needs_of(pl, g_load, l);
+
+	// All there is to need, with but one thread, is what any other would be made in
+
+	if (!l->num_needs || !pl->is_multithreaded)
+		load_done(pl, l);
+	else {
+		for (load *l2 = l->next, *next; l2 && l->path; l2 = next) {
+			next = l2->next;
+
+			if (l2->path && !strcmp(l2->path, l->path) && (l2->m == l->m) && (l2->module == l->module)) {
+				add_needs_of(pl, l, l2);
+				load_done(pl, l2);		// read again since, so one will do
+			}
+		}
+
+		wake_waiters(pl);
+
+		if (should_wait(pl, current_thread(pl), l))
+			load_wait(pl, l);
+
+		// Nothing can look for a text without a module
+
+		for (l = pl->ended; l && (l->id != id); l = l->next)
+			;
+
+		if (l && !l->path && !l->module)
+			load_done(pl, l);
+	}
+
+	wake_waiters(pl);
+#else
+	load_free(l);
+#endif
+
+	release_lock(&pl->load_guard);
 }
 
 // The module a module/2 directive names, for the load to read the rest into. If it is one already then *is_loaded, or
 // *is_reload if this is its own file read again, by make/0 or consult/1, not an import (#1176) nor from within itself.
-// Found and taken under one lock, or two threads could each make it.
+// Found and taken under one lock, or two threads could each make it, and what another is reading is waited for.
 
 module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reload)
 {
@@ -3920,10 +4286,28 @@ module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reloa
 	module *m;
 	*is_loaded = *is_reload = false;
 
-	acquire_lock(&pl->create_guard);
-	prolog_lock(pl);
-	m = find_module(pl, name);
-	prolog_unlock(pl);
+	for (;;) {
+		acquire_lock(&pl->create_guard);
+		prolog_lock(pl);
+		m = find_module(pl, name);
+		prolog_unlock(pl);
+
+#if USE_THREADS
+		if (m) {
+			acquire_lock(&pl->load_guard);
+			const bool wait = !g_tpl_interrupt && load_to_wait(pl, NULL, m);
+			release_lock(&pl->load_guard);
+
+			if (wait) {
+				release_lock(&pl->create_guard);
+				load_wait_module(m);
+				continue;
+			}
+		}
+#endif
+
+		break;
+	}
 
 	if (m && !module_is_implicit(pl, m)) {
 		bool reading = false;
@@ -3945,8 +4329,10 @@ module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reloa
 
 	if (m && !*is_loaded) {
 		const char *filename = set_known(m, file);
+		acquire_lock(&pl->load_guard);
 		l->module = m;
 		l->module_filename = filename;
+		release_lock(&pl->load_guard);
 	}
 
 	release_lock(&pl->create_guard);
@@ -4050,7 +4436,7 @@ static module *load_source_text(load *l, const char *src, const char *filename)
 
 module *load_text(module *m, const char *src, const char *filename)
 {
-	load *l = load_begin(m, true);
+	load *l = load_begin(m, NULL, true, NULL);
 	module *save_m = load_source_text(l, src, filename);
 	load_end(l);
 	return save_m;
@@ -4419,7 +4805,7 @@ static module *load_source_fp(load *l, FILE *fp, const char *filename, bool incl
 
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init)
 {
-	load *l = load_begin(m, init);
+	load *l = load_begin(m, NULL, init, NULL);
 	module *save_m = load_source_fp(l, fp, filename, including, false);
 	load_end(l);
 	return save_m;
@@ -4445,7 +4831,7 @@ static module *load_user(module *m, bool including, bool init)
 		for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr))
 			pr->is_reload = true;
 
-		load *l = load_begin(m, init);
+		load *l = load_begin(m, NULL, init, NULL);
 		l->filename = filename;
 		parser *top = m->pl->p;
 
@@ -4509,6 +4895,9 @@ static module *load_realfile(load *l, const char *filename, const char *orig_fil
 	module *save_m = load_source_fp(l, fp, filename, including, reload);
 	fclose(fp);
 
+	if (!including && l->ok && (save_m != m))
+		find_file(m, filename)->module = save_m;
+
 	return save_m;
 }
 #endif
@@ -4549,15 +4938,26 @@ static module *load_source(module *m, const char *filename, bool including, bool
 		return m;
 	}
 
-	load *l = load_begin(m, init);
+	bool waited = false;
+	load *l = load_begin(m, including ? NULL : realbuf, init, &waited);
 	module *save_m = m;
+
+	// Another thread has just read it, so it is loaded, as in SWI, even for consult/1
+
+	if (waited)
+		reload = false;
 
 	if (including)
 		set_unloaded(m, realbuf);
 	else if (reload)
 		unload_realfile(m, realbuf, l);
 
-	if (!is_loaded(m, realbuf))
+	if (is_loaded(m, realbuf)) {
+		module *into = find_file(m, realbuf)->module;
+
+		if (waited && into)
+			save_m = into;
+	} else
 		save_m = load_realfile(l, realbuf, filename, including, reload);
 
 	restore_kept(l);

@@ -3595,6 +3595,12 @@ the stream, use a time limit or *thread_cancel/1*. A thread that runs its
 tasks in *task_wait/0* is reached too. A cancel ends the thread and its
 tasks with it, even one that never yields.
 
+As in *SWI-Prolog*, a thread that loads a file, or uses a module, that
+another thread is still loading waits for it and then has it loaded,
+unless that thread may itself be waiting for a load of this one's, as when
+two files use each other. So a file's directives shouldn't wait for a
+thread, message or mutex that may be waiting for the file.
+
 These are non-standard but *SWI-Prolog* compatible:
 
 	thread_join/1				# thread_join(+thread)

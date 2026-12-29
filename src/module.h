@@ -30,6 +30,7 @@ bool unload_file(module *m, const char *filename);
 void forget_file(module *m, const char *filename);
 const char *load_filename(const module *m);
 module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reload);
+void load_inherit(thread *t);
 void module_import_new_exports(module *into, module *from);
 void import_module_file(module *into, module *m);
 const char *get_loaded(const module *m, const char *filename);
