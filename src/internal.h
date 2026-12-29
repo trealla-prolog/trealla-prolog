@@ -1562,6 +1562,7 @@ struct parser_ {
 	bool expand_dcg:1;			// re-parse of term_expansion/2 output: translate a --> result
 	bool expansion_raised:1;		// term_expansion/2 raised on this term, so it is dropped
 	bool run_init:1;				// it is running a load's initialization goals
+	bool halted:1;					// the last run() was ended by halt/0,1, or with its thread
 	bool dyn_incremental:1;			// dynamic/1 is marking incremental too (SWI's options)
 	bool is_symbol:1;
 	bool is_string:1;

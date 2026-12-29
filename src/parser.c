@@ -7009,6 +7009,7 @@ bool run(parser *p, const char *prolog_src, bool dump, query **subq, unsigned in
 			p->pl->is_redo = q->is_redo;
 		}
 
+		p->halted = q->halt;
 		ok = !q->error;
 
 		// p->m is not taken from q->st.m: a goal ending in another module

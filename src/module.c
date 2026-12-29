@@ -4404,6 +4404,27 @@ module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reloa
 //         Warning: Initialization goal exception:
 //             error(existence_error(procedure,main/0),main/0).
 
+// Those before a module/2 directive are in the module the file is read into. One that throws, which is reported, ends
+// but its own run.
+
+static unsigned count_initialization_goals(module *m, unsigned id)
+{
+	cell tmp;
+	make_atom(&tmp, new_atom(m->pl, "$directive"));
+	set_arity(&tmp, 2);
+	unsigned n = 0;
+	prolog_lock_mod(m->pl, m);
+	const predicate *pr = find_predicate(m, &tmp);
+
+	for (const rule *r = pr ? pr->head : NULL; r; r = r->next) {
+		const cell *c = r->cl.cells + 1;
+		n += !r->dbgen_retracted && is_smallint(c) && (get_smalluint(c) == id);
+	}
+
+	prolog_unlock_mod(m->pl, m);
+	return n;
+}
+
 static void run_initialization_goals(parser *p)
 {
 	p->is_consulting = false;
@@ -4416,9 +4437,17 @@ static void run_initialization_goals(parser *p)
 	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;
 	g_load_module = NULL;
+	unsigned n = count_initialization_goals(p->m, p->load->id), before;
 
-	if (run(p, SB_cstr(src), false, NULL, 0) && !created_thread())
-		p->pl->status = false;
+	do {
+		before = n;
+
+		if (n && run(p, SB_cstr(src), false, NULL, 0) && !created_thread())
+			p->pl->status = false;
+
+		n = count_initialization_goals(p->m, p->load->id);
+	}
+	 while (n && (n < before) && !p->halted && !p->pl->halt && !g_tpl_interrupt);
 
 	g_load_source = save_source;
 	g_load_file = save_file;
@@ -4449,8 +4478,17 @@ static void load_finish(parser *p)
 		process_module(p->m);
 		p->is_directive = true;
 
-		if (l->saw_initialization)
+		if (l->saw_initialization) {
+			module *m = p->m;
+
+			if (m != l->m) {
+				p->m = l->m;
+				run_initialization_goals(p);
+				p->m = m;
+			}
+
 			run_initialization_goals(p);
+		}
 
 		p->is_command = p->is_directive = false;
 	}

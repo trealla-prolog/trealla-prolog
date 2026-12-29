@@ -1,0 +1,5 @@
+before_module
+in_module
+first
+   Warning: Initialization goal exception: thrown.
+last
