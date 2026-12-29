@@ -1956,8 +1956,10 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 
 	if (pr->is_bif_override)
 		pr2->is_bif_override = cur_m->bif_overrides = true;
+	char *mname = formatted(m->name, strlen(m->name));
 	SB(imp);
-	SB_sprintf(imp, "imported_from(%s)", m->name);
+	SB_sprintf(imp, "imported_from('%s')", mname);
+	TPL_free(mname);
 	push_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key), SB_cstr(imp));
 	SB_free(imp);
 
@@ -4406,8 +4408,10 @@ static void run_initialization_goals(parser *p)
 {
 	p->is_consulting = false;
 	p->is_command = p->run_init = true;
+	char *name = formatted(p->m->name, strlen(p->m->name));
 	SB(src);
-	SB_sprintf(src, "sys_forall(%s:retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", p->m->name, p->load->id);
+	SB_sprintf(src, "sys_forall('%s':retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", name, p->load->id);
+	TPL_free(name);
 	const char *save_source = g_load_source, *save_file = g_load_file;
 	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;
