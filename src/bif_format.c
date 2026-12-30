@@ -961,7 +961,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			q->flags = q->st.m->flags;
 			q->numbervars = false;
 			cell *vnames = NULL;
-			pl_ctx vnames_ctx;
+			pl_ctx vnames_ctx = 0;
 			PROLOG_LIST_HANDLER(c2);
 
 			while (is_iso_list(c2)) {
@@ -992,6 +992,8 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				return throw_error(q, c2, c2_ctx, "type_error", "list");
 			}
 
+			q->variable_names = vnames;
+			q->variable_names_ctx = vnames_ctx;
 
 			size_t n2;
 			char *tmpbuf2 = print_term_to_strbufn(q, c, c_ctx, 1, &n2);
