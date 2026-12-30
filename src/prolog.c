@@ -209,7 +209,7 @@ pl_idx get_text_atom_idx(prolog *pl, const cell *c)
 	return off;
 }
 
-module *find_module(prolog *pl, const char *name)
+static module *search_modules(prolog *pl, const char *name)
 {
 	for (module *m = list_front(&pl->modules);
 		m; m = list_next(m)) {
@@ -220,6 +220,28 @@ module *find_module(prolog *pl, const char *name)
 	}
 
 	return NULL;
+}
+
+// One destroyed and made again while it is looked at leads nowhere, so if there were changes look again under the lock
+
+module *find_module(prolog *pl, const char *name)
+{
+	const unsigned gen = pl->mods_gen;
+	module *m = search_modules(pl, name);
+
+	if (m || (pl->mods_gen == gen))
+		return m;
+
+	char *tmp = TPL_strdup(name);			// the atom table can move while we wait
+
+	if (!tmp)
+		return NULL;
+
+	prolog_lock(pl);
+	m = search_modules(pl, tmp);
+	prolog_unlock(pl);
+	TPL_free(tmp);
+	return m;
 }
 
 // The module c names, which can be a slice

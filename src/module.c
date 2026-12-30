@@ -5728,7 +5728,7 @@ void module_destroy(module *m)
 
 	prolog_lock(m->pl);					// as module_create() links and maps, or a grow could copy the slot back
 
-	if ((m->pl->modules.front == &m->hdr) || m->hdr.prev || m->hdr.next)
+	if (!m->is_destroyed && ((m->pl->modules.front == &m->hdr) || m->hdr.prev || m->hdr.next))
 		list_remove(&m->pl->modules, m);
 
 	modmap *mm = m->pl->modmap;
@@ -5916,6 +5916,7 @@ static module *module_reuse(prolog *pl)
 	// Kept till module_create() is done with it, as another thread that found it before may yet wait for the lock
 
 	prolog_lock_mod(pl, m);
+	m->hdr.prev = m->hdr.next = NULL;
 	m->dead_next = NULL;
 	m->orig = NULL;
 	m->arity = 0;

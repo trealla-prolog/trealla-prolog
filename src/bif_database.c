@@ -535,12 +535,11 @@ static void abolish_predicates(query *q, module *m)
 	}
 }
 
-// Its name is free again. Call with prolog_lock() held.
+// Its name is free again. Call with prolog_lock() held. It still leads to the next, for a thread that is looking at it
 
 static void unlink_module(prolog *pl, module *m)
 {
 	list_remove(&pl->modules, m);
-	m->hdr.prev = m->hdr.next = NULL;
 	m->is_destroyed = true;
 	m->orig = NULL;
 }
