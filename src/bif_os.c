@@ -1476,46 +1476,45 @@ static bool proc_env_option(query *q, proc_env *env, bool *use_env, bool fresh, 
 
 #if TPL_PROCESS_CREATE && !defined(_WIN32)
 
-// Wires up one end of a stdin/stdout/stderr pipe(Stream[, StreamOptions])
-// onto child_target_fd (0, 1 or 2) and wraps this process's end in a new
-// stream. to_child true means this process writes and the child reads
-// (stdin); false means the reverse (stdout/stderr).
-//
-// The child gets just the end it needs, dup2'ed: one that had this side's end
-// too would never see the end of its input (#1153), nor would another child.
-//
-// *keep_open_fd receives the fd this process must still close once
-// posix_spawnp() returns (its raw copy of the end handed to the child);
-// *out_n receives the new stream number for the end this process keeps.
+// A pipe whose far end goes to the child as stdin (to_child) or stdout/stderr, and whose near end becomes a new stream.
+// Neither is inherited: the child has a dup2() of its end. One with ours too would never see the end of its input (#1153).
 
-static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actions,
-	int child_target_fd, bool to_child, bool binary, int *keep_open_fd, int *out_n)
+static bool process_create_pipe(query *q, bool to_child, bool binary, int *child_fd, int *out_n)
 {
 	int fds[2];
 
-	if (tpl_pipe(fds))
+	if (tpl_pipe(fds)) {
+		throw_error(q, q->st.instr, q->st.cur_ctx, "system_error", "pipe");
 		return false;
+	}
 
-	int child_fd = to_child ? fds[0] : fds[1];
-	int this_fd = to_child ? fds[1] : fds[0];
-	posix_spawn_file_actions_adddup2(file_actions, child_fd, child_target_fd);
-
+	int ours = to_child ? fds[1] : fds[0], theirs = to_child ? fds[0] : fds[1];
 	int n = new_stream(q->pl);
 
 	if (n < 0) {
-		close(fds[0]);
-		close(fds[1]);
+		close(ours);
+		close(theirs);
 		throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_streams");
 		return false;
 	}
 
-	q->pl->streams[n].fp = fdopen(this_fd, to_child ? (binary?"wb":"w") : (binary?"rb":"r"));
-	q->pl->streams[n].fp_out = q->pl->streams[n].fp;
-	q->pl->streams[n].is_pipe = true;
-	q->pl->streams[n].binary = binary;
-	CHECKED(q->pl->streams[n].mode = TPL_strdup(to_child ? "write" : "read"));
-	stream_ready(&q->pl->streams[n]);
-	*keep_open_fd = child_fd;
+	stream *str = &q->pl->streams[n];
+	str->fp = fdopen(ours, to_child ? "w" : "r");
+
+	if (!str->fp || !(str->mode = TPL_strdup(to_child ? "write" : "read"))) {
+		if (!str->fp)
+			close(ours);
+
+		close(theirs);
+		unwind_stream(q, n);
+		throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return false;
+	}
+
+	str->fp_out = str->fp;
+	str->is_pipe = true;
+	str->binary = binary;
+	*child_fd = theirs;
 	*out_n = n;
 	return true;
 }
@@ -1582,7 +1581,8 @@ static bool bif_process_create_3(query *q)
 	posix_spawn_file_actions_t file_actions;
 	posix_spawnattr_t attrp;
 	bool spawn_init = false, spawned = false, ret = true;
-	int child_stdin_fd = -1, child_stdout_fd = -1, child_stderr_fd = -1;
+	int child_fd[3] = {-1, -1, -1}, our_n[3] = {-1, -1, -1};
+	bool use_null[3] = {false, false, false};
 	cell *ppid = NULL;
 	pl_ctx ppid_ctx = 0;
 	pid_t pid;
@@ -1641,6 +1641,8 @@ static bool bif_process_create_3(query *q)
 			cell *name = c + 1;
 			name = deref(q, name, c_ctx);
 			pl_ctx name_ctx = q->latest_ctx;
+			int idx = !CMP_STRING_TO_CSTR(q, c, "stdin") ? 0 : !CMP_STRING_TO_CSTR(q, c, "stdout") ? 1
+				: !CMP_STRING_TO_CSTR(q, c, "stderr") ? 2 : -1;
 
 			if (!CMP_STRING_TO_CSTR(q, c, "process") || !CMP_STRING_TO_CSTR(q, c, "pid")) {
 				ppid = name;
@@ -1700,111 +1702,54 @@ static bool bif_process_create_3(query *q)
 			} else if ((!CMP_STRING_TO_CSTR(q, c, "env") || !CMP_STRING_TO_CSTR(q, c, "environment")) && is_list_or_nil(name)) {
 				if (!proc_env_option(q, &env, &use_env, !CMP_STRING_TO_CSTR(q, c, "env"), name, name_ctx))
 					RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				;	// inherited, as on Windows and in SWI: dup2 of the current stream's index took it as an fd
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "null")) {
-				posix_spawn_file_actions_addopen(&file_actions, 0, "/dev/null", O_RDONLY, 0);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 1) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				int n;
-				if (!process_create_pipe(q, &file_actions, 0, true, false, &child_stdin_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 2) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				cell *opts = deref(q, name+2, name_ctx);
-				pl_ctx opts_ctx = q->latest_ctx;
-				bool binary = false;
-				if (!process_create_pipe_opts(q, opts, opts_ctx, &binary))
-					RETURN_CLEANUP(false);
-				int n;
-				if (!process_create_pipe(q, &file_actions, 0, true, binary, &child_stdin_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdin") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, true, &ret);
-				if (!fp) goto done;
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 0);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				;	// inherited, as stdin(std)
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "null")) {
-				posix_spawn_file_actions_addopen(&file_actions, 1, "/dev/null", O_WRONLY, 0);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 1) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				int n;
-				if (!process_create_pipe(q, &file_actions, 1, false, false, &child_stdout_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 2) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				cell *opts = deref(q, name+2, name_ctx);
-				pl_ctx opts_ctx = q->latest_ctx;
-				bool binary = false;
-				if (!process_create_pipe_opts(q, opts, opts_ctx, &binary))
-					RETURN_CLEANUP(false);
-				int n;
-				if (!process_create_pipe(q, &file_actions, 1, false, binary, &child_stdout_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stdout") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, false, &ret);
-				if (!fp) goto done;
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 1);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "std")) {
-				;	// inherited, as stdin(std)
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "null")) {
-				posix_spawn_file_actions_addopen(&file_actions, 2, "/dev/null", O_WRONLY, 0);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 1) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				int n;
-				if (!process_create_pipe(q, &file_actions, 2, false, false, &child_stderr_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "pipe")
-				&& is_compound(name) && (get_arity(name) == 2) && is_var(name+1)) {
-				cell *ns = deref(q, name+1, name_ctx);
-				pl_ctx ns_ctx = q->latest_ctx;
-				cell *opts = deref(q, name+2, name_ctx);
-				pl_ctx opts_ctx = q->latest_ctx;
-				bool binary = false;
-				if (!process_create_pipe_opts(q, opts, opts_ctx, &binary))
-					RETURN_CLEANUP(false);
-				int n;
-				if (!process_create_pipe(q, &file_actions, 2, false, binary, &child_stderr_fd, &n))
-					RETURN_CLEANUP(false);
-				cell tmp;
-				make_int(&tmp, n);
-				tmp.flags |= FLAG_INT_STREAM;
-				unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
-			} else if (!CMP_STRING_TO_CSTR(q, c, "stderr") && !CMP_STRING_TO_CSTR(q, name, "stream")) {
-				FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, false, &ret);
-				if (!fp) goto done;
-				posix_spawn_file_actions_adddup2(&file_actions, fileno(fp), 2);
+			} else if ((idx >= 0) && (is_atom(name) || is_compound(name))) {
+				int fd = -1;			// this process's own: std
+				bool is_null = false;
+
+				if (is_atom(name) && !CMP_STRING_TO_CSTR(q, name, "std")) {
+					;
+				} else if (is_atom(name) && !CMP_STRING_TO_CSTR(q, name, "null")) {
+					is_null = true;
+				} else if (!CMP_STRING_TO_CSTR(q, name, "pipe") && ((get_arity(name) == 1) || (get_arity(name) == 2))) {
+					cell *ns = deref(q, name+1, name_ctx);
+					pl_ctx ns_ctx = q->latest_ctx;
+					bool binary = false;
+
+					if (!is_var(ns) || (our_n[idx] >= 0))
+						RETURN_CLEANUP(throw_error(q, c, c_ctx, "domain_error", "process_create_option"));
+
+					if (get_arity(name) == 2) {
+						cell *opts = deref(q, name+1+name[1].num_cells, name_ctx);
+
+						if (!process_create_pipe_opts(q, opts, q->latest_ctx, &binary))
+							RETURN_CLEANUP(false);
+					}
+
+					if (!process_create_pipe(q, idx == 0, binary, &fd, &our_n[idx]))
+						RETURN_CLEANUP(false);
+
+					cell tmp;
+					make_int(&tmp, our_n[idx]);
+					tmp.flags |= FLAG_INT_STREAM;
+					unify(q, ns, ns_ctx, &tmp, q->st.cur_ctx);
+				} else if (!CMP_STRING_TO_CSTR(q, name, "stream")) {
+					FILE *fp = process_option_file(q, c, c_ctx, name, name_ctx, idx == 0, &ret);
+
+					if (!fp)
+						goto done;
+
+					// A copy, as one of 0 to 2 may be given another of them first
+
+					if ((fd = tpl_dup(fileno(fp))) < 0)
+						RETURN_CLEANUP(throw_error(q, c, c_ctx, "system_error", "dup"));
+				} else
+					RETURN_CLEANUP(throw_error(q, c, c_ctx, "domain_error", "process_create_option"));
+
+				if (child_fd[idx] >= 0)
+					close(child_fd[idx]);
+
+				child_fd[idx] = fd;
+				use_null[idx] = is_null;
 			} else
 				RETURN_CLEANUP(throw_error(q, c, q->latest_ctx, "domain_error", "process_create_option"));
 		} else
@@ -1813,6 +1758,13 @@ static bool bif_process_create_3(query *q)
 		p3 = PROLOG_LIST_TAIL(p3);
 		p3 = deref(q, p3, p3_ctx);
 		p3_ctx = q->latest_ctx;
+	}
+
+	for (int i = 0; i < 3; i++) {
+		if (use_null[i])
+			posix_spawn_file_actions_addopen(&file_actions, i, "/dev/null", i ? O_WRONLY : O_RDONLY, 0);
+		else if (child_fd[i] >= 0)
+			posix_spawn_file_actions_adddup2(&file_actions, child_fd[i], i);
 	}
 
 	char *no_env[1] = {NULL};
@@ -1833,9 +1785,20 @@ done:
 
 	TPL_free(src);
 
-	if (child_stdin_fd  != -1) close(child_stdin_fd);
-	if (child_stdout_fd != -1) close(child_stdout_fd);
-	if (child_stderr_fd != -1) close(child_stderr_fd);
+	// Our ends of pipes go too when there is no child to talk to.
+
+	for (int i = 0; i < 3; i++) {
+		if (child_fd[i] >= 0)
+			close(child_fd[i]);
+
+		if (our_n[i] < 0)
+			continue;
+
+		if (spawned && !ok)
+			stream_ready(&q->pl->streams[our_n[i]]);
+		else
+			unwind_stream(q, our_n[i]);
+	}
 
 	for (int i = 0; i < args; i++)
 		TPL_free(arguments[i]);
