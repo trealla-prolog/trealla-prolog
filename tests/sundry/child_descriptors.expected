@@ -1,0 +1,4 @@
+process_create-same
+shell-same
+popen-same
+exit(0)

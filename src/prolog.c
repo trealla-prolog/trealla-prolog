@@ -1143,7 +1143,7 @@ static void detect_cpu_count_performance(void)
 	if (!sysctlbyname("hw.perflevel0.logicalcpu", &val, &len, NULL, 0) && (val > 0))
 		fast = (unsigned)val;
 #elif defined(__linux__)
-	FILE *fp = fopen("/sys/devices/cpu_core/cpus", "r");	// Intel hybrid: its P-cores
+	FILE *fp = tpl_fopen("/sys/devices/cpu_core/cpus", "r");	// Intel hybrid: its P-cores
 	char buf[256];
 
 	if (fp) {
@@ -1158,7 +1158,7 @@ static void detect_cpu_count_performance(void)
 	for (unsigned i = 0; !fast && (i < all); i++) {		// Arm: the CPUs of highest capacity
 		snprintf(buf, sizeof(buf), "/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
 
-		if (!(fp = fopen(buf, "r")))
+		if (!(fp = tpl_fopen(buf, "r")))
 			break;
 
 		unsigned cap = 0;

@@ -4,10 +4,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#if !defined(_WIN32) && !defined(__wasi__)
-#include <fcntl.h>
-#endif
-
 #include "history.h"
 #include "files.h"
 #include "library.h"
@@ -5505,17 +5501,10 @@ static module *load_realfile(load *l, const char *filename, const char *orig_fil
 	struct stat st = {0};
 	stat(filename, &st);
 	filename = set_loaded(m, filename, orig_filename, st.st_mtime);
-	FILE *fp = fopen(filename, "r");
+	FILE *fp = tpl_fopen(filename, "r");
 
 	if (!fp)
 		return NULL;
-
-#if !defined(_WIN32) && !defined(__wasi__)
-	// This stays open for directives/initialization goals run while
-	// loading, so without this a process_create/3 child spawned from
-	// one of them would inherit it too, for no reason (#1153).
-	fcntl(fileno(fp), F_SETFD, FD_CLOEXEC);
-#endif
 
 	if (including)
 		find_file(m, filename)->parent = l->filename;
@@ -5685,7 +5674,7 @@ static void module_save_fp(module *m, FILE *fp, int canonical, int dq)
 
 bool save_file(module *m, const char *filename)
 {
-	FILE *fp = fopen(filename, "w");
+	FILE *fp = tpl_fopen(filename, "w");
 
 	if (!fp) {
 		fprintf(stderr, "Error: file '%s' cannot be created\n", filename);

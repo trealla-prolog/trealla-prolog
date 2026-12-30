@@ -18,6 +18,7 @@
 #define NET_CHECK_METAL() do { } while (0)
 #endif
 
+#include "files.h"
 #include "history.h"
 #include "network.h"
 #include "query.h"
@@ -27,6 +28,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 //#define close closesocket
 //#define ioctl ioctlsocket
@@ -115,17 +117,18 @@ static tpl_sock tpl_sock_new(int family, int type, int protocol)
 	return WSASocketW(family, type, protocol, NULL, 0, 0);
 }
 
+#define tpl_sock_accept accept
 #define tpl_sock_close(s) closesocket(s)
 #define TPL_SOCK_START() do { if (!tpl_wsa_start()) { errno = EIO; return -1; } } while (0)
 
 static int tpl_sock_fd(tpl_sock s)
 {
-	int fd = _open_osfhandle((intptr_t)s, 0);
+	int fd = _open_osfhandle((intptr_t)s, _O_NOINHERIT);
 
 	if (fd < 0)
 		closesocket(s);
 
-	return fd;
+	return tpl_no_inherit(fd);
 }
 
 #if TPL_FEATURE_TLS
@@ -156,10 +159,26 @@ typedef int tpl_sock;
 #define TPL_NO_SOCK (-1)
 #define SOCK_OF(fd) (fd)
 #define TPL_SOCK_ERRNO() ((void)0)
-#define tpl_sock_new socket
 #define tpl_sock_close close
 #define tpl_sock_fd(s) (s)
 #define TPL_SOCK_START() do { } while (0)
+
+static int tpl_sock_new(int family, int type, int protocol)
+{
+#if TPL_OPEN_CLOEXEC
+	type |= SOCK_CLOEXEC;
+#endif
+	return tpl_no_inherit(socket(family, type, protocol));
+}
+
+static int tpl_sock_accept(int fd, struct sockaddr *addr, socklen_t *len)
+{
+#if TPL_OPEN_CLOEXEC
+	return tpl_no_inherit(accept4(fd, addr, len, SOCK_CLOEXEC));
+#else
+	return tpl_no_inherit(accept(fd, addr, len));
+#endif
+}
 #endif
 
 
@@ -206,7 +225,7 @@ int tpl_domain_connect(const char *name, bool udp)
 {
 #if !defined(_WIN32) && !defined(__wasi__)
 	NET_CHECK_METAL();
-	int fd = socket(AF_UNIX, udp?SOCK_DGRAM:SOCK_STREAM, 0);
+	int fd = tpl_sock_new(AF_UNIX, udp?SOCK_DGRAM:SOCK_STREAM, 0);
 
 	if (fd == -1) {
 		perror("socket");
@@ -237,7 +256,7 @@ int tpl_domain_server(const char *name, bool udp)
 	NET_CHECK_METAL();
     struct sockaddr_un server_sockaddr;
     memset(&server_sockaddr, 0, sizeof(struct sockaddr_un));
-    int fd = socket(AF_UNIX, udp?SOCK_DGRAM:SOCK_STREAM, 0);
+    int fd = tpl_sock_new(AF_UNIX, udp?SOCK_DGRAM:SOCK_STREAM, 0);
 
     if (fd == -1) {
 		perror("socket");
@@ -502,7 +521,7 @@ int tpl_accept(stream *str, char **addr, int *port)
 	NET_CHECK_METAL();
 	struct sockaddr_storage ss = {0};
 	socklen_t len = sizeof(ss);
-	tpl_sock fd = accept(SOCK_OF(fileno(str->fp_in)), (struct sockaddr*)&ss, &len);
+	tpl_sock fd = tpl_sock_accept(SOCK_OF(fileno(str->fp_in)), (struct sockaddr*)&ss, &len);
 
 	// FIX 9: any accept() failure leaves fd == -1; bail before touching it so
 	// setsockopt() is never called on an invalid descriptor.

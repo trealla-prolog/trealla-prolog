@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#include "files.h"
 #include "module.h"
 #include "network.h"
 #include "query.h"
@@ -457,7 +458,7 @@ bool bif_parse_csv_file_2(query *q)
 	if (!functor)
 		return throw_error(q, p3, p3_ctx, "domain_error", "missing_functor");
 
-	p->fp = fopen(C_STR(q, p1), "r");
+	p->fp = tpl_fopen(C_STR(q, p1), "r");
 	if (!p->fp) { parser_destroy(p); return throw_error(q, p1, p1_ctx, "existence_error", "source_sink"); }
 	unsigned line_num = 0;
 
@@ -666,7 +667,7 @@ bool bif_write_csv_file_3(query *q)
 	}
 
 	csv params = {.sep=sep, .quote=quote, .arity=arity, .trim=trim, .numbers=numbers, .use_strings=use_strings, .functor=functor};
-	p->fp = fopen(C_STR(q, p1), append?"a":"w");
+	p->fp = tpl_fopen(C_STR(q, p1), append?"a":"w");
 	if (!p->fp) { parser_destroy(p); return throw_error(q, p1, p1_ctx, "existence_error", "source_sink"); }
 	q->double_quotes = true;
 	PROLOG_LIST_HANDLER(p2);

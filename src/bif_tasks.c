@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "tpl_features.h"
+#include "files.h"
 #include "module.h"
 #include "query.h"
 
@@ -392,13 +393,9 @@ static scheduler *sched_get(query *q)
 			init_lock(&ns->guard);
 			ns->guard_init = true;
 #if USE_POLL
-			if (pipe(ns->wake_fd) == 0) {
+			if (tpl_pipe(ns->wake_fd) == 0) {
 				fcntl(ns->wake_fd[0], F_SETFL, fcntl(ns->wake_fd[0], F_GETFL, 0) | O_NONBLOCK);
 				fcntl(ns->wake_fd[1], F_SETFL, fcntl(ns->wake_fd[1], F_GETFL, 0) | O_NONBLOCK);
-				// Otherwise every process_create/3 child inherits its own
-				// copy of both ends, purely as an unwanted fd leak (#1153).
-				fcntl(ns->wake_fd[0], F_SETFD, FD_CLOEXEC);
-				fcntl(ns->wake_fd[1], F_SETFD, FD_CLOEXEC);
 			} else
 				ns->wake_fd[0] = ns->wake_fd[1] = -1;
 #endif

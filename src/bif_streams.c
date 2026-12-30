@@ -1428,7 +1428,7 @@ static bool bif_iso_open_4(query *q)
 	//
 	// Order of errors is unchanged, with one deliberate addition: in
 	// read mode a missing file is reported here rather than after
-	// fopen() fails, which is the common case and the one that used to
+	// tpl_fopen() fails, which is the common case and the one that used to
 	// allocate a slot, a filename, an alias table and a mode string
 	// only to throw them away.
 	//
@@ -1635,7 +1635,7 @@ static bool bif_iso_open_4(query *q)
 	bool statted = !stat(filename, &st);
 	int stat_errno = errno;
 
-	// A directory can be handed to fopen() in read mode on POSIX: it
+	// A directory can be handed to tpl_fopen() in read mode on POSIX: it
 	// succeeds and only the subsequent reads fail with EISDIR. Catch
 	// it here so open/4 reports it like any other unopenable sink.
 
@@ -1719,13 +1719,13 @@ static bool bif_iso_open_4(query *q)
 			str->fp = fdopen(fd, str->binary?"rb+":"r+");
 	} else {
 		if (!strcmp(str->mode, "read"))
-			str->fp = fopen(str->filename, str->binary?"rb":"r");
+			str->fp = tpl_fopen(str->filename, str->binary?"rb":"r");
 		else if (!strcmp(str->mode, "write"))
-			str->fp = fopen(str->filename, str->binary?"wb":"w");
+			str->fp = tpl_fopen(str->filename, str->binary?"wb":"w");
 		else if (!strcmp(str->mode, "append"))
-			str->fp = fopen(str->filename, str->binary?"ab":"a");
+			str->fp = tpl_fopen(str->filename, str->binary?"ab":"a");
 		else
-			str->fp = fopen(str->filename, str->binary?"rb+":"r+");
+			str->fp = tpl_fopen(str->filename, str->binary?"rb+":"r+");
 	}
 
 	if (!str->fp) {
@@ -6130,7 +6130,7 @@ static bool bif_read_file_to_string_3(query *q)
 	char *src = is_iso_list(p1) ? chars_list_to_string(q, p1, p1_ctx) : DUP_STRING(q, p1);
 	CHECKED(src);
 	const char *filename = src;
-	FILE *fp = fopen(filename, is_binary?"rb":"r");
+	FILE *fp = tpl_fopen(filename, is_binary?"rb":"r");
 	TPL_free(src);
 
 	if (!fp)
@@ -6432,7 +6432,7 @@ static bool bif_savefile_2(query *q)
 	} else
 		filename = DUP_STRING(q, p1);
 
-	FILE *fp = fopen(filename, "wb");
+	FILE *fp = tpl_fopen(filename, "wb");
 	CHECKED(fp, TPL_free(filename));	// FIX: free filename if open fails
 	fwrite(C_STR(q, p2), 1, C_STRLEN(q, p2), fp);
 	fclose(fp);
@@ -6456,7 +6456,7 @@ static bool bif_loadfile_2(query *q)
 	} else
 		filename = DUP_STRING(q, p1);
 
-	FILE *fp = fopen(filename, "rb");
+	FILE *fp = tpl_fopen(filename, "rb");
 	TPL_free(filename);
 
 	if (!fp)
@@ -6519,7 +6519,7 @@ static bool bif_getfile_2(query *q)
 	} else
 		filename = DUP_STRING(q, p1);
 
-	FILE *fp = fopen(filename, "r");
+	FILE *fp = tpl_fopen(filename, "r");
 	TPL_free(filename);
 
 	if (!fp)
@@ -6636,7 +6636,7 @@ static bool bif_getfile_3(query *q)
 	} else
 		filename = DUP_STRING(q, p1);
 
-	FILE *fp = fopen(filename, "r");
+	FILE *fp = tpl_fopen(filename, "r");
 	TPL_free(filename);
 
 	if (!fp)
@@ -7516,7 +7516,7 @@ static bool bif_copy_file_2(query *q)
 	} else
 		filename2 = DUP_STRING(q, p2);
 
-	FILE *fp1 = fopen(filename1, "rb");
+	FILE *fp1 = tpl_fopen(filename1, "rb");
 
 	if (!fp1) {
 		TPL_free(filename1);
@@ -7525,7 +7525,7 @@ static bool bif_copy_file_2(query *q)
 	}
 
 	TPL_free(filename1);
-	FILE *fp2 = fopen(filename2, "wb");
+	FILE *fp2 = tpl_fopen(filename2, "wb");
 
 	if (!fp2) {
 		fclose(fp1);

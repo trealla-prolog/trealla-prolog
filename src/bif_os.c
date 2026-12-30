@@ -28,6 +28,7 @@
 #endif
 #endif
 
+#include "files.h"
 #include "history.h"
 #include "module.h"
 #include "network.h"
@@ -1030,9 +1031,9 @@ static bool bif_popen_4(query *q)
 	str->eof_action = eof_action;
 
 	if (!strcmp(str->mode, "read"))
-		str->fp = popen(filename, "r");				// not "rb", which popen() refuses, and is the same
+		str->fp = popen(filename, TPL_OPEN_CLOEXEC ? "re" : "r");	// not "rb", which popen() refuses, and is the same
 	else if (!strcmp(str->mode, "write"))
-		str->fp = popen(filename, "w");
+		str->fp = popen(filename, TPL_OPEN_CLOEXEC ? "we" : "w");
 	else {
 		TPL_free(src);
 		unwind_stream(q, n);
@@ -1041,7 +1042,9 @@ static bool bif_popen_4(query *q)
 
 	TPL_free(src);
 
-	if (!str->fp) {
+	if (str->fp)
+		tpl_no_inherit(fileno(str->fp));
+	else {
 		bool is_read = !strcmp(str->mode, "read");
 		unwind_stream(q, n);
 
@@ -1478,12 +1481,8 @@ static bool proc_env_option(query *q, proc_env *env, bool *use_env, bool fresh, 
 // stream. to_child true means this process writes and the child reads
 // (stdin); false means the reverse (stdout/stderr).
 //
-// Closes both raw fds in the child as well as dup2'ing the one it needs:
-// posix_spawn() otherwise inherits every non-CLOEXEC fd, so without this
-// the child would also get its own copy of the end that is supposed to
-// stay only on this side - a stdin child never seeing EOF even after this
-// process closed its own copy, because it was still holding the write end
-// open itself (#1153).
+// The child gets just the end it needs, dup2'ed: one that had this side's end
+// too would never see the end of its input (#1153), nor would another child.
 //
 // *keep_open_fd receives the fd this process must still close once
 // posix_spawnp() returns (its raw copy of the end handed to the child);
@@ -1494,15 +1493,12 @@ static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actio
 {
 	int fds[2];
 
-	if (pipe(fds))
+	if (tpl_pipe(fds))
 		return false;
 
 	int child_fd = to_child ? fds[0] : fds[1];
 	int this_fd = to_child ? fds[1] : fds[0];
 	posix_spawn_file_actions_adddup2(file_actions, child_fd, child_target_fd);
-	posix_spawn_file_actions_addclose(file_actions, fds[0]);
-	posix_spawn_file_actions_addclose(file_actions, fds[1]);
-	*keep_open_fd = child_fd;
 
 	int n = new_stream(q->pl);
 
@@ -1519,6 +1515,7 @@ static bool process_create_pipe(query *q, posix_spawn_file_actions_t *file_actio
 	q->pl->streams[n].binary = binary;
 	CHECKED(q->pl->streams[n].mode = TPL_strdup(to_child ? "write" : "read"));
 	stream_ready(&q->pl->streams[n]);
+	*keep_open_fd = child_fd;
 	*out_n = n;
 	return true;
 }

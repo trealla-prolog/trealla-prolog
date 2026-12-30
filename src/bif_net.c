@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "files.h"
 #include "network.h"
 #include "prolog.h"
 #include "query.h"
@@ -465,7 +466,7 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	}
 
 #ifndef __wasi__
-	int fd2 = dup(fd);
+	int fd2 = tpl_dup(fd);
 	str2->fp_out = fd2 == -1 ? NULL : fdopen(fd2, "w");
 
 	if (str2->fp_out == NULL) {
@@ -753,7 +754,7 @@ static bool bif_sys_client_5(query *q)
 	}
 
 #ifndef __wasi__
-	int fd2 = dup(fd);
+	int fd2 = tpl_dup(fd);
 	str->fp_out = fdopen(fd2, "w");
 
 	if (str->fp_out == NULL) {

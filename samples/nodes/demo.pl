@@ -12,8 +12,7 @@
 
 :- prolog_load_context(directory, D), assertz(here(D)).
 
-% The other nodes start first, so neither inherits this node's listening socket, and the cleanup stops them however
-% the run ends.
+% The other nodes start first, and the cleanup stops them however the run ends.
 
 demo :-
 	(	current_prolog_flag(argv, [Cs|_]), number_chars(Port, Cs) -> true

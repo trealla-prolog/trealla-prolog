@@ -34,7 +34,7 @@ static bool pk_link_up(netif *nif) { (void)nif; return true; }
 
 bool netif_afpacket_open(const char *dev, netif *nif)
 {
-	g_sock = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+	g_sock = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
 
 	if (g_sock < 0)
 		return false;
