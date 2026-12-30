@@ -4667,6 +4667,9 @@ static bool consultall(query *q, cell *l, pl_ctx l_ctx)
 			do_load_file(q, h, h_ctx);
 		}
 
+		if (q->did_throw)				// the rest of the list can have gone as the error unwound the query
+			return true;
+
 		l = PROLOG_LIST_TAIL(l);
 		l = deref(q, l, l_ctx);
 		l_ctx = q->latest_ctx;
@@ -5065,7 +5068,22 @@ static bool start_(query *q)
 			Trace(q, save_cell, save_ctx, EXIT);
 			proceed(q);
 		} else if (!q->run_init && is_list(q->st.instr)) {
-			if (!consultall(q, q->st.instr, q->st.cur_ctx)) {
+			const bool ok = consultall(q, q->st.instr, q->st.cur_ctx);
+
+			if (q->did_throw) {
+				if (q->deferred_frees)
+					release_deferred(q);
+
+				if (q->abort)
+					break;
+
+				if (q->st.instr)
+					proceed(q);
+
+				goto MORE;
+			}
+
+			if (!ok) {
 				Trace(q, q->st.instr, q->st.cur_ctx, FAIL);
 				q->retry = QUERY_RETRY;
 				q->total_backtracks++;

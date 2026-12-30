@@ -1,0 +1,9 @@
+loaded_a
+   error(existence_error(source_sink,'tmp.cle_no'),'.'/2).
+loaded_a
+existence_error(source_sink,'tmp.cle_no')
+loaded_a
+loaded_b
+yes
+existence_error(source_sink,q)
+existence_error(source_sink,q)
