@@ -3263,9 +3263,11 @@ static bool intern_body_goals(module *m, cell *body)
 
 static pl_thread_local const char *g_moved;		// the file of the clause put_copy() is adding, still its own
 
-static const char *clause_filename(const module *m)
+// What m asserts is of the file being read into it, if consulted, though it may be M:Clause, else into where it goes
+
+static const char *clause_filename(const module *m, const module *lm, bool consulting)
 {
-	return g_moved ? g_moved : load_filename(m);
+	return g_moved ? g_moved : load_filename(consulting ? m : lm);
 }
 
 // The file of m that has this very name, as another module's record of the file has its own
@@ -4073,7 +4075,7 @@ module *lock_clause_module(module *m, cell *p1)
 
 static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
-	const char *filename = clause_filename(lm);
+	const char *filename = clause_filename(m, lm, consulting);
 	module *from_m = m;
 	predicate *pr;
 	rule *r;
@@ -4123,7 +4125,7 @@ static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 
 static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
 {
-	const char *filename = clause_filename(lm);
+	const char *filename = clause_filename(m, lm, consulting);
 	module *from_m = m;
 	predicate *pr;
 	rule *r;
@@ -5095,14 +5097,14 @@ static void restore_order(load *l)
 
 // What the file put in m: its own predicates and, in others, clauses. True if there was anything.
 
-static bool unload_from(module *m, const char *filename, predicate **others, unsigned num_others, load *l)
+static bool unload_from(module *m, const char *filename, bool is_own, predicate **others, unsigned num_others, load *l)
 {
 	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
 	unsigned num_kept = 0, max_kept = 0, i = 0;
 	bool any = false;
 	prolog_lock_mod(m->pl, m);				// a reader enters under it, so none comes in once a predicate is found to have none
-	predicate *pr = list_front(&m->predicates);
+	predicate *pr = is_own ? list_front(&m->predicates) : NULL;
 
 	for (;;) {
 		if (pr && (pr->filename != filename)) {
@@ -5115,7 +5117,7 @@ static bool unload_from(module *m, const char *filename, predicate **others, uns
 		if (pr2)
 			pr = list_next(pr);
 		else {
-			while ((i < num_others) && ((others[i]->m != m) || (others[i]->filename == filename)))
+			while ((i < num_others) && ((others[i]->m != m) || (is_own && (others[i]->filename == filename))))
 				i++;
 
 			if (i == num_others)
@@ -5212,7 +5214,15 @@ static void unload_realfile(module *m, const char *filename, load *l)
 	file->others = NULL;
 	file->num_others = file->max_others = 0;
 	release_lock(&pl->load_guard);
-	const bool any = unload_from(m, file->filename, others, num_others, l);
+	bool any = unload_from(m, file->filename, true, others, num_others, l);
+
+	for (unsigned i = 0; i < num_others; i++) {
+		module *m2 = others[i]->m;
+
+		if ((m2 != m) && (!i || (others[i-1]->m != m2)))
+			any |= unload_from(m2, file->filename, false, others, num_others, l);
+	}
+
 	TPL_free(others);
 	set_unloaded(m, filename);
 
@@ -5325,7 +5335,13 @@ bool unload_file(module *m, const char *filename)
 	if (!realbuf)
 		return false;
 
+	const loaded_file *file = find_file(m, realbuf);
+	module *into = file ? file->module : NULL;
 	unload_realfile(m, realbuf, NULL);
+
+	if (into)								// the module it made is emptied of it too, as in SWI
+		unload_realfile(into, realbuf, NULL);
+
 	TPL_free(realbuf);
 	return true;
 #endif

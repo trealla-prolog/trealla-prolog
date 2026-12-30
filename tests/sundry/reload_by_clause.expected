@@ -1,19 +1,32 @@
 loading([])
 loaded
- [one(1),one(2),two] [one,two] [0]
-loading([two])
+ [one(1),one(2),two,mod] [one,two] [0]
+ [1,2] [two] [1] [1]
+loading([two,mod])
 one
- [one(1),one(2),two] [one,two] [0]
-loading([two])
+ [one(1),one(2),two,mod] [one,two] [0]
+ [1,2] [one] [1] [1]
+loading([two,mod])
 one_again
- [one(1),one(2),two] [first,one,two,last] [0]
+ [one(1),one(2),two,mod] [first,one,two,last] [0]
+ [1,2] [one] [1] [1]
 two
- [one(1),one(2),two] [first,one,two,last] [0]
+ [one(1),one(2),two,mod] [first,one,two,last] [0]
+ [1,2] [two] [1] [1]
+mod
+ [one(1),one(2),two,mod] [first,one,two,last] [0]
+ [1,2] [two] [1] [1]
 without_two
- [one(1),one(2)] [first,one,last] [0]
+ [one(1),one(2),mod] [first,one,last] [0]
+ [1,2] existence_error(procedure,rc_shared/1) [1] [1]
 without_one
- [] [first,last] []
-loading([])
+ [mod] [first,last] []
+ existence_error(procedure,rc_ext/1) existence_error(procedure,rc_shared/1) [1] [1]
+loading([mod])
 one_back
+ [mod,one(1),one(2)] [first,last,one] [0]
+ [1,2] [one] [1] [1]
+without_mod
  [one(1),one(2)] [first,last,one] [0]
+ [1,2] [one] existence_error(procedure,rc_exported/1) existence_error(procedure,rc_from_mod/1)
  [a,b1,b2,b3] [a,b1,b2,b3]
