@@ -6,10 +6,13 @@
 main :-
 	(	current_prolog_flag(os, OS), memberchk(OS, [wasi, emscripten, windows])
 	->	forall(member(E, [system_error-0,domain_error-0,domain_error-0,domain_error-0,domain_error-0,err]), ( writeq(E), nl ))
-	;	forall(options(Os), failed(Os)), swapped
+	;	(	current_prolog_flag(os, openbsd)
+		->	writeq(system_error-0), nl			% its posix_spawn() can't tell that there is no such program
+		;	failed([stdin(pipe(_)), stdout(pipe(_)), stderr(pipe(_))])
+		),
+		forall(options(Os), failed(Os)), swapped
 	).
 
-options([stdin(pipe(_)), stdout(pipe(_)), stderr(pipe(_))]).			% there is no such program
 options([stdin(pipe(_)), nosuch(option)]).
 options([stdin(pipe(_)), stdout(pipe(_, [type(nosuch)]))]).
 options([stdin(pipe(_)), stdin(pipe(_))]).
