@@ -62,11 +62,14 @@ frozen_goals(Goals, Var) -->
 :- help(freeze(-var,+goal), [iso(false)]).
 :- help(frozen(@term,-goal), [iso(false)]).
 
+% Taking a variable's goals takes its attributes, and changes those of others its goals share, so it is undone, in
+% findall/3. What that gives is a copy: All gives its variables back.
+
 frozen(Term, Goal) :-
-	term_attributed_variables_(Term, Vs),
-	collect_atts_(Vs, [], AttsList),
-	collect_goals_(Vs, [], Gs),
-	reapply_atts_(Vs, AttsList),
+	term_variables(Term, Vs),
+	reached_vars_(Vs, Vs, All),
+	findall(All-Gs0, once(( term_attributed_variables_(Term, AVs), collect_goals_(AVs, [], Gs0) )), [All1-Gs]),
+	same_vars_(All, All1),
 	( Gs = [] ->
 		Goal = true
 	;
@@ -75,15 +78,26 @@ frozen(Term, Goal) :-
 		Fresh = Goal
 	).
 
-collect_atts_([], AttsList, AttsList).
-collect_atts_([X|Tail], AttsList0, AttsList) :-
-	get_atts(X, Atts),
-	collect_atts_(Tail, [Atts|AttsList0], AttsList).
+% All0 and the variables met by way of the attributes of those of Vs
 
-reapply_atts_([], _).
-reapply_atts_([X|Tail], [Atts|Tail2]) :-
-	put_atts(X, Atts),
-	reapply_atts_(Tail, Tail2).
+reached_vars_([], All, All).
+reached_vars_([V|Vs], All0, All) :-
+	attributes_of_([V|Vs], Atts),
+	term_variables(All0-Atts, All1),
+	append(All0, New, All1),
+	reached_vars_(New, All1, All).
+
+attributes_of_([], []).
+attributes_of_([V|Vs], [Atts|AttsList]) :-
+	( get_atts(V, Atts) -> true ; Atts = [] ),
+	attributes_of_(Vs, AttsList).
+
+% But one that was bound on the way, as those library(clpz) marks a propagator with, is not
+
+same_vars_([], []).
+same_vars_([V|Vs], [V1|Vs1]) :-
+	( var(V1) -> V = V1 ; true ),
+	same_vars_(Vs, Vs1).
 
 list_to_conjunction(List0, T) :-
 	reverse(List0, List),
