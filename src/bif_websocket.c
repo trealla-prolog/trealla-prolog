@@ -827,17 +827,8 @@ static char *cell_text(query *q, cell *c, pl_ctx c_ctx, size_t *len)
 		return TPL_strdup("");
 	}
 
-	if (is_atom(c)) {
-		*len = C_STRLEN(q, c);
-		char *s = TPL_malloc(*len + 1);
-
-		if (s) {
-			memcpy(s, C_STR(q, c), *len);
-			s[*len] = '\0';
-		}
-
-		return s;
-	}
+	if (is_atom(c))
+		return dup_text(q->pl, c, len);
 
 	if (scan_is_chars_list(q, c, c_ctx, true) > 0) {
 		char *s = chars_list_to_string(q, c, c_ctx);
@@ -1111,7 +1102,7 @@ static bool bif_sys_ws_open_4(query *q)
 
 	ws_state *ws = TPL_calloc(1, sizeof(ws_state));
 
-	if (!ws || !(ws->subprotocol = DUP_STRING(q, p3))) {
+	if (!ws || !(ws->subprotocol = dup_text(q->pl, p3, NULL))) {
 		TPL_free(ws);
 		return throw_error(q, pstr, pstr_ctx, "resource_error", "memory");
 	}

@@ -1288,27 +1288,52 @@ size_t scan_is_chars_list(query *q, cell *l, pl_ctx l_ctx, bool allow_codes)
 	return scan_is_chars_list2(q, l, l_ctx, allow_codes, &has_var, &is_partial);
 }
 
-// A copy of a text cell's text, as an atom or a string, a byte string's bytes each being a character
+// A text cell's text as UTF-8 with a NUL, to be freed: a byte string's bytes are each a character
+
+char *dup_text(prolog *pl, const cell *c, size_t *len)
+{
+	const char *src = _C_STR(pl, c);
+	const size_t n = _C_STRLEN(pl, c);
+
+	if (len)
+		*len = n;
+
+	if (!is_bytes(c))
+		return slicedup(src, n);
+
+	char *dst = TPL_malloc(n * 2 + 1);
+
+	if (!dst)
+		return NULL;
+
+	size_t off = 0;
+
+	for (size_t i = 0; i < n; i++)
+		off += put_char_utf8(dst + off, (unsigned char)src[i]);
+
+	dst[off] = '\0';
+
+	if (len)
+		*len = off;
+
+	return dst;
+}
+
+// A copy of a text cell's text, as an atom or a string
 
 bool copy_text(cell *d, const cell *c, bool as_string)
 {
 	const char *src = _CSTRING_STR(c);
-	uint64_t len = _CSTRING_LEN(c);
+	size_t len = _CSTRING_LEN(c);
 	char *dst = NULL;
 
 	if (is_bytes(c)) {
-		dst = TPL_malloc(len * 2 + 1);
+		dst = dup_text(NULL, c, &len);
 
 		if (!dst)
 			return false;
 
-		size_t n = 0;
-
-		for (size_t i = 0; i < len; i++)
-			n += put_char_utf8(dst + n, (unsigned char)src[i]);
-
 		src = dst;
-		len = n;
 	}
 
 	bool ok = (len <= UINT32_MAX) && (as_string ? make_stringn(d, src, len) : make_cstringn(d, src, len));
@@ -1332,10 +1357,16 @@ bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n)
 
 	const char *s = C_STR(q, orig);
 
-	if (is_string(orig))
-		return make_stringn(d, s+off, n);
+	if (!is_string(orig))
+		return make_cstringn(d, s+off, n);
 
-	return make_cstringn(d, s+off, n);
+	if (!make_stringn(d, s+off, n))
+		return false;
+
+	if (is_bytes(orig) && is_string(d))
+		d->flags |= FLAG_CSTR_BYTES;
+
+	return true;
 }
 
 #define MAX_LOCAL_VARS (1L<<30)

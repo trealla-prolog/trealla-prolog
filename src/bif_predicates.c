@@ -1208,6 +1208,8 @@ static bool bif_string_codes_2(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil_or_var);
 
+	CHECKED(plain_text(q, &p1));
+
 	if (!is_iso_list(p1))
 		return do_string_codes(q, p1, p1_ctx, p2, p2_ctx);
 
@@ -1586,14 +1588,15 @@ static const char *find_bytes(const char *hay, size_t haylen, const char *needle
 	return NULL;
 }
 
-static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx, cell *p5)
+static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx, const char *s, const pl_int len)
 {
 	if (!q->retry) {
 		q->st.v1 = 0;
 	}
 
-	const char *src = C_STR(q, p1), *s = C_STR(q, p5);
-	const pl_int srclen = C_STRLEN(q, p1), len = C_STRLEN(q, p5);
+	const bool bytes = is_bytes(p1);
+	const char *src = C_STR(q, p1);
+	const pl_int srclen = C_STRLEN(q, p1);
 
 	if ((q->retry && !srclen) || ((pl_int)q->st.v1 > srclen))
 		return false;
@@ -1611,7 +1614,7 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	// Resume past the whole character, not just its first byte, or the
 	// next scan starts inside it - where an empty sub-atom matches.
 
-	q->st.v1 = off + len_char_utf8(src2);
+	q->st.v1 = off + (bytes || (off == srclen) ? 1 : len_char_utf8(src2));
 
 	if (after && find_bytes(src2+1, srclen - off - 1, s, len))
 		CHECKED(push_choice(q));
@@ -1619,18 +1622,41 @@ static bool do_sub_atom(query *q, cell *p1, cell *p2, pl_ctx p2_ctx, cell *p3, p
 	// The scan works in bytes, these three count characters.
 
 	cell tmp;
-	make_int(&tmp, substrlen_utf8(src, off));
+	make_int(&tmp, bytes ? off : (pl_int)substrlen_utf8(src, off));
 	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, substrlen_utf8(s, len));
+	make_int(&tmp, bytes ? len : (pl_int)substrlen_utf8(s, len));
 	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	make_int(&tmp, substrlen_utf8(src2 + len, after));
+	make_int(&tmp, bytes ? after : (pl_int)substrlen_utf8(src2 + len, after));
 	unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
 	return true;
 }
 
-// For sub_string/5, nil_is_empty: [] is the empty string, where to sub_atom/5 it is the atom '[]', two characters.
+// The text of c with a byte for each character, NULL if one is over 0xFF
 
-static bool do_sub_string_5(query *q, bool nil_is_empty)
+static char *text_as_bytes(query *q, const cell *c, size_t *len)
+{
+	const char *src = C_STR(q, c), *end = src + C_STRLEN(q, c);
+	char *buf = TPL_malloc(C_STRLEN(q, c) + 1), *dst = buf;
+
+	while (buf && (src < end)) {
+		const int ch = get_text_char(&src, end, is_bytes(c));
+
+		if ((ch < 0) || (ch > 0xFF)) {
+			TPL_free(buf);
+			return NULL;
+		}
+
+		*dst++ = ch;
+	}
+
+	*len = dst - buf;
+	return buf;
+}
+
+// For sub_string/5, nil_is_empty: [] is the empty string, where to sub_atom/5 it is the atom '[]', two characters. Sub's
+// text is in sub if not in the form of the first argument's: that isn't copied, as each solution would hold another.
+
+static bool do_sub_string_5(query *q, bool nil_is_empty, const char *sub, size_t sub_len)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,integer_or_var);		// before
@@ -1647,6 +1673,8 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 	if (nil_is_empty && is_nil(p5))
 		p5 = &empty;
 
+	const bool bytes = is_bytes(p1);
+
 	if (is_integer(p2) && is_negative(p2))
 		return throw_error(q, p2, p2_ctx, "domain_error", "not_less_than_zero");
 
@@ -1658,6 +1686,17 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 	if (is_bigint(p2) || is_bigint(p3) || is_bigint(p4))
 		return false;						// past the end of any atom
+
+	if (!sub && !is_var(p5) && (bytes != is_bytes(p5))) {
+		char *tmp = bytes ? text_as_bytes(q, p5, &sub_len) : dup_text(q->pl, p5, &sub_len);
+
+		if (!tmp)
+			return false;
+
+		const bool ok = do_sub_string_5(q, nil_is_empty, tmp, sub_len);
+		TPL_free(tmp);
+		return ok;
+	}
 
 	// A variable shared between two of these arguments is bound by the
 	// first of them, so the rest have to be dereferenced again for every
@@ -1674,10 +1713,10 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 	// it needs three distinct variables.
 
 	if (!is_var(p1) && is_var(p2) && is_var(p3) && is_var(p4) && !is_var(p5) && !shared) {
-		return do_sub_atom(q, p1, p2, p2_ctx, p3, p3_ctx, p4, p4_ctx, p5);
+		return do_sub_atom(q, p1, p2, p2_ctx, p3, p3_ctx, p4, p4_ctx, sub ? sub : C_STR(q, p5), sub ? sub_len : C_STRLEN(q, p5));
 	}
 
-	const size_t len_p1 = C_STRLEN_UTF8(p1);
+	const size_t len_p1 = bytes ? C_STRLEN(q, p1) : C_STRLEN_UTF8(p1);
 	size_t before = 0, len = 0, after = 0;
 	bool fixed = ((is_integer(p2) ? 1: 0) + (is_integer(p3) ? 1 : 0) + (is_integer(p4) ? 1 : 0)) >= 2;
 
@@ -1753,14 +1792,17 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 				continue;
 			}
 
-			size_t ipos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i);
-			size_t jpos = offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i + j);
+			size_t ipos = bytes ? i : offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i);
+			size_t jpos = bytes ? i + j : offset_at_pos(C_STR(q, p1), C_STRLEN(q, p1), i + j);
 
 			CHECKED(make_slice(q, &tmp, p1, ipos, jpos - ipos));
 			cell *c5 = shared ? deref(q, p5, p5_ctx) : p5;
 			pl_ctx c5_ctx = shared ? q->latest_ctx : p5_ctx;
 
-			if (is_atom(c5) && !CMP_STRING_TO_CSTRN(q, c5, C_STR(q, &tmp), C_STRLEN(q, &tmp))) {
+			const size_t tmp_len = C_STRLEN(q, &tmp);
+
+			if (sub ? (tmp_len == sub_len) && !memcmp(C_STR(q, &tmp), sub, sub_len)
+				: is_atom(c5) && !CMP_STRING_TO_CSTRN(q, c5, C_STR(q, &tmp), tmp_len)) {
 				unshare_cell(&tmp);
 
 				if (fixed) {
@@ -1799,7 +1841,7 @@ static bool do_sub_string_5(query *q, bool nil_is_empty)
 
 static bool bif_iso_sub_string_5(query *q)
 {
-	return do_sub_string_5(q, true);
+	return do_sub_string_5(q, true, NULL, 0);
 }
 
 static bool bif_iso_sub_atom_5(query *q)
@@ -1810,7 +1852,7 @@ static bool bif_iso_sub_atom_5(query *q)
 	GET_NEXT_ARG(p4,integer_or_var);		// after
 	GET_NEXT_ARG(p5,iso_atom_or_var);
 
-	return do_sub_string_5(q, false);
+	return do_sub_string_5(q, false, NULL, 0);
 }
 
 // A piece of a split: for string_concat/3 a string, [] if empty; for atom_concat/3 a slice of p3, '' if empty.
@@ -4070,6 +4112,10 @@ static bool bif_sys_first_non_octet_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,integer_or_var);
+
+	if (is_bytes(p1))
+		return false;
+
 	const char *src = C_STR(q, p1), *end = src + C_STRLEN(q, p1);
 
 	for (size_t i = 0; src < end; i++) {
@@ -4301,8 +4347,10 @@ static bool bif_statistics_2(query *q)
 
 static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl_ctx p4_ctx)
 {
+	CHECKED(plain_text(q, &p2) && plain_text(q, &p3));
 	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
 	const size_t srclen = is_nil(p1) ? 0 : C_STRLEN(q, p1);
+	const bool bytes = is_bytes(p1);
 	const char *seps = is_nil(p2) ? "" : C_STR(q, p2);
 	const size_t seps_len = is_nil(p2) ? 0 : C_STRLEN(q, p2);
 	const char *pads = is_nil(p3) ? "" : C_STR(q, p3);
@@ -4317,7 +4365,7 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 
 	for (size_t off = 0; off < srclen; ) {
 		const char *ptr = src + off;
-		const int ch = get_char_utf8_to(&ptr, src + srclen);
+		const int ch = get_text_char(&ptr, src + srclen, bytes);
 		off = (size_t)(ptr - src);
 
 		if (!char_in_set(pads, pads_len, ch))
@@ -4332,7 +4380,7 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 			while (i < end) {
 				const char *ptr = src + i;
 
-				if (!char_in_set(pads, pads_len, get_char_utf8_to(&ptr, src + end)))
+				if (!char_in_set(pads, pads_len, get_text_char(&ptr, src + end, bytes)))
 					break;
 
 				i = (size_t)(ptr - src);
@@ -4360,7 +4408,7 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 
 		while (i < end) {
 			const char *ptr = src + i;
-			const int ch = get_char_utf8_to(&ptr, src + end);
+			const int ch = get_text_char(&ptr, src + end, bytes);
 
 			if (char_in_set(seps, seps_len, ch))
 				break;
@@ -4387,11 +4435,11 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 			break;
 
 		const char *ptr = src + sep_at;
-		const int sep_ch = get_char_utf8_to(&ptr, src + end);
+		const int sep_ch = get_text_char(&ptr, src + end, bytes);
 		i = (size_t)(ptr - src);
 
 		if (!char_in_set(pads, pads_len, sep_ch)
-			&& (i < end) && char_in_set(seps, seps_len, get_char_utf8_to(&ptr, src + end)))
+			&& (i < end) && char_in_set(seps, seps_len, get_text_char(&ptr, src + end, bytes)))
 			skip_padding = false;
 	}
 
@@ -4451,6 +4499,7 @@ static bool bif_split_4(query *q)
 		return unify(q, p4, p4_ctx, make_nil(), q->st.cur_ctx);
 	}
 
+	CHECKED(plain_text(q, &p1) && plain_text(q, &p2));
 	const char *start = C_STR(q, p1), *end = start + C_STRLEN(q, p1), *ptr = start, *next = start;
 	int ch = peek_char_utf8(C_STR(q, p2));
 
@@ -8206,6 +8255,7 @@ static bool do_urlencode_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,var);
+	CHECKED(plain_text(q, &p1));
 	const char *str = C_STR(q, p1);
 	size_t len = C_STRLEN(q, p1);
 	char *dstbuf = TPL_malloc((len*3)+1);	// URL's can increase length x3
@@ -8228,6 +8278,7 @@ static bool do_urldecode_2(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 	GET_NEXT_ARG(p2,atom);
+	CHECKED(plain_text(q, &p2));
 	const char *str = C_STR(q, p2);
 	size_t len = C_STRLEN(q, p2);
 	char *dstbuf = TPL_malloc(len+1);
@@ -8314,6 +8365,7 @@ static bool do_string_case_2(query *q, bool upper)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
+	CHECKED(plain_text(q, &p1));
 	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
 	const char *end = src + (is_nil(p1) ? 0 : C_STRLEN(q, p1));
 	char *tmps = TPL_malloc(((end - src)*MAX_BYTES_PER_CODEPOINT)+1);
@@ -8560,15 +8612,7 @@ static char *concat_text(query *q, cell *c, pl_ctx c_ctx, size_t *n)
 	if (!is_string(c))
 		return print_term_to_strbufn(q, c, c_ctx, 1, n);
 
-	*n = C_STRLEN(q, c);
-	char *dst = TPL_malloc(*n + 1);
-
-	if (dst) {
-		memcpy(dst, C_STR(q, c), *n);
-		dst[*n] = '\0';
-	}
-
-	return dst;
+	return dup_text(q->pl, c, n);
 }
 
 static bool bif_atomic_concat_3(query *q)
@@ -8600,6 +8644,7 @@ static bool bif_atomic_concat_3(query *q)
 
 static bool do_atomic_list_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, cell *p3, pl_ctx p3_ctx)
 {
+	CHECKED(plain_text(q, &p2) && plain_text(q, &p3));
 	char *sep_alloc = NULL;
 	const char *sep, *src;
 	size_t sep_len, src_len;
@@ -8753,6 +8798,7 @@ static bool bif_replace_4(query *q)
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,atom);
 	GET_NEXT_ARG(p4,var);
+	CHECKED(plain_text(q, &p1) && plain_text(q, &p2) && plain_text(q, &p3));
 	size_t srclen = C_STRLEN(q, p1);
 	const char *src = C_STR(q, p1);
 	const char *s1 = C_STR(q, p2);
@@ -9471,6 +9517,9 @@ static const char *string_concat_text(query *q, cell *c, pl_ctx c_ctx, size_t *l
 	if (is_number(c))
 		return *buf = print_term_to_strbufn(q, c, c_ctx, 1, len);
 
+	if (is_bytes(c))
+		return *buf = dup_text(q->pl, c, len);
+
 	*len = C_STRLEN(q, c);
 	return C_STR(q, c);
 }
@@ -9584,7 +9633,7 @@ static bool bif_string_length_2(query *q)
 
 	if (is_atom(p1)) {
 		cell tmp;
-		make_int(&tmp, C_STRLEN_UTF8(p1));
+		make_int(&tmp, is_bytes(p1) ? C_STRLEN(q, p1) : C_STRLEN_UTF8(p1));
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
 

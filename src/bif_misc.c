@@ -79,7 +79,7 @@ static bool bif_engine_create_4(query *q)
 			if (!is_atom(name))
 				{ unwind_stream(q, n); return throw_error(q, name, q->latest_ctx, "type_error", "atom"); }
 
-			if (get_named_stream(q->pl, C_STR(q, name), C_STRLEN(q, name)) >= 0)
+			if (get_named_stream(q->pl, name) >= 0)
 				{ unwind_stream(q, n); return throw_error(q, name, q->latest_ctx, "permission_error", "create,engine"); }
 
 			sl_app(str->alias, DUP_STRING(q, name), NULL);
@@ -105,7 +105,7 @@ static bool bif_engine_create_4(query *q)
 	}
 
 	if (is_atom(p3)) {
-		if (get_named_stream(q->pl, C_STR(q, p3), C_STRLEN(q, p3)) >= 0)
+		if (get_named_stream(q->pl, p3) >= 0)
 			{ unwind_stream(q, n); return throw_error(q, p3, p3_ctx, "permission_error", "create,engine"); }
 
 		sl_app(str->alias, DUP_STRING(q, p3), NULL);

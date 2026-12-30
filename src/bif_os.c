@@ -967,7 +967,7 @@ static bool bif_popen_4(query *q)
 			cell *name = c + 1;
 			name = deref(q, name, q->latest_ctx);
 
-			if (get_named_stream(q->pl, C_STR(q, name), C_STRLEN(q, name)) >= 0)
+			if (get_named_stream(q->pl, name) >= 0)
 				return throw_error(q, c, q->latest_ctx, "permission_error", "open,source_sink");
 
 			if (!CMP_STRING_TO_CSTR(q, c, "alias")) {

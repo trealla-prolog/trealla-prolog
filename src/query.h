@@ -194,7 +194,7 @@ int get_stream(query *q, cell *p1);
 int get_stream_or_engine(query *q, cell *p1);
 int get_input_stream(query *q, cell *p1);
 int get_output_stream(query *q, cell *p1);
-int get_named_stream(prolog *pl, const char *name, size_t len);
+int get_named_stream(prolog *pl, const cell *c);
 void do_cleanup(query *q, cell *p1, pl_ctx c_ctx, module *m);
 bool arm_leftover_cleanups(query *q);
 void release_slots(query *q);

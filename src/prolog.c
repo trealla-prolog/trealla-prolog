@@ -142,7 +142,7 @@ pl_idx new_atom(prolog *pl, const char *name)
 
 pl_idx intern_text(prolog *pl, const cell *c)
 {
-	if (is_interned(c) || !is_slice(c))
+	if (is_interned(c) || (!is_slice(c) && !is_bytes(c)))
 		return is_interned(c) ? c->val_off : new_atom(pl, _C_STR(pl, c));
 
 	char *name = _DUP_SLICE(pl, c);
@@ -226,7 +226,7 @@ module *find_module(prolog *pl, const char *name)
 
 module *find_module_of(prolog *pl, const cell *c)
 {
-	if (!is_slice(c))
+	if (!is_slice(c) && !is_bytes(c))
 		return find_module(pl, _C_STR(pl, c));
 
 	char *name = _DUP_SLICE(pl, c);

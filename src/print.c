@@ -251,7 +251,13 @@ char *formatted(const char *src, size_t len)
 
 static void put_escaped(writer *w, const cell *c, char quote)
 {
-	append_escaped(&w->q->sb_buf, C_STR(w->q, c), C_STRLEN(w->q, c), quote, w->q->json);
+	size_t len = C_STRLEN(w->q, c);
+	char *text = is_bytes(c) ? dup_text(w->q->pl, c, &len) : NULL;
+
+	if (text || !is_bytes(c))
+		append_escaped(&w->q->sb_buf, text ? text : C_STR(w->q, c), len, quote, w->q->json);
+
+	TPL_free(text);
 }
 
 static void put_quoted(writer *w, const cell *c)
@@ -765,10 +771,10 @@ static const char *given_name(const writer *w, term t)
 		if (!is_anon(eq.c+2) && root_var(q, (term){eq.c+2, eq.ctx}, &v_num, &v_ctx) && (v_num == num) && (v_ctx == ctx)) {
 			const cell *n = resolve(w, (term){eq.c+1, eq.ctx}).c;
 
-			if (!is_slice(n))
+			if (!is_slice(n) && !is_bytes(n))
 				return C_STR(q, n);
 
-			const pl_idx off = intern_text(q->pl, n);	// has no NUL after it
+			const pl_idx off = intern_text(q->pl, n);	// has no NUL after it, or isn't UTF-8
 			return off != ERR_IDX ? GET_POOL(q, off) : NULL;
 		}
 	}

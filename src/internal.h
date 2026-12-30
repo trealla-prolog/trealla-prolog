@@ -274,7 +274,7 @@ typedef struct {
 #define _CMP_SLICE(pl,c,str,len) slicecmp(_C_STR(pl, c), _C_STRLEN(pl, c), str, len)
 #define _CMP_SLICE2(pl,c,str) slicecmp2(_C_STR(pl, c), _C_STRLEN(pl, c), str)
 #define _CMP_SLICES(pl,c1,c2) slicecmp(_C_STR(pl, c1), _C_STRLEN(pl, c1), _C_STR(pl, c2), _C_STRLEN(pl, c2))
-#define _DUP_SLICE(pl,c) slicedup(_C_STR(pl, c), _C_STRLEN(pl, c))
+#define _DUP_SLICE(pl,c) dup_text(pl, c, NULL)
 
 #define CMP_STRING_TO_CSTRN(x,c,str,len) _CMP_SLICE((x)->pl, c, str, len)
 #define CMP_STRING_TO_CSTR(x,c,str) _CMP_SLICE2((x)->pl, c, str)
@@ -1920,6 +1920,7 @@ inline static pl_idx dup_cells_by_ref(cell *dst, const cell *src, pl_ctx src_ctx
 #define PROLOG_LIST_HEAD(l) list_head(l, &l##_h_tmp)
 #define PROLOG_LIST_TAIL(l) list_tail(l, &l##_t_tmp)
 
+char *dup_text(prolog *pl, const cell *c, size_t *len);
 cell *list_head(cell *l, cell *tmp);
 cell *list_tail(cell *l, cell *tmp);
 

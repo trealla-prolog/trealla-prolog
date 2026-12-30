@@ -389,20 +389,15 @@ static int find_named_stream(prolog *pl, const char *name, size_t len)
 	return -1;
 }
 
-int get_named_stream(prolog *pl, const char *text, size_t len)
+int get_named_stream(prolog *pl, const cell *c)
 {
-	char buf[256], *name = len < sizeof(buf) ? buf : TPL_malloc(len + 1);	// text can be a slice, with no NUL after it
+	if (!is_slice(c) && !is_bytes(c))
+		return find_named_stream(pl, _C_STR(pl, c), _C_STRLEN(pl, c));
 
-	if (!name)
-		return -1;
-
-	memcpy(name, text, len);
-	name[len] = 0;
-	int n = find_named_stream(pl, name, len);
-
-	if (name != buf)
-		TPL_free(name);
-
+	size_t len;
+	char *name = dup_text(pl, c, &len);	// has no NUL after it, or isn't UTF-8
+	const int n = name ? find_named_stream(pl, name, len) : -1;
+	TPL_free(name);
 	return n;
 }
 
@@ -443,7 +438,7 @@ static int held_stream(query *q, int n)
 int get_stream_or_engine(query *q, cell *p1)
 {
 	if (is_atom(p1)) {
-		int n = get_named_stream(q->pl, C_STR(q, p1), C_STRLEN(q, p1));
+		int n = get_named_stream(q->pl, p1);
 
 		if (n < 0)
 			return -1;
@@ -555,7 +550,7 @@ static int get_user_stream(query *q, cell *p1, const char *std)
 	if ((n >= 0) || !is_atom(p1) || q->st.m->flags.strict_iso || CMP_STRING_TO_CSTR(q, p1, "user"))
 		return n;
 
-	return get_named_stream(q->pl, std, strlen(std));
+	return find_named_stream(q->pl, std, strlen(std));
 }
 
 int get_input_stream(query *q, cell *p1)
@@ -1530,7 +1525,7 @@ static bool bif_iso_open_4(query *q)
 			if (!is_atom(name))
 				return throw_error(q, c, c_ctx, "domain_error", "stream_option");
 
-			if (get_named_stream(q->pl, C_STR(q, name), C_STRLEN(q, name)) >= 0)
+			if (get_named_stream(q->pl, name) >= 0)
 				return throw_error(q, c, c_ctx, "permission_error", "open,source_sink");
 
 			if (!CMP_STRING_TO_CSTR(q, name, "current_input"))
@@ -2169,6 +2164,7 @@ static bool bif_open_string_2(query *q)
 		src = "";
 		len = 0;
 	} else if (is_atom(p1) || is_cstring(p1)) {
+		CHECKED(plain_text(q, &p1));
 		src = C_STR(q, p1);
 		len = C_STRLEN(q, p1);
 	} else if (scan_is_chars_list(q, p1, p1_ctx, true)) {
@@ -5499,6 +5495,7 @@ static bool bif_read_term_from_chars_3(query *q)
 	GET_FIRST_ARG(p_chars,any);
 	GET_NEXT_ARG(p_term,any);
 	GET_NEXT_ARG(p_opts,list_or_nil);
+	CHECKED(plain_text(q, &p_chars));
 	stream tmps;
 	memset(&tmps, 0, sizeof(stream));
 	stream *str = &tmps;
@@ -5574,6 +5571,7 @@ static bool bif_read_term_from_atom_3(query *q)
 	GET_FIRST_ARG(p_chars,any);
 	GET_NEXT_ARG(p_term,any);
 	GET_NEXT_ARG(p_opts,list_or_nil);
+	CHECKED(plain_text(q, &p_chars));
 	stream tmps;
 	memset(&tmps, 0, sizeof(stream));
 	stream *str = &tmps;
@@ -8153,11 +8151,8 @@ static bool rs_char_set(query *q, cell *p, pl_ctx p_ctx, char **buf, size_t *len
 	}
 
 	if (is_atom(p) || is_string(p)) {
-		*len = C_STRLEN(q, p);
-		*buf = TPL_malloc(*len + 1);
+		*buf = dup_text(q->pl, p, len);
 		CHECKED(*buf);
-		memcpy(*buf, C_STR(q, p), *len);
-		(*buf)[*len] = '\0';
 		return true;
 	}
 
@@ -8509,6 +8504,7 @@ static bool bif_sys_put_chars_1(query *q)
 		return write_or_throw(q, str, NULL, 0, false);
 
 	if (is_cstring(p1)) {
+		CHECKED(str->binary || plain_text(q, &p1));		// a byte is a character
 		const char *src = C_STR(q, p1);
 		size_t len = C_STRLEN(q, p1);
 		return write_or_throw(q, str, src, len, false);
@@ -8536,6 +8532,7 @@ static bool bif_sys_put_chars_2(query *q)
 		return write_or_throw(q, str, NULL, 0, false);
 
 	if (is_cstring(p1)) {
+		CHECKED(str->binary || plain_text(q, &p1));		// a byte is a character
 		const char *src = C_STR(q, p1);
 		size_t len = C_STRLEN(q, p1);
 		return write_or_throw(q, str, src, len, false);
@@ -9204,7 +9201,7 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 			q->pl->current_error = n;
 		} else {
 			prolog_lock(q->pl);
-			int n2 = get_named_stream(q->pl, C_STR(q, name), C_STRLEN(q, name));
+			int n2 = get_named_stream(q->pl, name);
 			bool refused = false;
 
 			// The three standard aliases move to the new stream, as in SWI:

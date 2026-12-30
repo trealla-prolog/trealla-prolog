@@ -52,6 +52,13 @@ extern int get_char_utf8(const char **src);
 extern int get_char_utf8_to(const char **src, const char *end);	// reads nothing at or past end
 extern int peek_char_utf8(const char *src);
 
+// The next character of a string's text, each byte of a byte string's being one
+
+static inline int get_text_char(const char **src, const char *end, bool bytes)
+{
+	return bytes ? *(const unsigned char*)(*src)++ : get_char_utf8_to(src, end);
+}
+
 // ...and the strict forms, which return UTF8_INVALID where
 // xgetc_utf8() would. For buffers holding data read from a stream,
 // where an ill-formed sequence must be rejected rather than decoded...

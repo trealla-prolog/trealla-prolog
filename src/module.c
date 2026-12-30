@@ -1865,7 +1865,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 	*again = false;
 	cell *p1 = c + 1;
 
-	if (is_slice(p1)) {					// its text has no NUL after it
+	if (is_slice(p1) || is_bytes(p1)) {	// its text has no NUL after it, or isn't UTF-8
 		cell tmp[2] = {*c};
 
 		if (!copy_text(tmp+1, p1, is_string(p1)))
@@ -2232,7 +2232,7 @@ bool do_foreign_struct(module *m, cell *p)
 {
 	cell *p1 = p + 1;
 	cell *p2 = p1 + p1->num_cells;
-	char *symbol = _DUP_SLICE(m->pl, p1);
+	char *symbol = dup_text(m->pl, p1, NULL);
 	cell *l = p2;
 	ENSURE(symbol);
 
@@ -2250,7 +2250,7 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 	cell *p2 = p1 + p1->num_cells;
 	PROLOG_LIST_HANDLER(p2);
 
-	char *name = _DUP_SLICE(m->pl, p1);
+	char *name = dup_text(m->pl, p1, NULL);
 	ENSURE(name);
 	void *handle = do_dlopen(name, 0);
 
@@ -5921,7 +5921,7 @@ module *module_need(prolog *pl, const char *name)
 
 module *module_need_of(prolog *pl, const cell *c)
 {
-	if (!is_slice(c))
+	if (!is_slice(c) && !is_bytes(c))
 		return module_need(pl, _C_STR(pl, c));
 
 	char *name = _DUP_SLICE(pl, c);

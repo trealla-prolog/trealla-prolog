@@ -45,7 +45,7 @@ bool bif_sre_matchp_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_matchp(re, text, textlen, &len);
+	int off = re_matchp(re, text, textlen, is_bytes(p2), &len);
 	cell tmp;
 
 	if (!len)
@@ -77,7 +77,7 @@ bool bif_sre_match_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_match(pattern, text, textlen, &len);
+	int off = re_match(pattern, text, textlen, is_bytes(p2), &len);
 	cell tmp;
 
 	if (!len)
@@ -109,11 +109,11 @@ bool bif_sre_substp_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_matchp(re, text, textlen, &len);
+	int off = re_matchp(re, text, textlen, is_bytes(p2), &len);
 	cell tmp;
 
 	if (!len && textlen)
-		make_stringn(&tmp, text, textlen);
+		make_slice(q, &tmp, p2, 0, textlen);
 	else if (!len || !off)
 		make_atom(&tmp, g_nil_s);		// make_slice() and make_stringn() give '' when empty
 	else
@@ -143,11 +143,11 @@ bool bif_sre_subst_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_match(pattern, text, textlen, &len);
+	int off = re_match(pattern, text, textlen, is_bytes(p2), &len);
 	cell tmp;
 
 	if (!len && textlen)
-		make_stringn(&tmp, text, textlen);
+		make_slice(q, &tmp, p2, 0, textlen);
 	else if (!len || !off)
 		make_atom(&tmp, g_nil_s);		// make_slice() and make_stringn() give '' when empty
 	else

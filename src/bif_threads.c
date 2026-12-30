@@ -88,7 +88,7 @@ static int get_named_thread(prolog *pl, const cell *c)
 {
 	char *tmp = NULL;
 
-	if (is_slice(c) && !(tmp = _DUP_SLICE(pl, c)))		// has no NUL after it
+	if ((is_slice(c) || is_bytes(c)) && !(tmp = dup_text(pl, c, NULL)))	// has no NUL after it, or isn't UTF-8
 		return -1;
 
 	prolog_lock(pl);

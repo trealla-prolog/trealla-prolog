@@ -562,7 +562,7 @@ static int ffi_make_big_u64(cell *tmp, uint64_t v)
 // It and ffi_to_term() are kept inline, being on every call: out of line they cost about sixty instructions a
 // foreign call more than the chains they replaced.
 
-// Part of a mapped file for C, copied to the heap as it has no NUL after it
+// Part of a mapped file for C, copied to the heap as it has no NUL after it. Bytes stay as they are, for C to have.
 
 static const char *ffi_slice(query *q, const cell *c)
 {

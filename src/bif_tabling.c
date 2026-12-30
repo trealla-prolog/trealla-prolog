@@ -485,6 +485,11 @@ static bool trie_walk(twalk *w, cell *c, pl_ctx ctx)
 	case TAG_FLOAT:
 	case TAG_RATIONAL:
 	case TAG_CSTR: {
+		if (is_cstring(c) && !plain_text(w->q, &c)) {	// a key's text is compared as UTF-8
+			w->oom = true;
+			return false;
+		}
+
 		cell key = *c;
 		key.num_cells = 1;
 		return trie_step(w, &key);

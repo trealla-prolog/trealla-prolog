@@ -61,6 +61,7 @@ typedef struct {
 	const char *srcbuf;
 	const char *src;
 	size_t srclen;
+	bool bytes;							// each byte of src is a character
 	cell h_tmp[2], t_tmp[2];	// a packed string's characters taken out, used in turn
 	unsigned h_next;
 }
@@ -78,7 +79,7 @@ static int get_next_char(query *q, list_reader_t *fmt)
 
 	if (fmt->src) {
 		const char *src = fmt->src;
-		int ch = get_char_utf8_to(&fmt->src, src + fmt->srclen);
+		int ch = get_text_char(&fmt->src, src + fmt->srclen, fmt->bytes);
 		fmt->srclen -= fmt->src - src;
 		return ch;
 	}
@@ -149,6 +150,7 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 
 	if (is_string(fmt->p)) {
 		fmt->src = C_STR(q, fmt->p);
+		fmt->bytes = is_bytes(fmt->p);
 		fmt->srclen = C_STRLEN(q, fmt->p);
 		return fmt->srclen;
 	}
@@ -264,6 +266,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 	fmt1.srcbuf = is_nil(p1) ? "" : is_atom(p1) ? C_STR(q, p1) : NULL;	// "" is [], not the text []
 	fmt1.srclen = is_atom(p1) && !is_nil(p1) ? C_STRLEN(q, p1) : 0;
 	fmt1.src = fmt1.srcbuf;
+	fmt1.bytes = is_bytes(p1);
 	fmt2.p = p2;
 	fmt2.p_ctx = p2_ctx;
 
@@ -607,7 +610,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 				const char *src = C_STR(q, c), *end = src + C_STRLEN(q, c);
 
 				while ((src < end) && (noargval || argval)) {
-					int ch = get_char_utf8_to(&src, end);
+					int ch = get_text_char(&src, end, is_bytes(c));
 					CHECK_BUF(MAX_BYTES_PER_CODEPOINT);
 					dst += put_char_utf8(dst, ch);
 

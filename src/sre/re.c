@@ -57,12 +57,15 @@ typedef struct regex_t
 
 
 
+/* Where the text ends, and whether each byte of it is a character, not UTF-8 */
+typedef struct { const char* at; int bytes; } text_end;
+
 /* Private function declarations: */
-static int matchpattern(regex_t* pattern, const char* text, const char* end, int* matchlength);
+static int matchpattern(regex_t* pattern, const char* text, const text_end* end, int* matchlength);
 static int matchcharclass(unsigned c, const char* str);
-static int matchstar(regex_t p, regex_t* pattern, const char* text, const char* end, int* matchlength);
-static int matchplus(regex_t p, regex_t* pattern, const char* text, const char* end, int* matchlength);
-static int matchone(regex_t p, const char* text, const char* end, int* n);
+static int matchstar(regex_t p, regex_t* pattern, const char* text, const text_end* end, int* matchlength);
+static int matchplus(regex_t p, regex_t* pattern, const char* text, const text_end* end, int* matchlength);
+static int matchone(regex_t p, const char* text, const text_end* end, int* n);
 static int matchdigit(unsigned c);
 static int matchalpha(unsigned c);
 static int matchwhitespace(unsigned c);
@@ -91,22 +94,26 @@ static int utf8_char(const char* s, unsigned* cp)
   return n;
 }
 
-/* The same for the text, where one cut short by its end is no valid sequence: what comes after isn't the text's */
-static int utf8_text(const char* text, const char* end, unsigned* cp)
+/* The same for the text near its end, where a character cut short is no valid sequence: what comes after isn't the text's */
+__attribute__((noinline)) static int last_char(const char* text, const char* end, unsigned* cp)
 {
   char last[4] = {0};
-  if (end - text >= 4)
-    return utf8_char(text, cp);
-  memcpy(last, text, end - text);
+  memcpy(last, text, end - text < 4 ? end - text : 4);
   return utf8_char(last, cp);
 }
 
+static inline int text_char(const char* text, const text_end* end, unsigned* cp)
+{
+  if (end->bytes || ((unsigned char)*text < 0x80)) { *cp = *(const unsigned char*)text; return 1; }
+  return end->at - text >= 4 ? utf8_char(text, cp) : last_char(text, end->at, cp);
+}
+
 /* Step back from t to the start of the character that ends there, as utf8_char() split the text going forward */
-static const char* utf8_prev(const char* start, const char* t)
+static const char* text_prev(const char* start, const char* t, const text_end* end)
 {
   unsigned cp;
   int k;
-  if ((unsigned char)t[-1] < 0x80)
+  if (end->bytes || ((unsigned char)t[-1] < 0x80))
     return t - 1;
   for (k = 4; k > 1; k--)
     if ((t - start >= k) && (utf8_char(t - k, &cp) == k))
@@ -117,19 +124,19 @@ static const char* utf8_prev(const char* start, const char* t)
 
 
 /* Public functions: */
-int re_match(const char* pattern, const char* text, size_t textlen, int* matchlength)
+int re_match(const char* pattern, const char* text, size_t textlen, int bytes, int* matchlength)
 {
   regex_t *tmp;
   unsigned char *buf = NULL;
-  int ok = re_matchp(tmp = re_compile(pattern, &buf), text, textlen, matchlength);
+  int ok = re_matchp(tmp = re_compile(pattern, &buf), text, textlen, bytes, matchlength);
   TPL_free(buf);
   TPL_free(tmp);
   return ok;
 }
 
-int re_matchp(re_t pattern, const char* text, size_t textlen, int* matchlength)
+int re_matchp(re_t pattern, const char* text, size_t textlen, int bytes, int* matchlength)
 {
-  const char* end = text + textlen;
+  const text_end limit = {text + textlen, bytes}, *end = &limit;
   *matchlength = 0;
   if (pattern != 0)
   {
@@ -146,14 +153,14 @@ int re_matchp(re_t pattern, const char* text, size_t textlen, int* matchlength)
       {
         if (matchpattern(pattern, text, end, matchlength))
         {
-          if (text == end)
+          if (text == end->at)
             return -1;
 
           return idx;
         }
-        if (text == end)
+        if (text == end->at)
           break;
-        int n = utf8_text(text, end, &cp);
+        int n = text_char(text, end, &cp);
         text += n;
         idx += n;
       }
@@ -476,10 +483,10 @@ static int matchcharclass(unsigned c, const char* str)
 }
 
 /* Match the character at text (not its end), whose length goes in *n */
-static int matchone(regex_t p, const char* text, const char* end, int* n)
+static int matchone(regex_t p, const char* text, const text_end* end, int* n)
 {
   unsigned c;
-  *n = utf8_text(text, end, &c);
+  *n = text_char(text, end, &c);
   switch (p.type)
   {
     case DOT:            return matchdot(c);
@@ -495,12 +502,12 @@ static int matchone(regex_t p, const char* text, const char* end, int* n)
   }
 }
 
-static int matchstar(regex_t p, regex_t* pattern, const char* text, const char* end, int* matchlength)
+static int matchstar(regex_t p, regex_t* pattern, const char* text, const text_end* end, int* matchlength)
 {
   int prelen = *matchlength;
   const char* prepoint = text;
   int n;
-  while ((text != end) && matchone(p, text, end, &n))
+  while ((text != end->at) && matchone(p, text, end, &n))
     text += n;
   while (1)
   {
@@ -509,40 +516,40 @@ static int matchstar(regex_t p, regex_t* pattern, const char* text, const char* 
       return 1;
     if (text == prepoint)
       break;
-    text = utf8_prev(prepoint, text);
+    text = text_prev(prepoint, text, end);
   }
 
   *matchlength = prelen;
   return 0;
 }
 
-static int matchplus(regex_t p, regex_t* pattern, const char* text, const char* end, int* matchlength)
+static int matchplus(regex_t p, regex_t* pattern, const char* text, const text_end* end, int* matchlength)
 {
   int prelen = *matchlength;
   const char* prepoint = text;
   int n;
-  while ((text != end) && matchone(p, text, end, &n))
+  while ((text != end->at) && matchone(p, text, end, &n))
     text += n;
   while (text > prepoint)
   {
     *matchlength = prelen + (int)(text - prepoint);
     if (matchpattern(pattern, text, end, matchlength))
       return 1;
-    text = utf8_prev(prepoint, text);
+    text = text_prev(prepoint, text, end);
   }
 
   *matchlength = prelen;
   return 0;
 }
 
-static int matchquestion(regex_t p, regex_t* pattern, const char* text, const char* end, int* matchlength)
+static int matchquestion(regex_t p, regex_t* pattern, const char* text, const text_end* end, int* matchlength)
 {
   if (p.type == UNUSED)
     return 1;
   if (matchpattern(pattern, text, end, matchlength))
       return 1;
   int n;
-  if ((text != end) && matchone(p, text, end, &n))
+  if ((text != end->at) && matchone(p, text, end, &n))
   {
     if (matchpattern(pattern, text + n, end, matchlength))
     {
@@ -591,7 +598,7 @@ static int matchpattern(regex_t* pattern, const char* text, int *matchlength)
 #else
 
 /* Iterative matching; a failure restores *matchlength, or the next attempt starts from a stale count */
-static int matchpattern(regex_t* pattern, const char* text, const char* end, int* matchlength)
+static int matchpattern(regex_t* pattern, const char* text, const text_end* end, int* matchlength)
 {
   int pre = *matchlength;
   do
@@ -616,7 +623,7 @@ static int matchpattern(regex_t* pattern, const char* text, const char* end, int
     }
     else if ((pattern[0].type == END) && pattern[1].type == UNUSED)
     {
-      if (text == end)
+      if (text == end->at)
         return 1;
       break;
     }
@@ -627,7 +634,7 @@ static int matchpattern(regex_t* pattern, const char* text, const char* end, int
     }
 */
     int n;
-    if ((text == end) || !matchone(pattern[0], text, end, &n))
+    if ((text == end->at) || !matchone(pattern[0], text, end, &n))
       break;
     pattern++;
     text += n;

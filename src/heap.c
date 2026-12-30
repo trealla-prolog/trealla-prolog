@@ -1066,16 +1066,9 @@ cell *alloc_heap(query *q, unsigned num_cells)
 	return c;
 }
 
-// Text to be read up to its NUL. Part of a mapped file, a slice, has the rest of the file after it: it is copied to the heap,
-// its bytes encoded if each is a character.
-
-bool end_text(query *q, cell **pp)
+static bool text_to_heap(query *q, cell **pp)
 {
 	const cell *p = *pp;
-
-	if (!is_slice(p))
-		return true;
-
 	cell *tmp = alloc_heap(q, 1);
 
 	if (!tmp)
@@ -1084,6 +1077,29 @@ bool end_text(query *q, cell **pp)
 	make_atom(tmp, g_nil_s);
 	*pp = tmp;
 	return copy_text(tmp, p, is_string(p));
+}
+
+// Text to be read up to its NUL. Part of a mapped file, a slice, has the rest of the file after it: it is copied to the heap,
+// its bytes encoded if each is a character.
+
+bool end_text(query *q, cell **pp)
+{
+	return is_slice(*pp) ? text_to_heap(q, pp) : plain_text(q, pp);
+}
+
+// Text to be read as UTF-8, by its length: a byte string with more than ASCII is copied to the heap as that
+
+bool plain_text(query *q, cell **pp)
+{
+	if (!is_bytes(*pp))
+		return true;
+
+	const char *src = C_STR(q, *pp), *end = src + C_STRLEN(q, *pp);
+
+	while ((src < end) && !(*src & 0x80))
+		src++;
+
+	return (src == end) || text_to_heap(q, pp);
 }
 
 // A mark's hp_num is one past the num of the page it was taken on, as alloc_heap() numbers a page before counting it.
