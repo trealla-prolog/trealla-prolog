@@ -6089,7 +6089,8 @@ next_token:
 			&& (*p->srcptr != ')')
 			&& (*p->srcptr != ']')
 			&& (*p->srcptr != '}')
-			&& !isalnum((unsigned char)*p->srcptr)
+			&& !is_ascii_alnum(*p->srcptr)
+			&& (((unsigned char)*p->srcptr < 0x80) || not_a_character(p->srcptr) || is_space_utf8(peek_char_utf8(p->srcptr)))
 			&& (*p->srcptr != '_')
 			) {
 

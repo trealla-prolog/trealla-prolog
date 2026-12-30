@@ -1,0 +1,12 @@
+62 syntax_error(operator_expected) end_of_file
+25 a end_of_file
+e9 syntax_error(operator_expected) end_of_file
+c9 syntax_error(operator_expected) end_of_file
+3b1 syntax_error(operator_expected) end_of_file
+5d0 syntax_error(operator_expected) end_of_file
+4e2d syntax_error(operator_expected) end_of_file
+d7 syntax_error(operator_expected) end_of_file
+2260 syntax_error(operator_expected) end_of_file
+1f600 syntax_error(operator_expected) end_of_file
+a0 a b
+3000 a b
