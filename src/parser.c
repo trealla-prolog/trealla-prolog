@@ -5122,8 +5122,11 @@ char *eat_space(parser *p)
 		do {
 			if (!p->is_comment && (src[0] == '/') && (src[1] == '*')) {
 				p->is_comment = true;
+				p->comment_line = p->line_num;
 				src += 2;
-				continue;
+
+				if (*src)					// if not it may be the end of the file, as seen below
+					continue;
 			}
 
 			if (p->is_comment && (src[0] == '*') && (src[1] == '/')) {
@@ -5143,13 +5146,13 @@ char *eat_space(parser *p)
 			if (p->is_comment && not_a_character(src))
 				return (char*)src;	// for get_token() to report (issue #1099)
 
-			if (p->is_comment)
+			if (p->is_comment && *src)
 				src += ((unsigned char)*src >= 0x80) ? len_char_utf8(src) : 1;
 
 			if ((!src || !*src) && p->is_comment && (p->fp || p->strm)) {
 				if (p->no_fp || getline_interruptible(p) == -1) {
 					if (!p->do_read_term)
-						fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
+						fprintf(stderr, "Error: syntax error, unterminated comment, %s:%u\n", get_loaded(p->m, load_filename(p->m)), p->comment_line);
 
 					p->error = true;
 					return p->srcptr = "";

@@ -5387,7 +5387,7 @@ static module *load_source_fp(load *l, FILE *fp, const char *src, const char *fi
 		const bool more = tokenize(p, false, false);
 
 		if (p->is_comment && !p->error) {
-			fprintf(stderr, "Error: syntax error, unterminated comment, %s:%d\n", filename, p->line_num);
+			fprintf(stderr, "Error: syntax error, unterminated comment, %s:%u\n", filename, p->comment_line);
 			p->error = true;
 		}
 

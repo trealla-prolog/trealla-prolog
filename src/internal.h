@@ -1535,6 +1535,7 @@ struct parser_ {
 	size_t token_size, n_line, pos_start;
 	size_t line_len;					// save_line's length as read: a NUL in it is a character, see buffered_left()
 	unsigned line_num, line_num_start;
+	unsigned comment_line;				// line the comment being skipped started on
 	unsigned read_term_slots, num_vars;
 	unsigned nesting_parens, nesting_braces, nesting_brackets;
 	struct tok_frame_ *frames;			// enclosing terms while tokenize() reads a nested one

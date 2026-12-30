@@ -1,0 +1,32 @@
+Error: syntax error, unterminated comment, tmp.unclosed_comment.pl:2
+none
+Error: syntax error, unterminated comment, id:2
+a(1)
+syntax_error(read_term)
+end_of_file
+Error: syntax error, unterminated comment, tmp.unclosed_comment.pl:2
+none
+Error: syntax error, unterminated comment, id:2
+a(1)
+syntax_error(read_term)
+end_of_file
+Error: syntax error, unterminated comment, tmp.unclosed_comment.pl:1
+none
+Error: syntax error, unterminated comment, id:1
+a(1)
+syntax_error(read_term)
+end_of_file
+Error: syntax error, unterminated comment, tmp.unclosed_comment.pl:2
+none
+Error: syntax error, unterminated comment, id:2
+a(1)
+syntax_error(read_term)
+end_of_file
+Error: syntax error, unterminated comment, tmp.unclosed_comment.pl:1
+none
+Error: syntax error, unterminated comment, id:1
+syntax_error(read_term)
+end_of_file
+1
+a(1)
+end_of_file
