@@ -19,7 +19,7 @@ main(CPid) :-
 	until((nodes(Ns), msort(Ns, [B, C]))),
 	nodes(Ns), msort(Ns, Sorted),
 	say(a_nodes, Sorted),
-	actor_self(Me0), actor_send(ctl@C, nodes(Me0)), actor_recv(nodes(CNs), [timeout(5)]),
+	until(peer_nodes(C, CNs)),
 	say(c_nodes, CNs),
 	errors,
 	joins(A, B, C),
@@ -27,6 +27,14 @@ main(CPid) :-
 	ends(C),
 	killed(C, CPid),
 	halt.
+
+% What C reports. It is a node before its ctl is there, and what is sent to a name not taken yet is lost, so until asks
+% again.
+
+peer_nodes(C, Ns) :-
+	actor_self(Me),
+	actor_send(ctl@C, nodes(Me)),
+	actor_recv(nodes(Ns), [timeout(1)]).
 
 % Both peers' nodeup, in either order.
 
