@@ -944,6 +944,12 @@ imports its exports as use_module/1 does, except over a predicate the
 loader defines itself. ensure_loaded/1 is also a goal, as in *SWI-Prolog*,
 and reads a file only if it is not loaded yet.
 
+With the option *stream(S)* load_files/2 loads the rest of the text of S as
+the source named by its first argument, *Id* or *MOD:Id*, as *SWI-Prolog*
+does. *Id* need not be a file. Loading it again takes out what was loaded
+before under that name, and S is left open, at its end. Other options are
+ignored.
+
 Use these *POSIX* system calls for interprocess creation and
 communication...
 

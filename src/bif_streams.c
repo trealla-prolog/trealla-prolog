@@ -6237,41 +6237,61 @@ bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
 
 static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 {
-	if (is_atom(p1)) {
-		char *src = DUP_STRING(q, p1);
-		char *filename = relative_to(loading_base(q->st.m), src);
-		TPL_free(src);
-		unload_file(q->st.m, filename);
-		forget_file(q->st.m, filename);
-		TPL_free(filename);
-		return true;
+	module *m = q->st.m;
+	cell *file = p1;
+
+	if (is_compound(p1) && !CMP_STRING_TO_CSTR(q, p1, ":")) {
+		cell *mod = deref(q, p1+1, p1_ctx), *id = deref(q, p1+2, p1_ctx);
+
+		if (is_atom(mod) && is_atom(id)) {
+			m = find_module_of(q->pl, mod);
+			file = id;
+		}
+
+		if (!m)
+			return true;
 	}
 
-	if (!is_compound(p1))
-		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
-
-	if (CMP_STRING_TO_CSTR(q, p1, ":"))
-		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
-
-	cell *mod = deref(q, p1+1, p1_ctx);
-	cell *file = deref(q, p1+2, p1_ctx);
-
-	if (!is_atom(mod) || !is_atom(file))
+	if (!is_atom(file))
 		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
 
 	char *src = DUP_STRING(q, file);
-	char *filename = relative_to(loading_base(q->st.m), src);
+	char *filename = relative_to(is_loaded(m, src) ? NULL : loading_base(q->st.m), src);	// as it is if from a stream
 	TPL_free(src);
-	unload_file(q->st.m, filename);
-	forget_file(q->st.m, filename);
+	unload_file(m, filename);
+	forget_file(m, filename);
 	TPL_free(filename);
 	return true;
 }
 
+static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr);
+
 static bool bif_load_files_2(query *q)
 {
-	GET_FIRST_ARG(p1,source_sink);
+	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
+	PROLOG_LIST_HANDLER(p2);
+
+	while (is_list(p2)) {
+		cell *h = deref(q, PROLOG_LIST_HEAD(p2), p2_ctx);
+
+		if (is_compound(h) && (get_arity(h) == 1) && !CMP_STRING_TO_CSTR(q, h, "stream")) {
+			cell *c = deref(q, h+1, q->latest_ctx);
+			pl_ctx c_ctx = q->latest_ctx;
+
+			if (!is_input_stream_or_alias(c))
+				return q->did_throw ? false : throw_error(q, c, c_ctx, "type_error", "input_stream_or_alias");
+
+			return load_from_stream(q, p1, p1_ctx, c);
+		}
+
+		p2 = PROLOG_LIST_TAIL(p2);
+		p2 = deref(q, p2, p2_ctx);
+		p2_ctx = q->latest_ctx;
+	}
+
+	if (!is_source_sink(p1))
+		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
 
 	if (!is_iso_list(p1))		// a file or Module:File, which was taken as an empty list
 		return do_load_file(q, p1, p1_ctx);
@@ -6363,7 +6383,7 @@ static bool bif_unload_files_1(query *q)
 {
 	GET_FIRST_ARG(p1,source_sink);
 
-	if (is_atom(p1))
+	if (is_atom(p1) || !is_list(p1))		// M:File is neither
 		return do_unload_file(q, p1, p1_ctx);
 
 	PROLOG_LIST_HANDLER(p1);
@@ -8050,6 +8070,97 @@ static bool rs_string(query *q, rs_read *r, cell *p, pl_ctx p_ctx, size_t len)
 	return ok;
 }
 
+// Up to max characters, counted. -1 once they are read, else what the builtin returns, with r freed.
+
+static int rs_text(query *q, rs_read *r, stream *str, cell *pstr, size_t max, size_t *count)
+{
+	bool ok = rs_start(q, r, str, pstr);
+
+	while (ok && !q->did_throw && (*count < max)) {
+		int ch = rs_getc(r);
+
+		if (ch == EOF) {
+			int res = rs_eof(q, r);
+
+			if (res >= 0) {
+				rs_free(r);
+				return res;
+			}
+
+			break;
+		}
+
+		ok = rs_put(q, r, ch);
+		r->last = ch;
+		(*count)++;
+	}
+
+	if (!ok || q->did_throw) {
+		rs_free(r);
+		return ok;
+	}
+
+	rs_done(r);
+	return -1;
+}
+
+// load_files(Id, [stream(S)]), as in SWI: the rest of S is the source called Id, a path or not, in place of what was
+// loaded as that. It is read first, so a task can wait for it. S stays open, at its end.
+
+static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr)
+{
+	module *m = q->st.m;
+
+	if (is_var(p1))
+		return throw_error(q, p1, p1_ctx, "instantiation_error", "source_sink");
+
+	if (is_compound(p1) && !is_iso_list(p1) && (get_arity(p1) == 2) && !CMP_STRING_TO_CSTR(q, p1, ":")) {
+		cell *mod = deref(q, p1+1, p1_ctx);
+		cell *id = deref(q, p1+2, p1_ctx);
+
+		if (!is_atom(mod) || !is_atom(id))
+			return throw_error(q, p1, p1_ctx, "type_error", "atom");
+
+		m = module_need_of(q->pl, mod);
+		CHECKED(m);
+		p1 = id;
+	}
+
+	if (!is_atom(p1))
+		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+
+	int n = get_input_stream(q, pstr);
+	stream *str = &q->pl->streams[n];
+
+	if (str->binary) {
+		cell tmp;
+		make_int(&tmp, n);
+		tmp.flags |= FLAG_INT_STREAM;
+		return throw_error(q, &tmp, q->st.cur_ctx, "permission_error", "input,binary_stream");
+	}
+
+	rs_read r = {0};
+	size_t count = 0;
+	int res = rs_text(q, &r, str, pstr, SIZE_MAX, &count);
+
+	if (res >= 0)
+		return res;
+
+	r.data[r.len] = '\0';					// rs_put() leaves room
+
+	if (strlen(r.data) != r.len) {			// a NUL would end it
+		rs_free(&r);
+		return throw_error(q, p1, p1_ctx, "syntax_error", "illegal_character");
+	}
+
+	char *id = DUP_STRING(q, p1);
+	module *m2 = load_stream(m, r.data, id);
+	TPL_free(id);
+	rs_free(&r);
+	import_module_file(m, m2);
+	return true;
+}
+
 // Length characters, fewer at the end, or all to the end, counted: read_string/3 and get_n_chars/3.
 
 static bool do_read_string(query *q, cell *pstr, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
@@ -8065,33 +8176,12 @@ static bool do_read_string(query *q, cell *pstr, cell *p1, pl_ctx p1_ctx, cell *
 	}
 
 	rs_read r = {0};
-	bool ok = rs_start(q, &r, str, pstr);
+	int res = rs_text(q, &r, str, pstr, max, &count);
 
-	while (ok && !q->did_throw && (count < max)) {
-		int ch = rs_getc(&r);
+	if (res >= 0)
+		return res;
 
-		if (ch == EOF) {
-			int res = rs_eof(q, &r);
-
-			if (res >= 0) {
-				rs_free(&r);
-				return res;
-			}
-
-			break;
-		}
-
-		ok = rs_put(q, &r, ch);
-		r.last = ch;
-		count++;
-	}
-
-	if (!ok || q->did_throw) {
-		rs_free(&r);
-		return ok;
-	}
-
-	rs_done(&r);
+	bool ok = true;
 
 	if (is_var(p1)) {
 		cell tmp;

@@ -200,7 +200,7 @@ static void set_unloaded(module *m, const char *filename)
 		ptr->is_loaded = false;
 }
 
-static bool is_loaded(const module *m, const char *filename)
+bool is_loaded(const module *m, const char *filename)
 {
 	const loaded_file *ptr = find_file(m, filename);
 	return ptr && ptr->is_loaded;
@@ -5347,7 +5347,7 @@ bool unload_file(module *m, const char *filename)
 #else
 	// Found as load_file finds it, or unloading `f` would miss the `f.pl` that consulting `f` loaded
 
-	char *realbuf = find_source(filename);
+	char *realbuf = is_loaded(m, filename) ? TPL_strdup(filename) : find_source(filename);
 
 	if (!realbuf)
 		return false;
@@ -5364,7 +5364,9 @@ bool unload_file(module *m, const char *filename)
 #endif
 }
 
-static module *load_source_fp(load *l, FILE *fp, const char *filename, bool including, bool reload)
+// Read from fp, or else from all of the text src
+
+static module *load_source_fp(load *l, FILE *fp, const char *src, const char *filename, bool including, bool reload)
 {
 	parser *p = parser_create(l->m);
 	if (!p) return NULL;
@@ -5380,7 +5382,18 @@ static module *load_source_fp(load *l, FILE *fp, const char *filename, bool incl
 	virtual_term(p, "begin_of_file.");
 	tokenize(p, false, false);
 
-	do {
+	if (src) {
+		p->srcptr = (char*)src;
+		const bool more = tokenize(p, false, false);
+
+		if (p->is_comment && !p->error) {
+			fprintf(stderr, "Error: syntax error, unterminated comment, %s:%d\n", filename, p->line_num);
+			p->error = true;
+		}
+
+		if (more && !p->error && !p->already_loaded_error && !g_tpl_interrupt)
+			virtual_term(p, "end_of_file.");
+	} else do {
 		if (tpl_getline_fp(&p->save_line, &p->n_line, p->fp) == -1) {
 			virtual_term(p, "end_of_file.");
 			break;
@@ -5415,7 +5428,7 @@ static module *load_source_fp(load *l, FILE *fp, const char *filename, bool incl
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init)
 {
 	load *l = load_begin(m, NULL, init, NULL);
-	module *save_m = load_source_fp(l, fp, filename, including, false);
+	module *save_m = load_source_fp(l, fp, NULL, filename, including, false);
 	load_end(l);
 	return save_m;
 }
@@ -5463,7 +5476,7 @@ static module *load_user(module *m, bool including, bool init)
 			parser_destroy(p);
 		}
 
-		module *save_m = load_source_fp(l, str->fp, filename, including, false);
+		module *save_m = load_source_fp(l, str->fp, NULL, filename, including, false);
 		load_end(l);
 		clearerr(str->fp);
 		return save_m;
@@ -5501,7 +5514,7 @@ static module *load_realfile(load *l, const char *filename, const char *orig_fil
 		fseek(fp, 0, SEEK_SET);
 
 	clearerr(fp);
-	module *save_m = load_source_fp(l, fp, filename, including, reload);
+	module *save_m = load_source_fp(l, fp, NULL, filename, including, reload);
 	fclose(fp);
 
 	if (!including && l->ok && (save_m != m))
@@ -5592,6 +5605,40 @@ module *load_file(module *m, const char *filename, bool including, bool init)
 module *reload_file(module *m, const char *filename)
 {
 	return load_source(m, filename, false, true, true);
+}
+
+// The text of a stream as the source called id, for load_files/2: read again, it takes the place of what it was. A path
+// is as consult/1 has it, so the text can stand for the file, which make/0 then reads once it has changed.
+
+module *load_stream(module *m, const char *src, const char *id)
+{
+	char *path = is_absolute_path(id) ? tpl_realpath(id) : NULL;
+	struct stat st = {0};
+
+	if (!path || stat(path, &st))
+		st.st_mtime = 0;
+
+	if (!path)
+		path = TPL_strdup(id);
+
+	ENSURE(path);
+	load *l = load_begin(m, path, true, NULL);
+	const unsigned reloads = m->pl->tbl_reloads;
+	unload_realfile(m, path, l);
+	const char *filename = set_loaded(m, path, path, st.st_mtime);
+	module *save_m = load_source_fp(l, NULL, src, filename, false, true);
+
+	if (l->ok && (save_m != m))
+		find_file(m, filename)->module = save_m;
+
+	restore_order(l);
+
+	if (reloads != m->pl->tbl_reloads)
+		tabling_reloaded(m->pl);
+
+	load_end(l);
+	TPL_free(path);
+	return save_m ? save_m : m;
 }
 
 static void module_save_fp(module *m, FILE *fp, int canonical, int dq)
