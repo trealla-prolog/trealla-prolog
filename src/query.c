@@ -1288,6 +1288,34 @@ size_t scan_is_chars_list(query *q, cell *l, pl_ctx l_ctx, bool allow_codes)
 	return scan_is_chars_list2(q, l, l_ctx, allow_codes, &has_var, &is_partial);
 }
 
+// A copy of a text cell's text, as an atom or a string, a byte string's bytes each being a character
+
+bool copy_text(cell *d, const cell *c, bool as_string)
+{
+	const char *src = _CSTRING_STR(c);
+	uint64_t len = _CSTRING_LEN(c);
+	char *dst = NULL;
+
+	if (is_bytes(c)) {
+		dst = TPL_malloc(len * 2 + 1);
+
+		if (!dst)
+			return false;
+
+		size_t n = 0;
+
+		for (size_t i = 0; i < len; i++)
+			n += put_char_utf8(dst + n, (unsigned char)src[i]);
+
+		src = dst;
+		len = n;
+	}
+
+	bool ok = (len <= UINT32_MAX) && (as_string ? make_stringn(d, src, len) : make_cstringn(d, src, len));
+	TPL_free(dst);
+	return ok;
+}
+
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n)
 {
 	if (!n) {

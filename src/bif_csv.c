@@ -306,10 +306,30 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 	return true;
 }
 
+// A slice only to the end of its line, or taking a mapped file line by line would copy all the rest of it for each. With
+// trim(true) all of it, as that passes over line ends too.
+
+static bool csv_line(query *q, cell **pp, bool trim)
+{
+	if (!is_slice(*pp) || trim)
+		return end_text(q, pp);
+
+	cell line = **pp, *l = &line;
+	line.str_len = 0;
+
+	while ((line.str_len < (*pp)->str_len) && (line.val_str[line.str_len] != '\r') && (line.val_str[line.str_len] != '\n'))
+		line.str_len++;
+
+	bool ok = end_text(q, &l);
+	*pp = l;
+	return ok;
+}
+
 bool bif_parse_csv_line_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,var);
+	CHECKED(csv_line(q, &p1, false));
 	csv params = {.sep=',', .quote='"', .arity=0, .trim=false, .numbers=false, .use_strings=is_string(p1), .functor=NULL};
 	parser *p = parser_create(q->st.m);
 	CHECKED(p);
@@ -351,7 +371,7 @@ bool bif_parse_csv_line_3(query *q)
 				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
 			else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
 				arity = (int)get_smallint(c);
-			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
+			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c) && end_text(q, &c))
 				functor = C_STR(q, c);
 			else if (!strcmp("assert", C_STR(q, h)) && is_atom(c) && is_named(c, g_true_s))
 				do_assert = true;
@@ -366,6 +386,7 @@ bool bif_parse_csv_line_3(query *q)
 		p3_ctx = q->latest_ctx;
 	}
 
+	CHECKED(csv_line(q, &p1, trim));
 	csv params = {.sep=sep, .quote=quote, .arity=arity, .trim=trim, .numbers=numbers, .use_strings=use_strings, .functor=functor};
 	parser *p = parser_create(q->st.m);
 	CHECKED(p);
@@ -376,7 +397,7 @@ bool bif_parse_csv_line_3(query *q)
 
 bool bif_parse_csv_file_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p3,list_or_nil);
 	bool trim = false, numbers = false, use_strings = false;
 	bool header = false, comments = false;
@@ -418,7 +439,7 @@ bool bif_parse_csv_file_2(query *q)
 				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
 			} else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
 				arity = (int)get_smallint(c);
-			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
+			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c) && end_text(q, &c))
 				functor = C_STR(q, c);
 			else if (!strcmp("comment", C_STR(q, h)) && is_atom(c) && (C_STRLEN_UTF8(c) == 1))
 				comment = peek_char_utf8(C_STR(q, c));
@@ -584,7 +605,7 @@ static bool do_write_csv_line(query *q, parser* p, csv *params, cell *l, pl_ctx 
 
 bool bif_write_csv_file_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
 	GET_NEXT_ARG(p3,list_or_nil);
 	bool trim = false, numbers = false, use_strings = false;
@@ -629,7 +650,7 @@ bool bif_write_csv_file_3(query *q)
 				return throw_error(q, c, q->latest_ctx, "domain_error", "row_arity");
 			} else if (!strcmp("arity", C_STR(q, h)) && is_integer(c))
 				arity = (int)get_smallint(c);
-			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c))
+			else if (!strcmp("functor", C_STR(q, h)) && is_atom(c) && end_text(q, &c))
 				functor = C_STR(q, c);
 			else if (!strcmp("comment", C_STR(q, h)) && is_atom(c) && (C_STRLEN_UTF8(c) == 1))
 				comment = peek_char_utf8(C_STR(q, c));

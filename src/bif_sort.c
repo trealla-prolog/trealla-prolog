@@ -414,7 +414,7 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 static bool bif_sort_4(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,list_or_nil);
 	GET_NEXT_ARG(p4,list_or_nil_or_var);
 	bool is_partial = false, dedup = false, ascending = true;

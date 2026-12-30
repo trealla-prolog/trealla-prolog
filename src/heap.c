@@ -1066,6 +1066,26 @@ cell *alloc_heap(query *q, unsigned num_cells)
 	return c;
 }
 
+// Text to be read up to its NUL. Part of a mapped file, a slice, has the rest of the file after it: it is copied to the heap,
+// its bytes encoded if each is a character.
+
+bool end_text(query *q, cell **pp)
+{
+	const cell *p = *pp;
+
+	if (!is_slice(p))
+		return true;
+
+	cell *tmp = alloc_heap(q, 1);
+
+	if (!tmp)
+		return false;
+
+	make_atom(tmp, g_nil_s);
+	*pp = tmp;
+	return copy_text(tmp, p, is_string(p));
+}
+
 // A mark's hp_num is one past the num of the page it was taken on, as alloc_heap() numbers a page before counting it.
 
 void trim_heap(query *q)

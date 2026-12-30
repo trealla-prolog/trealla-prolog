@@ -699,7 +699,7 @@ static dcg_rc xlate_nonterminal(dcg_ctx *c, const cell *nt, pl_ctx nt_ctx,
 
 	// A nonterminal read at run time is text, and its name becomes a functor's here: intern it.
 
-	pl_idx name = is_interned(nt) ? nt->val_off : new_atom(c->pl, C_STR(c, nt));
+	pl_idx name = intern_text(c->pl, nt);
 
 	if (name == ERR_IDX) {
 		c->oom = true;
@@ -1210,7 +1210,7 @@ static bool bif_dcg_body_5(query *q)
 	dcg_ctx c;
 	dcg_ctx_init(&c, q);
 
-	if (mod && is_atom(mod) && find_module(q->pl, C_STR(q, mod))) {
+	if (mod && is_atom(mod) && find_module_of(q->pl, mod)) {
 		if (!unify(q, p4, p4_ctx, mod, mod_ctx))
 			return false;
 	} else {

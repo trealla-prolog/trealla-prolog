@@ -1442,7 +1442,7 @@ static bool bif_task_call_n(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -1590,7 +1590,7 @@ static bool do_task_create(query *q, bool held, bool actor, bool timer)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -1718,7 +1718,7 @@ static bool bif_sys_node_name_1(query *q)
 		return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	pl_idx want = new_atom(q->pl, C_STR(q, p1));
+	pl_idx want = intern_text(q->pl, p1);
 	CHECKED(want != ERR_IDX);
 
 	if (name == ERR_IDX)

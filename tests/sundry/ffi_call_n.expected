@@ -6,3 +6,4 @@ maplist: ok
 qualified_call_3: ok
 renamed_call_3: ok
 loaded_at_run_time: ok
+mapped_text: ok

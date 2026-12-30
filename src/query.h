@@ -96,6 +96,7 @@ void free_alarms(alarm_entry *e);
 void drop_alarms(query *q);
 void enter_alarms(query *e);
 void leave_alarms(query *e);
+bool copy_text(cell *d, const cell *c, bool as_string);
 bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);

@@ -7,7 +7,9 @@ builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *foun
 builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity);
 builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bool *evaluable);
 module *find_module(prolog *pl, const char *name);
+module *find_module_of(prolog *pl, const cell *c);
 pl_idx new_atom(prolog *pl, const char *name);
+pl_idx intern_text(prolog *pl, const cell *c);
 pl_idx find_atom(prolog *pl, const char *name);
 pl_idx get_text_atom_idx(prolog *pl, const cell *c);
 

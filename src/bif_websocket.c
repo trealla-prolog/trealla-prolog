@@ -917,7 +917,7 @@ static char *ws_frame(query *q, const ws_state *ws, cell *p1, pl_ctx p1_ctx, cel
 		const char *src = text, *end = text + tlen;
 
 		while (src < end) {
-			int ch = get_char_utf8(&src);
+			int ch = get_char_utf8_to(&src, end);
 
 			if ((ch < 0) || (ch > 255)) {
 				TPL_free(text);
@@ -1111,7 +1111,7 @@ static bool bif_sys_ws_open_4(query *q)
 
 	ws_state *ws = TPL_calloc(1, sizeof(ws_state));
 
-	if (!ws || !(ws->subprotocol = TPL_strdup(C_STR(q, p3)))) {
+	if (!ws || !(ws->subprotocol = DUP_STRING(q, p3))) {
 		TPL_free(ws);
 		return throw_error(q, pstr, pstr_ctx, "resource_error", "memory");
 	}

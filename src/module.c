@@ -1864,6 +1864,18 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 	*mptr = NULL;
 	*again = false;
 	cell *p1 = c + 1;
+
+	if (is_slice(p1)) {					// its text has no NUL after it
+		cell tmp[2] = {*c};
+
+		if (!copy_text(tmp+1, p1, is_string(p1)))
+			return false;
+
+		bool ok = do_use_module(cur_m, tmp, mptr, again);
+		unshare_cell(tmp+1);
+		return ok;
+	}
+
 	const char *name = C_STR(cur_m, p1);
 	char dstbuf[1024*4];
 	bool is_library = false;
@@ -2093,7 +2105,7 @@ static bool get_import_pi(module *m, const cell *pi, cell *tmp)
 
 	// An atom read at run time is text, not interned: as a key it found nothing, and dummy/N was made
 
-	pl_idx off = is_interned(c_name) ? c_name->val_off : new_atom(m->pl, C_STR(m, c_name));
+	pl_idx off = intern_text(m->pl, c_name);
 
 	if (off == ERR_IDX)
 		return false;
@@ -2186,14 +2198,14 @@ bool do_use_module_2(module *cur_m, cell *c)
 			if (get_import_pi(m, lhs, &tmp) && is_atom(rhs)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
-				tmp.val_off = is_interned(rhs) ? rhs->val_off : new_atom(m->pl, C_STR(m, rhs));	// it names a predicate
+				tmp.val_off = intern_text(m->pl, rhs);	// it names a predicate
 				if (tmp.val_off == ERR_IDX) return false;
 				do_import_predicate(cur_m, m, pr, &tmp);
 			} else if (get_import_pi(m, lhs, &tmp)
 				&& is_structure(rhs) && (get_arity(rhs) == 2) && is_atom(rhs+1)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
-				tmp.val_off = is_interned(rhs+1) ? (rhs+1)->val_off : new_atom(m->pl, C_STR(m, rhs+1));
+				tmp.val_off = intern_text(m->pl, rhs+1);
 				if (tmp.val_off == ERR_IDX) return false;
 				do_import_predicate(cur_m, m, pr, &tmp);
 			}
@@ -2220,11 +2232,13 @@ bool do_foreign_struct(module *m, cell *p)
 {
 	cell *p1 = p + 1;
 	cell *p2 = p1 + p1->num_cells;
-	const char *symbol = C_STR(m, p1);
+	char *symbol = _DUP_SLICE(m->pl, p1);
 	cell *l = p2;
+	ENSURE(symbol);
 
 	void *handle = NULL;
 	do_register_struct(m, NULL, handle, symbol, l, 0, "invalid");
+	TPL_free(symbol);
 	return true;
 }
 
@@ -2236,7 +2250,8 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 	cell *p2 = p1 + p1->num_cells;
 	PROLOG_LIST_HANDLER(p2);
 
-	const char *name = C_STR(m, p1);
+	char *name = _DUP_SLICE(m->pl, p1);
+	ENSURE(name);
 	void *handle = do_dlopen(name, 0);
 
 	if (!handle) {
@@ -2245,6 +2260,7 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 			m->error = true;
 		}
 
+		TPL_free(name);
 		return false;
 	}
 
@@ -2257,6 +2273,7 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 		p2 = PROLOG_LIST_TAIL(p2);
 	}
 
+	TPL_free(name);
 	return true;
 }
 #endif
@@ -2264,7 +2281,7 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 void convert_to_literal(module *m, cell *c)
 {
 	uint32_t arity = is_string(c) ? 0 : get_arity(c);
-	pl_idx off = new_atom(m->pl, C_STR(m, c));
+	pl_idx off = intern_text(m->pl, c);
 	c->tag = TAG_INTERNED;
 	c->val_off = off;
 	c->match = NULL;
@@ -4040,7 +4057,7 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 module *lock_module(module *m, const cell *c)
 {
 	for (;;) {
-		module *lm = module_need(m->pl, C_STR(m, c));
+		module *lm = module_need_of(m->pl, c);
 
 		if (!lm) {
 			g_assert_oom = true;
@@ -4052,7 +4069,7 @@ module *lock_module(module *m, const cell *c)
 		// It could have been destroyed before we had its lock. An attribute's name finds the module that declared it.
 		// The name is read again, as the atom table can have moved.
 
-		if (!lm->is_destroyed && (!strcmp(lm->name, C_STR(m, c)) || (find_module(m->pl, C_STR(m, c)) == lm)))
+		if (!lm->is_destroyed && (!strcmp(lm->name, C_STR(m, c)) || (find_module_of(m->pl, c) == lm)))
 			return lm;
 
 		prolog_unlock_mod(m->pl, lm);
@@ -5899,6 +5916,17 @@ module *module_need(prolog *pl, const char *name)
 
 	release_lock(&pl->create_guard);
 	TPL_free(tmp);
+	return m;
+}
+
+module *module_need_of(prolog *pl, const cell *c)
+{
+	if (!is_slice(c))
+		return module_need(pl, _C_STR(pl, c));
+
+	char *name = _DUP_SLICE(pl, c);
+	module *m = name ? module_need(pl, name) : NULL;
+	TPL_free(name);
 	return m;
 }
 

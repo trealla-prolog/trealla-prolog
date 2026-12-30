@@ -7,6 +7,7 @@
 int index_cmpkey(const void *ptr1, const void *ptr2, const void *param, void *l);
 module *module_create(prolog *pl, const char *name);
 module *module_need(prolog *pl, const char *name);
+module *module_need_of(prolog *pl, const cell *c);
 bool module_is_implicit(prolog *pl, const module *m);
 bool module_library_loading(void);
 #if TPL_FEATURE_NODES

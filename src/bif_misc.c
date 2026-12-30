@@ -84,7 +84,7 @@ static bool bif_engine_create_4(query *q)
 
 			sl_app(str->alias, DUP_STRING(q, name), NULL);
 			cell tmp;
-			make_atom(&tmp, new_atom(q->pl, C_STR(q, name)));
+			make_atom(&tmp, intern_text(q->pl, name));
 
 			if (!unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx))
 				{ unwind_stream(q, n); return false; }

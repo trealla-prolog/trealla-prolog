@@ -699,29 +699,12 @@ static bool bif_iso_atom_chars_2(query *q)
 	// of a mapped file copied: T =.. [A,1] made a functor named after all the rest of the file.
 
 	if (is_string(p2)) {
-		const char *src = C_STR(q, p2);
-		uint64_t len = C_STRLEN(q, p2);
-		char *dst = NULL;
 		cell tmp;
 
-		if (is_bytes(p2)) {
-			dst = TPL_malloc(len * 2 + 1);
-			CHECKED(dst);
-			size_t n = 0;
-
-			for (size_t i = 0; i < len; i++)
-				n += put_char_utf8(dst + n, (unsigned char)src[i]);
-
-			src = dst;
-			len = n;
-		}
-
-		if (dst || is_slice(p2)) {
-			bool ok = (len <= UINT32_MAX) && make_cstringn(&tmp, src, len);
-			TPL_free(dst);
-			CHECKED(ok);
+		if (is_bytes(p2) || is_slice(p2)) {
+			CHECKED(copy_text(&tmp, p2, false));
 		} else {
-			CHECKED(make_slice(q, &tmp, p2, 0, len));
+			CHECKED(make_slice(q, &tmp, p2, 0, C_STRLEN(q, p2)));
 			tmp.flags &= ~FLAG_CSTR_STRING;
 			set_arity(&tmp, 0);
 		}
@@ -804,7 +787,9 @@ static bool bif_iso_atom_chars_2(query *q)
 	CHECKED(init_tmp_heap(q));
 
 	while (len) {
-		size_t n = len_char_utf8(src);
+		const char *next = src;
+		get_char_utf8_to(&next, src + len);
+		size_t n = next - src;
 		cell tmp2;
 		make_smalln(&tmp2, src, n);
 		src += n;
@@ -1857,8 +1842,9 @@ static bool do_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 
 		off = len3/2;
 	} else if (off < len3) {
-		size_t step = len_char_utf8(s3+off);		// clamped: a lead byte at the end of a byte string may promise more
-		q->st.v1 = off + (step < len3-off ? step : len3-off);
+		const char *next = s3 + off;
+		get_char_utf8_to(&next, s3 + len3);
+		q->st.v1 = next - s3;
 		CHECKED(push_choice(q));
 	}
 
@@ -2257,7 +2243,7 @@ static bool bif_iso_univ_2(query *q)
 	if (is_string(p1)) {
 		make_atom(&tmp, g_dot_s);
 	} else if (is_cstring(p1) && !get_arity(p1)) {
-		pl_idx off = new_atom(q->pl, C_STR(q, p1));
+		pl_idx off = intern_text(q->pl, p1);
 		CHECKED(off != ERR_IDX);
 		make_atom(&tmp, off);
 	} else if (is_interned(p1)) {
@@ -2556,7 +2542,7 @@ static bool bif_iso_functor_3(query *q)
 		tmp[0].num_cells = 1 + arity;
 
 		if (!is_interned(p2)) {
-			tmp[0].val_off = new_atom(q->pl, C_STR(q, p2));
+			tmp[0].val_off = intern_text(q->pl, p2);
 
 #if 1
 			if (tmp[0].val_off == ERR_IDX) {
@@ -2595,7 +2581,7 @@ static bool bif_iso_functor_3(query *q)
 	if (is_string(p1)) {
 		make_atom(&tmp, g_dot_s);
 	} else if (is_cstring(p1)) {
-		pl_idx off = new_atom(q->pl, C_STR(q, p1));
+		pl_idx off = intern_text(q->pl, p1);
 		CHECKED(off != ERR_IDX);
 		make_atom(&tmp, off);
 	} else if (is_interned(p1)) {
@@ -2624,7 +2610,7 @@ cell pi_key(query *q, cell *pn, unsigned arity)
 {
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
-	tmp.val_off = is_interned(pn) ? pn->val_off : new_atom(q->pl, C_STR(q, pn));
+	tmp.val_off = intern_text(q->pl, pn);
 	set_arity(&tmp, arity);
 	return tmp;
 }
@@ -2698,7 +2684,7 @@ static bool bif_iso_current_rule_1(query *q)
 		if (!is_atom(pm))
 			return throw_error(q, pm, pm_ctx, "type_error", "atom");
 
-		if (!(m = find_module(q->pl, C_STR(q, pm))))
+		if (!(m = find_module_of(q->pl, pm)))
 			return false;
 
 		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
@@ -2807,7 +2793,7 @@ static bool bif_iso_current_predicate_1(query *q)
 		if (!is_atom(cm))
 			return false;
 
-		module *tmp_m = find_module(q->pl, C_STR(q, cm));
+		module *tmp_m = find_module_of(q->pl, cm);
 		if(!tmp_m) return false;
 
 		// A sandbox's code sees only its own sandbox's modules, as for clause/2 (sandbox_db_barred())
@@ -2875,7 +2861,7 @@ static bool bif_iso_current_predicate_1(query *q)
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
-	tmp.val_off = is_interned(p1) ? p1->val_off : new_atom(q->pl, C_STR(q, p1));
+	tmp.val_off = intern_text(q->pl, p1);
 	set_arity(&tmp, get_smallint(p2));
 	predicate *pr;
 
@@ -3558,6 +3544,7 @@ static bool do_op(query *q, cell *p3, pl_ctx p3_ctx)
 	if (!CMP_STRING_TO_CSTR(q, p3, ","))
 		return throw_error(q, p3, p3_ctx, "permission_error", "modify,operator");
 
+	CHECKED(end_text(q, &p3));
 	unsigned tmp_optype = 0;
 	unsigned tmp_pri = search_op(q->st.m, C_STR(q, p3), &tmp_optype, false);
 
@@ -3682,7 +3669,7 @@ static bool bif_help_0(query *q)
 
 static bool bif_module_info_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	const char *name = C_STR(q, p1);
 	module *m = find_module(q->pl, name);
@@ -3758,7 +3745,7 @@ static bool bif_source_info_2(query *q)
 
 static bool bif_help_1(query *q)
 {
-	GET_FIRST_ARG(p1,any);
+	GET_FIRST_TEXT(p1,any);
 	bool found = false, evaluable = false;
 
 	if (!get_arity(p1)) {
@@ -3841,8 +3828,8 @@ static void print_doc_url(query *q, const char *url)
 
 static bool bif_help_2(query *q)
 {
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom);
+	GET_FIRST_TEXT(p1,any);
+	GET_NEXT_TEXT(p2,atom);
 	bool found = false, evaluable = false;
 	const char *pr = C_STR(q, p2);
 	char url[1024];
@@ -3924,7 +3911,7 @@ static bool bif_help_2(query *q)
 static bool bif_module_help_1(query *q)
 {
 	GET_FIRST_ARG(pm,atom);
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 
 	if (!m)
 		return false;
@@ -3948,10 +3935,10 @@ static bool bif_module_help_1(query *q)
 
 static bool bif_module_help_2(query *q)
 {
-	GET_FIRST_ARG(pm,atom);
-	GET_NEXT_ARG(p1,any);
+	GET_FIRST_TEXT(pm,atom);
+	GET_NEXT_TEXT(p1,any);
 	bool found = false, evaluable = false;
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 
 	if (!m)
 		return false;
@@ -4000,13 +3987,13 @@ static bool bif_module_help_2(query *q)
 
 static bool bif_module_help_3(query *q)
 {
-	GET_FIRST_ARG(pm,atom);
-	GET_NEXT_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom);
+	GET_FIRST_TEXT(pm,atom);
+	GET_NEXT_TEXT(p1,any);
+	GET_NEXT_TEXT(p2,atom);
 	bool found = false, evaluable = false;
 	const char *pr = C_STR(q, p2);
 	char url[1024];
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 
 	if (!m)
 		return false;
@@ -4330,7 +4317,7 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 
 	for (size_t off = 0; off < srclen; ) {
 		const char *ptr = src + off;
-		const int ch = get_char_utf8(&ptr);
+		const int ch = get_char_utf8_to(&ptr, src + srclen);
 		off = (size_t)(ptr - src);
 
 		if (!char_in_set(pads, pads_len, ch))
@@ -4345,10 +4332,9 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 			while (i < end) {
 				const char *ptr = src + i;
 
-				if (!char_in_set(pads, pads_len, peek_char_utf8(ptr)))
+				if (!char_in_set(pads, pads_len, get_char_utf8_to(&ptr, src + end)))
 					break;
 
-				get_char_utf8(&ptr);
 				i = (size_t)(ptr - src);
 			}
 
@@ -4374,12 +4360,11 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 
 		while (i < end) {
 			const char *ptr = src + i;
-			const int ch = peek_char_utf8(ptr);
+			const int ch = get_char_utf8_to(&ptr, src + end);
 
 			if (char_in_set(seps, seps_len, ch))
 				break;
 
-			get_char_utf8(&ptr);
 			i = (size_t)(ptr - src);
 
 			if (!char_in_set(pads, pads_len, ch))
@@ -4402,11 +4387,11 @@ static bool do_split_string(query *q, cell *p1, cell *p2, cell *p3, cell *p4, pl
 			break;
 
 		const char *ptr = src + sep_at;
-		const int sep_ch = get_char_utf8(&ptr);
+		const int sep_ch = get_char_utf8_to(&ptr, src + end);
 		i = (size_t)(ptr - src);
 
 		if (!char_in_set(pads, pads_len, sep_ch)
-			&& (i < end) && char_in_set(seps, seps_len, peek_char_utf8(src+i)))
+			&& (i < end) && char_in_set(seps, seps_len, get_char_utf8_to(&ptr, src + end)))
 			skip_padding = false;
 	}
 
@@ -4565,7 +4550,7 @@ static bool bif_is_bigint_1(query *q)
 
 static bool bif_load_text_2(query *q)
 {
-	GET_FIRST_ARG(p1,any);
+	GET_FIRST_TEXT(p1,any);
 	GET_NEXT_ARG(p2,list_or_nil);
 	PROLOG_LIST_HANDLER(p2);
 	const char *src = NULL;
@@ -4594,6 +4579,7 @@ static bool bif_load_text_2(query *q)
 			name = deref(q, name, c_ctx);
 
 			if (!CMP_STRING_TO_CSTR(q, c, "module") && is_atom(name)) {
+				CHECKED(end_text(q, &name));
 				const char *name_s = C_STR(q, name);
 				m = find_module(q->pl, name_s);
 
@@ -4730,7 +4716,7 @@ static cell *first_bad_char(query *q, cell *l, pl_ctx l_ctx, bool octet, cell *t
 static bool bif_must_be_4(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,callable);
 	GET_NEXT_ARG(p4,any);
 
@@ -4819,6 +4805,7 @@ static bool bif_must_be_4(query *q)
 
 static bool do_must_be_2(query *q, cell *p2, pl_ctx p2_ctx, cell *p1, pl_ctx p1_ctx)
 {
+	CHECKED(end_text(q, &p2));
 	const char *src = C_STR(q, p2);
 
 	if (!strcmp(src, "var") && !is_var(p1))
@@ -4979,7 +4966,7 @@ static bool bif_must_be_2(query *q)
 static bool bif_can_be_4(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,callable);
 	GET_NEXT_ARG(p4,any);
 
@@ -5037,7 +5024,7 @@ static bool bif_can_be_4(query *q)
 
 static bool bif_can_be_2(query *q)
 {
-	GET_FIRST_ARG(p2,any);
+	GET_FIRST_TEXT(p2,any);
 	GET_NEXT_ARG(p1,any);
 
 	// list(Type) is must_be/2's, as SWI has it; Scryer's can_be/2 has no such type
@@ -5193,6 +5180,8 @@ static bool flag_key(query *q, cell *c, pl_ctx c_ctx, char *buf, size_t len)
 	if (is_var(c))
 		return throw_error(q, c, c_ctx, "instantiation_error", "key");
 
+	CHECKED(end_text(q, &c));
+
 	if (is_atom(c))
 		snprintf(buf, len, "a%s", C_STR(q, c));
 	else if (is_smallint(c))
@@ -5258,7 +5247,7 @@ static bool bif_sys_flag_cas_3(query *q)
 	cell v;
 
 	if (is_atom(p3))
-		make_atom(&v, new_atom(q->pl, C_STR(q, p3)));
+		make_atom(&v, intern_text(q->pl, p3));
 	else if (is_smallint(p3))
 		make_int(&v, get_smallint(p3));
 	else if (is_float(p3))
@@ -5569,7 +5558,7 @@ static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, 
 		const char *s = C_STR(q, p1), *end = s + C_STRLEN(q, p1);
 
 		while (!err && (s < end)) {
-			int ch = get_char_utf8(&s);
+			int ch = get_char_utf8_to(&s, end);
 			SHA_PUT(pr, ch, true, err);
 		}
 	} else if (is_list(p1)) {
@@ -6503,7 +6492,7 @@ static bool encoded_data(query *q, cell *data, pl_ctx data_ctx, cell *opts, pl_c
 			if (is_var(arg))
 				return sha_fail(e, "instantiation_error", "not_sufficiently_instantiated", arg, arg_ctx);
 			else if (is_atom(arg) && (!CMP_STRING_TO_CSTR(q, arg, "hex") || !CMP_STRING_TO_CSTR(q, arg, "octet")
-				|| !CMP_STRING_TO_CSTR(q, arg, "utf8") || !CMP_STRING_TO_CSTR(q, arg, "text")))
+				|| !CMP_STRING_TO_CSTR(q, arg, "utf8") || !CMP_STRING_TO_CSTR(q, arg, "text")) && end_text(q, &arg))
 				enc = C_STR(q, arg);
 			else
 				return sha_fail(e, "domain_error", "encoding", arg, arg_ctx);
@@ -8332,7 +8321,7 @@ static bool do_string_case_2(query *q, bool upper)
 	char *dst = tmps;
 
 	while (src < end) {
-		int ch = get_char_utf8(&src);
+		int ch = get_char_utf8_to(&src, end);
 		dst += put_char_utf8(dst, upper ? towupper(ch) : towlower(ch));
 	}
 
@@ -8876,7 +8865,7 @@ static bool bif_sys_predicate_property_2(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -9080,7 +9069,7 @@ static bool bif_sys_predicate_counts_3(query *q)
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1 + 1, p1_ctx);
 
-		if (!is_atom(cm) || !(m = find_module(q->pl, C_STR(q, cm))))
+		if (!is_atom(cm) || !(m = find_module_of(q->pl, cm)))
 			return false;
 
 		p1 = deref(q, p1 + 2, p1_ctx);
@@ -9689,7 +9678,7 @@ bool bif_iso_qualify_2(query *q)
 		return throw_error(q, p2, p2_ctx, "type_error", "acyclic_term");
 
 	if (is_atom(p1)) {
-		m = find_module(q->pl, C_STR(q, p1));
+		m = find_module_of(q->pl, p1);
 
 		if (!m && strcmp(C_STR(q, p1), "loader"))
 			return throw_error(q, p1, q->st.cur_ctx, "existence_error", "module");
@@ -9750,7 +9739,7 @@ bool bif_iso_qualify_2(query *q)
 
 static bool bif_current_module_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom_or_var);
+	GET_FIRST_TEXT(p1,atom_or_var);
 
 	if (!q->retry) {
 		if (is_atom(p1)) {
@@ -9844,6 +9833,9 @@ typedef enum { DECL_OK, DECL_STATIC, DECL_NO_MEMORY } decl_result;
 
 static decl_result decl_one(query *q, module *m, cell *pn, unsigned arity, decl_kind kind, bool incremental)
 {
+	if (!end_text(q, &pn))
+		return DECL_NO_MEMORY;
+
 	if (kind == DECL_MULTIFILE)
 		return set_multifile_in_db(m, C_STR(q, pn), arity) ? DECL_OK : DECL_NO_MEMORY;
 
@@ -9908,7 +9900,7 @@ static bool decl_spec(query *q, module *m, const cell *pm, cell *p1, pl_ctx p1_c
 			if (!is_atom(p))
 				return throw_error(q, p, p_ctx, "type_error", "atom");
 
-			if (!(m = module_need(q->pl, C_STR(q, p))))
+			if (!(m = module_need_of(q->pl, p)))
 				return throw_error(q, p, p_ctx, "resource_error", "memory");
 
 			pm = p;
@@ -10055,7 +10047,7 @@ static bool bif_meta_predicate_1(query *q)
 
 static bool bif_prolog_load_context_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,atom_or_var);
 	const char *key = C_STR(q, p1), *val = NULL;
 	pl_idx off;
@@ -10140,7 +10132,7 @@ static bool bif_strip_module_3(query *q)
 
 bool bif_sys_module_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom_or_var);
+	GET_FIRST_TEXT(p1,atom_or_var);
 
 	if (is_var(p1)) {
 		cell tmp;
@@ -11003,7 +10995,7 @@ static bool bif_sys_current_ops_1(query *q)
 
 static bool bif_sys_current_ops_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	CHECKED(init_tmp_heap(q));
 	visit_ops(q->st.m, C_STR(q, p1), append_op, q);

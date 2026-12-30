@@ -259,7 +259,7 @@ void *do_dlopen(const char *filename, int flag)
 
 static bool bif_sys_dlopen_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 	GET_NEXT_ARG(p3,var);
 	GET_INT(flags, p2, INT_MIN, INT_MAX, "representation_error", "int", "representation_error", "int");
@@ -274,7 +274,7 @@ static bool bif_sys_dlopen_3(query *q)
 static bool bif_sys_dlsym_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,var);
 	size_t handle = get_smalluint(p1);
 	const char *symbol = C_STR(q, p2);
@@ -297,7 +297,7 @@ static bool bif_sys_dlsym_3(query *q)
 static bool bif_sys_dlsym_deref_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,var);
 	size_t handle = get_smalluint(p1);
 	const char *symbol = C_STR(q, p2);
@@ -562,11 +562,21 @@ static int ffi_make_big_u64(cell *tmp, uint64_t v)
 // It and ffi_to_term() are kept inline, being on every call: out of line they cost about sixty instructions a
 // foreign call more than the chains they replaced.
 
+// Part of a mapped file for C, copied to the heap as it has no NUL after it
+
+static const char *ffi_slice(query *q, const cell *c)
+{
+	cell *tmp = alloc_heap(q, 1);
+	ENSURE(tmp);
+	ENSURE(make_stringn(tmp, C_STR(q, c), C_STRLEN(q, c)));
+	return C_STR(q, tmp);
+}
+
 // An atom's text for C, with [] as "": "" reads as [], so C never gets "[]" for an empty string.
 
 static inline const char *ffi_text(query *q, cell *c)
 {
-	return is_nil(c) ? "" : C_STR(q, c);
+	return is_nil(c) ? "" : is_slice(c) ? ffi_slice(q, c) : C_STR(q, c);
 }
 
 static inline size_t ffi_text_len(query *q, cell *c)
@@ -1211,7 +1221,7 @@ static bool parse_ffi_handle(module *m, cell *h, uint8_t *tag, pl_idx *type)
 	else
 		return false;
 
-	return (*type = new_atom(m->pl, C_STR(m, h+1))) != ERR_IDX;
+	return (*type = intern_text(m->pl, h+1)) != ERR_IDX;
 }
 
 bool do_register_predicate(module *m, query *q, void *handle, const char *symbol, cell *l, pl_ctx l_ctx, cell *ret)
@@ -1296,7 +1306,7 @@ bool do_register_predicate(module *m, query *q, void *handle, const char *symbol
 bool bif_sys_register_predicate_4(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 
 	// [] is an atom, not an iso_list, so demanding iso_list here made a
 	// zero-argument function impossible to register - Py_Finalize and
@@ -1304,7 +1314,7 @@ bool bif_sys_register_predicate_4(query *q)
 	// it; see the 'CloseWindow'([], void) entries in library/raylib.pl.
 
 	GET_NEXT_ARG(p3,iso_list_or_nil);
-	GET_NEXT_ARG(p4,atom);
+	GET_NEXT_TEXT(p4,atom);
 
 	if (!(p1->flags & FLAG_INT_HANDLE) && !(p1->flags & FLAG_HANDLE_DLL))
 		return throw_error(q, p1, p1_ctx, "existence_error", "handle");
@@ -2440,7 +2450,7 @@ static void ffi_callback_run(query *q, const ffi_callback *cb, void *ret, void *
 	make_struct(goal+1, g_colon_s, 2, total-2);
 	copy_cells(goal+2, cb->goal+1, 1);
 	copy_cells(goal+3, g, gn);
-	pl_idx name = is_interned(g) ? g->val_off : new_atom(q->pl, C_STR(q, g));	// it names the predicate called
+	pl_idx name = intern_text(q->pl, g);	// it names the predicate called
 
 	if (name == ERR_IDX) {
 		if (goal != stackbuf)
@@ -2554,7 +2564,7 @@ static bool ffi_callback_type(query *q, cell *h, pl_ctx h_ctx, bool is_ret, uint
 
 	uint8_t base;
 
-	if (!is_atom(t) || !parse_ffi_type(C_STR(q, t), &base))
+	if (!is_atom(t) || !end_text(q, &t) || !parse_ffi_type(C_STR(q, t), &base))
 		return throw_error(q, h, h_ctx, "domain_error", "foreign_type"), false;
 
 	const bool text = (base == FFI_TAG_C_STR) || (base == FFI_TAG_C_CSTR);
@@ -2593,7 +2603,7 @@ static bool bif_foreign_callback_4(query *q)
 		if (!is_atom(cm))
 			return throw_error(q, cm, cm_ctx, "type_error", "atom");
 
-		mod = new_atom(q->pl, C_STR(q, cm));
+		mod = intern_text(q->pl, cm);
 		g = deref(q, g+2, g_ctx);
 		g_ctx = q->latest_ctx;
 	}
@@ -2664,7 +2674,7 @@ static bool bif_foreign_callback_4(query *q)
 	copy_cells_by_ref(staged+2, g, g_ctx, nc);
 
 	if (is_cstring(g))
-		make_atom(staged+2, new_atom(q->pl, C_STR(q, g)));
+		make_atom(staged+2, intern_text(q->pl, g));
 
 	cell *tmp = clone_term_to_tmp(q, staged, q->st.cur_ctx);
 	TPL_free(staged);
@@ -2763,7 +2773,7 @@ static bool bif_sys_foreign_wrap_3(query *q)
 	GET_FIRST_ARG(p1,smallint);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,var);
-	pl_idx type = new_atom(q->pl, C_STR(q, p2));
+	pl_idx type = intern_text(q->pl, p2);
 	cell tmp;
 
 	if ((type == ERR_IDX) || !make_foreign(&tmp, (void*)(size_t)get_smalluint(p1), type))
@@ -2847,6 +2857,7 @@ static bool bif_sys_struct_to_pointer_2(query *q)
 	if (!is_atom(c))
 		return throw_error(q, c, c_ctx, "type_error", "atom");
 
+	CHECKED(end_text(q, &c));
 	const char *name = C_STR(q, c);
 	foreign_struct *sptr = NULL;
 
@@ -3028,7 +3039,7 @@ static void array_pack(query *q, const ffi_type *t, cell *p2, pl_ctx p2_ctx, siz
 
 static bool bif_sys_array_to_pointer_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
 	GET_NEXT_ARG(p3,var);
 	uint8_t tag;
@@ -3070,7 +3081,7 @@ static inline void *cell_address(const cell *c)
 
 static bool bif_sys_array_into_pointer_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
 	GET_NEXT_ARG(p3,address);
 
@@ -3102,7 +3113,7 @@ static bool bif_sys_array_into_pointer_3(query *q)
 
 static bool bif_sys_pointer_to_array_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,address);
 	GET_NEXT_ARG(p3,integer);
 	GET_NEXT_ARG(p4,any);
@@ -3184,7 +3195,7 @@ static bool bif_sys_pointer_to_array_4(query *q)
 
 static bool bif_sys_pointer_to_struct_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,address);
 	GET_NEXT_ARG(p3,any);
 

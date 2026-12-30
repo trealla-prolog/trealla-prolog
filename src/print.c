@@ -160,7 +160,7 @@ static atom_kind kind_of(const char *src, size_t len)
 	if (!len)
 		return ATOM_QUOTED;
 
-	int ch = get_char_utf8(&s);
+	int ch = get_char_utf8_to(&s, end);
 
 	if (is_symbol_char(ch)) {
 		while ((s < end) && is_symbol_char((unsigned char)*s))
@@ -180,7 +180,7 @@ static atom_kind kind_of(const char *src, size_t len)
 		return ATOM_QUOTED;
 
 	while (s < end) {
-		if (!uni_isidcont(get_char_utf8(&s)))
+		if (!uni_isidcont(get_char_utf8_to(&s, end)))
 			return ATOM_QUOTED;
 	}
 
@@ -227,7 +227,7 @@ static bool append_escaped(stringbuf *sb, const char *src, size_t len, char quot
 		const char *at = src;
 		char esc[16];
 
-		if (!escape(esc, get_char_utf8(&src), quote, json))
+		if (!escape(esc, get_char_utf8_to(&src, end), quote, json))
 			continue;
 
 		if (!sb_try_strcatn(sb, plain, at - plain) || !sb_try_strcat(sb, esc))
@@ -762,8 +762,15 @@ static const char *given_name(const writer *w, term t)
 	for (term l = {q->variable_names, q->variable_names_ctx}; is_iso_list(l.c); l = resolve(w, (term){get_list_tail(l.c), l.ctx})) {
 		const term eq = resolve(w, (term){get_list_head(l.c), l.ctx});
 
-		if (!is_anon(eq.c+2) && root_var(q, (term){eq.c+2, eq.ctx}, &v_num, &v_ctx) && (v_num == num) && (v_ctx == ctx))
-			return C_STR(q, resolve(w, (term){eq.c+1, eq.ctx}).c);
+		if (!is_anon(eq.c+2) && root_var(q, (term){eq.c+2, eq.ctx}, &v_num, &v_ctx) && (v_num == num) && (v_ctx == ctx)) {
+			const cell *n = resolve(w, (term){eq.c+1, eq.ctx}).c;
+
+			if (!is_slice(n))
+				return C_STR(q, n);
+
+			const pl_idx off = intern_text(q->pl, n);	// has no NUL after it
+			return off != ERR_IDX ? GET_POOL(q, off) : NULL;
+		}
 	}
 
 	return NULL;

@@ -1212,6 +1212,11 @@ static bool resolve_process_exe(query *q, cell *p1, pl_ctx p1_ctx, char **resolv
 		return false;
 	}
 
+	if (!end_text(q, &c)) {
+		throw_error(q, p1, p1_ctx, "resource_error", "memory");
+		return false;
+	}
+
 	if (!(*resolved = find_in_path(C_STR(q, c)))) {
 		throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 		return false;
@@ -1418,6 +1423,9 @@ static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
 	cell *k = deref(q, c + 1, c_ctx);
 	cell *v = deref(q, c + 1 + c[1].num_cells, c_ctx);
 	SB(pr);
+
+	if (!end_text(q, &k) || !end_text(q, &v))
+		return NULL;
 
 	if (is_atom(k) && is_atom(v)) {
 		SB_sprintf(pr, "%s=%s", C_STR(q, k), C_STR(q, v));
@@ -1680,6 +1688,9 @@ static bool bif_process_create_3(query *q)
 	|| defined(__OpenBSD__)
 				RETURN_CLEANUP(throw_error(q, c, c_ctx, "system_error", "posix_spawn_file_actions_addchdir"));
 #else
+				if (!end_text(q, &name))
+					RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
+
 				const char *cwd = C_STR(q, name);
 #if !defined(_WIN32) && !defined(__wasi__) && !defined(__ANDROID__) && !defined(__NetBSD__) \
 	&& !(defined(__APPLE__) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) \
@@ -2224,7 +2235,7 @@ static bool bif_process_create_3(query *q)
 	LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
 	DWORD err = 0;
 	SB(cmd);
-	arg = win_quote_arg(resolved ? resolved : C_STR(q, p1));
+	arg = resolved || end_text(q, &p1) ? win_quote_arg(resolved ? resolved : C_STR(q, p1)) : NULL;
 	TPL_free(resolved);
 
 	if (!arg)
@@ -2242,7 +2253,7 @@ static bool bif_process_create_3(query *q)
 		if (!is_atom(c))
 			RETURN_CLEANUP(throw_error(q, c, c_ctx, "domain_error", "args"));
 
-		if (!(arg = win_quote_arg(C_STR(q, c))))
+		if (!end_text(q, &c) || !(arg = win_quote_arg(C_STR(q, c))))
 			RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
 
 		SB_putchar(cmd, ' ');

@@ -56,6 +56,7 @@ cell *init_tmp_heap(query *q);
 // Heap space, freed on backtracking or when its frame returns; import_term() mallocs a block only backtracking frees.
 
 cell *alloc_heap(query *q, unsigned num_cells);
+bool end_text(query *q, cell **pp);
 cell *clone_term_to_heap(query *q, cell *c, pl_ctx c_ctx);
 cell *copy_term_to_heap(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 cell *copy_term_to_heap_with_replacement(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx);

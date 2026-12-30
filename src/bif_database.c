@@ -45,7 +45,7 @@ static bool module_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, boo
 				return false;
 			}
 
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 
 			if (!m) {
 				*status = if_missing;
@@ -235,6 +235,7 @@ static bool bif_clause_3(query *q)
 		cell *body;
 
 		if (!is_var(p3)) {
+			CHECKED(end_text(q, &p3));
 			reader in;
 			rule *r = hold_clause_ref(q, m ? m : q->st.m, C_STR(q, p3), &in);
 
@@ -386,7 +387,7 @@ static bool bif_sys_clause_2(query *q)
 
 static bool bif_erase_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	reader in;
 	rule *r = hold_clause_ref(q, q->st.m, C_STR(q, p1), &in);
 
@@ -494,7 +495,7 @@ static bool rule_head_context(query *q, cell **p1, pl_ctx *p1_ctx, module **mp, 
 		return false;
 	}
 
-	if (!(*mp = find_module(q->pl, C_STR(q, cm)))) {
+	if (!(*mp = find_module_of(q->pl, cm))) {
 		*status = false;
 		return false;
 	}
@@ -563,8 +564,8 @@ static void bury_module(prolog *pl, module *m)
 
 static bool bif_sys_destroy_module_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	module *m = find_module(q->pl, C_STR(q, p1));
+	GET_FIRST_TEXT(p1,atom);
+	module *m = find_module_of(q->pl, p1);
 
 	if (!m)
 		return true;
@@ -642,7 +643,7 @@ static bool is_module_hook(const char *name, unsigned arity)
 
 static bool bif_sys_create_module_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	module *m = lock_module(q->st.m, p1);
 	CHECKED(m);
 
@@ -679,10 +680,10 @@ static bool bif_sys_sandbox_module_2(query *q)
 		return throw_error(q, p2, p2_ctx, "domain_error", "sandbox");
 
 	unsigned tag = (unsigned)get_smallint(p2);
-	module *m = find_module(q->pl, C_STR(q, p1));
+	module *m = find_module_of(q->pl, p1);
 
 	if (!m)
-		CHECKED(m = module_need(q->pl, C_STR(q, p1)));
+		CHECKED(m = module_need_of(q->pl, p1));
 
 	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file
 		|| (m->is_sandbox && (m->sandbox_tag != tag)))
@@ -701,7 +702,7 @@ static bool bif_sys_sandbox_module_2(query *q)
 static bool bif_sys_stateless_library_1(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
-	const module *m = find_module(q->pl, C_STR(q, p1));
+	const module *m = find_module_of(q->pl, p1);
 	return m && module_keeps_no_state(m);
 }
 #endif
@@ -745,7 +746,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const ce
 		if (!is_atom(cm))
 			return throw_error(q, cm, q->latest_ctx, "type_error", "module");
 
-		module *m2 = module_need(q->pl, C_STR(q, cm));
+		module *m2 = module_need_of(q->pl, cm);
 
 		if (!m2)
 			return throw_error(q, cm, q->latest_ctx, "resource_error", "memory");
@@ -782,6 +783,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const ce
 	if (int_above(arity, MAX_PROCEDURE_ARITY))
 		return throw_error(q, c, c_ctx, "representation_error", "max_procedure_arity");
 
+	CHECKED(end_text(q, &name));
 	const char *src = C_STR(q, name);
 	unsigned n = (unsigned)get_smallint(arity);
 	cell key = (cell){0};
@@ -1014,7 +1016,7 @@ static bool abolish_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool force)
 		if (!is_atom(cm))
 			return throw_error(q, cm, cm_ctx, "type_error", "module");
 
-		m = find_module(q->pl, C_STR(q, cm));
+		m = find_module_of(q->pl, cm);
 		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
 		p1_ctx = q->latest_ctx;
 	}
@@ -1103,7 +1105,7 @@ static predicate *assert_target(query *q, cell *h)
 	if (is_interned(h) && (h->val_off == g_colon_s) && (get_arity(h) == 2)) {
 		cell *cm = FIRST_ARG(h);
 
-		if (!is_atom(cm) || !(m = find_module(q->pl, C_STR(q, cm))))
+		if (!is_atom(cm) || !(m = find_module_of(q->pl, cm)))
 			return NULL;
 
 		h = NEXT_ARG(cm);
@@ -1744,7 +1746,7 @@ static bool do_listing(query *q, bool alt, bool dump)
 		if (!is_atom(cm))
 			return throw_error(q, cm, p1_ctx, is_var(cm) ? "instantiation_error" : "type_error", "module");
 
-		m = find_module(q->pl, C_STR(q, cm));
+		m = find_module_of(q->pl, cm);
 
 		if (!m)
 			return throw_error(q, cm, p1_ctx, "existence_error", "module");

@@ -138,6 +138,19 @@ pl_idx new_atom(prolog *pl, const char *name)
 	return off;
 }
 
+// The atom of c's text. A slice, part of a mapped file, has the rest of the file after it and not a NUL.
+
+pl_idx intern_text(prolog *pl, const cell *c)
+{
+	if (is_interned(c) || !is_slice(c))
+		return is_interned(c) ? c->val_off : new_atom(pl, _C_STR(pl, c));
+
+	char *name = _DUP_SLICE(pl, c);
+	pl_idx off = name ? new_atom(pl, name) : ERR_IDX;
+	TPL_free(name);
+	return off;
+}
+
 // The offset of a name interned already, adding nothing: ERR_IDX for one that never was.
 
 pl_idx find_atom(prolog *pl, const char *name)
@@ -207,6 +220,19 @@ module *find_module(prolog *pl, const char *name)
 	}
 
 	return NULL;
+}
+
+// The module c names, which can be a slice
+
+module *find_module_of(prolog *pl, const cell *c)
+{
+	if (!is_slice(c))
+		return find_module(pl, _C_STR(pl, c));
+
+	char *name = _DUP_SLICE(pl, c);
+	module *m = name ? find_module(pl, name) : NULL;
+	TPL_free(name);
+	return m;
 }
 
 bool get_halt(prolog *pl) { return pl->halt; }

@@ -84,18 +84,19 @@ typedef struct msg_ {
 
 // FIXME: there should be one overall alias map, not one per stream
 
-static int get_named_thread(prolog *pl, const char *name, size_t len)
+static int get_named_thread(prolog *pl, const cell *c)
 {
+	char *tmp = NULL;
+
+	if (is_slice(c) && !(tmp = _DUP_SLICE(pl, c)))		// has no NUL after it
+		return -1;
+
 	prolog_lock(pl);
 	thread *t = NULL;
-
-	if (sl_get(pl->alias, name, (const void**)&t)) {
-		prolog_unlock(pl);
-		return t->chan;
-	}
-
+	const int n = sl_get(pl->alias, tmp ? tmp : _C_STR(pl, c), (const void**)&t) ? t->chan : -1;
 	prolog_unlock(pl);
-	return -1;
+	TPL_free(tmp);
+	return n;
 }
 
 // Reaching the thread table.
@@ -313,7 +314,7 @@ static thread *next_of_kind(prolog *pl, int chan, enum thread_kind kind)
 static int get_thread(query *q, cell *p1)
 {
 	if (is_atom(p1)) {
-		int n = get_named_thread(q->pl, C_STR(q, p1), C_STRLEN(q, p1));
+		int n = get_named_thread(q->pl, p1);
 
 		if (n < 0)
 			return -1;
@@ -1683,7 +1684,7 @@ static bool bif_thread_create_3(query *q)
 			if (!is_atom(name))
 				return throw_error(q, name, name_ctx, "type_error", "atom");
 
-			if (get_named_thread(q->pl, C_STR(q, name), C_STRLEN(q, name)) >= 0)
+			if (get_named_thread(q->pl, name) >= 0)
 				return throw_error(q, name, name_ctx, "permission_error", "create,thread");
 
 			alias = name;
@@ -1740,7 +1741,7 @@ static bool bif_thread_create_3(query *q)
 		t->alias = DUP_STRING(q, alias);
 		sl_app(q->pl->alias, t->alias, t);
 		cell tmp;
-		make_atom(&tmp, new_atom(q->pl, C_STR(q, alias)));
+		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;
@@ -2681,7 +2682,7 @@ static int parse_thread_opts(query *q, cell *p2, pl_ctx p2_ctx, cell **alias_out
 				return 0;
 			}
 
-			if (get_named_thread(q->pl, C_STR(q, name), C_STRLEN(q, name)) >= 0) {
+			if (get_named_thread(q->pl, name) >= 0) {
 				throw_error(q, name, name_ctx, "permission_error", create);
 				return 0;
 			}
@@ -2731,7 +2732,7 @@ static bool bif_message_queue_create_2(query *q)
 		t->alias = DUP_STRING(q, alias);
 		sl_app(q->pl->alias, t->alias, t);
 		cell tmp;
-		make_atom(&tmp, new_atom(q->pl, C_STR(q, alias)));
+		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;
@@ -2990,7 +2991,7 @@ static bool bif_mutex_create_2(query *q)
 		t->alias = DUP_STRING(q, alias);
 		sl_app(q->pl->alias, t->alias, t);
 		cell tmp;
-		make_atom(&tmp, new_atom(q->pl, C_STR(q, alias)));
+		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;

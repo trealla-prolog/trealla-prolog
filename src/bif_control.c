@@ -319,7 +319,7 @@ static bool bif_iso_call_n(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -449,7 +449,7 @@ bool bif_iso_call_1(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -510,7 +510,7 @@ static bool bif_iso_once_1(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -570,7 +570,7 @@ static bool bif_ignore_1(query *q)
 			return throw_error(q, cm, p1_ctx, "type_error", "callable");
 
 		if (!is_var(cm)) {
-			module *m = find_module(q->pl, C_STR(q, cm));
+			module *m = find_module_of(q->pl, cm);
 			if (m) q->st.m = m;
 		}
 
@@ -1043,7 +1043,7 @@ static bool bif_reset_3(query *q)
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2) && is_atom(p1+1)
 		&& is_interned(p1+2) && (is_control_pair(p1+2) || (get_arity(p1+2) && !is_builtin(p1+2) && p1[2].match))) {
 		const bool is_user = is_named(p1+1, q->pl->user_m->name_idx);
-		m = is_user ? q->pl->user_m : find_module(q->pl, C_STR(q, p1+1));
+		m = is_user ? q->pl->user_m : find_module_of(q->pl, p1+1);
 		if (m) p1 += 2;
 	}
 
@@ -1157,7 +1157,7 @@ static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 	// It goes on in the one a M:Goal is compiled to set, or to go back to
 
 	if (is_module) {
-		cs->cur = sets ? find_module(q->pl, C_STR(q, arg)) : NULL;
+		cs->cur = sets ? find_module_of(q->pl, arg) : NULL;
 		cs->m = NULL;
 	}
 }
@@ -2692,7 +2692,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, C_STR(q, c)));
+		make_atom(tmp+num_cells++, intern_text(q->pl, c));
 		make_int(tmp+num_cells++, get_arity(c));
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;

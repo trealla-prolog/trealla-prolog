@@ -469,9 +469,13 @@ LOOP:
 		const bool bytes = is_bytes(head), codes = is_codes(head);
 
 		while ((max-- > 0) && (len_src > 0)) {
-			size_t len = bytes ? 1 : len_char_utf8(src);
-			len_src -= len;
-			src += len;
+			const char *next = src + 1;
+
+			if (!bytes)
+				get_char_utf8_to((next = src, &next), src + len_src);	// a slice can end in the middle of a character
+
+			len_src -= next - src;
+			src = next;
 			*skip += 1;
 		}
 

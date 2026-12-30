@@ -22,4 +22,11 @@ main :-
 	t(maplist, (maplist(strlen, [a,bb,ccc], Ns), Ns == [1,2,3])),
 	t(qualified_call_3, (call(ffi_strlen:strlen, abc, N5), N5 == 3)),
 	t(renamed_call_3, (call(sl, abcd, N6), N6 == 4)),
-	t(loaded_at_run_time, (use_module('ffi_call_n/ffi_atoi'), atoi('42', N7), N7 == 42)).
+	t(loaded_at_run_time, (use_module('ffi_call_n/ffi_atoi'), atoi('42', N7), N7 == 42)),
+	t(mapped_text, (part(P), strlen(P, N8), N8 == 2)).
+
+% Part of a mapped file has no NUL after it, so C read all the rest
+
+part(P) :-
+	F = 'tmp.ffi_call_n', open(F, write, S), write(S, '12|345'), close(S),
+	open(F, read, S2, [mmap(M)]), close(S2), delete_file(F), split_string(M, "|", "", [P|_]).

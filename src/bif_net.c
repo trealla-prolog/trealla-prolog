@@ -221,10 +221,14 @@ static bool bif_sys_server_3(query *q)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "keyfile")) {
 				c = deref(q, c + 1, c_ctx);
 
+				CHECKED(end_text(q, &c));
+
 				if (is_atom(c))
 					keyfile = C_STR(q, c);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "certfile")) {
 				c = deref(q, c + 1, c_ctx);
+
+				CHECKED(end_text(q, &c));
 
 				if (is_atom(c))
 					certfile = C_STR(q, c);
@@ -631,10 +635,14 @@ static bool bif_sys_client_5(query *q)
 			} else if (!CMP_STRING_TO_CSTR(q, c, "cacert")) {
 				c = deref(q, c + 1, c_ctx);
 
+				CHECKED(end_text(q, &c));
+
 				if (is_atom(c))
 					cafile = C_STR(q, c);
 			} else if (!CMP_STRING_TO_CSTR(q, c, "server_name")) {
 				c = deref(q, c + 1, c_ctx);
+
+				CHECKED(end_text(q, &c));
 
 				if (is_atom(c))
 					server_name = C_STR(q, c);
@@ -850,9 +858,9 @@ static bool bif_sys_server_tls_2(query *q)
 static bool bif_sys_client_tls_4(query *q)
 {
 	GET_FIRST_ARG(pstr,stream);
-	GET_NEXT_ARG(p1,atom);
+	GET_NEXT_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,atom);				// verify: true or false
-	GET_NEXT_ARG(p3,atom_or_var);		// cacert file, else the system store
+	GET_NEXT_TEXT(p3,atom_or_var);		// cacert file, else the system store
 
 	if (!TPL_FEATURE_TLS)
 		return ssl_unavailable(q);
@@ -1051,7 +1059,7 @@ static bool bif_sys_udp_send_5(query *q)
 {
 	GET_FIRST_ARG(pstr,stream);
 	GET_NEXT_ARG(p1,any);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_TEXT(p2,atom);
 	GET_NEXT_ARG(p3,integer);
 	GET_NEXT_ARG(p4,list_or_nil);
 	GET_INT(port, p3, 0, 65535, "domain_error", "port", "domain_error", "port");
@@ -1160,7 +1168,7 @@ static bool bif_sys_udp_send_5(query *q)
 
 static bool bif_sys_host_address_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	char ip[256];
 
@@ -1178,7 +1186,7 @@ static bool bif_sys_host_address_2(query *q)
 
 static bool bif_sys_host_addresses_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	char ips[32][64];
 	unsigned n = tpl_host_addresses(C_STR(q, p1), ips, 32);

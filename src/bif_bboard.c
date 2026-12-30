@@ -266,6 +266,9 @@ static bool bb_make_key(query *q, char *buf, size_t bufsz, const char *mod, cell
 {
 	int n;
 
+	if (!end_text(q, &key))
+		return false;
+
 	if (is_atom(key))
 		n = snprintf(buf, bufsz, backtrackable ? "%s:%s:b" : "%s:%s", mod, C_STR(q, key));
 	else if (is_smallint(key))
@@ -310,7 +313,7 @@ static bool bif_bb_b_put_2(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -429,7 +432,7 @@ static bool bif_bb_put_2(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -524,7 +527,7 @@ static bool bif_bb_get_2(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -597,7 +600,7 @@ static bool bif_sys_bb_delete_3(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -685,7 +688,7 @@ static bool bif_sys_bb_update_4(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -782,7 +785,7 @@ static bool bif_sys_bb_is_live_1(query *q)
 		if (!is_atom(p1_m) || !is_smallint_or_atom(p1))
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		m = find_module(q->pl, C_STR(q, p1_m));
+		m = find_module_of(q->pl, p1_m);
 
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
@@ -914,7 +917,7 @@ static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool
 
 static bool bif_sys_gvar_put_3(query *q)
 {
-	GET_FIRST_ARG(p1,any);
+	GET_FIRST_TEXT(p1,any);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,atom);
 
@@ -1022,7 +1025,7 @@ static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool
 
 static bool bif_sys_gvar_get_2(query *q)
 {
-	GET_FIRST_ARG(p1,any);
+	GET_FIRST_TEXT(p1,any);
 
 	bool ok = gvar_key(q, p1, p1_ctx);
 
@@ -1053,7 +1056,7 @@ static bool bif_sys_gvar_get_2(query *q)
 
 static bool bif_sys_gvar_del_1(query *q)
 {
-	GET_FIRST_ARG(p1,any);
+	GET_FIRST_TEXT(p1,any);
 
 	bool ok = gvar_key(q, p1, p1_ctx);
 

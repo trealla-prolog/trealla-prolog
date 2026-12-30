@@ -36,6 +36,8 @@
 #define RE_DOT_MATCHES_NEWLINE 1
 #endif
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -51,11 +53,11 @@ re_t re_compile(const char* pattern, unsigned char** buf);
 
 
 /* Find matches of the compiled pattern inside text. */
-int re_matchp(re_t pattern, const char* text, int* matchlength);
+int re_matchp(re_t pattern, const char* text, size_t textlen, int* matchlength);
 
 
 /* Find matches of the txt pattern inside text (will compile automatically first). */
-int re_match(const char* pattern, const char* text, int* matchlength);
+int re_match(const char* pattern, const char* text, size_t textlen, int* matchlength);
 
 
 #ifdef __cplusplus

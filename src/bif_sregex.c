@@ -15,7 +15,7 @@ static const char *sre_text(query *q, cell *c, size_t *n)
 
 bool bif_sre_compile_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	const char *pattern = C_STR(q, p1);
 	unsigned char *buf;
@@ -45,7 +45,7 @@ bool bif_sre_matchp_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_matchp(re, text, &len);
+	int off = re_matchp(re, text, textlen, &len);
 	cell tmp;
 
 	if (!len)
@@ -69,7 +69,7 @@ bool bif_sre_matchp_4(query *q)
 
 bool bif_sre_match_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,atom_or_var);
 	GET_NEXT_ARG(p4,atom_or_var);
@@ -77,7 +77,7 @@ bool bif_sre_match_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_match(pattern, text, &len);
+	int off = re_match(pattern, text, textlen, &len);
 	cell tmp;
 
 	if (!len)
@@ -109,7 +109,7 @@ bool bif_sre_substp_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_matchp(re, text, &len);
+	int off = re_matchp(re, text, textlen, &len);
 	cell tmp;
 
 	if (!len && textlen)
@@ -135,7 +135,7 @@ bool bif_sre_substp_4(query *q)
 
 bool bif_sre_subst_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,atom_or_var);
 	GET_NEXT_ARG(p4,atom_or_var);
@@ -143,7 +143,7 @@ bool bif_sre_subst_4(query *q)
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
-	int off = re_match(pattern, text, &len);
+	int off = re_match(pattern, text, textlen, &len);
 	cell tmp;
 
 	if (!len && textlen)

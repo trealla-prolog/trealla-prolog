@@ -335,6 +335,16 @@ inline static cell *get_nth_arg(cell *c, unsigned n)
 	pl_ctx p##_ctx = q->latest_ctx; \
 	if (!is_##vt(p)) { return q->did_throw ? false : throw_error(q, p, p##_ctx, "type_error", #vt); }
 
+// As these, for text that is then read up to its NUL
+
+#define GET_FIRST_TEXT(p,vt) \
+	GET_FIRST_ARG(p,vt); \
+	CHECKED(end_text(q, &p))
+
+#define GET_NEXT_TEXT(p,vt) \
+	GET_NEXT_ARG(p,vt); \
+	CHECKED(end_text(q, &p))
+
 #define GET_NEXT_RAW_ARG(p,vt) \
 	cell *p = get_next_raw_arg(q); \
 	pl_ctx p##_ctx = q->latest_ctx; \

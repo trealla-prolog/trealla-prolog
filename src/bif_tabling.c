@@ -2809,7 +2809,7 @@ static module *tbl_worker_module(query *q, cell *c, pl_ctx ctx)
 {
 	if (is_named(c, g_colon_s) && (get_arity(c) == 2)) {
 		cell *cm = deref(q, c+1, ctx);
-		module *m = is_atom(cm) ? find_module(q->pl, C_STR(q, cm)) : NULL;
+		module *m = is_atom(cm) ? find_module_of(q->pl, cm) : NULL;
 		return m ? m : q->st.m;
 	}
 
@@ -2963,11 +2963,11 @@ static bool bif_tbl_set_pred_incremental_3(query *q)
 
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
-	tmp.val_off = is_interned(p1) ? p1->val_off : new_atom(q->pl, C_STR(q, p1));	// it names a predicate
+	tmp.val_off = intern_text(q->pl, p1);	// it names a predicate
 	CHECKED(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, arity);
 
-	module *m = module_need(q->pl, C_STR(q, pm));
+	module *m = module_need_of(q->pl, pm);
 	CHECKED(m);
 
 	// Declared before any clause exists is the normal case (it follows
@@ -2991,7 +2991,7 @@ static bool bif_tbl_worker_head_3(query *q)
 	GET_FIRST_ARG(pm,atom);
 	GET_NEXT_ARG(p1,callable);
 	GET_NEXT_ARG(p2,any);
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 	predicate *pr = m ? find_predicate(m, p1) : NULL;
 
 	if (pr && !pr->alias)
@@ -3092,7 +3092,7 @@ static bool bif_tbl_specs_4(query *q)
 	GET_NEXT_ARG(p1,callable);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 	predicate *pr = m ? tabled_predicate(m, p1) : NULL;
 
 	if (!pr)
@@ -3116,7 +3116,7 @@ static bool bif_tbl_called_4(query *q)
 
 	while (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1+1, p1_ctx);
-		m = is_atom(cm) ? find_module(q->pl, C_STR(q, cm)) : NULL;
+		m = is_atom(cm) ? find_module_of(q->pl, cm) : NULL;
 
 		if (!m)
 			return false;
@@ -4071,7 +4071,7 @@ static bool bif_tbl_goal_delem_4(query *q)
 	GET_NEXT_ARG(p2,any);
 	tbl_intern_atoms(q);
 	const bool neg = is_named(p1, g_true_s);
-	module *m = find_module(q->pl, C_STR(q, pm));
+	module *m = find_module_of(q->pl, pm);
 	predicate *pr = m ? tabled_predicate(m, g) : NULL;
 
 	if (!pr || (pr->m->id >= s->variants.n))
@@ -4776,7 +4776,7 @@ static bool bif_tbl_abolish_3(query *q)
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,table");
 
 	const pl_idx functor = get_atom_idx(q->pl, p1);
-	const module *m = find_module(q->pl, C_STR(q, pm));
+	const module *m = find_module_of(q->pl, pm);
 
 	if (!m || (functor == ERR_IDX) || !is_int_in(p2, 0, MAX_PROCEDURE_ARITY))
 		return true;		// a name never interned names no tabled predicate, nor does an arity none has

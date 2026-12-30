@@ -363,7 +363,7 @@ char *realpath(const char *path, char resolved_path[PATH_MAX])
 
 // FIXME: there should be one overall alias map, not one per stream
 
-int get_named_stream(prolog *pl, const char *name, size_t len)
+static int find_named_stream(prolog *pl, const char *name, size_t len)
 {
 	prolog_lock(pl);
 
@@ -387,6 +387,23 @@ int get_named_stream(prolog *pl, const char *name, size_t len)
 
 	prolog_unlock(pl);
 	return -1;
+}
+
+int get_named_stream(prolog *pl, const char *text, size_t len)
+{
+	char buf[256], *name = len < sizeof(buf) ? buf : TPL_malloc(len + 1);	// text can be a slice, with no NUL after it
+
+	if (!name)
+		return -1;
+
+	memcpy(name, text, len);
+	name[len] = 0;
+	int n = find_named_stream(pl, name, len);
+
+	if (name != buf)
+		TPL_free(name);
+
+	return n;
 }
 
 // Whether this builtin holds stream n already.
@@ -761,7 +778,7 @@ static int reader_getline(char **lineptr, size_t *n, query *q, stream *str)
 
 bool is_closed_stream(prolog *pl, cell *p1)
 {
-	if (!(p1->flags & FLAG_INT_STREAM))
+	if (!is_smallint(p1) || !(p1->flags & FLAG_INT_STREAM))		// a slice has the same flag
 		return false;
 
 	stream *str = &pl->streams[get_smallint(p1)];
@@ -5366,6 +5383,7 @@ static bool bif_sys_read_term_from_chars_4(query *q)
 		} else
 			return throw_error(q, p_chars, p_chars_ctx, "type_error", "character");
 	} else if (is_string(p_chars)) {
+		CHECKED(end_text(q, &p_chars));
 		src = C_STR(q, p_chars);
 		srclen = C_STRLEN(q, p_chars);
 	} else if (!check_list(q, p_chars, p_chars_ctx, &is_partial, NULL)) {
@@ -6198,7 +6216,7 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	// Into the module of that name if there is one: a new one each time made a second user, which user code never saw. One
 	// made here stays if the load fails, as in SWI, as another thread can have found it.
 
-	module *tmp_m = module_need(q->pl, C_STR(q, mod));
+	module *tmp_m = module_need_of(q->pl, mod);
 	CHECKED(tmp_m);
 
 	char *src = DUP_STRING(q, file);
@@ -9207,7 +9225,9 @@ static bool set_stream_property(query *q, int n, cell *c, pl_ctx c_ctx)
 			else if (n2 == n) {
 				// Re-aliasing to a name it already holds: no error, and no second entry.
 			} else if (is_std) {
-				sl_del(q->pl->streams[n2].alias, C_STR(q, name));
+				char *std = DUP_STRING(q, name);
+				if (std) sl_del(q->pl->streams[n2].alias, std);
+				TPL_free(std);
 				sl_app(str->alias, DUP_STRING(q, name), NULL);
 			} else
 				refused = true;

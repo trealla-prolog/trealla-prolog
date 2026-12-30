@@ -77,9 +77,9 @@ static int get_next_char(query *q, list_reader_t *fmt)
 		return 0;
 
 	if (fmt->src) {
-		int len = len_char_utf8(fmt->src);
-		int ch = get_char_utf8(&fmt->src);
-		fmt->srclen -= len;
+		const char *src = fmt->src;
+		int ch = get_char_utf8_to(&fmt->src, src + fmt->srclen);
+		fmt->srclen -= fmt->src - src;
 		return ch;
 	}
 
@@ -228,10 +228,7 @@ static bool unify_format_sink(query *q, cell *c, pl_ctx c_ctx, cell *tail, pl_ct
 
 	while (s < end) {
 		const char *start = s;
-		int ch = get_char_utf8(&s);
-
-		if (s > end)			// a lead byte at the end may promise more
-			s = end;
+		int ch = get_char_utf8_to(&s, end);
 
 		if (to_codes)
 			make_int(&tmp, ch);

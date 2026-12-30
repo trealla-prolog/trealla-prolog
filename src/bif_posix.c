@@ -66,7 +66,7 @@ static cell *get_tm(query *q, cell *c, pl_ctx c_ctx, struct tm *tm)
 
 static bool bif_posix_strftime_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p3,var);
 	GET_NEXT_ARG(p2,compound);
 
@@ -121,8 +121,8 @@ static bool bif_posix_strftime_3(query *q)
 #if !defined(_WIN32) && !defined(__riscos__)
 static bool bif_posix_strptime_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,string);
+	GET_FIRST_TEXT(p1,atom);
+	GET_NEXT_TEXT(p2,string);
 	GET_NEXT_ARG(p3,var);
 
     struct tm tm = {0};
@@ -381,9 +381,9 @@ static char *g_syslog_ident = NULL;
 
 static bool bif_sys_openlog_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
-	GET_NEXT_ARG(p3,atom);
+	GET_NEXT_TEXT(p3,atom);
 #if USE_SYSLOG
 	int facility = 0;
 
@@ -402,6 +402,7 @@ static bool bif_sys_openlog_3(query *q)
 			return throw_error(q, c, c_ctx, "type_error", "atom");
 
 		int opt = 0;
+		CHECKED(end_text(q, &c));
 
 		if (!syslog_lookup(s_syslog_options, C_STR(q, c), &opt))
 			return throw_error(q, c, c_ctx, "domain_error", "syslog_option");
@@ -432,8 +433,8 @@ static bool bif_sys_openlog_3(query *q)
 
 static bool bif_sys_syslog_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,any);
+	GET_FIRST_TEXT(p1,atom);
+	GET_NEXT_TEXT(p2,any);
 #if USE_SYSLOG
 	int pri = 0;
 
@@ -575,7 +576,7 @@ static bool win_is_dir_link(const char *path)
 
 static bool bif_posix_rmdir_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 #if USE_POSIX_FILES
 	if (rmdir(C_STR(q, p1)))
 		return posix_file_error(q, p1, p1_ctx, "rmdir");
@@ -593,7 +594,7 @@ static bool bif_posix_rmdir_1(query *q)
 
 static bool bif_posix_unlink_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 #if USE_POSIX_FILES
 #ifdef _WIN32
 	const char *path = C_STR(q, p1);
@@ -613,8 +614,8 @@ static bool bif_posix_unlink_1(query *q)
 
 static bool bif_posix_link_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
+	GET_FIRST_TEXT(p1,atom);
+	GET_NEXT_TEXT(p2,atom);
 #if USE_POSIX_FILES
 #ifdef _WIN32
 	if (!CreateHardLinkA(C_STR(q, p2), C_STR(q, p1), NULL))
@@ -632,8 +633,8 @@ static bool bif_posix_link_2(query *q)
 
 static bool bif_posix_symlink_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
+	GET_FIRST_TEXT(p1,atom);
+	GET_NEXT_TEXT(p2,atom);
 #if USE_POSIX_LINKS
 	if (symlink(C_STR(q, p1), C_STR(q, p2)))
 		return posix_file_error(q, p2, p2_ctx, "symlink");
@@ -646,7 +647,7 @@ static bool bif_posix_symlink_2(query *q)
 
 static bool bif_posix_readlink_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 #if USE_POSIX_LINKS
 	char buf[4096];
@@ -674,7 +675,7 @@ static bool bif_posix_readlink_2(query *q)
 
 static bool bif_posix_realpath_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 #if USE_POSIX_FILES
 #ifdef _WIN32
@@ -725,7 +726,7 @@ static bool bif_posix_realpath_2(query *q)
 
 static bool bif_posix_chmod_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,integer);
 #if USE_POSIX_FILES
 	GET_INT(mode, p2, 0, 0177777, "domain_error", "file_mode", "domain_error", "file_mode");	// st_mode's type bits are let be
@@ -741,7 +742,7 @@ static bool bif_posix_chmod_2(query *q)
 
 static bool bif_posix_file_mode_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 #if USE_POSIX_FILES
 	struct stat st;
@@ -762,7 +763,7 @@ static bool bif_posix_file_mode_2(query *q)
 
 static bool bif_posix_file_type_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 #if USE_POSIX_FILES
 	const char *type;
@@ -814,7 +815,7 @@ static bool bif_posix_file_type_2(query *q)
 
 static bool bif_posix_file_times_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	GET_NEXT_ARG(p3,var);
 	GET_NEXT_ARG(p4,var);
@@ -847,7 +848,7 @@ static bool bif_posix_file_times_4(query *q)
 
 static bool bif_posix_set_file_times_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,number);
 	GET_NEXT_ARG(p3,number);
 #if USE_POSIX_FILES

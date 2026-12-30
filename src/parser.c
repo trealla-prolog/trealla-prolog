@@ -2370,7 +2370,7 @@ static bool directive_term(parser *p, cell *c)
 			if (!is_atom(c_mod))
 				return true;
 
-			m = module_need(p->pl, C_STR(p, c_mod));
+			m = module_need_of(p->pl, c_mod);
 
 			if (!m) {
 				p->error = true;
@@ -5771,7 +5771,7 @@ static bool process_term(parser *p, cell *p1)
 	}
 
 	if (is_cstring(h)) {
-		pl_idx off = new_atom(p->pl, C_STR(p, h));
+		pl_idx off = intern_text(p->pl, h);
 		if (off == ERR_IDX) {
 			p->error = true;
 			return false;
@@ -5980,7 +5980,7 @@ static bool finish_functor(parser *p, pl_idx save_idx, unsigned tmp_arity)
 	cell *c = p->cl->cells + save_idx;
 
 	if (is_cstring(c)) {
-		pl_idx off = new_atom(p->pl, C_STR(p, c));
+		pl_idx off = intern_text(p->pl, c);
 
 		if (off == ERR_IDX) {
 			p->error = true;
