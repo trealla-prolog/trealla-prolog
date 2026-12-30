@@ -13,7 +13,9 @@ bool module_library_loading(void);
 #if TPL_FEATURE_NODES
 bool module_keeps_no_state(const module *m);
 #endif
-void module_duplicate(prolog *pl, module *m, const char *name, unsigned arity);
+bool module_declare_attribute(module *m, const char *name, unsigned arity);
+bool module_declares(const module *m, const cell *attr, unsigned arity);
+bool module_has_attributes(const module *m);
 void module_destroy(module *m);
 
 // Records that `m` uses `used`, growing the list. False if it cannot, which

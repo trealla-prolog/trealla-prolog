@@ -578,11 +578,9 @@ to measure this. `prolog_lock_mod()`/`prolog_unlock_mod()`
 call site in `bif_database.c` that mutates a predicate
 (assert/asserta/assertz/retract/retractall/abolish - seven call sites,
 each with the target module already in hand as `q->st.m`), plus
-`leave_predicate()` (has it as `pr->m`). A module created by
-`module_duplicate()` (the `:- attribute` shadow modules) redirects to
-its `orig`'s lock inside the helper itself, matching `find_module()`'s
-own redirect - an alias and its original must never serialize
-independently. The one genuine complication was
+`leave_predicate()` (has it as `pr->m`). (An attribute was then a shadow
+module, whose lock was that of the module declaring it; it no longer is
+one.) The one genuine complication was
 `query_purge_dirty_list()`: `q->dirty` accumulates rules from whatever
 predicates a query touched over its lifetime, possibly spanning
 several modules, so it cannot take one lock for the whole pass - it

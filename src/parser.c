@@ -1957,48 +1957,32 @@ static bool directive_term(parser *p, cell *c)
 	}
 
 	if (!strcmp(dirname, "attribute") && (get_arity(c) == 1)) {
-		cell *arg = c + 1;
-
-		if (is_named(arg, g_slash_s)) {
-			cell *f = arg;
-			char *name = C_STR(p->m, f+1);
+		for (cell *arg = c + 1;; arg += 4) {
+			const bool more = is_named(arg, g_conjunction_s);
+			cell *f = more ? arg + 1 : arg;
 			unsigned arity;
+
+			if (!is_compound(f) || !is_named(f, g_slash_s) || !is_atom(f+1)) {
+				if (!p->do_read_term)
+					fprintf(stderr, "Error: type error predicate_indicator, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
+
+				p->error = true;
+				return true;
+			}
 
 			if (!directive_arity(p, f+2, false, &arity))
 				return true;
 
-			module_duplicate(p->pl, p->m, name, arity);
-			return true;
-		}
+			prolog_lock_mod(p->pl, p->m);
+			const bool ok = module_declare_attribute(p->m, C_STR(p->m, f+1), arity);
+			prolog_unlock_mod(p->pl, p->m);
 
-		while (is_named(arg, g_conjunction_s)) {
-			cell *f = arg + 1;
+			if (!ok)
+				p->error = true;
 
-			if ((!is_compound(f)) || !is_named(f, g_slash_s))
-				break;
-
-			char *name = C_STR(p->m, f+1);
-			unsigned arity;
-
-			if (!directive_arity(p, f+2, false, &arity))
+			if (!ok || !more)
 				return true;
-
-			module_duplicate(p->pl, p->m, name, arity);
-			arg += 4;
 		}
-
-		cell *f = arg;
-
-		if ((!is_compound(f)) || !is_named(f, g_slash_s))
-			return true;
-
-		char *name = C_STR(p->m, f+1);
-		unsigned arity;
-
-		if (directive_arity(p, f+2, false, &arity))
-			module_duplicate(p->pl, p->m, name, arity);
-
-		return true;
 	}
 
 	if (!strcmp(dirname, "module") && (get_arity(c) >= 1)) {

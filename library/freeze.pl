@@ -89,7 +89,7 @@ reached_vars_([V|Vs], All0, All) :-
 
 attributes_of_([], []).
 attributes_of_([V|Vs], [Atts|AttsList]) :-
-	( get_atts(V, Atts) -> true ; Atts = [] ),
+	'$attributes'(V, Atts),
 	attributes_of_(Vs, AttsList).
 
 % But one that was bound on the way, as those library(clpz) marks a propagator with, is not

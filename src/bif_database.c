@@ -541,7 +541,6 @@ static void unlink_module(prolog *pl, module *m)
 {
 	list_remove(&pl->modules, m);
 	m->is_destroyed = true;
-	m->orig = NULL;
 }
 
 // module_create() can make another of it: it isn't freed, as others can still point to it
@@ -569,7 +568,7 @@ static bool bif_sys_destroy_module_1(query *q)
 	if (!m)
 		return true;
 
-	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file)
+	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->from_file)
 		return throw_error(q, p1, p1_ctx, "permission_error", "destroy,module");
 
 	prolog_lock_mod(q->pl, m);
@@ -597,29 +596,9 @@ static bool bif_sys_destroy_module_1(query *q)
 		tmp->idx_used = j;
 	}
 
-	module *attrs = NULL;
-
-	for (module *tmp = list_front(&q->pl->modules), *next; tmp; tmp = next) {
-		next = list_next(tmp);
-
-		if (tmp->orig == m) {			// made for an attribute it declared
-			unlink_module(q->pl, tmp);
-			tmp->dead_next = attrs;
-			attrs = tmp;
-		}
-	}
-
 	unlink_module(q->pl, m);
 	q->pl->mods_gen++;
 	prolog_unlock(q->pl);
-
-	while (attrs) {
-		module *tmp = attrs;
-		attrs = tmp->dead_next;
-		abolish_predicates(q, tmp);
-		module_empty(tmp);
-		bury_module(q->pl, tmp);
-	}
 
 	bury_module(q->pl, m);
 	prolog_unlock_mod(q->pl, m);
@@ -684,7 +663,7 @@ static bool bif_sys_sandbox_module_2(query *q)
 	if (!m)
 		CHECKED(m = module_need_of(q->pl, p1));
 
-	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->orig || m->from_file
+	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->from_file
 		|| (m->is_sandbox && (m->sandbox_tag != tag)))
 		return throw_error(q, p1, p1_ctx, "permission_error", "modify,module");
 

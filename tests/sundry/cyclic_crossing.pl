@@ -46,7 +46,7 @@ copies :-
 	findnsols(1, X, true, [Y1]), t(findnsols, X, Y1),
 	copy_term(L, [H|Y2]), t(copy_partial, L, Y2), write(H), nl,
 	put_atts(V, held(X)), duplicate_term(V, V1), get_atts(V1, held(Y3)), t(attr, X, Y3),
-	copy_term(V, _, [G]), arg(2, G, +held(Y4)), t(attr_goals, X, Y4).
+	copy_term(V, _, [_:G]), arg(2, G, held(Y4)), t(attr_goals, X, Y4).
 
 % Each copy of a copy was larger than the last, to gigabytes in twenty; and copying these visited each path through one
 

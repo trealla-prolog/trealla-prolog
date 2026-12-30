@@ -5,20 +5,24 @@
 		del_attr/2
 	]).
 
-% Compatability
+% Compatability. The attribute Module/1 is the caller's, if it declares one.
 
-get_attr(Var, Module, Value) :-
+:- meta_predicate(get_attr(?, :, ?)).
+:- meta_predicate(put_attr(?, :, ?)).
+:- meta_predicate(del_attr(?, :)).
+
+get_attr(Var, M:Module, Value) :-
 	var(Var),
 	Access =.. [Module, Value],
-	get_atts(Var, Access).
+	M:get_atts(Var, Access).
 
-put_attr(Var, Module, Value) :-
+put_attr(Var, M:Module, Value) :-
 	Access =.. [Module, Value],
-	put_atts(Var, Access).
+	M:put_atts(Var, Access).
 
-del_attr(Var, Module) :-
+del_attr(Var, M:Module) :-
 	Access =.. [Module, _],
-	var(Var) -> put_atts(Var, -Access); true.
+	(	var(Var) -> M:put_atts(Var, -Access) ; true ).
 
 user:goal_expansion(get_atts(V, M, A), M:get_atts(V, A)).
 user:goal_expansion(put_atts(V, M, A), M:put_atts(V, A)).

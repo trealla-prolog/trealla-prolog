@@ -30,7 +30,7 @@ t(residue) :- put_loop(X, 1000), garbage_collect, '$list_attributed'(0, Vs), len
 t(residue_vars) :- call_residue_vars((put_loop(X, 1000), garbage_collect), Vs), Vs == [X].
 t(dif) :- dif(X, Y), garbage_collect, X = a, garbage_collect, \+ Y = a, Y = b.
 t(dif_loop) :- dif_loop(1000), garbage_collect.
-t(copy) :- put_loop(X, 100), garbage_collect, copy_term(X, Y, Gs), garbage_collect, var(Y), Gs = [put_atts(_, +foo(f(1, g(1))))].
+t(copy) :- put_loop(X, 100), garbage_collect, copy_term(X, Y, Gs), garbage_collect, var(Y), Gs = [user:put_atts(_, foo(f(1, g(1))))].
 t(memory) :- put_loop(_, 10), statistics(garbage_collection, [_, B0|_]), put_loop(_, 300000),
 	statistics(garbage_collection, [_, B1|_]), B1 - B0 > 300000*100.
 t(growing) :- put_atts(X, foo([])), statistics(garbage_collection, [_, B0|_]), grow_loop(X, 3000),

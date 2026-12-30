@@ -213,10 +213,8 @@ static module *search_modules(prolog *pl, const char *name)
 {
 	for (module *m = list_front(&pl->modules);
 		m; m = list_next(m)) {
-		if (!strcmp(m->name, name)) {
-			module *orig = m->orig;			// read once, as destroy_module/1 clears it
-			return orig ? orig : m;
-		}
+		if (!strcmp(m->name, name))
+			return m;
 	}
 
 	return NULL;

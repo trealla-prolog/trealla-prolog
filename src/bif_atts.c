@@ -4,23 +4,70 @@
 #include "module.h"
 #include "query.h"
 
-// Modules that declare the same attribute share it: it is the first one's, and is met by its name and arity alone, as
-// the module a value was put for can be destroyed.
+// An attribute is its module's own: a variable has a list of M(Attr), M being the module that Attr was put for. The list
+// is flat, so an entry is followed by the next.
 
-static const char *find_attribute(query *q, cell *attr, unsigned arity, bool *found)
+#define FOR_ATTRS(l, attrs) for (cell *l = (attrs); l && is_iso_list(l); l += 1 + l[1].num_cells)
+#define OWNER(l) ((l)[1].val_off)
+#define ATTR(l) ((l) + 2)
+
+static bool same_attribute(const query *q, const cell *l, pl_idx owner, const cell *attr)
 {
-	for (module *m = list_front(&q->pl->modules);
-		m; m = list_next(m)) {
-		const module *orig = m->orig;		// NULL if m isn't an attribute, or no longer
+	return (OWNER(l) == owner) && (get_arity(ATTR(l)) == get_arity(attr)) && !CMP_STRING_TO_STRING(q, ATTR(l), attr);
+}
 
-		if (orig && (arity == m->arity) && !CMP_STRING_TO_CSTR(q, attr, m->name)) {
-			*found = true;
-			return orig->name;
-		}
+// The entry in attrs of owner's attribute of that name and arity, if any
+
+static cell *find_entry(const query *q, cell *attrs, pl_idx owner, const cell *attr)
+{
+	FOR_ATTRS(l, attrs) {
+		if (same_attribute(q, l, owner, attr))
+			return l;
 	}
 
-	*found = false;
-	return q->st.m->name;
+	return NULL;
+}
+
+static pl_idx search_owner(query *q, const cell *attr, unsigned arity, cell *attrs)
+{
+	pl_idx first = ERR_IDX, with_value = ERR_IDX;
+
+	for (module *m = list_front(&q->pl->modules); m; m = list_next(m)) {
+		if (!module_declares(m, attr, arity))
+			continue;
+
+		if (is_named(attr, m->name_idx))
+			return m->name_idx;
+
+		if (first == ERR_IDX)
+			first = m->name_idx;
+
+		if ((with_value == ERR_IDX) && find_entry(q, attrs, m->name_idx, attr))
+			with_value = m->name_idx;
+	}
+
+	return with_value != ERR_IDX ? with_value : first;
+}
+
+// The module whose attribute attr is, where it is met: the one that is running, if it declares it, as in Scryer. If not,
+// as in library(atts) or at the toplevel, one of the attribute's own name, as in SWI, or else one whose value the
+// variable has, or else the first to declare it. ERR_IDX if none does.
+
+static pl_idx find_owner(query *q, const cell *attr, unsigned arity, cell *attrs)
+{
+	if (module_declares(q->st.m, attr, arity))
+		return q->st.m->name_idx;
+
+	const unsigned gen = q->pl->mods_gen;
+	pl_idx owner = search_owner(q, attr, arity, attrs);
+
+	if (q->pl->mods_gen != gen) {			// as in find_module()
+		prolog_lock(q->pl);
+		owner = search_owner(q, attr, arity, attrs);
+		prolog_unlock(q->pl);
+	}
+
+	return owner;
 }
 
 static bool bif_attribute_3(query *q)
@@ -28,11 +75,21 @@ static bool bif_attribute_3(query *q)
 	GET_FIRST_ARG(p1,atom_or_var);
 	GET_NEXT_ARG(p2,atom);
 	GET_NEXT_ARG(p3,integer);
-	bool found;
-	const char *m_name = find_attribute(q, p2, get_smalluint(p3), &found);
-	if (!found) return false;
+
+	if (!is_int_in(p3, 0, MAX_PROCEDURE_ARITY))
+		return false;
+
+	const unsigned arity = get_smalluint(p3);
+
+	if (!is_var(p1)) {
+		const module *m = find_module_of(q->pl, p1);
+		return m && module_declares(m, p2, arity);
+	}
+
+	const pl_idx owner = find_owner(q, p2, arity, NULL);
+	if (owner == ERR_IDX) return false;
 	cell tmp;
-	make_atom(&tmp, new_atom(q->pl, m_name));
+	make_atom(&tmp, owner);
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
@@ -56,7 +113,6 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = p1_ctx;					// as get_atts/2 pairs a value it gives out
 	const bool is_minus = strip_sign(q, &attr, &attr_ctx);
 
 	if (!is_callable(attr))
@@ -65,11 +121,9 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx)
 	if (!c->val_attrs && is_minus)
 		return true;
 
+	const pl_idx owner = find_owner(q, attr, get_arity(attr), c->val_attrs);
+	if (owner == ERR_IDX) return false;
 	CHECKED(add_trail(q, p1_ctx, p1->var_num, c->val_attrs));
-	unsigned a_arity = get_arity(attr);
-	bool found;
-	const char *m_name = find_attribute(q, attr, a_arity, &found);
-	if (!found) return false;
 	CHECKED(init_tmp_heap(q));
 
 	// Add this attribute value...
@@ -80,7 +134,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx)
 		make_atom(tmp, g_dot_s);
 		set_arity(tmp, 2);
 		tmp->num_cells += 1;
-		make_atom(tmp+1, new_atom(q->pl, m_name));
+		make_atom(tmp+1, owner);
 		set_arity(&tmp[1], 1);
 		cell *tmp2 = clone_term_to_tmp(q, attr, attr_ctx);
 		CHECKED(tmp2);
@@ -90,27 +144,11 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx)
 		tmp->num_cells += tmp2->num_cells;
 	}
 
-	// If existing attributes drop old value...
+	// And the others there are, but for its old one
 
-	if (c->val_attrs) {
-		cell *l = c->val_attrs;
-		pl_ctx l_ctx = c_ctx;
-		PROLOG_LIST_HANDLER(l);
-
-		while (is_iso_list(l)) {
-			cell *h = PROLOG_LIST_HEAD(l);
-			h = deref(q, h, l_ctx);
-			cell *h1 = deref(q, h+1, q->latest_ctx);
-
-			if (CMP_STRING_TO_STRING(q, h1, attr)
-				|| (get_arity(h1) != a_arity)) {
-				append_list(q, h);
-			}
-
-			l = PROLOG_LIST_TAIL(l);
-			l = deref(q, l, l_ctx);
-			l_ctx = q->latest_ctx;
-		}
+	FOR_ATTRS(l, c->val_attrs) {
+		if (!same_attribute(q, l, owner, attr))
+			CHECKED(append_list(q, l+1));
 	}
 
 	pl_idx hp = q->st.hp, hp_num = q->st.hp_num;
@@ -176,74 +214,78 @@ static bool bif_get_atts_2(query *q)
 	const frame *f = GET_FRAME(p1_ctx);
 	slot *e = get_slot(q, f, p1->var_num);
 	cell *c = deref(q, &e->c, e->c.val_ctx);
-	pl_ctx c_ctx = p1_ctx;					// not the empty slot's leftover, which an escape takes for permanent
-	const bool all = is_var(p2), is_minus = !all && strip_sign(q, &p2, &p2_ctx);
+	const pl_ctx c_ctx = p1_ctx;			// not the empty slot's leftover, which an escape takes for permanent
 
-	if (!c->val_attrs)
-		return is_minus ? true : false;
+	// Those the module has put, as in Scryer, or if it declares none, all there are
 
-	if (all) {
-		cell *l = c->val_attrs;
-		pl_ctx l_ctx = c_ctx;
-		init_tmp_heap(q);
-		PROLOG_LIST_HANDLER(l);
-
-		while (is_iso_list(l)) {
-			cell *h = PROLOG_LIST_HEAD(l);
-			h = deref(q, h, l_ctx);
-			cell *h1 = deref(q, h+1, q->latest_ctx);
-
-			if (!is_nil(h1))
-				append_list(q, h1);
-
-			l = PROLOG_LIST_TAIL(l);
-			l = deref(q, l, l_ctx);
-			l_ctx = q->latest_ctx;
-		}
-
-		l = end_list(q);
-		CHECKED(l);
-
-		if (is_nil(l))
+	if (is_var(p2)) {
+		if (!c->val_attrs)
 			return false;
 
+		const bool own = module_has_attributes(q->st.m);
+		CHECKED(init_tmp_heap(q));
+
+		FOR_ATTRS(l, c->val_attrs) {
+			if (!own || (OWNER(l) == q->st.m->name_idx))
+				CHECKED(append_list(q, ATTR(l)));
+		}
+
+		cell *l = end_list(q);
+		CHECKED(l);
 		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	}
 
-	cell *attr = p2;
+	const bool is_minus = strip_sign(q, &p2, &p2_ctx);
 
-	if (!is_callable(attr))
+	if (!c->val_attrs)
+		return is_minus;
+
+	if (!is_callable(p2))
 		return false;
 
-	unsigned a_arity = get_arity(attr);
-	bool found;
-	find_attribute(q, attr, a_arity, &found);
-	if (!found) return false;
-	cell *l = c->val_attrs;
-	pl_ctx l_ctx = c_ctx;
-	PROLOG_LIST_HANDLER(l);
+	const pl_idx owner = find_owner(q, p2, get_arity(p2), c->val_attrs);
+	if (owner == ERR_IDX) return false;
 
-	while (is_iso_list(l)) {
-		cell *h = PROLOG_LIST_HEAD(l);
-		h = deref(q, h, l_ctx);
-		pl_ctx h_ctx = q->latest_ctx;
-		cell *h1 = deref(q, h+1, h_ctx);
-		pl_ctx h1_ctx = q->latest_ctx;
+	cell *l = find_entry(q, c->val_attrs, owner, p2);
 
-		if (!CMP_STRING_TO_STRING(q, h1, attr)
-			&& (get_arity(h1) == a_arity)) {
-			if (is_minus)
-				return false;
+	if (!l || is_minus)
+		return !l == is_minus;
 
-			return unify(q, attr, p2_ctx, h1, h1_ctx);
-		}
+	return unify(q, p2, p2_ctx, ATTR(l), c_ctx);
+}
 
-		l = PROLOG_LIST_TAIL(l);
-		l = deref(q, l, l_ctx);
-		l_ctx = q->latest_ctx;
+// '$attributes'(+Var, -List): as M:Attr, the newest first, but for those of a module destroyed since
+
+static bool bif_sys_attributes_2(query *q)
+{
+	GET_FIRST_ARG(p1,var);
+	GET_NEXT_ARG(p2,var);
+	const frame *f = GET_FRAME(p1_ctx);
+	slot *e = get_slot(q, f, p1->var_num);
+	cell *c = deref(q, &e->c, e->c.val_ctx);
+	CHECKED(init_tmp_heap(q));
+
+	FOR_ATTRS(l, c->val_attrs) {
+		const pl_idx n = ATTR(l)->num_cells;
+		const module *m = find_module(q->pl, GET_POOL(q, OWNER(l)));
+
+		if (!m || !module_declares(m, ATTR(l), get_arity(ATTR(l))))
+			continue;
+
+		cell *tmp = alloc_tmp(q, 3+n);
+		CHECKED(tmp);
+		make_atom(tmp, g_dot_s);
+		set_arity(tmp, 2);
+		tmp->num_cells = 3+n;
+		make_instr(tmp+1, g_colon_s, NULL, 2, 2+n-1);
+		SET_OP(tmp+1, OP_XFY);
+		make_atom(tmp+2, OWNER(l));
+		copy_cells(tmp+3, ATTR(l), n);
 	}
 
-	return is_minus ? true : false;
+	cell *l = end_list(q);
+	CHECKED(l);
+	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 }
 
 static bool attributed_slot(query *q, slot *e)
@@ -649,6 +691,7 @@ builtins g_atts_bifs[] =
 	{"put_atts", 2, bif_put_atts_2, "@variable,+term", false, false, BLAH},
 	{"get_atts", 2, bif_get_atts_2, "@variable,-term", false, false, BLAH},
 
+	{"$attributes", 2, bif_sys_attributes_2, "@variable,-list", false, false, BLAH},
 	{"$list_attributed", 2, bif_sys_list_attributed_2, "+integer,-list", false, false, BLAH},
 	{"$unattributed_var", 1, bif_sys_unattributed_var_1, "@variable", false, false, BLAH},
 	{"$attributed_var", 1, bif_sys_attributed_var_1, "@variable", false, false, BLAH},

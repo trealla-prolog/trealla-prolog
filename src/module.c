@@ -4066,8 +4066,7 @@ module *lock_module(module *m, const cell *c)
 
 		prolog_lock_mod(m->pl, lm);
 
-		// It could have been destroyed before we had its lock. An attribute's name finds the module that declared it.
-		// The name is read again, as the atom table can have moved.
+		// It could have been destroyed before we had its lock. The name is read again, as the atom table can have moved.
 
 		if (!lm->is_destroyed && (!strcmp(lm->name, C_STR(m, c)) || (find_module_of(m->pl, c) == lm)))
 			return lm;
@@ -5214,6 +5213,20 @@ static bool unload_from(module *m, const char *filename, bool is_own, predicate 
 	return any;
 }
 
+static void unload_attributes(prolog *pl, const char *filename)
+{
+	prolog_lock(pl);
+
+	for (module *m = list_front(&pl->modules); m; m = list_next(m)) {
+		for (attribute *a = m->attrs; a; a = a->next) {
+			if (!strcmp(a->filename, filename))
+				a->is_gone = true;
+		}
+	}
+
+	prolog_unlock(pl);
+}
+
 // With l, a reload
 
 static void unload_realfile(module *m, const char *filename, load *l)
@@ -5241,6 +5254,7 @@ static void unload_realfile(module *m, const char *filename, load *l)
 	}
 
 	TPL_free(others);
+	unload_attributes(pl, file->filename);
 	set_unloaded(m, filename);
 
 	if (any)
@@ -5708,6 +5722,12 @@ void module_destroy(module *m)
 		TPL_free(save);
 	}
 
+	while (m->attrs) {
+		attribute *save = m->attrs;
+		m->attrs = save->next;
+		TPL_free(save);
+	}
+
 	if (m->fp)
 		fclose(m->fp);
 
@@ -5761,6 +5781,9 @@ void module_empty(module *m)
 		pr->is_revived = true;
 	}
 
+	for (attribute *a = m->attrs; a; a = a->next)
+		a->is_gone = true;
+
 	m->pl->ops_gen++;
 	sliter *iter = sl_first(m->ops);
 	op_table *opptr;
@@ -5797,15 +5820,55 @@ void module_empty(module *m)
 	m->idx_used = 0;
 }
 
-void module_duplicate(prolog *pl, module *m, const char *name, unsigned arity)
+// False if out of memory. Call with m's lock held.
+
+bool module_declare_attribute(module *m, const char *name, unsigned arity)
 {
-	module *tmp_m = module_create(pl, name);
+	pl_idx name_off = new_atom(m->pl, name);
 
-	if (!tmp_m)
-		return;
+	if (name_off == ERR_IDX)
+		return false;
 
-	tmp_m->orig = m;
-	tmp_m->arity = arity;
+	attribute *pl_atomic *last = &m->attrs, *a;
+
+	while ((a = *last) != NULL) {
+		if ((a->name_off == name_off) && (a->arity == arity)) {
+			a->filename = load_filename(m);
+			a->is_gone = false;
+			return true;
+		}
+
+		last = &a->next;
+	}
+
+	if (!(a = TPL_calloc(1, sizeof(attribute))))
+		return false;
+
+	a->filename = load_filename(m);
+	a->name_off = name_off;
+	a->arity = arity;
+	*last = a;
+	return true;
+}
+
+bool module_declares(const module *m, const cell *attr, unsigned arity)
+{
+	for (const attribute *a = m->attrs; a; a = a->next) {
+		if ((a->arity == arity) && is_named(attr, a->name_off) && !a->is_gone)
+			return true;
+	}
+
+	return false;
+}
+
+bool module_has_attributes(const module *m)
+{
+	for (const attribute *a = m->attrs; a; a = a->next) {
+		if (!a->is_gone)
+			return true;
+	}
+
+	return false;
 }
 
 static void keyval_free(const void *key, const void *val, const void *p)
@@ -5918,8 +5981,6 @@ static module *module_reuse(prolog *pl)
 	prolog_lock_mod(pl, m);
 	m->hdr.prev = m->hdr.next = NULL;
 	m->dead_next = NULL;
-	m->orig = NULL;
-	m->arity = 0;
 	m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = false;
@@ -5932,7 +5993,7 @@ static module *module_reuse(prolog *pl)
 
 bool module_is_implicit(prolog *pl, const module *m)
 {
-	return !m->from_file && !m->prebuilt && !m->orig && (m != pl->user_m) && (m != pl->system_m);
+	return !m->from_file && !m->prebuilt && (m != pl->user_m) && (m != pl->system_m);
 }
 
 // The module of that name, made if there is none, under a lock of its own, or two threads could each make one. Not

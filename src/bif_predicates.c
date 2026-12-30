@@ -10214,9 +10214,6 @@ static bool bif_sys_modules_1(query *q)
 
 	for (module *m = list_front(&q->pl->modules);
 		m; m = list_next(m)) {
-		if (m->orig)
-			continue;
-
 		cell tmp;
 		make_atom(&tmp, m->name_idx);
 		append_list(q, &tmp);

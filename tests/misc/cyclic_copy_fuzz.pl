@@ -50,7 +50,7 @@ way(findnsols, X, Y) :- findnsols(1, X, true, [Y]).
 way(bagof, X, Y) :- T = X, bagof(T, true, [Y]).
 way(attribute, X, Y) :- put_atts(V, held(X)), duplicate_term(V, W), get_atts(W, held(Y)).
 way(attribute_in, X, Y) :- put_atts(V, held(X-V)), duplicate_term(g(V), g(W)), later(W, Y).
-way(attribute_goals, X, Y) :- put_atts(V, held(X)), copy_term(V, _, Gs), ( Gs = [_:put_atts(_, +held(Y))|_] -> true ; Gs = [put_atts(_, +held(Y))|_] ).
+way(attribute_goals, X, Y) :- put_atts(V, held(X)), copy_term(V, _, [_:put_atts(_, held(Y))|_]).
 way(attribute_loop, X, Y) :- put_atts(V, held(Z)), Z = z(Z, V, X), copy_term_nat(a, _), duplicate_term(Z, z(_, W, _)), later(W, z(_, _, Y)).
 way(throw, X, Y) :- catch(throw(X), Y, true).
 way(engine, X, Y) :- engine_create(X, true, E), engine_next(E, Y), engine_destroy(E).

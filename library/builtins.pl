@@ -522,28 +522,15 @@ raw_argv(L) :- current_prolog_flag(raw_argv, L).
 
 process_vars_([], Goals, Goals).
 process_vars_([Var-Val|Vars], SoFar, Goals) :-
-	(	get_atts(Var, Atts) ->
-		process_var_(Atts, Var, Val, SoFar, MoreGoals),
-		process_vars_(Vars, MoreGoals, Goals)
-	;	process_vars_(Vars, SoFar, Goals)
-	).
-
-process_var_(Atts, Var, Val, SoFar, Goals) :-
-	% A variable may carry several attributes owned by the same module
-	% (e.g. clpb/clpb_hash). verify_attributes/3 is a per-module hook, so
-	% it must be called once per distinct module, not once per attribute.
+	'$attributes'(Var, Atts),
 	atts_modules_(Atts, Ms0),
-	sort(Ms0, Ms),
-	process_modules_(Ms, Var, Val, SoFar, Goals).
+	sort(Ms0, Ms),								% a hook is its module's, for all of its attributes
+	process_modules_(Ms, Var, Val, SoFar, MoreGoals),
+	process_vars_(Vars, MoreGoals, Goals).
 
 atts_modules_([], []).
-atts_modules_([Att|Atts], Ms) :-
-	functor(Att, F, A),
-	(	attribute(M, F, A) ->
-		Ms = [M|Ms0]
-	;	Ms = Ms0
-	),
-	atts_modules_(Atts, Ms0).
+atts_modules_([M:_|Atts], [M|Ms]) :-
+	atts_modules_(Atts, Ms).
 
 process_modules_([], _, _, Goals, Goals).
 process_modules_([M|Ms], Var, Val, SoFar, Goals) :-
@@ -586,32 +573,36 @@ call_residue_vars(G, Ls) :-
 copy_term(Term, Copy, Gs) :-
 	findall(Term-Gs0, once((term_attributed_variables_(Term, Vs), collect_goals_(Vs, [], Gs0))), [Copy-Gs]).
 
-collect_goals_(_, [], GsIn, GsIn).
-collect_goals_(V, [H|T], GsIn, GsOut) :-
-	nonvar(H),
-	H =.. [M, _],
-	catch(M:attribute_goals(V, Goals0, []), _, Goals0 = [put_atts(V, +H)]),
-	!,
-	append(Goals0, GsIn, Gs1),
-	collect_goals_(V, T, Gs1, GsOut).
-/*
-collect_goals_(V, [H|T], GsIn, GsOut) :-
-	nonvar(H),
-	H =.. [F, _],
-	attribute(M, F, 1),
-	Goal = M:put_atts(V, H),
-	collect_goals_(V, T, [Goal|GsIn], GsOut).
-*/
-collect_goals_(V, [_|T], GsIn, GsOut) :-
-	collect_goals_(V, T, GsIn, GsOut).
-
 collect_goals_([], GsIn, GsIn).
 collect_goals_([V|T], GsIn, GsOut) :-
-	(	get_atts(V, Ls) -> true
-	;	Ls = []							% another variable's goals took all its attributes
+	'$attributes'(V, Atts),						% [] if another variable's goals took them all
+	collect_goals_(Atts, V, GsIn, Gs),
+	collect_goals_(T, Gs, GsOut).
+
+% Once for each module, as attribute_goals//1 gives the goals for all of its attributes.
+
+collect_goals_([], _, GsIn, GsIn).
+collect_goals_([M:A|Atts], V, GsIn, GsOut) :-
+	other_atts_(Atts, M, Atts1, As),
+	(	catch(M:attribute_goals(V, Goals0, []), _, put_goals_([A|As], M, V, [], Goals0)) ->
+		append(Goals0, GsIn, Gs)
+	;	Gs = GsIn
 	),
-	collect_goals_(V, Ls, GsIn, GsOut2),
-	collect_goals_(T, GsOut2, GsOut).
+	collect_goals_(Atts1, V, Gs, GsOut).
+
+other_atts_([], _, [], []).
+other_atts_([M0:A|Atts], M, Others, As) :-
+	(	M0 == M ->
+		As = [A|As1], Others = Others1
+	;	As = As1, Others = [M0:A|Others1]
+	),
+	other_atts_(Atts, M, Others1, As1).
+
+% With none, those that put them back, the oldest first.
+
+put_goals_([], _, _, Goals, Goals).
+put_goals_([A|As], M, V, Goals0, Goals) :-
+	put_goals_(As, M, V, [M:put_atts(V, A)|Goals0], Goals).
 
 flatten(List, FlatList) :-
 	flatten_(List, [], FlatList0),

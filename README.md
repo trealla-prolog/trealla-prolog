@@ -1077,7 +1077,8 @@ Constraints and coroutining:
 	reif         reified if_/3, (=)/3, (;)/3, dif/3, tfilter/3, tpartition/4,
 	             memberd_t/3 for monotonic, deterministic list code
 	atts         put_attr/3, get_attr/3, del_attr/2 and the attribute/1 declaration,
-	             for writing attributed-variable constraints
+	             for writing attributed-variable constraints: an attribute is the
+	             declaring module's own, as in Scryer
 	si           sufficiently-instantiated type tests: atom_si/1, integer_si/1,
 	             list_si/1, chars_si/1, dif_si/2, when_si/2 ...
 

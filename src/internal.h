@@ -1613,12 +1613,22 @@ typedef struct used_block_ {
 	module *used[];
 } used_block;
 
+// One a module declared. It is linked once complete and kept till exit, as others read the list without a lock.
+
+typedef struct attribute_ {
+	struct attribute_ *pl_atomic next;
+	const char *filename;				// that declared it
+	pl_idx name_off;
+	unsigned arity;
+	pl_atomic bool is_gone;				// with that file or its module, till it is declared again
+} attribute;
+
 struct module_ {
 	lnode hdr;							// must be first
 	module **used;						// the modules in used_blocks->used
 	struct used_block_ *used_blocks;	// newest first, the older ones kept as other threads can be reading them
 	unsigned used_alloc;
-	module *orig;
+	attribute *pl_atomic attrs;
 	module *dead_next;					// on pl->dead_modules once destroy_module/1 has emptied it
 	prolog *pl;
 	lock guard;							// serializes this module's own predicate mutation; see prolog_lock_mod()
@@ -1635,7 +1645,7 @@ struct module_ {
 	list predicates;
 	prolog_flags flags, made_flags;		// and as module_create() set them
 	pl_atomic unsigned idx_used;		// how many of used are filled in, read first by those without a lock
-	unsigned id, arity;
+	unsigned id;
 	bool user_ops:1;
 	bool prebuilt:1;
 	bool from_file:1;					// made by a module/2 directive
