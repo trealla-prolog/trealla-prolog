@@ -8,8 +8,12 @@
 :- table len/2.
 len(S, N) :- string_length(S, N).
 
-file(F, Bs) :- open(F, write, S, [type(binary)]), forall(member(B, Bs), put_byte(S, B)), close(S).
-mapped(F, T) :- open(F, read, S, [type(binary), mmap(T)]), close(S).
+% Each has a file of its own, as writing one again can change what is mapped from it
+
+mapped(N, Bs, T) :-
+	atom_concat('tmp.byte_strings_', N, F),
+	open(F, write, S, [type(binary)]), forall(member(B, Bs), put_byte(S, B)), close(S),
+	open(F, read, S2, [type(binary), mmap(T)]), close(S2), delete_file(F).
 
 % What it is made of, as codes
 
@@ -22,11 +26,9 @@ codes(X, X).
 t(N, G, X) :- ( catch(G, error(E, _), true) -> ( nonvar(E) -> R = E ; codes(X, R) ) ; R = no ), print(N-R), nl.
 
 main :-
-	F = 'tmp.byte_strings',
-	file(F, [0'a, 0xC3, 0xA9, 0xFF, 0'b]), mapped(F, T),
-	file(F, [0xC3, 0xA9]), mapped(F, E),
-	file(F, [0'~, 0's, 0xC3, 0xA9, 0'|]), mapped(F, Fmt),
-	delete_file(F),
+	mapped(text, [0'a, 0xC3, 0xA9, 0xFF, 0'b], T),
+	mapped(e, [0xC3, 0xA9], E),
+	mapped(format, [0'~, 0's, 0xC3, 0xA9, 0'|], Fmt),
 	char_code(A, 0xC3), char_code(C, 0xA9),
 	t(s, format(atom(X1), "~s", [T]), X1),
 	t(s3, format(atom(X2), "~3s", [T]), X2),
