@@ -693,7 +693,7 @@ void reset_clause_marks(clause *cl)
 // The same for a compiled =/2: a variable at its first occurrence in the clause, met once in the goal, cannot be in
 // what that goal unifies it with. The compiled goals are laid out in the order they run, after the head.
 
-static void mark_first_unifies(clause *cl)
+static void mark_first_unifies(clause *cl, cell *alt)
 {
 	const unsigned n = cl->num_vars;
 	uint8_t *seen = TPL_calloc(n ? n : 1, 1);
@@ -712,7 +712,7 @@ static void mark_first_unifies(clause *cl)
 			seen[c->var_num] = 1;
 	}
 
-	for (cell *instr = cl->alt; !is_end(instr); instr += instr->num_cells) {
+	for (cell *instr = alt; !is_end(instr); instr += instr->num_cells) {
 		cell *end = instr + instr->num_cells;
 		const bool unify = is_builtin(instr) && instr->bif_ptr && (instr->bif_ptr->fn == bif_iso_unify_2)
 			&& (get_arity(instr) == 2);
@@ -833,26 +833,28 @@ void compile_clause(predicate *pr, clause *cl, cell *body)
 		return;
 
 	size_t max_cells = (size_t)num_cells * 100 + 2 * copying;
-	cl->alt = TPL_malloc(sizeof(cell) * max_cells + 1024);
+	cell *alt = TPL_malloc(sizeof(cell) * max_cells + 1024);
 
 	// The compiled body is an optimisation: query.c falls back to the
 	// clause itself when alt is null, so a failure here just leaves the
 	// predicate uncompiled.
 
-	if (!cl->alt)
+	if (!alt)
 		return;
 
-	cell *dst = cl->alt, *src = body;
+	cell *dst = alt, *src = body;
 	compile_term(pr, cl, &dst, &src);
 	assert(src->tag == TAG_END);
 	dst += copy_cells(dst, src, 1);
-	cell *alt = TPL_realloc(cl->alt, sizeof(cell)*((dst-cl->alt)));
+	cell *tmp = TPL_realloc(alt, sizeof(cell)*(dst-alt));
 
 	// Shrinking, so a failure is unlikely - but keep the larger buffer
 	// rather than losing it.
 
-	if (alt)
-		cl->alt = alt;
+	if (tmp)
+		alt = tmp;
 
-	mark_first_unifies(cl);
+	mark_first_unifies(cl, alt);
+
+	cl->alt = alt;				// only when complete, and after num_vars, see match_head()
 }

@@ -50,9 +50,14 @@ typedef uint32_t pl_ctx;
 // loads. skiplist.c has its own copy, not including this header.
 
 #define pl_publish_barrier() atomic_thread_fence(memory_order_release)
+
+// Read an atomic pointer before what isn't reached through it but was written ahead of it
+
+#define pl_load_acquire(p) atomic_load_explicit(&(p), memory_order_acquire)
 #else
 #define pl_atomic volatile
 #define pl_publish_barrier() ((void)0)
+#define pl_load_acquire(p) (p)
 #endif
 
 // Aligned as GCC 11 on 32-bit x86 aligns an _Atomic one anyway, which keeps it from noting that change (-Wpsabi)
@@ -524,7 +529,7 @@ typedef struct {
 } uuid;
 
 struct clause_ {
-	cell *alt;							// alternate representation
+	cell *pl_atomic alt;				// the body as compiled, set last as other threads can be running the clause
 	pl_idx cidx, num_allocated_cells;
 	unsigned num_vars;
 	uint64_t arg_sig[3];				// summaries of three head arguments (see choose_sig_args); 0 matches anything

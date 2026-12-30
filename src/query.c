@@ -2559,7 +2559,9 @@ static bool is_last_call(const query *q, unsigned *barriers)
 
 #define TAIL_COPY_AFTER 4
 
-static void commit_frame(query *q, bool head_has_vars)
+// The body (or NULL if not compiled) and num_vars are as match_head() read them, for the frame it made.
+
+static void commit_frame(query *q, cell *body, unsigned num_vars, bool head_has_vars)
 {
 	q->st.dbe->matched++;
 	q->total_matched++;
@@ -2618,18 +2620,18 @@ static void commit_frame(query *q, bool head_has_vars)
 		) {
 		tco = is_last_call(q, &barriers)
 			&& !commit_any_choices(q, barriers + 1)
-			&& (!vetoed || globalize_tail_call(q, cl->num_vars))
-			&& !refs_trimmed_heap(q, f, cl->num_vars);
+			&& (!vetoed || globalize_tail_call(q, num_vars))
+			&& !refs_trimmed_heap(q, f, num_vars);
 
 #if 0
 		cell *head = get_head(cl->cells);
 
 		fprintf(stderr,
 			"*** %s/%u tco=%d,q->no_recov=%d,last_match=%d,is_det=%d,"
-			"cl->num_vars=%u,f->initial_slots=%u/%u\n",
+			"num_vars=%u,f->initial_slots=%u/%u\n",
 			C_STR(q, head), get_arity(head),
 			tco, q->no_recov, last_match, is_det,
-			cl->num_vars, f->initial_slots, f->actual_slots);
+			num_vars, f->initial_slots, f->actual_slots);
 #endif
 	}
 
@@ -2642,7 +2644,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// where it did, and in the module it did.
 
 	if (reused)
-		reuse_frame(q, cl->num_vars, barriers);
+		reuse_frame(q, num_vars, barriers);
 	else
 		push_frame(q, vetoed, caller_mid);
 
@@ -2651,7 +2653,7 @@ static void commit_frame(query *q, bool head_has_vars)
 	// concurrent purge can free this very clause the moment it does -
 	// leaving the continuation to be read out of freed memory.
 
-	cell *next_instr = cl->alt ? cl->alt : get_body(cl->cells);
+	cell *next_instr = body ? body : get_body(cl->cells);
 	if (!next_instr) next_instr = cl->cells + (cl->cidx-1);
 
 	if (last_match) {
@@ -4479,7 +4481,8 @@ bool match_head(query *q)
 
 	// Only now, so the choicepoint saves what setup_key() worked out and a retry has it for has_next_key().
 
-	CHECKED(check_frame(q, q->st.pr->max_vars));
+	unsigned max_vars = q->st.pr->max_vars;
+	CHECKED(check_frame(q, max_vars));
 	CHECKED(push_choice(q));
 	GET_CURR_CHOICE()->owns_pr = true;
 	const frame *f = GET_CURR_FRAME();
@@ -4496,12 +4499,20 @@ bool match_head(query *q)
 			continue;
 		cell *head = get_head(cl->cells);
 
-		if (cl->num_vars > q->st.pr->max_vars) {
-			CHECKED(check_slot(q, q->st.pr->max_vars=cl->num_vars));
+		// Another thread may be compiling the clause, which adds variables: a body seen has all of its own counted
+
+		cell *body = pl_load_acquire(cl->alt);
+		const unsigned num_vars = cl->num_vars;
+
+		if (num_vars > max_vars) {
+			CHECKED(check_slot(q, max_vars = num_vars));
 			GET_NEW_FRAME()->slots = q->st.sp;
+
+			if (max_vars > q->st.pr->max_vars)
+				q->st.pr->max_vars = max_vars;
 		}
 
-		try_me(q, cl->num_vars);
+		try_me(q, num_vars);
 		q->st.dbe->attempted++;
 
 		const bool matched = unify_head(q, q->st.key, q->st.key_ctx, head, q->st.fp);
@@ -4518,7 +4529,7 @@ bool match_head(query *q)
 			if (q->error)
 				break;
 
-			commit_frame(q, head_has_vars);
+			commit_frame(q, body, num_vars, head_has_vars);
 			return true;
 		}
 
