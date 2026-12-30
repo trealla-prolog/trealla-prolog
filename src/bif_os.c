@@ -1030,9 +1030,9 @@ static bool bif_popen_4(query *q)
 	str->eof_action = eof_action;
 
 	if (!strcmp(str->mode, "read"))
-		str->fp = popen(filename, binary?"rb":"r");
+		str->fp = popen(filename, "r");				// not "rb", which popen() refuses, and is the same
 	else if (!strcmp(str->mode, "write"))
-		str->fp = popen(filename, binary?"wb":"w");
+		str->fp = popen(filename, "w");
 	else {
 		TPL_free(src);
 		unwind_stream(q, n);
