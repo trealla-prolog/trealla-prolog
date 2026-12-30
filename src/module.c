@@ -4935,6 +4935,7 @@ static void unload_realfile(module *m, const char *filename, load *l)
 		}
 
 		detach_clauses(pr);
+		pr->is_processed = false;
 
 		if (num_kept == max_kept) {
 			const unsigned want = max_kept ? max_kept * 2 : 64;
