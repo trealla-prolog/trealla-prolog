@@ -1,0 +1,40 @@
+retract(memo(2)): yes, [1,3] left
+retract((memo(2):-A)): yes, [1,3] left
+retract((memo(2):-true)): yes, [1,3] left
+retract(user:memo(2)): yes, [1,3] left
+retractall(memo(2)): yes, [1,3] left
+retractall(user:memo(2)): yes, [1,3] left
+retract(memo_as(2)): yes, [1,3] left
+retract((memo_as(2):-A)): yes, [1,3] left
+retract((memo_as(2):-true)): yes, [1,3] left
+retract(user:memo_as(2)): yes, [1,3] left
+retractall(memo_as(2)): yes, [1,3] left
+retractall(user:memo_as(2)): yes, [1,3] left
+retract(loc(2)): yes, [1,3] left
+retract((loc(2):-A)): yes, [1,3] left
+retract((loc(2):-true)): yes, [1,3] left
+retract(user:loc(2)): yes, [1,3] left
+retractall(loc(2)): yes, [1,3] left
+retractall(user:loc(2)): yes, [1,3] left
+retract(loc_as(2)): yes, [1,3] left
+retract((loc_as(2):-A)): yes, [1,3] left
+retract((loc_as(2):-true)): yes, [1,3] left
+retract(user:loc_as(2)): yes, [1,3] left
+retractall(loc_as(2)): yes, [1,3] left
+retractall(user:loc_as(2)): yes, [1,3] left
+retractall(memo(A)): yes, [] left
+retractall(loc(A)): yes, [] left
+but_two(memo(A),A): yes, [2] left
+but_two(loc(A),A): yes, [2] left
+clears(memo(2)): yes, [1,2,3] left
+clears(loc(2)): yes, [1,2,3] left
+[memo(1)-true,memo(2)-true,memo(3)-true]
+[memo(1)-true,memo(2)-true,memo(3)-true]
+[memo_as(1)-true,memo_as(2)-true,memo_as(3)-true]
+[memo_as(1)-true,memo_as(2)-true,memo_as(3)-true]
+[(clears:memo(1))-true,(clears:memo(2))-true,(clears:memo(3))-true]
+[(clears:memo(1))-true,(clears:memo(2))-true,(clears:memo(3))-true]
+[loc(1)-true,loc(2)-true,loc(3)-true]
+[loc(1)-true,loc(2)-true,loc(3)-true]
+[loc_as(1)-true,loc_as(2)-true,loc_as(3)-true]
+[loc_as(1)-true,loc_as(2)-true,loc_as(3)-true]

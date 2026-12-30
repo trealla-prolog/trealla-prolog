@@ -94,9 +94,10 @@ static void tbl_worker_head(query *q, cell *head)
 
 // For retract, retractall and clause, Head or (Head :- Body), with M:
 // stripped, is rebuilt on the heap with the worker's name, its
-// variables the caller's.
+// variables the caller's. *mp becomes the module the worker is in,
+// which an import's isn't found from. clause/2 sees user's from any.
 
-static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
+static bool tbl_worker_term(query *q, module **mp, cell **p1, pl_ctx *p1_ctx, bool inherit)
 {
 	if (!q->pl->tbl_dynamic || !is_interned(*p1))
 		return true;
@@ -110,10 +111,10 @@ static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
 	if (!is_interned(h))
 		return true;
 
-	predicate *pr = m ? find_predicate(m, h) : search_db_predicate(q->st.m, h);
+	predicate *pr = *mp && !inherit ? find_predicate(*mp, h) : search_db_predicate(*mp ? *mp : q->st.m, h);
 
 	if (pr)
-		pr = thread_local_shadow(pr);
+		pr = db_predicate(pr, inherit);
 
 	if (!pr || !pr->is_tabled || !pr->is_dynamic)
 		return true;
@@ -139,6 +140,7 @@ static bool tbl_worker_term(query *q, module *m, cell **p1, pl_ctx *p1_ctx)
 
 	*p1 = tmp;
 	*p1_ctx = q->st.cur_ctx;
+	*mp = pr->m;
 	return true;
 }
 
@@ -224,7 +226,7 @@ static bool bif_clause_3(query *q)
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, false, true))
 		return status;
 
-	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
+	CHECKED(tbl_worker_term(q, &m, &p1, &p1_ctx, true));
 
 	if (is_var(p1) && is_var(p2) && is_var(p3))
 		return throw_error(q, p3, p3_ctx, "instantiation_error", "args_not_sufficiently_instantiated");
@@ -330,7 +332,7 @@ static bool do_clause_2(query *q, enum clause_type type)
 	if (!module_context(q, &p1, &p1_ctx, &m, &status, false, false))
 		return status;
 
-	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
+	CHECKED(tbl_worker_term(q, &m, &p1, &p1_ctx, true));
 	cell *body;
 
 	while (match_clause(q, m, p1, p1_ctx, &body, type, false)) {
@@ -814,7 +816,7 @@ static bool bif_iso_retract_1(query *q)
 		|| !rule_head_context(q, &p1, &p1_ctx, &m, &status))
 		return status;
 
-	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
+	CHECKED(tbl_worker_term(q, &m, &p1, &p1_ctx, false));
 	return do_retract(q, m, p1, p1_ctx, DO_RETRACT);
 }
 
@@ -830,13 +832,24 @@ static bool bif_iso_retractall_1(query *q)
 
 	cell *orig = p1;									// the head as written, for '$retractall_hooked'/2
 	pl_ctx orig_ctx = p1_ctx;
-	CHECKED(tbl_worker_term(q, m, &p1, &p1_ctx));
 	module *lm = m ? m : q->st.m;
 	cell *head = deref(q, get_head(p1), p1_ctx);
-	predicate *pr = m ? find_predicate(m, head) : search_db_predicate(lm, head);	// see find_db_predicate()
+	predicate *found_pr = m ? find_predicate(m, head) : search_db_predicate(lm, head);	// see find_db_predicate()
+	predicate *pr = found_pr ? db_predicate(found_pr, false) : NULL;
 
-	if (pr && pr->is_thread_local)
-		pr = thread_local_shadow(pr);
+	// What user imports is another module's, not lm's to clear: lm may be about to assert its first clause of that name
+
+	if (pr && (pr->m != found_pr->m) && (found_pr->m != lm))
+		return true;
+
+	CHECKED(tbl_worker_term(q, &m, &p1, &p1_ctx, false));
+
+	if (p1 != orig) {
+		head = deref(q, get_head(p1), p1_ctx);
+		pr = tbl_worker_of(pr);
+		CHECKED(pr);
+		pr = db_predicate(pr, false);
+	}
 
 	if (sandbox_db_barred(q, pr))
 		return throw_error(q, head, q->latest_ctx, "permission_error", "modify,static_procedure");

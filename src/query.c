@@ -4115,7 +4115,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 			convert_owned_to_literal(m, c);
 
 		pr = inherit ? search_db_predicate(m, c) : find_predicate(m, c);
-		return pr ? thread_local_shadow(pr) : NULL;
+		return pr ? db_predicate(pr, inherit) : NULL;
 	}
 
 	if (is_interned(c))
@@ -4125,7 +4125,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 
 	if (q->st.m->is_sandbox) {
 		pr = find_predicate(q->st.m, c);				// its own only, whatever match the term has cached
-		return pr ? thread_local_shadow(pr) : NULL;
+		return pr ? db_predicate(pr, inherit) : NULL;
 	}
 
 	// What is found isn't kept in c, which can be in a clause run in other modules too
@@ -4133,7 +4133,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	if (!pr || is_evaluable(c) || is_builtin(c) || pr->is_abolished || !match_in_view(q, pr))
 		pr = search_cached(q, c);
 
-	return pr ? thread_local_shadow(pr) : NULL;
+	return pr ? db_predicate(pr, inherit) : NULL;
 }
 
 #if TPL_FEATURE_NODES
@@ -4182,9 +4182,6 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			q->st.dbe = NULL;
 			return false;
 		}
-
-		if (pr->alias)
-			pr = pr->alias;
 
 		if (!pr->is_dynamic)
 			return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
@@ -4292,9 +4289,6 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 			q->st.dbe = NULL;
 			return false;
 		}
-
-		if (pr->alias)
-			pr = pr->alias;
 
 		if (!pr->is_dynamic && (is_retract != DO_CLAUSE_STATIC)) {
 			if (is_retract == DO_CLAUSE)

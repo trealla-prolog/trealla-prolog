@@ -388,6 +388,18 @@ predicate *thread_local_shadow(predicate *pr)
 	return sh;
 }
 
+// The one whose clauses a database builtin reads or changes, for pr as it was looked up: an import's original, and the
+// thread's own of a thread-local one. If pr's module declares or defines one of that name too, reading still finds the
+// import, as a call does, but a change is made to the module's own, where assertz/1 adds to.
+
+predicate *db_predicate(predicate *pr, bool reading)
+{
+	if (pr->alias && (reading || (!pr->is_dynamic && !pr->cnt)))
+		pr = pr->alias;
+
+	return thread_local_shadow(pr);
+}
+
 // An abolished header for c made like new once nothing reads or waits in it, so lookups don't walk past one per abolish; last_modified and db_id carry on.
 
 static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
