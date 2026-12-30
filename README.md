@@ -111,6 +111,12 @@ Build it from source instead if you want a configuration the bottle does
 not carry - no FFI, no SSL, ISOCLINE in place of EDITLINE - or if you are
 targeting anything freestanding.
 
+### GNU Guix
+
+Install Trealla with GNU Guix:
+
+	guix install trealla-prolog
+
 
 Building
 ========

@@ -129,6 +129,14 @@ h1#_top,
 	font-size: var(--sl-text-sm);
 }
 
+/* The Guix tab follows Homebrew. Starlight's tab icon prop takes built-in icons. */
+starlight-tabs[data-sync-key='install'] [role='tablist'] > li:nth-child(2) [role='tab']::before {
+	content: '';
+	width: 1em;
+	height: 1em;
+	background: url('../assets/guix-mark.svg') center / contain no-repeat;
+}
+
 /* The landing page's mark, stacked from the layers logo.pl writes to public/mark/. The panes add
    their light like the static mark's overlaps, and HeroMotion.astro sets --tr-s (scroll) and
    --tr-x, --tr-y (pointer) to move each by its depth. */
