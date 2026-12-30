@@ -2877,6 +2877,8 @@ static void check_goal_expansion(module *m, cell *p1)
 	create_goal_expansion(m, arg1);
 }
 
+// Unless a later clause is like it. One taken out counts, as a query that was there before can be on its way to it.
+
 static void check_unique(module *m, rule *r_orig)
 {
 	cell *head = get_head(r_orig->cl.cells);
@@ -2884,9 +2886,6 @@ static void check_unique(module *m, rule *r_orig)
 	r_orig->cl.is_unique = false;
 
 	for (rule *r = r_orig->next; r; r = r->next) {
-		if (r->dbgen_retracted)
-			continue;
-
 		cell *head2 = get_head(r->cl.cells);
 
 		if (!index_cmpkey(head, head2, m, NULL)) {
