@@ -1,0 +1,16 @@
+[two(a,b),tag(1)]
+[two(a,b)]
+[tag(3)]
+[tag(4)]
+4
+absent
+no
+none
+none
+instantiation_error
+no
+no
+no
+[tag(7)]
+no
+none
