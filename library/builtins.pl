@@ -556,13 +556,7 @@ process_modules_([M|Ms], Var, Val, SoFar, Goals) :-
 % list head-first: the accumulator this used to prepend to reversed it.
 
 modularize([], _, []).
-modularize([H|T], M, [Goal|Goals]) :-
-	functor(H, F, _),
-	(F = (',') ->
-		Goal = H
-	;
-		Goal = M:H
-	),
+modularize([H|T], M, [M:H|Goals]) :-
 	modularize(T, M, Goals).
 
 term_attvars_([], VsIn, VsIn).
