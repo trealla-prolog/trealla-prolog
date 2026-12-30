@@ -1,0 +1,14 @@
+
+before([1,2]-[1,2])
+after: [own]-[1,2] own [own] [own] own own 2
+before: [own]-[1,2] own
+declared: []-[1,2] []-[1,2] [] [own]-[1,2] []-[1,2]
+declared_first: []-[1,2] []-[1,2] [own]-[1,2]
+meta: meta:foo meta:foo 3 include(1,?,?)
+again: [own] [1,2] [lib] own dynamic 1
+renames: []-[1,2] dynamic [dynamic,defined,interpreted,number_of_rules(0)]
+outside: [given]
+exports_s: exports
+exports_d: 1 2
+runtime: [user] [1,2] [] [own] [own] [] [1,2]
+user: [user] [] user:foo

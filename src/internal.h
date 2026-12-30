@@ -606,6 +606,7 @@ struct predicate_ {
 	bool sig_custom:1;
 	bool is_static_noted:1;				// its static property is recorded
 	bool is_bif_override:1;				// consulted clauses that take over a non-ISO C builtin
+	bool is_undeclared:1;				// its file was unloaded, and what it declared there isn't declared again yet
 	bool has_unique:1;					// check_unique() marked a clause, which an append may make stale
 	bool is_tabled:1;					// its clauses are its worker's, tbl_worker (see tbl_worker_of())
 	bool tbl_specs:1;					// and its wrapper gives start_tabling/3 the table's modes and options

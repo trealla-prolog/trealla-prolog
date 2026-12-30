@@ -8973,6 +8973,9 @@ static bool bif_sys_predicate_property_2(query *q)
 	if (!pr)
 		return false;
 
+	if (pr->alias)
+		pr = pr->alias;
+
 	if (pr->is_builtin) {
 		make_atom(&tmp, new_atom(q->pl, "built_in"));
 

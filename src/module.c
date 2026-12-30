@@ -389,15 +389,12 @@ predicate *thread_local_shadow(predicate *pr)
 }
 
 // The one whose clauses a database builtin reads or changes, for pr as it was looked up: an import's original, and the
-// thread's own of a thread-local one. If pr's module declares or defines one of that name too, reading still finds the
-// import, as a call does, but a change is made to the module's own, where assertz/1 adds to.
+// thread's own of a thread-local one
 
-predicate *db_predicate(predicate *pr, bool reading)
+predicate *db_predicate(predicate *pr)
 {
-	if (pr->alias && (reading || (!pr->is_dynamic && !pr->cnt)))
-		pr = pr->alias;
-
-	return thread_local_shadow(pr);
+	predicate *alias = pr->alias;
+	return thread_local_shadow(alias ? alias : pr);
 }
 
 // An abolished header for c made like new once nothing reads or waits in it, so lookups don't walk past one per abolish; last_modified and db_id carry on.
@@ -446,7 +443,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	pr->needs_index = pr->has_rules = pr->no_idx3 = pr->is_check_directive = pr->is_processed = false;
 	pr->is_var_in_head = pr->is_var_in_first_arg = pr->is_open_first_arg = pr->is_var_in_idx2_arg = false;
 	pr->is_iso = pr->is_dirty = pr->is_incremental = pr->sig_custom = pr->is_static_noted = pr->is_bif_override = false;
-	pr->sig_chosen = pr->has_unique = pr->is_tabled = pr->tbl_specs = pr->is_tbl_worker = false;
+	pr->sig_chosen = pr->has_unique = pr->is_tabled = pr->tbl_specs = pr->is_tbl_worker = pr->is_undeclared = false;
 	pr->tbl_worker = 0;
 	pr->is_revived = is_revived;
 	pr->is_dynamic = is_dynamic;
@@ -1513,6 +1510,37 @@ void push_template(module *m, const char *name, unsigned arity, const builtins *
 	note_property(m, name, arity);
 }
 
+static pl_thread_local unsigned g_library_loads;		// library code being loaded on this thread
+
+bool module_library_loading(void) { return g_library_loads > 0; }
+
+static void rerecord_properties(predicate *pr);
+
+// What a module defines or declares itself takes the place of one of that name it imports, whichever comes first, as in
+// SWI. Said as in user, but not of a library's. The caller holds the module's lock.
+
+static void drop_import(predicate *pr)
+{
+	if (pr->is_undeclared)
+		pr->is_undeclared = false;
+
+	if (!pr->alias)
+		return;
+
+	module *m = pr->m;
+	char *name = TPL_strdup(C_STR(m, &pr->key));			// clear_property() can move the atom table
+	ENSURE(name);
+
+	if (!g_library_loads)
+		fprintf(stderr, "Warning: overwriting %s:'%s'/%u\n", m->name, name, get_arity(&pr->key));
+
+	pr->alias = NULL;
+	pr->is_bif_override = false;
+	clear_property(m, name, get_arity(&pr->key));
+	TPL_free(name);
+	rerecord_properties(pr);
+}
+
 predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 {
 	if (arity > MAX_PROCEDURE_ARITY) {
@@ -1528,6 +1556,7 @@ predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
+	else drop_import(pr);
 
 	if (pr && !pr->is_discontiguous) {
 		push_property(m, name, arity, "discontiguous");
@@ -1554,6 +1583,7 @@ predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
+	else drop_import(pr);
 
 	if (pr && !pr->is_multifile) {
 		push_property(m, name, arity, "multifile");
@@ -1586,6 +1616,7 @@ predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 	predicate *pr = find_predicate(m, &tmp);
 	bool created = false;
 	if (!pr) pr = create_dynamic_predicate(m, &tmp, &created);
+	else drop_import(pr);
 
 	if (pr && (created || !pr->is_dynamic)) {
 		push_property(m, name, arity, "dynamic");
@@ -1741,6 +1772,28 @@ const char *meta_spec_error(module *m, const cell *a, const char **type)
 	return "meta_argument_specifier";
 }
 
+static void note_meta_predicate(module *m, cell *c)
+{
+	query q = (query){0};
+	q.pl = m->pl;
+	q.st.m = m;
+	q.depth_limit = g_max_depth;
+	char *dst = print_canonical_to_strbuf(&q, c, 0, 0);
+	ENSURE(dst);
+	size_t len = strlen(dst) + 20;
+	char *tmpbuf = TPL_malloc(len);
+	ENSURE(tmpbuf);
+	snprintf(tmpbuf, len, "meta_predicate(%s)", dst);
+	TPL_free(dst);
+	char *name = TPL_strdup(C_STR(m, c));					// push_property() can move the atom table
+	ENSURE(name);
+	push_property(m, name, get_arity(c), tmpbuf);
+	TPL_free(name);
+	TPL_free(tmpbuf);
+}
+
+// An import stays one: these are for the module's own, if it goes on to define it
+
 void set_meta_predicate_in_db(module *m, cell *c)
 {
 	const char *name = C_STR(m, c);
@@ -1761,19 +1814,7 @@ void set_meta_predicate_in_db(module *m, cell *c)
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
 
 	if (pr && !pr->is_meta_predicate) {
-		query q = (query){0};
-		q.pl = m->pl;
-		q.st.m = m;
-		q.depth_limit = g_max_depth;
-		char *dst = print_canonical_to_strbuf(&q, c, 0, 0);
-		ENSURE(dst);
-		size_t len = strlen(dst) + 20;
-		char *tmpbuf = TPL_malloc(len);
-		ENSURE(tmpbuf);
-		snprintf(tmpbuf, len, "meta_predicate(%s)", dst);
-		TPL_free(dst);
-		push_property(m, name, arity, tmpbuf);
-		TPL_free(tmpbuf);
+		note_meta_predicate(m, c);
 
 		if (pr->meta_args) {
 			unshare_cells(pr->meta_args, pr->meta_args->num_cells);
@@ -1796,10 +1837,6 @@ static bool is_check_directive(const cell *c)
 
 	return false;
 }
-
-static pl_thread_local unsigned g_library_loads;		// library code being loaded on this thread
-
-bool module_library_loading(void) { return g_library_loads > 0; }
 
 #if TPL_FEATURE_NODES
 // A library's module with no dynamic predicate but the expansion hooks, '$directive'/2 and '$predicate_property'/3
@@ -2029,27 +2066,39 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 	return !m->error;
 }
 
-// What cur_m has come to define itself is left when a file's exports are imported again
+// One that its module defines or declares itself, which an import leaves as it is: see drop_import()
 
-static bool is_defined_in(module *cur_m, cell *key)
+static bool is_own(const predicate *pr)
 {
-	const predicate *pr = find_predicate(cur_m, key);
-	return pr && !pr->alias && pr->cnt;
+	return !pr->alias && !pr->is_builtin
+		&& (pr->cnt || (!pr->is_undeclared && (pr->is_dynamic || pr->is_multifile || pr->is_discontiguous)));
 }
 
-static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *as)
+static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *as, bool again)
 {
 	prolog_lock_mod(cur_m->pl, cur_m);		// another thread could be making or declaring predicates in it
-	clear_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key));
 	predicate *pr2 = find_predicate(cur_m, as);
-	//if (pr2) printf("*** %s:%s/%u => %s\n", cur_m->name, C_STR(q,&pr2->key), get_arity(&pr2->key), m->name);
-	if (!pr2) pr2 = create_predicate(cur_m, as, NULL);
+
+	if (pr2 && ((pr2 == pr) || is_own(pr2))) {
+		if ((pr2 != pr) && !again && !g_library_loads)
+			fprintf(stderr, "Warning: %s:'%s'/%u not imported, as %s has its own\n", m->name, C_STR(m, as), get_arity(as), cur_m->name);
+
+		prolog_unlock_mod(cur_m->pl, cur_m);
+		return true;
+	}
+
+	if (pr2)
+		clear_property(cur_m, C_STR(m, as), get_arity(as));
+	else
+		pr2 = create_predicate(cur_m, as, NULL);
 
 	if (!pr2) {
 		prolog_unlock_mod(cur_m->pl, cur_m);
 		return false;
 	}
 
+	pr2->is_dynamic = pr2->is_thread_local = pr2->is_multifile = pr2->is_discontiguous = false;
+	pr2->is_static_noted = pr2->is_undeclared = false;
 	pr2->alias = pr->alias ? pr->alias : pr;
 
 	if (pr->is_bif_override)
@@ -2058,7 +2107,7 @@ static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *a
 	SB(imp);
 	SB_sprintf(imp, "imported_from('%s')", mname);
 	TPL_free(mname);
-	push_property(cur_m, C_STR(m, &pr->key), get_arity(&pr->key), SB_cstr(imp));
+	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(imp));
 	SB_free(imp);
 
 	if (pr->is_dynamic)
@@ -2136,10 +2185,10 @@ bool do_use_module_1(module *cur_m, cell *c)
 
 	for (predicate *pr = list_front(&m->predicates);
 		pr; pr = list_next(pr)) {
-		if (!pr->is_public || (again && is_defined_in(cur_m, &pr->key)))
+		if (!pr->is_public)
 			continue;
 
-		if (!do_import_predicate(cur_m, m, pr, &pr->key))
+		if (!do_import_predicate(cur_m, m, pr, &pr->key, again))
 			return false;
 	}
 
@@ -2152,7 +2201,7 @@ void module_import_new_exports(module *into, module *from)
 {
 	for (predicate *pr = list_front(&from->predicates); pr; pr = list_next(pr)) {
 		if (pr->is_public && !find_predicate(into, &pr->key))
-			do_import_predicate(into, from, pr, &pr->key);
+			do_import_predicate(into, from, pr, &pr->key, true);
 	}
 }
 
@@ -2208,14 +2257,14 @@ bool do_use_module_2(module *cur_m, cell *c)
 				if (!pr) return false;
 				tmp.val_off = intern_text(m->pl, rhs);	// it names a predicate
 				if (tmp.val_off == ERR_IDX) return false;
-				do_import_predicate(cur_m, m, pr, &tmp);
+				do_import_predicate(cur_m, m, pr, &tmp, again);
 			} else if (get_import_pi(m, lhs, &tmp)
 				&& is_structure(rhs) && (get_arity(rhs) == 2) && is_atom(rhs+1)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
 				tmp.val_off = intern_text(m->pl, rhs+1);
 				if (tmp.val_off == ERR_IDX) return false;
-				do_import_predicate(cur_m, m, pr, &tmp);
+				do_import_predicate(cur_m, m, pr, &tmp, again);
 			}
 		} else {
 			cell tmp;
@@ -2224,8 +2273,7 @@ bool do_use_module_2(module *cur_m, cell *c)
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
 
-				if (!again || !is_defined_in(cur_m, &pr->key))
-					do_import_predicate(cur_m, m, pr, &pr->key);
+				do_import_predicate(cur_m, m, pr, &pr->key, again);
 			}
 		}
 
@@ -2873,16 +2921,9 @@ static bool check_not_multifile(module *m, predicate *pr, rule *r)
 			tabling_reloaded(m->pl);
 			pr->is_processed = false;
 			pr->is_reload = false;
-			pr->alias = NULL;
 			TPL_free(r);
 			return false;
 		}
-	}
-
-	if (pr->alias && (m == m->pl->user_m)) {
-		fprintf(stderr, "Warning: overwriting %s:'%s'/%u\n", pr->m->name, C_STR(m, &pr->key), get_arity(&pr->key));
-		pr->meta_args = NULL;
-		pr->alias = NULL;
 	}
 
 	return true;
@@ -3564,7 +3605,9 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 
 	check_goal_expansion(m, c);
 
-	if (!pr) {
+	if (pr)
+		drop_import(pr);
+	else {
 		bool created = false;
 		pr = consulting ? create_predicate(m, c, &created) : create_dynamic_predicate(m, c, &created);
 
@@ -4924,6 +4967,7 @@ static void rerecord_properties(predicate *pr)
 	if (pr->is_discontiguous) push_property(m, name, arity, "discontiguous");
 	if (pr->is_multifile) push_property(m, name, arity, "multifile");
 	if (pr->is_public) push_property(m, name, arity, "public");
+	if (pr->is_meta_predicate) note_meta_predicate(m, pr->meta_args);
 }
 
 static pl_idx tabled_name(module *m, const predicate *worker)
@@ -5179,6 +5223,7 @@ static bool unload_from(module *m, const char *filename, bool is_own, predicate 
 
 		detach_clauses(pr2);
 		pr2->is_processed = false;
+		pr2->is_undeclared = true;
 
 		if (num_kept == max_kept) {
 			const unsigned want = max_kept ? max_kept * 2 : 64;

@@ -4115,7 +4115,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 			convert_owned_to_literal(m, c);
 
 		pr = inherit ? search_db_predicate(m, c) : find_predicate(m, c);
-		return pr ? db_predicate(pr, inherit) : NULL;
+		return pr ? db_predicate(pr) : NULL;
 	}
 
 	if (is_interned(c))
@@ -4125,7 +4125,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 
 	if (q->st.m->is_sandbox) {
 		pr = find_predicate(q->st.m, c);				// its own only, whatever match the term has cached
-		return pr ? db_predicate(pr, inherit) : NULL;
+		return pr ? db_predicate(pr) : NULL;
 	}
 
 	// What is found isn't kept in c, which can be in a clause run in other modules too
@@ -4133,7 +4133,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	if (!pr || is_evaluable(c) || is_builtin(c) || pr->is_abolished || !match_in_view(q, pr))
 		pr = search_cached(q, c);
 
-	return pr ? db_predicate(pr, inherit) : NULL;
+	return pr ? db_predicate(pr) : NULL;
 }
 
 #if TPL_FEATURE_NODES
@@ -4454,9 +4454,11 @@ bool match_head(query *q)
 			return false;
 		}
 
-		if (pr->alias) {
-			c->val_off = pr->alias->key.val_off;
-			pr = pr->alias;
+		predicate *alias = pr->alias;			// once, as a load in another thread can make the name its module's own
+
+		if (alias) {
+			c->val_off = alias->key.val_off;
+			pr = alias;
 		}
 
 		if (pr->is_thread_local && !(pr = thread_local_shadow(pr)))

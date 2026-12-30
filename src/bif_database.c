@@ -114,7 +114,7 @@ static bool tbl_worker_term(query *q, module **mp, cell **p1, pl_ctx *p1_ctx, bo
 	predicate *pr = *mp && !inherit ? find_predicate(*mp, h) : search_db_predicate(*mp ? *mp : q->st.m, h);
 
 	if (pr)
-		pr = db_predicate(pr, inherit);
+		pr = db_predicate(pr);
 
 	if (!pr || !pr->is_tabled || !pr->is_dynamic)
 		return true;
@@ -835,7 +835,7 @@ static bool bif_iso_retractall_1(query *q)
 	module *lm = m ? m : q->st.m;
 	cell *head = deref(q, get_head(p1), p1_ctx);
 	predicate *found_pr = m ? find_predicate(m, head) : search_db_predicate(lm, head);	// see find_db_predicate()
-	predicate *pr = found_pr ? db_predicate(found_pr, false) : NULL;
+	predicate *pr = found_pr ? db_predicate(found_pr) : NULL;
 
 	// What user imports is another module's, not lm's to clear: lm may be about to assert its first clause of that name
 
@@ -848,7 +848,7 @@ static bool bif_iso_retractall_1(query *q)
 		head = deref(q, get_head(p1), p1_ctx);
 		pr = tbl_worker_of(pr);
 		CHECKED(pr);
-		pr = db_predicate(pr, false);
+		pr = db_predicate(pr);
 	}
 
 	if (sandbox_db_barred(q, pr))

@@ -56,7 +56,7 @@ predicate *create_predicate(module *m, cell *c, bool *created);
 predicate *need_predicate(module *m, cell *c);
 predicate *create_dynamic_predicate(module *m, cell *c, bool *created);
 predicate *thread_local_shadow(predicate *pr);
-predicate *db_predicate(predicate *pr, bool reading);
+predicate *db_predicate(predicate *pr);
 void module_empty(module *m);
 bool find_goal_expansion(module *m, cell *c);
 bool find_goal_expansion_specific(module *m, cell *c);

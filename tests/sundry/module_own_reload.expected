@@ -1,0 +1,26 @@
+module [use,own] [use]: [own]-static [lib]-static [lib]-static
+module [own,use] [use]: [own]-static [lib]-static [lib]-static
+module [use] [use,own]: [lib]-static [own]-static [own]-static
+module [use] [own,use]: [lib]-static [own]-static [own]-static
+module [use,dyn] [use]: []-(dynamic) [lib]-static [lib]-static
+module [dyn,use] [use]: []-(dynamic) [lib]-static [lib]-static
+module [dyn,use] [use,own]: []-(dynamic) [own]-static [own]-static
+module [multi,use] [use]: []-static [lib]-static [lib]-static
+module [dyn,use] [dyn,use,own]: []-(dynamic) [own]-(dynamic) [own]-(dynamic)
+module [own] [use]: [own]-(dynamic) [lib]-static [lib]-static
+module [use,meta] [use]: [lib]-static [lib]-static [lib]-static
+module [use,meta,own] [use]: [own]-static [lib]-static [lib]-static
+user [use,own] [use]: [own]-static [lib]-static [lib]-static
+user [own,use] [use]: [own]-static [lib]-static [lib]-static
+user [use] [use,own]: [lib]-static [own]-static [own]-static
+user [use] [own,use]: [lib]-static [own]-static [own]-static
+user [use,dyn] [use]: []-(dynamic) [lib]-static [lib]-static
+user [dyn,use] [use]: []-(dynamic) [lib]-static [lib]-static
+user [dyn,use] [use,own]: []-(dynamic) [own]-static [own]-static
+user [multi,use] [use]: []-static [lib]-static [lib]-static
+user [dyn,use] [dyn,use,own]: []-(dynamic) [own]-(dynamic) [own]-(dynamic)
+user [own] [use]: [own]-(dynamic) [lib]-static [lib]-static
+user [use,meta] [use]: [lib]-static [lib]-static [lib]-static
+user [use,meta,own] [use]: [own]-static [lib]-static [lib]-static
+Warning: overwriting tmp_mor_mod:'s'/1
+Warning: lists:'last'/2 not imported, as tmp_mor_mod has its own
