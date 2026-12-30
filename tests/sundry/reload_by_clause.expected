@@ -1,0 +1,19 @@
+loading([])
+loaded
+ [one(1),one(2),two] [one,two] [0]
+loading([two])
+one
+ [one(1),one(2),two] [one,two] [0]
+loading([two])
+one_again
+ [one(1),one(2),two] [first,one,two,last] [0]
+two
+ [one(1),one(2),two] [first,one,two,last] [0]
+without_two
+ [one(1),one(2)] [first,one,last] [0]
+without_one
+ [] [first,last] []
+loading([])
+one_back
+ [one(1),one(2)] [first,last,one] [0]
+ [a,b1,b2,b3] [a,b1,b2,b3]

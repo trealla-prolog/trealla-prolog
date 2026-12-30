@@ -540,6 +540,7 @@ struct clause_ {
 	bool is_purgeable:1;				// a fact whose head holds no compound: see purge_reclaimed()
 	bool is_touch_tracked:1;			// made in a dynamic predicate, so every match marks it: see touch_rule()
 	bool is_indexed:1;					// linked into pr's current index: its key chains or overflows
+	bool is_after:1;					// came after those of the file being reloaded: see unload_clauses()
 	cell cells[];						// 'num_allocated_cells'
 };
 
@@ -1596,7 +1597,7 @@ static inline pl_idx vartab_off(const parser *p, unsigned i)
 }
 
 typedef struct loaded_file_ loaded_file;
-typedef struct kept_clause_ kept_clause;
+typedef struct moved_ moved;
 
 // Predicate indicator...
 
@@ -1662,7 +1663,7 @@ struct load_ {
 	const char *filename, *module_filename;	// the file the clauses it adds to each are from
 	char *path;							// what another thread wanting the same waits for, if anything
 	load *init_by;						// the load that runs its initialization goals: itself, or one outside it
-	kept_clause *kept_head, *kept_tail;	// not from the file being reloaded, to go back after it
+	moved *moved;						// predicates with clauses after those of the file being reloaded
 	cell *quad_query;					// pending '?- Query' awaiting its answer description
 	cell *quad_name;					// its identifier, for 'Name ?- Query', else NULL
 	unsigned quad_num_vars;				// number of vars in quad_query
