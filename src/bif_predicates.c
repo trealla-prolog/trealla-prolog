@@ -8172,7 +8172,7 @@ char *url_encode(const char *src, int len, char *dstbuf, size_t dstlen)
 		if (*src == ' ') {
 			*dst++ = '+';
 			src++;
-		} else if (!isalnum((unsigned char)*src) && (*src != '-') && (*src != '_') && (*src != '.') && (*src != '~')) {
+		} else if (!is_ascii_alnum(*src) && (*src != '-') && (*src != '_') && (*src != '.') && (*src != '~')) {
 			const unsigned char* src2 = (unsigned char*)src;
 			dst += snprintf(dst, dstlen, "%%%02X", *src2);
 			src++;

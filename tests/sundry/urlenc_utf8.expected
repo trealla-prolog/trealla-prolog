@@ -1,0 +1,8 @@
+'%C3%A9'
+'a%C3%BF+%E2%82%ACb%2F9'
+[n,a,'%','C','3','%','A','F',v,e]
+'à ô 日本'
+'%C3%A9/%C3%BC'
+uri_components(_G0,_G1,'É://h/p',_G2,_G3)
+no
+'http://example.org/%C3%A9'

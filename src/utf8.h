@@ -129,6 +129,23 @@ static inline bool is_ascii_digit(int ch)
 	return (ch >= '0') && (ch <= '9');
 }
 
+// Not isalnum(), isspace() and tolower(), which take a byte of a UTF-8 sequence for a Latin-1 character in macOS's UTF-8 locales
+
+static inline bool is_ascii_alnum(int ch)
+{
+	return (ch >= 0) && (ch < 0x80) && uni_isalnum(ch);
+}
+
+static inline bool is_ascii_space(int ch)
+{
+	return (ch == ' ') || ((ch >= '\t') && (ch <= '\r'));
+}
+
+static inline int ascii_tolower(int ch)
+{
+	return (ch >= 'A') && (ch <= 'Z') ? ch + ('a' - 'A') : ch;
+}
+
 // What may follow an identifier's first letter: letters, digits, marks (a decomposed à is a then U+0300) and _
 
 static inline bool uni_isidcont(int ch)

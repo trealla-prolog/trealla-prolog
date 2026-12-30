@@ -78,10 +78,10 @@ static void uri_split(const char *src, uri_parts *u)
 	// "-" / "." ). That leading-letter rule is what keeps "80:foo" and
 	// "/tmp/a:b" from being read as scheme-ful URIs.
 
-	if (isalpha((unsigned char)*p)) {
+	if (is_ascii_alnum(*p) && !is_ascii_digit(*p)) {
 		s = p + 1;
 
-		while (isalnum((unsigned char)*s) || (*s == '+') || (*s == '-') || (*s == '.'))
+		while (is_ascii_alnum(*s) || (*s == '+') || (*s == '-') || (*s == '.'))
 			s++;
 
 		if (*s == ':') {
@@ -770,10 +770,7 @@ static int hexval(int ch)
 
 static bool is_unreserved(int ch)
 {
-	if ((ch < 0) || (ch > 127))
-		return false;
-
-	return isalnum(ch) || (ch == '-') || (ch == '.') || (ch == '_') || (ch == '~');
+	return is_ascii_alnum(ch) || (ch == '-') || (ch == '.') || (ch == '_') || (ch == '~');
 }
 
 // RFC-3986 section 6.2.2.2: an escape standing for an unreserved
@@ -865,7 +862,7 @@ static char *normalize_authority(const char *auth, size_t auth_len, const char *
 
 	if (h) {
 		for (char *c = h; *c; c++)
-			*c = tolower((unsigned char)*c);
+			*c = ascii_tolower(*c);
 
 		if (is_ipv6_literal(h)) {
 			SB_strcat(pr, "[");
@@ -926,7 +923,7 @@ static bool bif_sys_uri_normalize_3(query *q)
 
 		if (scheme) {
 			for (char *c = scheme; *c; c++)
-				*c = tolower((unsigned char)*c);
+				*c = ascii_tolower(*c);
 		}
 
 		t.has_scheme = true;
