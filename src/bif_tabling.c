@@ -961,10 +961,12 @@ static tbl_state *tbl(query *q)
 
 static tnode **tbl_variants_root(tbl_variants *v, const module *m)
 {
-	if (m->id >= v->n) {
+	const unsigned slot = MODULE_SLOT(m->id);
+
+	if (slot >= v->n) {
 		unsigned n = v->n ? v->n : 8;
 
-		while (n <= m->id)
+		while (n <= slot)
 			n *= 2;
 
 		tnode **tmp = TPL_realloc(v->roots, sizeof(*tmp) * n);
@@ -977,7 +979,7 @@ static tnode **tbl_variants_root(tbl_variants *v, const module *m)
 		v->n = n;
 	}
 
-	return &v->roots[m->id];
+	return &v->roots[slot];
 }
 
 static void tbl_variants_free(tbl_variants *v)
@@ -2317,13 +2319,15 @@ static table *tbl_shared_lookup(query *q, const module *m, cell *c, pl_ctx c_ctx
 
 	acquire_lock(&sh->guard);
 
-	if (m->id >= sh->variants.n) {
+	const unsigned slot = MODULE_SLOT(m->id);
+
+	if (slot >= sh->variants.n) {
 		release_lock(&sh->guard);
 		return NULL;
 	}
 
 	twalk w;
-	twalk_init(&w, q, &sh->variants.roots[m->id], false);
+	twalk_init(&w, q, &sh->variants.roots[slot], false);
 	bool ok = trie_walk(&w, c, c_ctx);
 	tnode *leaf = w.node;
 	twalk_done(&w);
@@ -4079,10 +4083,10 @@ static bool bif_tbl_goal_delem_4(query *q)
 	module *m = find_module_of(q->pl, pm);
 	predicate *pr = m ? tabled_predicate(m, g) : NULL;
 
-	if (!pr || (pr->m->id >= s->variants.n))
+	if (!pr || (MODULE_SLOT(pr->m->id) >= s->variants.n))
 		return false;
 
-	tnode *leaf = trie_lookup(q, &s->variants.roots[pr->m->id], g, g_ctx);
+	tnode *leaf = trie_lookup(q, &s->variants.roots[MODULE_SLOT(pr->m->id)], g, g_ctx);
 	table *t = leaf ? leaf->value : NULL;
 	tbl_delem d = { .aid = TBL_NEG };
 

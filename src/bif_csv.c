@@ -299,7 +299,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 
 	pl_idx num_cells = l->num_cells;
 
-	if (!assertz_to_db(q->st.m, 0, l, false))
+	if (!assertz_to_db(running_module(q), q->st.mid, 0, l, false))
 		return throw_error(q, l, q->st.cur_ctx, "permission_error", "modify_static_procedure");
 
 	// assertz_to_db() moved the row into the clause, counts and all: the copy left on the heap owns nothing now

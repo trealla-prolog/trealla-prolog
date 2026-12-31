@@ -1319,6 +1319,9 @@ bool bif_sys_register_predicate_4(query *q)
 	if (!(p1->flags & FLAG_INT_HANDLE) && !(p1->flags & FLAG_HANDLE_DLL))
 		return throw_error(q, p1, p1_ctx, "existence_error", "handle");
 
+	if (running_module(q) == q->pl->gone_m)
+		return throw_module_gone(q);
+
 	return do_register_predicate(q->st.m, q, (void*)(size_t)get_smallint(p1), C_STR(q, p2), p3, p3_ctx, p4);
 }
 
@@ -2810,6 +2813,10 @@ static bool bif_foreign_struct_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
+
+	if (running_module(q) == q->pl->gone_m)
+		return throw_module_gone(q);
+
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, q->st.instr, q->st.cur_ctx, false);
 	CHECKED(tmp);
@@ -2820,6 +2827,10 @@ static bool bif_use_foreign_module_2(query *q)
 {
 	GET_FIRST_ARG(p1,atom);
 	GET_NEXT_ARG(p2,list_or_nil);
+
+	if (running_module(q) == q->pl->gone_m)
+		return throw_module_gone(q);
+
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, q->st.instr, q->st.cur_ctx, false);
 	CHECKED(tmp);

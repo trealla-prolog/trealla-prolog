@@ -6186,17 +6186,23 @@ static bool bif_read_file_to_string_3(query *q)
 static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 {
 	if (is_atom(p1)) {
+		module *into = running_module(q);
+		const uint32_t mid = q->st.mid;
+
+		if (into == q->pl->gone_m)
+			return throw_module_gone(q);
+
 		char *src = DUP_STRING(q, p1);
-		char *filename = relative_to(loading_base(q->st.m), src);
+		char *filename = relative_to(loading_base(into), src);
 		TPL_free(src);
-		module *m = reload ? reload_file(q->st.m, filename) : load_file(q->st.m, filename, false, true);
+		module *m = reload ? reload_file(into, filename) : load_file(into, filename, false, true);
 		TPL_free(filename);
 
 		if (!m)
 			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 
-		import_module_file(q->st.m, m);
-		return true;
+		import_module_file(into, mid, m);
+		return loaded_into(q, into, mid, true);
 	}
 
 	if (!is_compound(p1))
@@ -6216,6 +6222,7 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 
 	module *tmp_m = module_need_of(q->pl, mod);
 	CHECKED(tmp_m);
+	const uint32_t mid = tmp_m->id;
 
 	char *src = DUP_STRING(q, file);
 	char *filename = relative_to(loading_base(q->st.m), src);
@@ -6226,8 +6233,8 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	if (!m)
 		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
 
-	import_module_file(tmp_m, m);
-	return true;
+	import_module_file(tmp_m, mid, m);
+	return loaded_into(q, tmp_m, mid, true);
 }
 
 bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
@@ -6237,7 +6244,7 @@ bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
 
 static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 {
-	module *m = q->st.m;
+	module *m = running_module(q);
 	cell *file = p1;
 
 	if (is_compound(p1) && !CMP_STRING_TO_CSTR(q, p1, ":")) {
@@ -6332,7 +6339,8 @@ static bool ensure_loaded_one(query *q, cell *c, pl_ctx c_ctx)
 		tmp = get_tmp_heap(q, 0);
 		tmp->num_cells = tmp_heap_used(q);
 		set_arity(tmp, 1);
-		return do_use_module_1(q->st.m, tmp);
+		module *m = running_module(q);
+		return loaded_into(q, m, q->st.mid, do_use_module_1(m, q->st.mid, tmp));
 	}
 
 	return load_one_file(q, c, c_ctx, false);
@@ -8109,7 +8117,8 @@ static int rs_text(query *q, rs_read *r, stream *str, cell *pstr, size_t max, si
 
 static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr)
 {
-	module *m = q->st.m;
+	module *m = running_module(q);
+	uint32_t mid = q->st.mid;
 
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "source_sink");
@@ -8123,11 +8132,15 @@ static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr)
 
 		m = module_need_of(q->pl, mod);
 		CHECKED(m);
+		mid = m->id;
 		p1 = id;
 	}
 
 	if (!is_atom(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+
+	if (is_module_gone(m, mid))
+		return throw_module_gone(q);
 
 	int n = get_input_stream(q, pstr);
 	stream *str = &q->pl->streams[n];
@@ -8157,8 +8170,8 @@ static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr)
 	module *m2 = load_stream(m, r.data, id);
 	TPL_free(id);
 	rs_free(&r);
-	import_module_file(m, m2);
-	return true;
+	import_module_file(m, mid, m2);
+	return loaded_into(q, m, mid, true);
 }
 
 // Length characters, fewer at the end, or all to the end, counted: read_string/3 and get_n_chars/3.

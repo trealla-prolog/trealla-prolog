@@ -537,6 +537,7 @@ parser *parser_create_sized(module *m, pl_idx num_cells)
 
 	p->pl = m->pl;
 	p->m = m;
+	p->mid = m->id;
 	num_cells += 2;
 	p->cl = TPL_calloc(1, sizeof(clause)+(sizeof(cell)*num_cells));
 
@@ -1396,7 +1397,7 @@ static void quad_record(parser *p, cell *ad)
 
 	set_dynamic_in_db(m, "$quad", 6);
 
-	if (!assertz_to_db(m, total_vars, tmp, true)) {
+	if (!assertz_to_db(m, m->id, total_vars, tmp, true)) {
 		fprintf(stderr, "Warning: could not record quad, %s:%d\n", get_loaded(m, load_filename(m)), l->quad_line_num);
 		cell *c = tmp;
 
@@ -1615,6 +1616,11 @@ static bool directives(parser *p, cell *d)
 
 	if (!is_interned(c))
 		return false;
+
+	if (is_module_gone(p->m, p->mid)) {
+		p->error = true;
+		return true;
+	}
 
 	// A :- [File] directive is a goal like any other, so it loads relative to this file, as in SWI
 
@@ -1849,7 +1855,7 @@ static bool directive_term(parser *p, cell *c)
 		pl_ctx p1_ctx = 0;
 		query q = (query){0};
 		q.pl = p->pl;
-		q.st.m = p->m;
+		enter_module(&q, p->m);
 		q.depth_limit = g_max_depth;
 		char *dst;
 
@@ -1950,7 +1956,7 @@ static bool directive_term(parser *p, cell *c)
 			return true;
 		}
 
-		import_module_file(p->m, loaded_m);
+		import_module_file(p->m, p->mid, loaded_m);
 		TPL_free(filename);
 		p->line_num = save_line_nbr;
 		return true;
@@ -2024,6 +2030,7 @@ static bool directive_term(parser *p, cell *c)
 		if (is_loaded) {
 			p->already_loaded_error = true;
 			p->m = tmp_m;
+			p->mid = tmp_m->id;
 			return true;
 		}
 
@@ -2031,6 +2038,7 @@ static bool directive_term(parser *p, cell *c)
 			module_add_use(p->m, tmp_m);
 
 		p->m = tmp_m;
+		p->mid = tmp_m->id;
 
 		if (get_arity(c) == 1)
 			return true;
@@ -2092,7 +2100,7 @@ static bool directive_term(parser *p, cell *c)
 		}
 
 		if (reload && (save_m != tmp_m))
-			module_import_new_exports(save_m, tmp_m);
+			module_import_new_exports(save_m, save_m->id, tmp_m);
 
 		return true;
 	}
@@ -2101,7 +2109,7 @@ static bool directive_term(parser *p, cell *c)
 		if (!is_callable(p1))
 			return true;
 
-		get_arity(c) == 1 ? do_use_module_1(p->m, c) : do_use_module_2(p->m, c);
+		get_arity(c) == 1 ? do_use_module_1(p->m, p->mid, c) : do_use_module_2(p->m, p->mid, c);
 		return true;
 	}
 
@@ -5771,7 +5779,7 @@ static bool process_term(parser *p, cell *p1)
 		set_arity(h, 0);
 	}
 
-	module *lm = lock_clause_module(p->m, p1);
+	module *lm = lock_clause_module(p->m, p->mid, p1);
 	rule *r = lm ? clause_to_db(p->m, lm, p->cl->num_vars, p1, consulting, false) : NULL;
 
 	if (r) {

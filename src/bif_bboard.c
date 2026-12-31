@@ -288,6 +288,10 @@ static bool bb_make_key(query *q, char *buf, size_t bufsz, const char *mod, cell
 	return (n > 0) && ((size_t)n < bufsz);
 }
 
+// With the lock held: undoes what was made for it, and throws, if m has been destroyed
+
+#define CHECK_BB_MODULE(undo) if (is_module_gone(m, mid)) { prolog_unlock(q->pl); undo; return throw_module_gone(q); }
+
 static bool bif_bb_b_put_2(query *q)
 {
 	GET_FIRST_ARG(p1,nonvar);
@@ -318,7 +322,9 @@ static bool bif_bb_b_put_2(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf, sizeof(tmpbuf), m->name, p1, true))
 		return throw_error(q, p1, p1_ctx, "representation_error", "bb_key");
@@ -349,6 +355,7 @@ static bool bif_bb_b_put_2(query *q)
 	CHECKED(undo_bb_on_backtrack(q, m, key, val), TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
 
 	prolog_lock(q->pl);
+	CHECK_BB_MODULE(TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
 	sl_set(m->keyval, key, val);
 	prolog_unlock(q->pl);
 
@@ -437,7 +444,9 @@ static bool bif_bb_put_2(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf1, sizeof(tmpbuf1), m->name, p1, true))
 		return throw_error(q, p1, p1_ctx, "representation_error", "bb_key");
@@ -460,6 +469,7 @@ static bool bif_bb_put_2(query *q)
 	CHECKED(key2, unshare_cells(val, val->num_cells); TPL_free(val));
 
 	prolog_lock(q->pl);
+	CHECK_BB_MODULE(TPL_free(key2); unshare_cells(val, val->num_cells); TPL_free(val));
 
 	while (sl_del(m->keyval, key1))
 		;
@@ -532,7 +542,9 @@ static bool bif_bb_get_2(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf, sizeof(tmpbuf), m->name, p1, true))
 		return throw_error(q, p1, p1_ctx, "representation_error", "bb_key");
@@ -542,12 +554,12 @@ static bool bif_bb_get_2(query *q)
 
 	prolog_lock(q->pl);
 
-	if (!sl_get(m->keyval, key, (void*)&val)) {
+	if (is_module_gone(m, mid) || !sl_get(m->keyval, key, (void*)&val)) {
 		// The plain key is shorter than the :b form already checked, so it cannot overflow here under the lock.
 		bb_make_key(q, tmpbuf, sizeof(tmpbuf), m->name, p1, false);
 		key = tmpbuf;
 
-		if (!sl_get(m->keyval, key, (void*)&val)) {
+		if (is_module_gone(m, mid) || !sl_get(m->keyval, key, (void*)&val)) {
 			prolog_unlock(q->pl);
 			return false;
 		}
@@ -605,7 +617,9 @@ static bool bif_sys_bb_delete_3(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf, sizeof(tmpbuf), m->name, p1, false))
 		return throw_error(q, p1, p1_ctx, "representation_error", "bb_key");
@@ -615,7 +629,7 @@ static bool bif_sys_bb_delete_3(query *q)
 
 	prolog_lock(q->pl);
 
-	if (!sl_get(m->keyval, key, (void*)&val)) {
+	if (is_module_gone(m, mid) || !sl_get(m->keyval, key, (void*)&val)) {
 		prolog_unlock(q->pl);
 		return false;
 	}
@@ -693,7 +707,9 @@ static bool bif_sys_bb_update_4(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf1, sizeof(tmpbuf1), m->name, p1, true)
 		|| !bb_make_key(q, tmpbuf2, sizeof(tmpbuf2), m->name, p1, false))
@@ -704,7 +720,8 @@ static bool bif_sys_bb_update_4(query *q)
 	cell *val;
 	prolog_lock(q->pl);
 
-	if (!sl_get(m->keyval, tmpbuf1, (void*)&val) && !sl_get(m->keyval, tmpbuf2, (void*)&val)) {
+	if (is_module_gone(m, mid)
+		|| (!sl_get(m->keyval, tmpbuf1, (void*)&val) && !sl_get(m->keyval, tmpbuf2, (void*)&val))) {
 		prolog_unlock(q->pl);
 		TPL_free(key2);
 		return false;
@@ -790,7 +807,9 @@ static bool bif_sys_bb_is_live_1(query *q)
 		if (!m)
 			return throw_error(q, p1_m, p1_ctx, "existence_error", "module");
 	} else
-		m = q->pl->global_bb ? q->pl->user_m : q->st.m;
+		m = q->pl->global_bb ? q->pl->user_m : running_module(q);
+
+	const uint32_t mid = m->id;
 
 	if (!bb_make_key(q, tmpbuf, sizeof(tmpbuf), m->name, p1, true))
 		return throw_error(q, p1, p1_ctx, "representation_error", "bb_key");
@@ -801,7 +820,7 @@ static bool bif_sys_bb_is_live_1(query *q)
 
 	prolog_lock(q->pl);
 
-	if (sl_get(m->keyval, key, (void*)&val))
+	if (!is_module_gone(m, mid) && sl_get(m->keyval, key, (void*)&val))
 		live = (val->flags & FLAG_LIVE) ? true : false;
 
 	prolog_unlock(q->pl);

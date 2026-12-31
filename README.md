@@ -699,7 +699,8 @@ goal in a fresh module (named if the first argument is unbound) and
 destroys it after, as *destroy_module/1* does. A module named for it must
 not exist yet, or be empty, and a module loaded from a file can't be
 destroyed. A goal still holding one of its predicates afterwards gets an
-existence error.
+existence error, and so does code that was running in it, if it goes on
+to assert, declare, import or load something there.
 
 	load_text/2					# load_text(+atom,+opts)
 

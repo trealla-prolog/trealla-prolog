@@ -1755,7 +1755,7 @@ static bool bif_thread_create_3(query *q)
 	cell *tmp = clone_goal_to_tmp(q, p1, p1_ctx);
 	CHECKED(tmp);
 	t->num_vars = rebase_term(q, tmp, 0, false);
-	t->q = query_create_threaded(q->st.m);
+	t->q = query_create_threaded(running_module(q));
 	CHECKED(t->q);
 	t->q->thread_ptr = t;
 	t->q->my_chan = n;

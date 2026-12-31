@@ -17,6 +17,13 @@ bool module_declare_attribute(module *m, const char *name, unsigned arity);
 bool module_declares(const module *m, const cell *attr, unsigned arity);
 bool module_has_attributes(const module *m);
 void module_destroy(module *m);
+void module_next_id(module *m);
+
+uint32_t named_module_id(prolog *pl, const module *m, const cell *c);
+module *lock_running_module(query *q);
+bool throw_module_gone(query *q);
+bool loaded_into(query *q, const module *m, uint32_t mid, bool ok);
+bool throw_no_module(query *q);
 
 // Records that `m` uses `used`, growing the list. False if it cannot, which
 // is the MAX_MODULES ceiling the flat array used to run straight past.
@@ -35,8 +42,8 @@ void forget_file(module *m, const char *filename);
 const char *load_filename(const module *m);
 module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reload);
 void load_inherit(thread *t);
-void module_import_new_exports(module *into, module *from);
-void import_module_file(module *into, module *m);
+void module_import_new_exports(module *into, uint32_t mid, module *from);
+void import_module_file(module *into, uint32_t mid, module *m);
 const char *get_loaded(const module *m, const char *filename);
 bool is_loaded(const module *m, const char *filename);
 void convert_to_literal(module *m, cell *c);
@@ -76,8 +83,8 @@ void push_template(module *m, const char *name, unsigned arity, const builtins *
 bool retract_from_db(rule *r);
 void clear_property(module *m, const char *name, unsigned arity);
 void detach_clauses(predicate *pr);
-bool do_use_module_1(module *m, cell *p);
-bool do_use_module_2(module *m, cell *p);
+bool do_use_module_1(module *m, uint32_t mid, cell *p);
+bool do_use_module_2(module *m, uint32_t mid, cell *p);
 extern int g_no_jit_index;
 uint64_t cell_signature(const cell *a);
 void head_signatures(const predicate *pr, const cell *head, uint64_t *sig);
@@ -87,9 +94,9 @@ void build_predicate_composite_index(predicate *pr);
 void index_free(predicate *pr);
 int index_cmpkey2(const void *ptr1, const void *ptr2, const void *param, void *l);
 module *lock_module(module *m, const cell *c);
-module *lock_clause_module(module *m, cell *p1);
+module *lock_clause_module(module *m, uint32_t mid, cell *p1);
 rule *clause_to_db(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting, bool at_front);
-bool assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting);
+bool assertz_to_db(module *m, uint32_t mid, unsigned num_vars, cell *p1, bool consulting);
 void set_meta_predicate_in_db(module *m, cell *c);
 const char *meta_spec_error(module *m, const cell *a, const char **type);
 predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity);
@@ -108,6 +115,11 @@ bool do_use_foreign_module(module *m, cell *p, bool report);
 #endif
 
 bool is_bif_overridden(module *m, cell *c);
+
+inline static void enter_named_module(query *q, module *m, const cell *c)
+{
+	enter_module_by_id(q, named_module_id(q->pl, m, c));
+}
 
 inline static builtins *get_builtin_term(module *m, cell *c, bool *found, bool *evaluable)
 {

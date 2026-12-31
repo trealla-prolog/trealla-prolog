@@ -72,7 +72,7 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 	pl_ctx c_ctx = q->latest_ctx;
 	c = deref(q, FIRST_ARG(c), c_ctx);
 	c_ctx = q->latest_ctx;
-	do_cleanup(q, c, c_ctx, ch->st.m);
+	do_cleanup(q, c, c_ctx, ch->st.mid);
 	return true;
 }
 
@@ -303,7 +303,7 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 
 static bool bif_iso_call_n(query *q)
 {
-	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
+	const uint32_t ret_mid = q->st.mid;	// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if (is_cyclic_qualified(q, p1, p1_ctx))
@@ -320,7 +320,7 @@ static bool bif_iso_call_n(query *q)
 
 		if (!is_var(cm)) {
 			module *m = find_module_of(q->pl, cm);
-			if (m) q->st.m = m;
+			if (m) enter_named_module(q, m, cm);
 		}
 
 		p1 += 2;
@@ -402,7 +402,7 @@ static bool bif_iso_call_n(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
-	tmp[num_cells].mid = ret_m->id;
+	tmp[num_cells].mid = ret_mid;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
@@ -438,7 +438,7 @@ static cell *prepare_checked_call(query *q, cell *clone, cell *p1, pl_ctx p1_ctx
 
 bool bif_iso_call_1(query *q)
 {
-	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
+	const uint32_t ret_mid = q->st.mid;	// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
@@ -450,7 +450,7 @@ bool bif_iso_call_1(query *q)
 
 		if (!is_var(cm)) {
 			module *m = find_module_of(q->pl, cm);
-			if (m) q->st.m = m;
+			if (m) enter_named_module(q, m, cm);
 		}
 
 		p1 += 2;
@@ -483,7 +483,7 @@ bool bif_iso_call_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
-	tmp[num_cells].mid = ret_m->id;
+	tmp[num_cells].mid = ret_mid;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	// The goal's own tail goals, a control construct's included, end the clause where the call does
@@ -499,7 +499,7 @@ bool bif_iso_call_1(query *q)
 
 static bool bif_iso_once_1(query *q)
 {
-	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
+	const uint32_t ret_mid = q->st.mid;	// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
@@ -511,7 +511,7 @@ static bool bif_iso_once_1(query *q)
 
 		if (!is_var(cm)) {
 			module *m = find_module_of(q->pl, cm);
-			if (m) q->st.m = m;
+			if (m) enter_named_module(q, m, cm);
 		}
 
 		p1 += 2;
@@ -545,7 +545,7 @@ static bool bif_iso_once_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
-	tmp[num_cells].mid = ret_m->id;
+	tmp[num_cells].mid = ret_mid;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 
 	if (is_tail_call(q->st.instr))
@@ -559,7 +559,7 @@ static bool bif_iso_once_1(query *q)
 
 static bool bif_ignore_1(query *q)
 {
-	module *ret_m = q->st.m;			// M:Goal switches below; the end returns here
+	const uint32_t ret_mid = q->st.mid;	// M:Goal switches below; the end returns here
 	GET_FIRST_ARG(p1,callable);
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
@@ -571,7 +571,7 @@ static bool bif_ignore_1(query *q)
 
 		if (!is_var(cm)) {
 			module *m = find_module_of(q->pl, cm);
-			if (m) q->st.m = m;
+			if (m) enter_named_module(q, m, cm);
 		}
 
 		p1 += 2;
@@ -605,7 +605,7 @@ static bool bif_ignore_1(query *q)
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
-	tmp[num_cells].mid = ret_m->id;
+	tmp[num_cells].mid = ret_mid;
 	CHECKED(push_succeed_on_retry_with_barrier(q, 0));
 	q->st.instr = tmp;
 	return true;
@@ -1039,6 +1039,7 @@ static bool bif_reset_3(query *q)
 	// A continuation's M:Goal is run in M from here, as ':'/2 would copy it again and look its predicate up each time.
 
 	module *m = NULL;
+	const cell *cm = p1 + 1;
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2) && is_atom(p1+1)
 		&& is_interned(p1+2) && (is_control_pair(p1+2) || (get_arity(p1+2) && !is_builtin(p1+2) && p1[2].match))) {
@@ -1058,7 +1059,7 @@ static bool bif_reset_3(query *q)
 	make_call(q, tmp+num_cells);
 	CHECKED(push_reset_handler(q));
 	q->st.instr = tmp;
-	if (m) q->st.m = m;
+	if (m) enter_named_module(q, m, cm);
 	return true;
 }
 
@@ -1077,7 +1078,7 @@ static bool return_to_reset(query *q, pl_idx cp, cell *ball, pl_ctx ball_ctx)
 	const choice *ch = GET_CHOICE(cp);
 	q->st.instr = ch->st.instr;
 	q->st.cur_ctx = ch->st.cur_ctx;
-	q->st.m = ch->st.m;
+	enter_module_by_id(q, ch->st.mid);
 	GET_FIRST_ARG0(p1, any, ch->st.instr);
 	GET_NEXT_ARG(p2, any);
 	GET_NEXT_ARG(p3, any);
@@ -2003,7 +2004,7 @@ static void trace_call(call_trace *t, const cell *c)
 
 	unsigned i = t->num_calls++;
 	t->calls[i].r = r;
-	t->calls[i].mid = pr->m->id;
+	t->calls[i].mid = pr->mid;
 	t->calls[i].filename = r->filename;
 	t->calls[i].name = pr->key.val_off;
 	t->calls[i].arity = get_arity(&pr->key);

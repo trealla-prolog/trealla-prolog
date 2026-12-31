@@ -2711,7 +2711,7 @@ static bool pi_name_arity(query *q, cell *p1, pl_ctx p1_ctx, cell **name, unsign
 static bool bif_iso_current_rule_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	module *m = q->st.m;
+	module *m = running_module(q);
 
 	if (is_var(p1))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
@@ -2827,7 +2827,7 @@ static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p
 static bool bif_iso_current_predicate_1(query *q)
 {
 	GET_FIRST_ARG(p_pi,any);
-	module *m = q->st.m;				// M:PI looks in M, but the caller stays in its own
+	module *m = running_module(q);		// M:PI looks in M, but the caller stays in its own
 
 	if ((get_arity(p_pi) == 2) && !CMP_STRING_TO_CSTR(q, p_pi, ":")) {
 		cell *cm = deref(q, p_pi+1, p_pi_ctx);
@@ -3237,7 +3237,7 @@ static bool flag_value_error(query *q, cell *p1, cell *p2)
 	return throw_error(q, tmp, q->st.cur_ctx, "domain_error", "flag_value");
 }
 
-static bool bif_iso_set_prolog_flag_2(query *q)
+static bool set_prolog_flag(query *q)
 {
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
@@ -3515,6 +3515,18 @@ static bool bif_iso_set_prolog_flag_2(query *q)
 	return true;
 }
 
+static bool bif_iso_set_prolog_flag_2(query *q)
+{
+	module *m = lock_running_module(q);
+
+	if (!m)
+		return throw_no_module(q);
+
+	const bool ok = set_prolog_flag(q);
+	prolog_unlock_mod(q->pl, m);
+	return ok;
+}
+
 static bool bif_sys_list_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
@@ -3602,7 +3614,15 @@ static bool do_op(query *q, cell *p3, pl_ctx p3_ctx)
 	if (IS_POSTFIX(specifier) && IS_INFIX(tmp_optype) && (true || q->st.m->flags.strict_iso))
 		return throw_error(q, p3, p3_ctx, "permission_error", "create,operator");
 
-	if (!set_op(q->st.m, C_STR(q, p3), specifier, pri))
+	module *m = lock_running_module(q);
+
+	if (!m)
+		return throw_no_module(q);
+
+	const bool ok = set_op(m, C_STR(q, p3), specifier, pri);
+	prolog_unlock_mod(q->pl, m);
+
+	if (!ok)
 		return throw_error(q, p3, p3_ctx, "resource_error", "too_many_ops");
 
 	return true;
@@ -4616,7 +4636,7 @@ static bool bif_load_text_2(query *q)
 	} else
 		return throw_error(q, p1, p1_ctx, "type_error", "chars");
 
-	module *m = q->st.m;
+	module *m = running_module(q);
 
 	while (is_iso_list(p2)) {
 		cell *h = PROLOG_LIST_HEAD(p2);
@@ -4653,9 +4673,13 @@ static bool bif_load_text_2(query *q)
 		p2_ctx = q->latest_ctx;
 	}
 
-	load_text(m, src, load_filename(q->st.m));
+	const uint32_t mid = m->id;
+
+	if (!is_module_gone(m, mid))
+		load_text(m, src, load_filename(q->st.m));
+
 	if (src_alloced) TPL_free((void*)src);	// FIX: free owned buffer
-	return true;
+	return loaded_into(q, m, mid, true);
 }
 
 // A predicate indicator is Name/Arity, an atom over a non-negative
@@ -8912,7 +8936,7 @@ static bool bif_sys_predicate_property_2(query *q)
 
 		if (!is_var(cm)) {
 			module *m = find_module_of(q->pl, cm);
-			if (m) q->st.m = m;
+			if (m) enter_named_module(q, m, cm);
 		}
 
 		p1 += 2;
@@ -9113,7 +9137,7 @@ static bool bif_sys_predicate_counts_3(query *q)
 	GET_FIRST_ARG(p1,callable);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
-	module *m = q->st.m;
+	module *m = running_module(q);
 
 	if (is_named(p1, g_colon_s) && (get_arity(p1) == 2)) {
 		cell *cm = deref(q, p1 + 1, p1_ctx);
@@ -9717,6 +9741,7 @@ bool bif_iso_qualify_2(query *q)
 	GET_FIRST_ARG(p1,atom_or_var);
 	GET_NEXT_ARG(p2,callable);
 	module *m = q->st.m;
+	uint32_t mid = q->st.mid;
 
 	cell atom;
 
@@ -9737,6 +9762,8 @@ bool bif_iso_qualify_2(query *q)
 
 		if (!m)
 			m = q->st.m;
+		else
+			mid = named_module_id(q->pl, m, p1);
 	}
 
 	bool status;
@@ -9785,7 +9812,7 @@ bool bif_iso_qualify_2(query *q)
 		CHECKED(push_fail_on_retry_with_barrier(q));
 
 	q->st.instr = tmp;
-	q->st.m = m;
+	enter_module_by_id(q, mid);
 	return true;
 }
 
@@ -9826,7 +9853,8 @@ static bool bif_use_module_1(query *q)
 	if (!is_atom(p1) && !is_compound(p1)) return false;
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
-	return do_use_module_1(q->st.m, tmp);
+	module *m = running_module(q);
+	return loaded_into(q, m, q->st.mid, do_use_module_1(m, q->st.mid, tmp));
 }
 
 static bool bif_use_module_2(query *q)
@@ -9836,7 +9864,8 @@ static bool bif_use_module_2(query *q)
 	GET_NEXT_ARG(p2,list_or_nil);
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
-	return do_use_module_2(q->st.m, tmp);
+	module *m = running_module(q);
+	return loaded_into(q, m, q->st.mid, do_use_module_2(m, q->st.mid, tmp));
 }
 
 // The test create_predicate() refuses by: an ISO builtin, which nothing may declare.
@@ -9999,15 +10028,11 @@ static bool decl_spec(query *q, module *m, const cell *pm, cell *p1, pl_ctx p1_c
 
 		// Another thread can destroy the module that was named, so it is found again and locked
 
-		if (pm)
-			m = lock_module(m, pm);
-		else
-			prolog_lock_mod(q->pl, m);
+		if (!(m = pm ? lock_module(m, pm) : lock_running_module(q)))
+			return throw_no_module(q);
 
-		decl_result res = m ? decl_one(q, m, pn, arity, kind, incremental) : DECL_NO_MEMORY;
-
-		if (m)
-			prolog_unlock_mod(q->pl, m);
+		decl_result res = decl_one(q, m, pn, arity, kind, incremental);
+		prolog_unlock_mod(q->pl, m);
 
 		if (res == DECL_STATIC)
 			return throw_error(q, p1, p1_ctx, "permission_error", "modify,static_procedure");
@@ -10074,7 +10099,13 @@ static bool bif_meta_predicate_1(query *q)
 				return throw_error(q, c, q->latest_ctx, type, expected);
 		}
 
-		set_meta_predicate_in_db(q->st.m, lhs);
+		module *m = lock_running_module(q);
+
+		if (!m)
+			return throw_no_module(q);
+
+		set_meta_predicate_in_db(m, lhs);
+		prolog_unlock_mod(q->pl, m);
 		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
 		p1_ctx = q->latest_ctx;
 
@@ -10093,7 +10124,13 @@ static bool bif_meta_predicate_1(query *q)
 			return throw_error(q, c, q->latest_ctx, type, expected);
 	}
 
-	set_meta_predicate_in_db(q->st.m, p1);
+	module *m = lock_running_module(q);
+
+	if (!m)
+		return throw_no_module(q);
+
+	set_meta_predicate_in_db(m, p1);
+	prolog_unlock_mod(q->pl, m);
 	return true;
 }
 
@@ -10206,7 +10243,7 @@ bool bif_sys_module_1(query *q)
 		CHECKED(m);
 	}
 
-	q->st.m = m;
+	enter_named_module(q, m, p1);
 	return true;
 }
 
@@ -10229,7 +10266,7 @@ static bool bif_sys_modules_1(query *q)
 
 static bool bif_using_0(query *q)
 {
-	module *m = q->st.m;
+	module *m = running_module(q);
 	out_printf(q, "%% %s --> [", m->name);
 
 	for (unsigned i = 0; i < m->idx_used; i++) {
@@ -10942,7 +10979,7 @@ static void load_flags(query *q)
 	if (do_abolish(q, &tmp, &tmp, false) != true)
 		return;
 
-	module *m = q->st.m;
+	module *m = running_module(q);
 	SB_alloc(pr, 1024*8);
 
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "double_quotes", m->flags.double_quote_atom?"atom":m->flags.double_quote_chars?"chars":m->flags.double_quote_codes?"codes":"???");

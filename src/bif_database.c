@@ -543,6 +543,8 @@ static void unlink_module(prolog *pl, module *m)
 {
 	list_remove(&pl->modules, m);
 	m->is_destroyed = true;
+	pl_publish_barrier();				// see named_module_id()
+	module_next_id(m);					// code still to return to it finds it gone, whatever is made of it next
 }
 
 // module_create() can make another of it: it isn't freed, as others can still point to it
@@ -553,6 +555,31 @@ static void bury_module(prolog *pl, module *m)
 	m->dead_next = pl->dead_modules;
 	pl->dead_modules = m;
 	prolog_unlock(pl);
+}
+
+// Where code goes on that was running in a module when it was destroyed: one with no name to find it by and nothing in
+// it, which nothing can be put in (see lock_running_module()). Its database builtins see no other's predicates.
+
+static bool need_gone_module(prolog *pl)
+{
+	if (pl->gone_m)
+		return true;
+
+	acquire_lock(&pl->create_guard);
+	module *m = pl->gone_m ? NULL : module_create(pl, "$destroyed");
+
+	if (m) {
+		prolog_lock(pl);
+		list_remove(&pl->modules, m);
+		m->is_destroyed = m->is_sandbox = true;
+		pl->mods_gen++;
+		pl_publish_barrier();
+		pl->gone_m = m;
+		prolog_unlock(pl);
+	}
+
+	release_lock(&pl->create_guard);
+	return pl->gone_m != NULL;
 }
 
 // '$destroy_module'(+Name): emptied rather than freed. Code can hold a
@@ -573,6 +600,7 @@ static bool bif_sys_destroy_module_1(query *q)
 	if ((m == q->pl->user_m) || (m == q->pl->system_m) || m->prebuilt || m->from_file)
 		return throw_error(q, p1, p1_ctx, "permission_error", "destroy,module");
 
+	CHECKED(need_gone_module(q->pl));
 	prolog_lock_mod(q->pl, m);
 
 	if (m->is_destroyed || strcmp(m->name, C_STR(q, p1))) {		// by another thread, as we waited
@@ -581,11 +609,12 @@ static bool bif_sys_destroy_module_1(query *q)
 	}
 
 	abolish_predicates(q, m);
-	module_empty(m);
 
-	// Its lock is kept till it is off the list, or another thread could assert into it as it is taken apart
+	// Its lock is kept till it is off the list, or another thread could assert into it as it is taken apart, and the
+	// list's from before its blackboard goes, or one could be put in it that the next to take its place would have
 
 	prolog_lock(q->pl);
+	module_empty(m);
 
 	for (module *tmp = list_front(&q->pl->modules); tmp; tmp = list_next(tmp)) {
 		unsigned j = 0;
@@ -604,7 +633,8 @@ static bool bif_sys_destroy_module_1(query *q)
 
 	bury_module(q->pl, m);
 	prolog_unlock_mod(q->pl, m);
-	tabling_reloaded(q->pl);			// the next to take its place has its id, and so its tables
+	tabling_reloaded(q->pl);			// the next to take its place has its slot, and so its tables
+	running_module(q);
 	return true;
 }
 
@@ -771,10 +801,8 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const ce
 	key.val_off = new_atom(q->pl, src);
 	set_arity(&key, n);
 
-	if (!mc)
-		prolog_lock_mod(q->pl, m);
-	else
-		CHECKED(m = lock_module(m, mc));
+	if (!(m = mc ? lock_module(m, mc) : lock_running_module(q)))
+		return throw_no_module(q);
 
 	predicate *pr = find_predicate(m, &key);
 
@@ -990,7 +1018,7 @@ static bool abolish_pi(query *q, module *m, cell *pi, pl_ctx pi_ctx, cell *p_nam
 
 static bool abolish_indicator(query *q, cell *p1, pl_ctx p1_ctx, bool force)
 {
-	module *m = q->st.m;
+	module *m = running_module(q);
 
 	if (is_cyclic_qualified(q, p1, p1_ctx))
 		return throw_error(q, p1, p1_ctx, "type_error", "acyclic_term");
@@ -1091,7 +1119,7 @@ static cell *bad_qualified_clause(cell *c)
 
 static predicate *assert_target(query *q, cell *h)
 {
-	module *m = q->st.m;
+	module *m = running_module(q);
 
 	if (is_interned(h) && (h->val_off == g_colon_s) && (get_arity(h) == 2)) {
 		cell *cm = FIRST_ARG(h);
@@ -1172,7 +1200,7 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, cell *ref)
 		}
 	}
 
-	module *lm = lock_clause_module(q->st.m, p->cl->cells);
+	module *lm = lock_clause_module(running_module(q), q->st.mid, p->cl->cells);
 	rule *r = lm ? clause_to_db(q->st.m, lm, p->cl->num_vars, p->cl->cells, false, at_front) : NULL;
 
 	if (r && ref)
@@ -1197,6 +1225,9 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, cell *ref)
 
 		if (!refused)
 			return throw_error(q, h, q->st.cur_ctx, "resource_error", "memory");
+
+		if (!lm)
+			return throw_module_gone(q);
 
 		return throw_error(q, h, q->st.cur_ctx, "permission_error", "modify,static_procedure");
 	}

@@ -574,6 +574,7 @@ struct predicate_ {
 	list dirty, delinked;				// retracted but still in the chain; out of the chain, not yet freed
 	cell key;
 	pl_refcnt refcnt, cnt, db_id;
+	uint32_t mid;						// m's id when it was made, for its clauses to run in
 	unsigned max_vars, idx2_arg;
 	unsigned idx3_want;					// lookups that would have used a composite index
 	uint8_t sig_args[3];				// the head arguments clause signatures summarise, if sig_custom
@@ -788,6 +789,7 @@ struct run_state_ {
 	// run_state is copied into every choice after find_key(), so several
 	// slots alias the same handle; only this one may free it.
 	pl_idx iter_owner;
+	uint32_t mid;						// m's id as it was entered, which it no longer has once destroyed: see enter_module()
 };
 
 typedef struct {
@@ -1525,6 +1527,7 @@ struct parser_ {
 	stream *strm;						// an open_string/2 stream, which has no fp
 	stream *sock;						// the socket stream fp reads, for its timeout(_)
 	module *m;
+	uint32_t mid;						// m's id as this began, which it no longer has once destroyed
 	clause *cl;
 	cell v;
 	stringbuf token_buf;
@@ -1646,7 +1649,7 @@ struct module_ {
 	list predicates;
 	prolog_flags flags, made_flags;		// and as module_create() set them
 	pl_atomic unsigned idx_used;		// how many of used are filled in, read first by those without a lock
-	unsigned id;
+	pl_atomic uint32_t id;				// its slot in pl->modmap and, above that, a count of the times it was destroyed and made again
 	bool user_ops:1;
 	bool prebuilt:1;
 	bool from_file:1;					// made by a module/2 directive
@@ -1708,6 +1711,7 @@ struct prolog_ {
 	list modules;
 	module *system_m, *user_m, *m, *dcgs;
 	module *dead_modules;				// emptied by destroy_module/1, for module_create() to take again
+	module *gone_m;						// where code is whose module was destroyed as it ran, made by the first destroyed
 	parser *p;
 	skiplist *biftab, *help, *fortab, *alias;
 	struct ffi_callback_ *ffi_callbacks;	// foreign_callback/4's, freed with the instance; under prolog_lock()
@@ -1774,10 +1778,50 @@ struct modmap_ {
 	module *slots[];
 };
 
-static inline module *module_by_id(const prolog *pl, unsigned id)
+// A module destroyed is made again as another in the same place, with another id, so code still to return to it, which
+// has the one it had, doesn't go on in that other but in pl->gone_m, where there is nothing.
+
+#define MODULE_SLOT_BITS 20
+#define MODULE_SLOT(id) ((id) & ((1U << MODULE_SLOT_BITS) - 1))
+#define MODULE_USES (1U << (32 - MODULE_SLOT_BITS))
+
+static inline module *module_by_id(const prolog *pl, uint32_t id)
 {
 	const modmap *mm = pl->modmap;
-	return mm && (id < mm->alloc) ? mm->slots[id] : NULL;
+	module *m = mm && (MODULE_SLOT(id) < mm->alloc) ? mm->slots[MODULE_SLOT(id)] : NULL;
+	return !m || (m->id == id) ? m : pl->gone_m;
+}
+
+static inline void enter_module(query *q, module *m)
+{
+	q->st.m = m;
+	q->st.mid = m->id;
+}
+
+static inline void enter_module_by_id(query *q, uint32_t id)
+{
+	q->st.m = module_by_id(q->pl, id);
+	q->st.mid = id;
+
+	if (q->st.m && (q->st.m->id != id))
+		enter_module(q, q->pl->gone_m);
+}
+
+// Whether m, whose id was mid, has been destroyed
+
+static inline bool is_module_gone(const module *m, uint32_t mid)
+{
+	return (m->id != mid) || m->is_destroyed;
+}
+
+// The module q runs in, which another thread can have destroyed since q entered it
+
+static inline module *running_module(query *q)
+{
+	if (q->st.m->id != q->st.mid)
+		enter_module(q, q->pl->gone_m);
+
+	return q->st.m;
 }
 
 extern pl_idx g_empty_s, g_pair_s, g_dot_s, g_cut_s, g_nil_s, g_true_s, g_fail_s;

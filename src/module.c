@@ -431,6 +431,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	}
 
 	const bool is_revived = pr->is_revived;
+	pr->mid = m->id;
 	pr->alias = NULL;
 	pr->meta_args = NULL;
 	pr->cnt = 0;
@@ -496,6 +497,7 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 
 	pr->filename = load_filename(m);
 	pr->m = m;
+	pr->mid = m->id;
 	pr->key = *c;
 	pr->key.tag = TAG_INTERNED;
 	pr->key.num_cells = 1;
@@ -520,7 +522,7 @@ predicate *need_predicate(module *m, cell *c)
 {
 	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, c);
-	if (!pr) pr = create_predicate(m, c, NULL);
+	if (!pr && !m->is_destroyed) pr = create_predicate(m, c, NULL);
 	prolog_unlock_mod(m->pl, m);
 	return pr;
 }
@@ -1776,7 +1778,7 @@ static void note_meta_predicate(module *m, cell *c)
 {
 	query q = (query){0};
 	q.pl = m->pl;
-	q.st.m = m;
+	enter_module(&q, m);
 	q.depth_limit = g_max_depth;
 	char *dst = print_canonical_to_strbuf(&q, c, 0, 0);
 	ENSURE(dst);
@@ -1902,9 +1904,21 @@ module *load_library(module *m, const library *lib)
 	return m2;
 }
 
+// module_add_use(), unless cur_m, whose id was mid, has been destroyed, as it can be while the other is read
+
+static void add_use(module *cur_m, uint32_t mid, module *m)
+{
+	prolog_lock_mod(cur_m->pl, cur_m);
+
+	if (cur_m->id == mid)
+		module_add_use(cur_m, m);
+
+	prolog_unlock_mod(cur_m->pl, cur_m);
+}
+
 // *again if it is a file's module that cur_m uses already
 
-static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
+static bool do_use_module(module *cur_m, uint32_t mid, cell *c, module **mptr, bool *again)
 {
 	*mptr = NULL;
 	*again = false;
@@ -1916,7 +1930,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 		if (!copy_text(tmp+1, p1, is_string(p1)))
 			return false;
 
-		bool ok = do_use_module(cur_m, tmp, mptr, again);
+		bool ok = do_use_module(cur_m, mid, tmp, mptr, again);
 		unshare_cell(tmp+1);
 		return ok;
 	}
@@ -1966,7 +1980,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 				}
 
 				if (!found)
-					module_add_use(cur_m, m);
+					add_use(cur_m, mid, m);
 			}
 
 			*mptr = m;
@@ -2005,7 +2019,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 				return false;
 
 			if (m != cur_m)
-				module_add_use(cur_m, m);
+				add_use(cur_m, mid, m);
 
 			*mptr = m;
 			return !m->error;
@@ -2018,7 +2032,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 		load_wait_module(m);
 
 		if (m != cur_m)
-			module_add_use(cur_m, m);
+			add_use(cur_m, mid, m);
 
 		*mptr = m;
 		return true;
@@ -2034,7 +2048,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 			return false;
 
 		if (m != cur_m)
-			module_add_use(cur_m, m);
+			add_use(cur_m, mid, m);
 
 		*mptr = m;
 		return !m->error;
@@ -2060,7 +2074,7 @@ static bool do_use_module(module *cur_m, cell *c, module **mptr, bool *again)
 		*again = cur_m->used[i] == m;
 
 	if ((m != cur_m) && !*again)
-		module_add_use(cur_m, m);
+		add_use(cur_m, mid, m);
 
 	*mptr = m;
 	return !m->error;
@@ -2074,9 +2088,17 @@ static bool is_own(const predicate *pr)
 		&& (pr->cnt || (!pr->is_undeclared && (pr->is_dynamic || pr->is_multifile || pr->is_discontiguous)));
 }
 
-static bool do_import_predicate(module *cur_m, module *m, predicate *pr, cell *as, bool again)
+// False if out of memory, or if cur_m, whose id was mid, has been destroyed
+
+static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicate *pr, cell *as, bool again)
 {
 	prolog_lock_mod(cur_m->pl, cur_m);		// another thread could be making or declaring predicates in it
+
+	if (cur_m->id != mid) {
+		prolog_unlock_mod(cur_m->pl, cur_m);
+		return false;
+	}
+
 	predicate *pr2 = find_predicate(cur_m, as);
 
 	if (pr2 && ((pr2 == pr) || is_own(pr2))) {
@@ -2172,12 +2194,12 @@ static bool get_import_pi(module *m, const cell *pi, cell *tmp)
 	return true;
 }
 
-bool do_use_module_1(module *cur_m, cell *c)
+bool do_use_module_1(module *cur_m, uint32_t mid, cell *c)
 {
 	module *m;
 	bool again;
 
-	if (!do_use_module(cur_m, c, &m, &again))
+	if (!do_use_module(cur_m, mid, c, &m, &again))
 		return false;
 
 	if (!m || (again && (m == cur_m)))
@@ -2188,7 +2210,7 @@ bool do_use_module_1(module *cur_m, cell *c)
 		if (!pr->is_public)
 			continue;
 
-		if (!do_import_predicate(cur_m, m, pr, &pr->key, again))
+		if (!do_import_predicate(cur_m, mid, m, pr, &pr->key, again))
 			return false;
 	}
 
@@ -2197,17 +2219,17 @@ bool do_use_module_1(module *cur_m, cell *c)
 
 // After a module's file is read again, what it now exports and the importer neither imports nor defines
 
-void module_import_new_exports(module *into, module *from)
+void module_import_new_exports(module *into, uint32_t mid, module *from)
 {
 	for (predicate *pr = list_front(&from->predicates); pr; pr = list_next(pr)) {
 		if (pr->is_public && !find_predicate(into, &pr->key))
-			do_import_predicate(into, from, pr, &pr->key, true);
+			do_import_predicate(into, mid, from, pr, &pr->key, true);
 	}
 }
 
 // A module file read by consult/1 or ensure_loaded/1 gives the loader its exports, as in SWI and Scryer, but not over its own
 
-void import_module_file(module *into, module *m)
+void import_module_file(module *into, uint32_t mid, module *m)
 {
 	if (!m || (m == into) || m->error)
 		return;
@@ -2222,17 +2244,17 @@ void import_module_file(module *into, module *m)
 	}
 
 	if (!found)
-		module_add_use(into, m);
+		add_use(into, mid, m);
 
-	module_import_new_exports(into, m);
+	module_import_new_exports(into, mid, m);
 }
 
-bool do_use_module_2(module *cur_m, cell *c)
+bool do_use_module_2(module *cur_m, uint32_t mid, cell *c)
 {
 	module *m;
 	bool again;
 
-	if (!do_use_module(cur_m, c, &m, &again))
+	if (!do_use_module(cur_m, mid, c, &m, &again))
 		return false;
 
 	if (!m)
@@ -2257,14 +2279,14 @@ bool do_use_module_2(module *cur_m, cell *c)
 				if (!pr) return false;
 				tmp.val_off = intern_text(m->pl, rhs);	// it names a predicate
 				if (tmp.val_off == ERR_IDX) return false;
-				do_import_predicate(cur_m, m, pr, &tmp, again);
+				do_import_predicate(cur_m, mid, m, pr, &tmp, again);
 			} else if (get_import_pi(m, lhs, &tmp)
 				&& is_structure(rhs) && (get_arity(rhs) == 2) && is_atom(rhs+1)) {
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
 				tmp.val_off = intern_text(m->pl, rhs+1);
 				if (tmp.val_off == ERR_IDX) return false;
-				do_import_predicate(cur_m, m, pr, &tmp, again);
+				do_import_predicate(cur_m, mid, m, pr, &tmp, again);
 			}
 		} else {
 			cell tmp;
@@ -2273,7 +2295,7 @@ bool do_use_module_2(module *cur_m, cell *c)
 				predicate *pr = find_predicate(m, &tmp);
 				if (!pr) return false;
 
-				do_import_predicate(cur_m, m, pr, &pr->key, again);
+				do_import_predicate(cur_m, mid, m, pr, &pr->key, again);
 			}
 		}
 
@@ -4110,8 +4132,8 @@ module *lock_module(module *m, const cell *c)
 	for (;;) {
 		module *lm = module_need_of(m->pl, c);
 
-		if (!lm) {
-			g_assert_oom = true;
+		if (!lm || (lm == m->pl->gone_m)) {
+			g_assert_oom = !lm;
 			return NULL;
 		}
 
@@ -4126,10 +4148,63 @@ module *lock_module(module *m, const cell *c)
 	}
 }
 
-// The module clause p1 goes in, locked: its head's M: if it has one, made if there is none, as in SWI, else m. NULL if
-// out of memory. The caller holds the lock while it uses the clause, which another thread could retract and free.
+// The id of m, just found by the name c. It could have been destroyed since, and even made again, so the name is read
+// after the id: module_create() gives it one before it is no longer destroyed.
 
-module *lock_clause_module(module *m, cell *p1)
+uint32_t named_module_id(prolog *pl, const module *m, const cell *c)
+{
+	const uint32_t id = m->id;
+	pl_publish_barrier();
+	bool same = !m->is_destroyed;
+
+	if (same)
+		same = is_interned(c) ? c->val_off == m->name_idx : find_module_of(pl, c) == m;
+
+	return same ? id : pl->gone_m->id;
+}
+
+// The module q runs in, locked for a change to it, or NULL if it was destroyed
+
+module *lock_running_module(query *q)
+{
+	module *m = q->st.m;
+	prolog_lock_mod(q->pl, m);
+
+	if (!is_module_gone(m, q->st.mid))
+		return m;
+
+	prolog_unlock_mod(q->pl, m);
+	running_module(q);
+	g_assert_oom = false;
+	return NULL;
+}
+
+bool throw_module_gone(query *q)
+{
+	cell tmp;
+	make_atom(&tmp, q->pl->gone_m->name_idx);
+	return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "module");
+}
+
+// What loading or importing into m, whose id was mid, came to: it can have been destroyed as the other was read
+
+bool loaded_into(query *q, const module *m, uint32_t mid, bool ok)
+{
+	return is_module_gone(m, mid) ? throw_module_gone(q) : ok;
+}
+
+// As lock_module() or lock_running_module() came back with NULL
+
+bool throw_no_module(query *q)
+{
+	return g_assert_oom ? throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory") : throw_module_gone(q);
+}
+
+// The module clause p1 goes in, locked: its head's M: if it has one, made if there is none, as in SWI, else m. NULL if
+// out of memory, or if m's id is no longer mid, as it was destroyed. The caller holds the lock while it uses the clause,
+// which another thread could retract and free.
+
+module *lock_clause_module(module *m, uint32_t mid, cell *p1)
 {
 	const cell *c = is_check_directive(p1) ? NULL : get_head(p1);
 
@@ -4137,7 +4212,13 @@ module *lock_clause_module(module *m, cell *p1)
 		return lock_module(m, FIRST_ARG(c));
 
 	prolog_lock_mod(m->pl, m);
-	return m;
+
+	if (!is_module_gone(m, mid))
+		return m;
+
+	prolog_unlock_mod(m->pl, m);
+	g_assert_oom = false;
+	return NULL;
 }
 
 static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, bool consulting)
@@ -4262,9 +4343,9 @@ rule *clause_to_db(module *m, module *lm, unsigned num_vars, cell *p1, bool cons
 
 // False if it couldn't be. Its clause isn't returned, as another thread could have freed it.
 
-bool assertz_to_db(module *m, unsigned num_vars, cell *p1, bool consulting)
+bool assertz_to_db(module *m, uint32_t mid, unsigned num_vars, cell *p1, bool consulting)
 {
-	module *lm = lock_clause_module(m, p1);
+	module *lm = lock_clause_module(m, mid, p1);
 
 	if (!lm)
 		return false;
@@ -4846,11 +4927,14 @@ static void load_finish(parser *p)
 
 		if (l->saw_initialization) {
 			module *m = p->m;
+			const uint32_t mid = p->mid;
 
 			if (m != l->m) {
 				p->m = l->m;
+				p->mid = l->m->id;
 				run_initialization_goals(p);
 				p->m = m;
+				p->mid = mid;
 			}
 
 			run_initialization_goals(p);
@@ -5707,7 +5791,7 @@ static void module_save_fp(module *m, FILE *fp, int canonical, int dq)
 	pl_ctx ctx = 0;
 	query q = (query){0};
 	q.pl = m->pl;
-	q.st.m = m;
+	enter_module(&q, m);
 	q.depth_limit = g_max_depth;
 
 	for (predicate *pr = list_front(&m->predicates);
@@ -5799,8 +5883,10 @@ void module_destroy(module *m)
 
 	modmap *mm = m->pl->modmap;
 
-	if (mm && (m->id < mm->alloc) && (mm->slots[m->id] == m))
-		mm->slots[m->id] = NULL;
+	const unsigned slot = MODULE_SLOT(m->id);
+
+	if (mm && (slot < mm->alloc) && (mm->slots[slot] == m))
+		mm->slots[slot] = NULL;
 
 	prolog_unlock(m->pl);
 	deinit_lock(&m->guard);
@@ -5969,7 +6055,7 @@ bool module_add_use(module *m, module *used)
 	return true;
 }
 
-// Ids are handed out monotonically, a reused module keeping its own, so
+// Slots are handed out monotonically, a reused module keeping its own, so
 // the map only ever grows at the end, as far as the modules made need.
 // Called under the prolog lock; see module_by_id() for why it never
 // reallocs in place.
@@ -5977,6 +6063,9 @@ bool module_add_use(module *m, module *used)
 static bool modmap_set(prolog *pl, unsigned id, module *m)
 {
 	modmap *mm = pl->modmap;
+
+	if (id >= (1U << MODULE_SLOT_BITS))
+		return false;
 
 	if (!mm || (id >= mm->alloc)) {
 		unsigned wanted = mm ? mm->alloc * 2 : 16;
@@ -6004,18 +6093,37 @@ static bool modmap_set(prolog *pl, unsigned id, module *m)
 	return true;
 }
 
+// Another id for m, as it is destroyed or made again. Those of a slot used up, it gets another slot, the old one's left
+// to pl->gone_m, till half of them have gone. After that, 2 billion ids on, its own come round again. Call under the
+// prolog lock.
+
+void module_next_id(module *m)
+{
+	prolog *pl = m->pl;
+	const uint32_t slot = MODULE_SLOT(m->id), next = pl->next_mod_id + 1;
+
+	if (((m->id >> MODULE_SLOT_BITS) == (MODULE_USES - 1)) && (next < (1U << (MODULE_SLOT_BITS - 1)))
+		&& modmap_set(pl, next, m)) {
+		m->id = pl->next_mod_id = next;
+		modmap_set(pl, slot, pl->gone_m);
+	} else
+		m->id += 1U << MODULE_SLOT_BITS;
+}
+
 // A module destroy_module/1 emptied, taken again rather than a new one
 // made, so a program that makes and destroys modules, one a request say,
 // holds as many as it has at once, not as many as it has ever made. It
-// keeps its id and what module_empty() left in it.
+// keeps its slot in the map and what module_empty() left in it.
 
 static module *module_reuse(prolog *pl)
 {
 	prolog_lock(pl);
 	module *m = pl->dead_modules;
 
-	if (m)
+	if (m) {
 		pl->dead_modules = m->dead_next;
+		module_next_id(m);				// again, for code that entered it as it was dead
+	}
 
 	prolog_unlock(pl);
 
@@ -6030,7 +6138,7 @@ static module *module_reuse(prolog *pl)
 	m->user_ops = m->prebuilt = m->from_file = false;
 	m->make_public = m->loaded_properties = m->loading = m->error = false;
 	m->ignore_vars = false;
-	m->is_sandbox = m->is_library = m->is_destroyed = m->is_taken = false;
+	m->is_sandbox = m->is_library = m->is_taken = false;
 	m->sandbox_tag = 0;
 	return m;
 }
@@ -6047,6 +6155,9 @@ bool module_is_implicit(prolog *pl, const module *m)
 
 module *module_need(prolog *pl, const char *name)
 {
+	if (pl->gone_m && !strcmp(name, pl->gone_m->name))
+		return pl->gone_m;					// what code left in it names as its module, so not one to make
+
 	const unsigned gen = pl->mods_gen;
 	module *m = find_module(pl, name);
 
@@ -6118,6 +6229,8 @@ module *module_create(prolog *pl, const char *name)
 		m->name = set_known(m, name);
 
 	m->name_idx = new_atom(pl, name);
+	pl_publish_barrier();				// see named_module_id()
+	m->is_destroyed = false;
 	m->flags = (prolog_flags){.unknown = UNK_ERROR, .syntax_error = UNK_ERROR, .double_quote_chars = true, .character_escapes = true};
 	m->error = false;
 

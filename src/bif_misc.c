@@ -119,7 +119,7 @@ static bool bif_engine_create_4(query *q)
 	str->first_time = str->is_engine = true;
 	str->cur_yield = str->cur_post = NULL;
 
-	str->engine = query_create(q->st.m);
+	str->engine = query_create(running_module(q));
 	CHECKED(str->engine);
 	str->engine->cur_engine = n;
 	str->engine->is_engine = true;

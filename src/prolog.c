@@ -622,14 +622,14 @@ bool pl_done(pl_sub_query *subq)
 bool pl_consult_fp(prolog *pl, FILE *fp, const char *filename)
 {
 	module *m = load_fp(pl->user_m, fp, filename, false, true);
-	import_module_file(pl->user_m, m);
+	import_module_file(pl->user_m, pl->user_m->id, m);
 	return m != NULL;
 }
 
 bool pl_consult(prolog *pl, const char *filename)
 {
 	module *m = load_file(pl->user_m, filename, false, true);
-	import_module_file(pl->user_m, m);
+	import_module_file(pl->user_m, pl->user_m->id, m);
 	return m != NULL;
 }
 
@@ -648,7 +648,7 @@ bool pl_consult_text(prolog *pl, const char *source, size_t source_len, const ch
 	copy[source_len] = '\0';
 	module *m = load_text(pl->user_m, copy, source_name);
 	TPL_free(copy);
-	import_module_file(pl->user_m, m);
+	import_module_file(pl->user_m, pl->user_m->id, m);
 	return m != NULL;
 }
 
@@ -1447,6 +1447,9 @@ void pl_destroy(prolog *pl)
 		pl->dead_modules = m->dead_next;
 		module_destroy(m);
 	}
+
+	if (pl->gone_m)
+		module_destroy(pl->gone_m);
 
 	modmap *mm = pl->modmap;
 

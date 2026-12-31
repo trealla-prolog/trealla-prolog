@@ -1,0 +1,31 @@
+true true
+assertz(stray(1)) existence_error(module,'$destroyed')
+asserta((stray(_5):-_5=1)) existence_error(module,'$destroyed')
+dynamic stray/1 existence_error(module,'$destroyed')
+thread_local(stray/1) existence_error(module,'$destroyed')
+use_module(library(ordsets)) existence_error(module,'$destroyed')
+use_module(library(ordsets),[list_to_ord_set/2]) existence_error(module,'$destroyed')
+load_text([s,t,r,a,y,'(','1',')','.'],[]) existence_error(module,'$destroyed')
+ensure_loaded library(ordsets) existence_error(module,'$destroyed')
+abolish(stray/1) true
+abolish(q/1) true
+op(700,xfx,===>) existence_error(module,'$destroyed')
+set_prolog_flag(double_quotes,atom) existence_error(module,'$destroyed')
+p existence_error(procedure,p/0)
+call(p) existence_error(procedure,p/0)
+q(_6) existence_error(procedure,q/1)
+retract(q(_7)) false
+clause(q(_8),true) false
+user:atom(a) true
+user:true,assertz(stray(1)) existence_error(module,'$destroyed')
+p_of_new
+new:p true
+bb_put(k,1) existence_error(module,'$destroyed')
+bb_b_put(k,1) existence_error(module,'$destroyed')
+retried(existence_error(module,'$destroyed'))
+existence_error(procedure,p/0)
+cleanup(true)
+1
+_12-existence_error(procedure,p/0)
+existence_error(procedure,p/0)
+assertz(stray(1)) existence_error(module,'$destroyed')

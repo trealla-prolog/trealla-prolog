@@ -924,7 +924,7 @@ void make_call_engine(query *q, cell *tmp, cell *c)
 	const frame *f = GET_CURR_FRAME();
 	tmp->ret_instr = c + c->num_cells;	// save next as the return instruction
 	tmp->chgen = f->chgen;				// ... choice-generation
-	tmp->mid = q->st.m->id;				// ... current-module
+	tmp->mid = q->st.mid;				// ... current-module
 }
 
 void make_call(query *q, cell *tmp)
@@ -934,7 +934,7 @@ void make_call(query *q, cell *tmp)
 	cell *c = q->st.instr;
 	tmp->ret_instr = c + c->num_cells;	// save next as the return instruction
 	tmp->chgen = f->chgen;				// ... choice-generation
-	tmp->mid = q->st.m->id;				// ... current-module
+	tmp->mid = q->st.mid;				// ... current-module
 }
 
 void make_call_redo(query *q, cell *tmp)
@@ -943,7 +943,7 @@ void make_call_redo(query *q, cell *tmp)
 	const frame *f = GET_CURR_FRAME();
 	tmp->ret_instr = q->st.instr;		// save the return instruction
 	tmp->chgen = f->chgen;				// ... choice-generation
-	tmp->mid = q->st.m->id;				// ... current-module
+	tmp->mid = q->st.mid;				// ... current-module
 }
 
 // A control-construct goal is run as its body: the control structure as
@@ -2627,7 +2627,7 @@ static void commit_frame(query *q, cell *body, unsigned num_vars, bool head_has_
 
 	clause *cl = &q->st.dbe->cl;
 	frame *f = GET_CURR_FRAME();
-	const uint32_t caller_mid = q->call_mid = q->st.m->id;
+	const uint32_t caller_mid = q->call_mid = q->st.mid;
 
 	bool is_det = !head_has_vars && cl->is_unique
 		&& !q->st.pr->is_var_in_head && !q->st.pr->is_var_in_first_arg
@@ -2694,8 +2694,10 @@ static void commit_frame(query *q, cell *body, unsigned num_vars, bool head_has_
 #endif
 	}
 
-	if (!q->st.dbe->owner->is_builtin)
+	if (!q->st.dbe->owner->is_builtin) {
 		q->st.m = q->st.dbe->owner->m;
+		q->st.mid = q->st.dbe->owner->mid;
+	}
 
 	const bool reused = tco && q->pl->opt;
 
@@ -2808,6 +2810,7 @@ int retry_choice(query *q)
 			undo_list_drain(ch->undo);
 
 		q->st = ch->st;
+		running_module(q);
 		q->residue_depth = ch->residue_depth;
 		q->hook_tp = ch->hook_tp;
 
@@ -3056,7 +3059,7 @@ void cut(query *q)
 
 			// The frames go when the ! do_cleanup() appends comes back here, once the cleanup has run in one of them.
 
-			do_cleanup(q, c, c_ctx, ch->st.m);
+			do_cleanup(q, c, c_ctx, ch->st.mid);
 			return;
 		}
 	}
@@ -3388,7 +3391,7 @@ static bool resume_frame(query *q)
 
 	q->st.instr = f->instr;
 	q->st.cur_ctx = f->prev;
-	q->st.m = module_by_id(q->pl, f->mid);
+	enter_module_by_id(q, f->mid);
 	return true;
 }
 
@@ -3414,7 +3417,7 @@ static void proceed(query *q)
 	do {
 		frame *f = GET_CURR_FRAME();
 		f->chgen = q->st.instr->chgen;
-		q->st.m = module_by_id(q->pl, q->st.instr->mid);
+		enter_module_by_id(q, q->st.instr->mid);
 		q->st.instr = q->st.instr->ret_instr;
 	} while (is_end(q->st.instr) && q->st.instr->ret_instr);
 
@@ -4076,9 +4079,9 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 // compared, never followed: a builtin's cell holds its bif here, which the
 // caller searches past anyway.
 
-static inline bool match_in_view(const query *q, const predicate *pr)
+static inline bool match_in_view(query *q, const predicate *pr)
 {
-	return !pr->is_revived || (pr->m == q->st.m) || pr->is_tbl_worker;
+	return !pr->is_revived || (pr->m == running_module(q)) || pr->is_tbl_worker;
 }
 
 // search_predicate(), kept with the goals bind_goal() looked up
@@ -4086,6 +4089,7 @@ static inline bool match_in_view(const query *q, const predicate *pr)
 static predicate *search_cached(query *q, cell *c)
 {
 	const unsigned gen = q->pl->pred_gen, arity = get_arity(c);
+	running_module(q);
 	lookup_entry *e = is_interned(c) ? &q->lookup_cache[(c->val_off + arity) % LOOKUP_CACHE_SIZE] : NULL;
 
 	if (e && (e->m == q->st.m) && (e->val_off == c->val_off) && (e->arity == arity) && (e->gen == gen) && !e->is_builtin)
@@ -4123,7 +4127,7 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 	else if (is_cstring(c))
 		convert_owned_to_literal(q->st.m, c);
 
-	if (q->st.m->is_sandbox) {
+	if (running_module(q)->is_sandbox) {
 		pr = find_predicate(q->st.m, c);				// its own only, whatever match the term has cached
 		return pr ? db_predicate(pr) : NULL;
 	}
@@ -4425,7 +4429,7 @@ bool match_head(query *q)
 		// One abolished and since redefined is cached afresh, or every call here would search for it.
 
 		if (pr && pr->is_abolished) {
-			if ((pr = search_predicate(pr->is_tbl_worker ? pr->m : q->st.m, c)) != NULL)
+			if ((pr = search_predicate(pr->is_tbl_worker ? pr->m : running_module(q), c)) != NULL)
 				c->match = pr;
 		} else if (pr && !match_in_view(q, pr))
 			pr = search_predicate(q->st.m, c);
@@ -4662,7 +4666,7 @@ void raise_cleanup_ball(query *q)
 
 // The cleanup runs in m, the module its setup_call_cleanup/3 was called in, as SWI's does, and returns to the cutter's.
 
-void do_cleanup(query *q, cell *c, pl_ctx c_ctx, module *m)
+void do_cleanup(query *q, cell *c, pl_ctx c_ctx, uint32_t mid)
 {
 	cell *tmp = prepare_call(q, CALL_NOSKIP, c, c_ctx, 4);
 	ENSURE(tmp);
@@ -4672,7 +4676,7 @@ void do_cleanup(query *q, cell *c, pl_ctx c_ctx, module *m)
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
 	q->st.instr = tmp;
-	q->st.m = m;
+	enter_module_by_id(q, mid);
 }
 
 static bool consultall(query *q, cell *l, pl_ctx l_ctx)
@@ -5540,7 +5544,7 @@ static query *query_create_(module *m, bool is_task)
 	if (is_main_root)
 		m->pl->main_thread->q = q;
 
-	q->st.m = m;
+	enter_module(q, m);
 	q->trace = m->pl->trace;
 	q->flags = m->flags;
 	q->get_started = wall_time_in_usec();
@@ -5671,7 +5675,7 @@ void inherit_limits(query *subq, const query *q, bool fresh)
 
 static query *create_subquery(query *q, cell *instr, bool is_task)
 {
-	query *subq = query_create_(q->st.m, is_task);
+	query *subq = query_create_(running_module(q), is_task);
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->out_of = q;
@@ -5715,7 +5719,7 @@ query *query_create_subquery(query *q, cell *instr)
 
 static query *create_subquery_rebased(query *q, cell *instr, pl_idx num_cells, unsigned num_vars, bool is_task)
 {
-	query *subq = query_create_(q->st.m, is_task);
+	query *subq = query_create_(running_module(q), is_task);
 	if (!subq) return NULL;
 	subq->parent = q;
 	subq->out_of = q;
