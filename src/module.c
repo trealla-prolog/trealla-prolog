@@ -5860,10 +5860,10 @@ void module_empty(module *m)
 	prolog_lock(m->pl);
 	sl_destroy(m->keyval);
 	m->keyval = keyval;
+	m->idx_used = 0;						// under it too, as destroying another module rewrites this one's
 	prolog_unlock(m->pl);
 	sl_destroy(m->props);
 	m->props = NULL;
-	m->idx_used = 0;
 }
 
 // False if out of memory. Call with m's lock held.
