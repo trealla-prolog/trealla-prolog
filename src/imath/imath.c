@@ -339,14 +339,14 @@ static void s_qmod(mp_int z, mp_size p2);
 
 /* Quick multiplication by a power of 2, replaces z.
    Allocates if necessary; returns false in case this fails. */
-static int s_qmul(mp_int z, mp_size p2);
+static int s_qmul(mp_int z, mp_usmall p2);
 
 /* Quick subtraction from a power of 2, replaces z.
    Allocates if necessary; returns false in case this fails. */
 static int s_qsub(mp_int z, mp_size p2);
 
 /* Return maximum k such that 2^k divides z. */
-static int s_dp2k(mp_int z);
+static mp_size s_dp2k(mp_int z);
 
 /* Return k >= 0 such that z = 2^k, or -1 if there is no such k. */
 static int s_isp2(mp_int z);
@@ -965,52 +965,44 @@ mp_result mp_int_div_pow2(mp_int a, mp_small p2, mp_int q, mp_int r) {
   return res;
 }
 
+/* From the top bit of b down, so that all but the squares are products by a
+   itself.  Its factors of 2 are left out, and shifted in at the end. */
 mp_result mp_int_expt(mp_int a, mp_small b, mp_int c) {
-  assert(c != NULL);
+  assert(a != NULL && c != NULL);
   if (b < 0) return MP_RANGE;
+  if (b == 0 || CMPZ(a) == 0) return mp_int_set_value(c, b == 0);
 
-  DECLARE_TEMP(1);
+  DECLARE_TEMP(2);
+  mp_usmall v = (mp_usmall)b, bit = 1;
+  while (v >> 1 >= bit) bit <<= 1;
+
+  mp_size k = s_dp2k(a);
   REQUIRE(mp_int_copy(a, TEMP(0)));
+  s_qdiv(TEMP(0), k);
+  REQUIRE(mp_int_copy(TEMP(0), TEMP(1)));
 
-  (void)mp_int_set_value(c, 1);
-  mp_usmall v = (mp_usmall)b;
-  while (v != 0) {
-    if (v & 1) {
-      REQUIRE(mp_int_mul(c, TEMP(0), c));
+  if (mp_int_compare_value(TEMP(0), 1) != 0) {
+    while (bit >>= 1) {
+      REQUIRE(mp_int_sqr(TEMP(1), TEMP(1)));
+
+      if (v & bit) REQUIRE(mp_int_mul(TEMP(1), TEMP(0), TEMP(1)));
     }
-
-    v >>= 1;
-    if (v == 0) break;
-
-    REQUIRE(mp_int_sqr(TEMP(0), TEMP(0)));
   }
+
+  if (!s_qmul(TEMP(1), (mp_usmall)k * v)) REQUIRE(MP_MEMORY);
+  mp_int_swap(TEMP(1), c);
 
   CLEANUP_TEMP();
   return MP_OK;
 }
 
 mp_result mp_int_expt_value(mp_small a, mp_small b, mp_int c) {
-  assert(c != NULL);
-  if (b < 0) return MP_RANGE;
+  mpz_t vtmp;
+  mp_digit vbuf[MP_VALUE_DIGITS(a)];
 
-  DECLARE_TEMP(1);
-  REQUIRE(mp_int_set_value(TEMP(0), a));
+  s_fake(&vtmp, a, vbuf);
 
-  (void)mp_int_set_value(c, 1);
-  mp_usmall v = (mp_usmall)b;
-  while (v != 0) {
-    if (v & 1) {
-      REQUIRE(mp_int_mul(c, TEMP(0), c));
-    }
-
-    v >>= 1;
-    if (v == 0) break;
-
-    REQUIRE(mp_int_sqr(TEMP(0), TEMP(0)));
-  }
-
-  CLEANUP_TEMP();
-  return MP_OK;
+  return mp_int_expt(&vtmp, b, c);
 }
 
 mp_result mp_int_expt_full(mp_int a, mp_int b, mp_int c) {
@@ -2165,6 +2157,241 @@ static void s_usub(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
   //assert(w == 0);
 }
 
+#if (MP_DIGIT_MAX >= UINT32_MAX) && !TPL_FREESTANDING
+#define MP_NTT 1
+
+/* Products of very large values, by transforms modulo three primes: the digits
+   are taken as polynomials, whose product's coefficients are put together from
+   what is left of them modulo each prime, and then carried.
+
+   Each prime is c * 2^k + 1, below half a digit's range, with root^c a 2^k-th
+   root of 1.  Their product is above 2^NTT_MAX_LG coefficients of two digits. */
+typedef struct {
+  mp_digit c;
+  unsigned k;
+  mp_digit root;
+} ntt_prime;
+
+#if MP_DIGIT_MAX > UINT32_MAX
+static const ntt_prime s_ntt_primes[3] = {{29, 57, 3}, {27, 56, 5}, {57, 55, 5}};
+#define NTT_MAX_LG 30
+#else
+static const ntt_prime s_ntt_primes[3] = {{15, 27, 11}, {27, 26, 11}, {7, 26, 3}};
+#define NTT_MAX_LG 26
+#endif
+
+/* Transforms no larger than this many digits, as a power of 2, stay in cache */
+#define NTT_CACHE_LG 13
+
+/* Minimum number of digits in both values to use transforms */
+#ifndef NTT_THRESHOLD
+#define NTT_THRESHOLD 800
+#endif
+
+/* What a transform needs of its prime p.  Twiddle factors are in Montgomery
+   form, x * R mod p for R the range of a digit, and other values are not. */
+typedef struct {
+  mp_digit p, inv, one, square;     /* p, its inverse mod R, R and R^2 mod p */
+  mp_digit root[2][NTT_MAX_LG - 1]; /* 2^(i+2)-th roots of 1, and inverses */
+  mp_digit step[2][NTT_MAX_LG - 1]; /* from one block's factor to the next's */
+} ntt_mod;
+
+/* p if so, else 0.  A branch would be mispredicted half the time. */
+static inline mp_digit s_ntt_if(const ntt_mod *m, bool so) {
+  return m->p & (0 - (mp_digit)so);
+}
+
+/* a * b / R mod p, for a * b < p * R */
+static inline mp_digit s_ntt_mul(const ntt_mod *m, mp_digit a, mp_digit b) {
+  mp_word t = (mp_word)a * b;
+  mp_word u = (mp_word)(mp_digit)(LOWER_HALF(t) * m->inv) * m->p;
+  mp_digit hi = LOWER_HALF(UPPER_HALF(t)), lo = LOWER_HALF(UPPER_HALF(u));
+  return hi - lo + s_ntt_if(m, hi < lo);
+}
+
+static inline mp_digit s_ntt_add(const ntt_mod *m, mp_digit a, mp_digit b) {
+  mp_digit t = a + b;
+  return t - s_ntt_if(m, t >= m->p);
+}
+
+static inline mp_digit s_ntt_sub(const ntt_mod *m, mp_digit a, mp_digit b) {
+  return a - b + s_ntt_if(m, a < b);
+}
+
+/* a^e, with a and the result in Montgomery form */
+static mp_digit s_ntt_pow(const ntt_mod *m, mp_digit a, mp_digit e) {
+  mp_digit r = m->one;
+  for (; e != 0; e >>= 1, a = s_ntt_mul(m, a, a)) {
+    if (e & 1) r = s_ntt_mul(m, r, a);
+  }
+  return r;
+}
+
+static void s_ntt_init(ntt_mod *m, const ntt_prime *prime) {
+  m->p = (prime->c << prime->k) + 1;
+  m->inv = m->p;
+  for (int i = 0; i < 6; ++i) m->inv *= 2 - m->p * m->inv;
+  m->one = (0 - m->p) % m->p;
+  m->square = (mp_digit)((mp_word)m->one * m->one % m->p);
+
+  mp_digit w = s_ntt_mul(m, prime->root, m->square);
+  w = s_ntt_pow(m, w, prime->c);
+  for (unsigned i = prime->k; i > NTT_MAX_LG; --i) w = s_ntt_mul(m, w, w);
+
+  mp_digit v = s_ntt_pow(m, w, m->p - 2);
+  for (int i = NTT_MAX_LG - 2; i >= 0; --i) {
+    m->root[0][i] = w;
+    m->root[1][i] = v;
+    w = s_ntt_mul(m, w, w);
+    v = s_ntt_mul(m, v, v);
+  }
+
+  w = v = m->one;
+  for (int i = 0; i < NTT_MAX_LG - 1; ++i) {
+    m->step[0][i] = s_ntt_mul(m, m->root[0][i], w);
+    m->step[1][i] = s_ntt_mul(m, m->root[1][i], v);
+    w = s_ntt_mul(m, w, m->root[1][i]);
+    v = s_ntt_mul(m, v, m->root[0][i]);
+  }
+}
+
+/* The twiddle factor of block s: the product of the roots for its bits */
+static mp_digit s_ntt_twiddle(const ntt_mod *m, int inverse, mp_size s) {
+  mp_digit w = m->one;
+  for (int i = 0; s != 0; ++i, s >>= 1) {
+    if (s & 1) w = s_ntt_mul(m, w, m->root[inverse][i]);
+  }
+  return w;
+}
+
+/* One layer of 2^lg digits at a: blocks 2 * half long, numbered from s */
+static void s_ntt_layer(const ntt_mod *m, mp_digit *a, unsigned lg,
+                        mp_size half, mp_size s, int inverse) {
+  mp_size blocks = ((mp_size)1 << lg) / (2 * half);
+  mp_digit w = s_ntt_twiddle(m, inverse, s);
+
+  for (;; a += 2 * half) {
+    mp_digit *hi = a + half;
+
+    if (inverse) {
+      for (mp_size i = 0; i < half; ++i) {
+        mp_digit x = a[i], y = hi[i];
+        a[i] = s_ntt_add(m, x, y);
+        hi[i] = s_ntt_mul(m, x + m->p - y, w);
+      }
+    } else {
+      for (mp_size i = 0; i < half; ++i) {
+        mp_digit x = a[i], y = s_ntt_mul(m, hi[i], w);
+        a[i] = s_ntt_add(m, x, y);
+        hi[i] = s_ntt_sub(m, x, y);
+      }
+    }
+
+    if (--blocks == 0) break;
+
+    int bit = 0;
+    for (mp_size n = s++; n & 1; n >>= 1) ++bit;
+    w = s_ntt_mul(m, w, m->step[inverse][bit]);
+  }
+}
+
+/* Transform block s, of 2^lg digits, or undo it.  Skipped if work is stopped. */
+static void s_ntt(const ntt_mod *m, mp_digit *a, unsigned lg, mp_size s,
+                  int inverse) {
+  mp_size half = ((mp_size)1 << lg) / 2;
+
+  if (lg <= NTT_CACHE_LG) {
+    if (!s_work((uint64_t)half * lg)) return;
+
+    if (inverse) {
+      for (mp_size n = 1; n <= half; n *= 2)
+        s_ntt_layer(m, a, lg, n, s * (half / n), 1);
+    } else {
+      for (mp_size n = half; n >= 1; n /= 2)
+        s_ntt_layer(m, a, lg, n, s * (half / n), 0);
+    }
+    return;
+  }
+
+  if (!s_work(half)) return;
+  if (!inverse) s_ntt_layer(m, a, lg, half, s, 0);
+  s_ntt(m, a, lg - 1, 2 * s, inverse);
+  s_ntt(m, a + half, lg - 1, 2 * s + 1, inverse);
+  if (inverse) s_ntt_layer(m, a, lg, half, s, 1);
+}
+
+/* Fill the 2^lg digits at out from the digits of a, mod p, and transform */
+static void s_ntt_load(const ntt_mod *m, mp_digit *a, mp_size size,
+                       mp_digit *out, unsigned lg) {
+  for (mp_size i = 0; i < size; ++i) out[i] = s_ntt_mul(m, a[i], m->one);
+  memset(out + size, 0, (((size_t)1 << lg) - size) * sizeof(mp_digit));
+  s_ntt(m, out, lg, 0, 0);
+}
+
+/* The size of transform for a product, as a power of 2, or 0 to not use one */
+static unsigned s_ntt_lg(mp_size size_a, mp_size size_b) {
+  if (size_b < NTT_THRESHOLD) return 0;
+
+  uint64_t size = (uint64_t)size_a + size_b;
+  unsigned lg = 1;
+  while (((uint64_t)1 << lg) < size) ++lg;
+  return lg <= NTT_MAX_LG ? lg : 0;
+}
+
+/* Multiply by transforms, or square if da == db.  0 if out of memory. */
+static __attribute__((noinline)) int s_ntt_mult(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
+                      mp_size size_b, unsigned lg) {
+  bool square = (da == db) && (size_a == size_b);
+  size_t n = (size_t)1 << lg;
+  mp_digit *x = TPL_malloc((square ? 3 : 4) * n * sizeof(mp_digit));
+  if (x == NULL) {
+    errno = ENOMEM;
+    return 0;
+  }
+
+  ntt_mod m[3];
+  for (int i = 0; i < 3; ++i) {
+    mp_digit *u = x + i * n, *v = square ? u : x + 3 * n;
+    s_ntt_init(&m[i], &s_ntt_primes[i]);
+    s_ntt_load(&m[i], da, size_a, u, lg);
+    if (!square) s_ntt_load(&m[i], db, size_b, v, lg);
+
+    /* R^2 / n makes up for both divisions by R here, and for the transform's
+       being undone but for a factor of n */
+    mp_digit scale = s_ntt_mul(&m[i], m[i].p - ((m[i].p - 1) >> lg), m[i].square);
+    scale = s_ntt_mul(&m[i], scale, m[i].square);
+    for (size_t j = 0; j < n; ++j)
+      u[j] = s_ntt_mul(&m[i], s_ntt_mul(&m[i], u[j], v[j]), scale);
+
+    s_ntt(&m[i], u, lg, 0, 1);
+  }
+
+  /* Each coefficient is r0 + p0 * (r1 + p1 * r2), in three digits */
+  mp_digit p0 = m[0].p, p1 = m[1].p;
+  mp_digit i01 = s_ntt_pow(&m[1], s_ntt_mul(&m[1], p0, m[1].square), m[1].p - 2);
+  mp_digit i02 = s_ntt_pow(&m[2], s_ntt_mul(&m[2], p0, m[2].square), m[2].p - 2);
+  mp_digit i12 = s_ntt_pow(&m[2], s_ntt_mul(&m[2], p1, m[2].square), m[2].p - 2);
+  mp_word carry = 0; /* two digits: what is left of the sum so far */
+
+  for (mp_size i = 0; i < size_a + size_b; ++i) {
+    mp_digit r0 = x[i], r1 = x[n + i], r2 = x[2 * n + i];
+    r1 = s_ntt_mul(&m[1], r1 + m[1].p - r0 % m[1].p, i01);
+    r2 = s_ntt_mul(&m[2], r2 + m[2].p - r0 % m[2].p, i02);
+    r2 = s_ntt_mul(&m[2], r2 + m[2].p - r1 % m[2].p, i12);
+
+    mp_word mid = (mp_word)p1 * r2 + r1;
+    mp_word lo = (mp_word)p0 * LOWER_HALF(mid) + r0;
+    mp_word hi = (mp_word)p0 * UPPER_HALF(mid) + UPPER_HALF(lo);
+    mp_word sum = (mp_word)LOWER_HALF(lo) + LOWER_HALF(carry);
+    dc[i] = LOWER_HALF(sum);
+    carry = hi + UPPER_HALF(carry) + UPPER_HALF(sum);
+  }
+
+  s_free(x);
+  return 1;
+}
+#endif
+
 static int s_kmul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
                   mp_size size_b) {
   mp_size bot_size;
@@ -2181,6 +2408,31 @@ static int s_kmul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
      below relies on this being true.
    */
   bot_size = (size_a + 1) / 2;
+
+  /* If a is at least twice as long, multiply b by a piece of a at a time */
+  if (multiply_threshold && size_b >= 2 * multiply_threshold && size_b <= bot_size) {
+    mp_size buf_size = 4 * ((size_b + 1) / 2); /* as in mp_int_mul() */
+    mp_digit *t = s_alloc(buf_size);
+    int ok = (t != NULL);
+
+    while (ok && size_a != 0) {
+      mp_size n = size_a < size_b ? size_a : size_b;
+      ZERO(t, buf_size);
+      ok = s_kmul(da, db, t, n, size_b);
+      (void)s_uadd(t, dc, dc, n + size_b, size_b);
+      da += n;
+      dc += n;
+      size_a -= n;
+    }
+
+    if (t != NULL) s_free(t);
+    return ok;
+  }
+
+#if MP_NTT
+  unsigned lg = s_ntt_lg(size_a, size_b);
+  if (lg != 0) return s_ntt_mult(da, db, dc, size_a, size_b, lg);
+#endif
 
   /* If the values are big enough to bother with recursion, use the Karatsuba
      algorithm to compute the product; otherwise use the normal multiplication
@@ -2273,6 +2525,11 @@ static void s_umul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
 
 static int s_ksqr(mp_digit *da, mp_digit *dc, mp_size size_a) {
   if (s_work_halted(size_a)) return 1;
+
+#if MP_NTT
+  unsigned lg = s_ntt_lg(size_a, size_a);
+  if (lg != 0) return s_ntt_mult(da, da, dc, size_a, size_a, lg);
+#endif
 
   if (multiply_threshold && size_a > multiply_threshold) {
     mp_size bot_size = (size_a + 1) / 2;
@@ -2506,14 +2763,14 @@ static void s_qmod(mp_int z, mp_size p2) {
   }
 }
 
-static int s_qmul(mp_int z, mp_size p2) {
+static int s_qmul(mp_int z, mp_usmall p2) {
   mp_size uz, need, rest, extra, i;
   mp_digit *from, *to, d;
 
   if (p2 == 0) return 1;
 
   uz = MP_USED(z);
-  need = p2 / MP_DIGIT_BIT;
+  need = (mp_size)(p2 / MP_DIGIT_BIT);
   rest = p2 % MP_DIGIT_BIT;
 
   /* Figure out if we need an extra digit at the top end; this occurs if the
@@ -2591,8 +2848,8 @@ static int s_qsub(mp_int z, mp_size p2) {
   return 1;
 }
 
-static int s_dp2k(mp_int z) {
-  int k = 0;
+static mp_size s_dp2k(mp_int z) {
+  mp_size k = 0;
   mp_digit *dp = MP_DIGITS(z), d;
 
   if (MP_USED(z) == 1 && *dp == 0) return 1;
