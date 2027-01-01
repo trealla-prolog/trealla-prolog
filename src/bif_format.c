@@ -55,18 +55,17 @@ int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int 
 	return d - dst;
 }
 
-// A rational with places digits after the point, all of them exact, and a half rounded away from zero as SWI does.
+// |num|/den with places digits after the point, all of them exact, and a half rounded up. After a '-' if neg.
 // Worked out 18 digits at a time, so many places never need a number of that size. NULL is out of memory.
 
-static char *format_rational(cell *c, int places)
+static char *format_ratio(bool neg, mp_int num, mp_int den, int places)
 {
 	const mp_small chunk = 1000000000000000000;
-	mp_int den = &c->val_bigint->irat.den;
 	mpz_t quo, rem;
 	char *dst = NULL;
 	mp_int_init(&quo);
 	mp_int_init(&rem);
-	bool ok = mp_int_abs(&c->val_bigint->irat.num, &rem) == MP_OK;
+	bool ok = mp_int_abs(num, &rem) == MP_OK;
 	ok = ok && (mp_int_div(&rem, den, &quo, &rem) == MP_OK);
 	size_t len = ok ? mp_int_string_len(&quo, 10) : 0;
 
@@ -129,10 +128,100 @@ static char *format_rational(cell *c, int places)
 	dst[len] = '\0';
 	char *src = dst + (dst[1] == '0' ? 2 : 1);
 
-	if (mp_int_compare_zero(&c->val_bigint->irat.num) < 0)
+	if (neg)
 		*--src = '-';
 
 	memmove(dst, src, strlen(src) + 1);
+	return dst;
+}
+
+// An integer but 0, or a rational, as printf's %e or %g gives a float, but with every digit exact and a half rounded
+// away from zero, as SWI does. NULL is out of memory.
+
+static char *format_exact(cell *c, int ch, int places)
+{
+	const bool is_g = (ch == 'g') || (ch == 'G'), is_rat = is_rational(c);
+	char *digits = NULL, *dst = NULL;
+	mpz_t num, den, scale;
+	mp_int_init(&num);
+	mp_int_init(&den);
+	mp_int_init(&scale);
+	bool ok = (is_smallint(c) ? mp_int_set_value(&num, get_smallint(c)) :
+		mp_int_copy(is_rat ? &c->val_bigint->irat.num : &c->val_bigint->ival, &num)) == MP_OK;
+	ok = ok && ((is_rat ? mp_int_copy(&c->val_bigint->irat.den, &den) : mp_int_set_value(&den, 1)) == MP_OK);
+	const bool neg = mp_int_compare_zero(&num) < 0;
+	ok = ok && (mp_int_abs(&num, &num) == MP_OK);
+
+	if (is_g && places)
+		places--;						// its precision counts the digit before the point
+
+	// Scale to 1 <= num/den < 10, by a power of ten got from the bit counts, which can be one out
+
+	long x = floor(((double)mp_int_count_bits(&num) - mp_int_count_bits(&den) - 1) * 0.30102999566398119521);
+	ok = ok && (mp_int_expt_value(10, labs(x), &scale) == MP_OK);
+	mp_int big = x < 0 ? &num : &den;
+	ok = ok && (mp_int_mul(big, &scale, big) == MP_OK);
+
+	if (ok && (mp_int_compare(&num, &den) < 0)) {
+		ok = mp_int_mul_value(&num, 10, &num) == MP_OK;
+		x--;
+	} else if (ok) {
+		ok = mp_int_mul_value(&den, 10, &scale) == MP_OK;
+
+		if (ok && (mp_int_compare(&num, &scale) >= 0)) {
+			mp_int_swap(&den, &scale);
+			x++;
+		}
+	}
+
+	if (ok)
+		digits = format_ratio(false, &num, &den, places);
+
+	mp_int_clear(&num);
+	mp_int_clear(&den);
+	mp_int_clear(&scale);
+
+	if (digits)
+		dst = TPL_malloc(strlen(digits) + 32);
+
+	if (!dst) {
+		TPL_free(digits);
+		return NULL;
+	}
+
+	// Only the digits, places+1 of them: 9.99 may have been rounded up to 10.0
+
+	if (digits[1] == '0') {
+		memset(digits + 1, '0', places);
+		x++;
+	} else
+		memmove(digits + 1, digits + 2, places);
+
+	const bool fixed = is_g && (x >= -4) && (x <= places);
+	const size_t whole = fixed && (x >= 0) ? (size_t)x + 1 : 1;		// digits before the point
+	size_t nd = (size_t)places + 1;
+
+	while (is_g && (nd > whole) && (digits[nd-1] == '0'))
+		nd--;
+
+	char *d = dst;
+
+	if (neg)
+		*d++ = '-';
+
+	if (fixed && (x < 0))
+		d += sprintf(d, "0.%.*s%.*s", (int)(-x - 1), "000", (int)nd, digits);
+	else {
+		d += sprintf(d, "%.*s", (int)whole, digits);
+
+		if (nd > whole)
+			d += sprintf(d, ".%.*s", (int)(nd - whole), digits + whole);
+	}
+
+	if (!fixed)
+		sprintf(d, "%c%c%02ld", is_g ? ch - 'g' + 'e' : ch, x < 0 ? '-' : '+', labs(x));
+
+	TPL_free(digits);
 	return dst;
 }
 
@@ -807,20 +896,26 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 			const int places = argval || argval_specified ? argval : 6;
 
-			// Any number, as SWI and Scryer take (#100); ~f prints an integer or a rational exactly, as SWI does, not
-			// through a double
-			if ((ch == 'f') && !is_float(c)) {
-				char *tmpbuf2 = is_integer(c) ? print_term_to_strbuf(q, c, 0, 0) : format_rational(c, places);
+			// Any number, as SWI and Scryer take (#100), and an integer or a rational exactly, as SWI does, not through a
+			// double unless it is one
+			const bool is_double = is_float(c)
+				|| (is_smallint(c) && (get_smallint(c) >= -(1LL << 53)) && (get_smallint(c) <= (1LL << 53)));
+
+			if ((ch == 'f') ? !is_float(c) : !is_double) {
+				const int zeros = (ch == 'f') && is_integer(c) ? places : 0;
+				char *tmpbuf2 = ch != 'f' ? format_exact(c, ch, places) : is_integer(c) ? print_term_to_strbuf(q, c, 0, 0) :
+					format_ratio(mp_int_compare_zero(&c->val_bigint->irat.num) < 0, &c->val_bigint->irat.num,
+						&c->val_bigint->irat.den, places);
 				CHECKED(tmpbuf2, TPL_free(tmpbuf));
 				len = strlen(tmpbuf2);
-				CHECK_BUF(len + places + 2);
+				CHECK_BUF(len + zeros + 2);
 				memcpy(dst, tmpbuf2, len);
 				TPL_free(tmpbuf2);
 
-				if (is_integer(c) && (places > 0)) {
+				if (zeros > 0) {
 					dst[len++] = '.';
-					memset(dst + len, '0', places);
-					len += places;
+					memset(dst + len, '0', zeros);
+					len += zeros;
 				}
 
 				dst[len] = '\0';
@@ -828,12 +923,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			pl_flt d;
-
-			if (!num_to_double(c, &d)) {
-				TPL_free(tmpbuf);
-				return throw_error(q, c, q->st.cur_ctx, "evaluation_error", "float_overflow");
-			}
-
+			num_to_double(c, &d);
 			len = (places > 0 ? places : 0) + 512;		// a double's 309 digits and more, where 4096 let ~4096f of 1.0e300 run past
 			CHECK_BUF(len);
 			const char *spec =ch == 'e' ? "%.*e" : ch == 'E' ? "%.*E" : ch == 'g' ? "%.*g" : ch == 'G' ? "%.*G" : "%.*f";
