@@ -4768,7 +4768,14 @@ static void release_deferred(query *q)
 bool find_exception_handler(query *q, cell *ball)
 {
 	g_unwinding++;
+	const pl_idx qnum = q->st.qnum;
 	bool ok = find_exception_handler_(q, ball);
+
+	// The answers so far of each findall/3 left: a findnsols/4 to be retried would add its own to them
+
+	for (pl_idx i = q->st.qnum + 1; i <= qnum; i++)
+		clear_queuen(q, i);
+
 	q->stack_over = false;				// making the ball may have set it, before the unwind: what is left is checked as it grows
 	g_unwinding--;
 
@@ -5385,13 +5392,8 @@ void query_destroy(query *q)
 
 	release_slots(q);
 
-	for (unsigned i = 0; i < q->queues_alloc; i++) {
-		cell *c = q->queues[i].queue;
-		for (pl_idx j = 0; j < q->queues[i].qp; j++, c++)
-			unshare_cell(c);
-
-		TPL_free(q->queues[i].queue);
-	}
+	for (unsigned i = 0; i < q->queues_alloc; i++)
+		clear_queuen(q, i);
 
 	TPL_free(q->queues);
 

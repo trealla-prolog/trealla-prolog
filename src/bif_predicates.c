@@ -3538,21 +3538,19 @@ static bool bif_sys_list_1(query *q)
 bool bif_sys_queue_1(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	CHECKED(init_tmp_heap(q), q->st.qnum--);
+	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_whole_to_tmp(q, p1, p1_ctx);		// a cyclic answer as an image, for the drain to join
-	CHECKED(tmp, q->st.qnum--);
+	CHECKED(tmp);
 	cell *dst = alloc_queuen(q, q->st.qnum, tmp);
-	CHECKED(dst, q->st.qnum--);
+	CHECKED(dst);
 
 	// A queued solution outlives the mapping any slice in it points into:
 	// backtracking into the goal is what releases that mapping. Unsliced
 	// after the copy, where the reference the new string carries is the
 	// queue's own - a slice has none for dup_cells() to have shared.
 
-	if (!unslice_cells(dst, dst->num_cells)) {
-		q->st.qnum--;
+	if (!unslice_cells(dst, dst->num_cells))
 		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-	}
 
 	return true;
 }

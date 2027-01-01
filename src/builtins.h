@@ -111,10 +111,26 @@ void do_yield_at(query *q, unsigned int time_in_ms);
 // Makes sure a queue depth exists, growing the array if it does not.
 bool ensure_queuen(query *q, unsigned qnum);
 
-inline static void init_queuen(query *q)
+// findall/3 and findnsols/4 rebuild their result list from the queue
+// with end_list(), which dup_cells() - i.e. takes its OWN reference to
+// every managed blob. The queue's references (alloc_queuen ->
+// dup_cells) are then redundant and must be released, or the blob
+// outlives the query. Order matters: unshare only AFTER end_list() has
+// taken its refs, or the last one drops to zero and the list gets
+// built over freed strbufs.
+
+inline static void free_solns(cell *solns, pl_idx num_cells)
 {
-	qbuf *b = &q->queues[q->st.qnum];
-	TPL_free(b->queue);
+	for (cell *c = solns; num_cells--; c++)
+		unshare_cell(c);
+
+	TPL_free(solns);
+}
+
+inline static void clear_queuen(query *q, pl_idx qnum)
+{
+	qbuf *b = &q->queues[qnum];
+	free_solns(b->queue, b->qp);
 	b->queue = NULL;
 	b->qp = 0;
 }
@@ -130,13 +146,13 @@ inline static bool grab_queuen(query *q)
 		return false;
 
 	q->st.qnum++;
-	init_queuen(q);
+	clear_queuen(q, q->st.qnum);
 	return true;
 }
 
 inline static void drop_queuen(query *q)
 {
-	init_queuen(q);
+	clear_queuen(q, q->st.qnum);
 	q->st.qnum--;
 }
 
@@ -148,22 +164,6 @@ inline static pl_idx queuen_used(const query *q)
 inline static cell *get_queuen(query *q)
 {
 	return q->queues[q->st.qnum].queue;
-}
-
-// findall/3 and findnsols/4 rebuild their result list from the queue
-// with end_list(), which dup_cells() - i.e. takes its OWN reference to
-// every managed blob. The queue's references (alloc_queuen ->
-// dup_cells) are then redundant and must be released, or the blob
-// outlives the query. Order matters: unshare only AFTER end_list() has
-// taken its refs, or the last one drops to zero and the list gets
-// built over freed strbufs.
-
-inline static void free_solns(cell *solns, pl_idx num_cells)
-{
-	for (cell *c = solns; num_cells--; c++)
-		unshare_cell(c);
-
-	TPL_free(solns);
 }
 
 inline static cell *take_queuen(query *q)

@@ -276,6 +276,19 @@ int main(void)
 		pl_done(q);
 	}
 
+	// An exception out of a findall/3 frees the answers so far, there and then
+
+	pl_allocator_stats before, after;
+	pl_get_allocator_stats(&before);
+	pl_sub_query *held = NULL;
+	pl_query(pl, "catch(findall(Y-A, (between(1, 50000, X), Y is 2^70+X, atomic_concat(a_long_enough_atom_, X, A),"
+		" (X =:= 50000 -> throw(x) ; true)), _), x, true) ; true", &held, 0);
+	pl_get_allocator_stats(&after);
+	check("an exception frees a findall's answers", held && get_status(pl) && (after.current_bytes < before.current_bytes + 1000000));
+
+	if (held)
+		pl_done(held);
+
 	pl_destroy(pl);
 	pl_allocator_stats final_stats;
 	pl_get_allocator_stats(&final_stats);
