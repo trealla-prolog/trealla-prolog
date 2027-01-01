@@ -42,5 +42,6 @@
   ok   an unknown name is not found
   ok   bindings enumerate by name
   ok   names past the end are NULL
+  ok   an exception frees a findall's answers
 
 all checks passed (0 failures)
