@@ -456,11 +456,13 @@ static bool bif_gpio_chip_3(query *q)
 
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, s_chip_name));
+	CHECKED(tmp.val_off != ERR_IDX);
 
 	if (!unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx))
 		return false;
 
 	make_atom(&tmp, new_atom(q->pl, s_chip_label));
+	CHECKED(tmp.val_off != ERR_IDX);
 
 	if (!unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx))
 		return false;

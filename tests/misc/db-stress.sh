@@ -44,8 +44,9 @@ R_LO=2
 R_HI=6
 LIMIT=120       # hundredths: fail over 1.20x. Measured noise is <= 1.01x.
 
-PL=$(mktemp /tmp/db-stress-XXXXXX.pl)
-trap 'rm -f "$PL"' EXIT
+DIR=$(mktemp -d) || exit 1		# a suffix after a template's Xs is taken as it is on macOS
+trap 'rm -rf "$DIR"' EXIT
+PL=$DIR/db-stress.pl
 
 cat > "$PL" <<'PLEOF'
 :- dynamic(f/1).

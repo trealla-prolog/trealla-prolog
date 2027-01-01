@@ -297,6 +297,7 @@ static bool bif_sys_server_3(query *q)
 	if (fd == -2) {
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, strcmp(reason, "key_load_failed") ? certfile : keyfile));
+		CHECKED(tmp.val_off != ERR_IDX);
 		return throw_error(q, &tmp, q->st.cur_ctx, "ssl_error", reason);
 	}
 

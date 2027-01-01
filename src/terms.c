@@ -19,23 +19,19 @@ static bool accum_var(query *q, const cell *c, pl_ctx c_ctx)
 		return true;
 	}
 
-	sl_app(q->vars, e, (void*)(size_t)q->tab_idx);
+	if (!q->tabs || (q->tab_idx == q->tabs_size)) {
+		const size_t size = q->tabs ? q->tabs_size * 2 : INITIAL_VAR_TABLE_SIZE;
+		var_item *tabs = TPL_realloc(q->tabs, sizeof(var_item)*size);
 
-	if (!q->tabs) {
-		q->tabs_size = INITIAL_VAR_TABLE_SIZE;
-		q->tabs = TPL_malloc(sizeof(var_item)*q->tabs_size);
-
-		if (!q->tabs)
+		if (!tabs)
 			return false;
+
+		q->tabs = tabs;
+		q->tabs_size = size;
 	}
 
-	if (q->tab_idx == q->tabs_size) {
-		q->tabs_size *= 2;
-		q->tabs = TPL_realloc(q->tabs, sizeof(var_item)*q->tabs_size);
-
-		if (!q->tabs)
-			return false;
-	}
+	if (!sl_app(q->vars, e, (void*)(size_t)q->tab_idx))
+		return false;
 
 	q->tabs[q->tab_idx].val_off = c->val_off;
 	q->tabs[q->tab_idx].var_num = c->var_num;
@@ -152,7 +148,8 @@ static void collect_vars_internal(query *q, cell *p1, pl_idx p1_ctx, unsigned de
 	}
 }
 
-// Terms can share one table, each one's new variables from the tab_idx before its collect_vars_add()
+// Terms can share one table, each one's new variables from the tab_idx before its collect_vars_add(). Out of memory there
+// are variables missing, which alloc_failures() tells.
 
 void collect_vars_begin(query *q)
 {
@@ -160,7 +157,7 @@ void collect_vars_begin(query *q)
 	TPL_free(q->tabs);
 	q->tabs = NULL;
 	q->tabs_size = INITIAL_VAR_TABLE_SIZE;
-	ENSURE(q->vars = sl_create(NULL, NULL, NULL));
+	q->vars = sl_create(NULL, NULL, NULL);
 }
 
 void collect_vars_add(query *q, cell *p1, pl_ctx p1_ctx)
@@ -175,11 +172,13 @@ void collect_vars_end(query *q)
 	q->vars = NULL;
 }
 
-void collect_vars(query *q, cell *p1, pl_ctx p1_ctx)
+bool collect_vars(query *q, cell *p1, pl_ctx p1_ctx)
 {
+	const unsigned failures = alloc_failures();
 	collect_vars_begin(q);
 	collect_vars_add(q, p1, p1_ctx);
 	collect_vars_end(q);
+	return alloc_failures() == failures;
 }
 
 static bool has_vars_internal(query *q, cell *p1, pl_ctx p1_ctx, unsigned depth)

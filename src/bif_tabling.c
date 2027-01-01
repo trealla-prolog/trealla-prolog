@@ -505,7 +505,7 @@ static bool trie_walk(twalk *w, cell *c, pl_ctx ctx)
 
 static void trie_free(tnode *n);
 
-static tnode *trie_insert_(query *q, tnode **root, cell *c, pl_ctx ctx, bool *existed, bool *attvar, unsigned max_size, bool *restrained, uint64_t skip_mask, unsigned *num_vars)
+static tnode *trie_insert_(query *q, tnode **root, cell *c, pl_ctx ctx, bool *existed, bool *attvar, unsigned max_size, bool *restrained, uint64_t skip_mask, unsigned *num_vars, bool *oom)
 {
 	twalk w;
 	twalk_init(&w, q, root, true);
@@ -517,6 +517,7 @@ static tnode *trie_insert_(query *q, tnode **root, cell *c, pl_ctx ctx, bool *ex
 	if (attvar) *attvar = w.attvar;
 	if (restrained) *restrained = w.restrained;
 	if (num_vars) *num_vars = w.num_vars;
+	if (oom) *oom = w.oom;
 	twalk_done(&w);
 
 	if (!ok || !leaf) {
@@ -830,6 +831,7 @@ typedef struct {
 
 	tbl_susp *negs;
 	cell *caller_delays;
+	const query *q;				// whose it is, see tabling_forget_query()
 } tscc;
 
 // The variant tries, one for each module with tables, by its id: the same
@@ -2271,7 +2273,7 @@ static void tbl_publish(query *q, tbl_state *s, table *t)
 	bool existed = false, attvar = false, restrained = false;
 	tnode **root = tbl_variants_root(&sh->variants, t->m);
 	tnode *leaf = root ? trie_insert_(q, root, key, q->st.cur_ctx,
-		&existed, &attvar, 0, &restrained, 0, NULL) : NULL;
+		&existed, &attvar, 0, &restrained, 0, NULL, NULL) : NULL;
 
 	if (!leaf || leaf->value) {
 		release_lock(&sh->guard);
@@ -2516,7 +2518,10 @@ static bool tbl_note_reader(tbl_state *s, query *q)
 
 static void tbl_state_free(tbl_state *s);
 
-// Off the readers, and an engine's own tables go with it.
+static void tbl_reset_incomplete(tbl_state *s);
+
+// Off the readers, and an engine's own tables go with it. An SCC of q's still open is one it ran out of memory in, with none
+// for the library's cleanup to close it: the tables go back to fresh, or a later call would wait on them.
 
 void tabling_forget_query(query *q)
 {
@@ -2530,6 +2535,17 @@ void tabling_forget_query(query *q)
 			s->readers[i] = s->readers[--s->nreaders];
 			break;
 		}
+	}
+
+	while (s->scc_depth && (s->scc[s->scc_depth-1].q == q)) {
+		tbl_reset_incomplete(s);
+		tscc *top = &s->scc[--s->scc_depth];
+		tbl_image_free(top->caller_delays);
+		tbl_deps_free(top->deps);
+		tbl_deps_free(top->pdeps);
+
+		if (s->in_use)
+			s->in_use--;
 	}
 
 	if (q->is_engine) {
@@ -2861,14 +2877,16 @@ static bool bif_tbl_variant_table_4(query *q)
 		}
 	}
 
-	bool existed = false, attvar = false, restrained = false;
+	bool existed = false, attvar = false, restrained = false, oom = false;
 	unsigned num_vars = 0;
 	tnode **root = tbl_variants_root(&s->variants, m);
 	CHECKED(root);
 	tnode *leaf = trie_insert_(q, root, p1, p1_ctx, &existed, &attvar,
-		q->pl->tbl_max_subgoal_size, &restrained, 0, &num_vars);
+		q->pl->tbl_max_subgoal_size, &restrained, 0, &num_vars, &oom);
 
 	if (!leaf) {
+		CHECKED(!oom);
+
 		if (attvar)
 			return throw_error(q, p1, p1_ctx, "type_error", "free_variable");
 
@@ -3389,6 +3407,41 @@ static bool bif_tbl_moded_replace_2(query *q)
 	return true;
 }
 
+// An answer with what it holds, and room for it in t->cond if it's conditional: NULL, and nothing changed, if out of memory
+
+static tbl_ans *tbl_answer_new(query *q, table *t, tnode *leaf, cell *c, pl_ctx c_ctx, const tbl_delem *de, unsigned dn)
+{
+	if (dn && (t->n_cond == t->cond_cap)) {
+		unsigned ncap = t->cond_cap ? t->cond_cap * 2 : 8;
+		tbl_ans **tmp = TPL_realloc(t->cond, sizeof(tbl_ans*) * ncap);
+
+		if (!tmp)
+			return NULL;
+
+		t->cond = tmp;
+		t->cond_cap = ncap;
+	}
+
+	tbl_ans *a = TPL_calloc(1, sizeof(tbl_ans));
+
+	if (!a)
+		return NULL;
+
+	a->leaf = leaf;
+
+	// Item 5: the trie path IS the answer, so no second copy - except
+	// for a subsumptive table, whose trie deliberately omits the
+	// aggregated argument and so cannot reproduce it.
+
+	if ((dn && !(a->dl = tbl_dlist_new(de, dn))) || (t->agg_pos && !(a->image = tbl_image(q, c, c_ctx)))) {
+		TPL_free(a->dl);
+		TPL_free(a);
+		return NULL;
+	}
+
+	return a;
+}
+
 static bool bif_tbl_add_answer_2(query *q)
 {
 	tbl_state *s = tbl(q);
@@ -3416,11 +3469,13 @@ static bool bif_tbl_add_answer_2(query *q)
 	if (dterm && t->agg_pos)
 		return throw_error(q, p2, p2_ctx, "permission_error", "aggregate,conditional_answer");
 
-	bool existed = false, attvar = false, restrained = false;
+	bool existed = false, attvar = false, restrained = false, oom = false;
 	tnode *leaf = trie_insert_(q, &t->answers, p2, p2_ctx, &existed, &attvar,
-		q->pl->tbl_max_answer_size, &restrained, t->agg_mask, NULL);
+		q->pl->tbl_max_answer_size, &restrained, t->agg_mask, NULL, &oom);
 
 	if (!leaf) {
+		CHECKED(!oom);
+
 		if (attvar)
 			return throw_error(q, p2, p2_ctx, "type_error", "free_variable");
 
@@ -3434,7 +3489,7 @@ static bool bif_tbl_add_answer_2(query *q)
 	unsigned dn = 0, dcap = 0;
 
 	if (dterm)
-		CHECKED(tbl_delems_decode(dterm, &de, &dn, &dcap), TPL_free(de));
+		CHECKED(tbl_delems_decode(dterm, &de, &dn, &dcap), leaf->is_leaf = existed, TPL_free(de));
 
 	// A repeat is not new to consumers either way, but it can change the
 	// answer: an unconditional derivation settles a conditional answer,
@@ -3517,22 +3572,13 @@ static bool bif_tbl_add_answer_2(query *q)
 		return throw_error(q, p2, p2_ctx, "resource_error", "max_answers_for_subgoal");
 	}
 
+	// Without memory the answer isn't there, so its leaf mustn't say that it is: deriving it again would not add it
+
+	tbl_ans *a = tbl_answer_new(q, t, leaf, p2, p2_ctx, de, dn);
+	CHECKED(a, leaf->is_leaf = false, TPL_free(de));
 	t->n_answers++;
 
-	tbl_ans *a = TPL_calloc(1, sizeof(tbl_ans));
-	CHECKED(a, TPL_free(de));
-	a->leaf = leaf;
-
 	if (dn) {
-		if (t->n_cond == t->cond_cap) {
-			unsigned ncap = t->cond_cap ? t->cond_cap * 2 : 8;
-			tbl_ans **tmp = TPL_realloc(t->cond, sizeof(tbl_ans*) * ncap);
-			CHECKED(tmp, TPL_free(a), TPL_free(de));
-			t->cond = tmp;
-			t->cond_cap = ncap;
-		}
-
-		CHECKED(a->dl = tbl_dlist_new(de, dn), TPL_free(a), TPL_free(de));
 		a->aid = t->n_cond;
 		t->cond[t->n_cond++] = a;
 		t->n_condlive++;
@@ -3540,16 +3586,6 @@ static bool bif_tbl_add_answer_2(query *q)
 		t->n_uncond++;
 
 	TPL_free(de);
-
-	// Item 5: the trie path IS the answer, so no second copy - except
-	// for a subsumptive table, whose trie deliberately omits the
-	// aggregated argument and so cannot reproduce it.
-
-	if (t->agg_pos) {
-		a->image = tbl_image(q, p2, p2_ctx);
-		CHECKED(a->image);
-	}
-
 	a->is_new = true;
 
 	// Subsumption finds the stored value through this, and item 6 the
@@ -4234,6 +4270,20 @@ static bool bif_tbl_push_scc_1(query *q)
 		s->scc_max = nmax;
 	}
 
+	// Item 6 stage B: the leader's workers start with no delays, whatever
+	// its caller holds. Done here rather than per worker, where it would
+	// be one more goal on every fresh call.
+
+	const cell *d = tbl_delays_now(q, s);
+	cell *caller_delays = NULL;
+
+	if (d) {
+		CHECKED(caller_delays = TPL_malloc(sizeof(cell) * d->num_cells));
+		dup_cells(caller_delays, d, d->num_cells);
+
+		CHECKED(tbl_delays_build(q, NULL, NULL), tbl_image_free(caller_delays));
+	}
+
 	tscc *top = &s->scc[s->scc_depth++];
 	s->fresh_pending = false;
 	top->id = s->scc_next_id++;
@@ -4243,23 +4293,11 @@ static bool bif_tbl_push_scc_1(query *q)
 	top->pdeps = NULL;
 	top->deps_incomplete = false;
 	top->negs = NULL;			// item 6
-	top->caller_delays = NULL;
+	top->caller_delays = caller_delays;
+	top->q = q;
 	t->scc = top->id;
 	t->fresh_next = NULL;
 	s->in_use++;
-
-	// Item 6 stage B: the leader's workers start with no delays, whatever
-	// its caller holds. Done here rather than per worker, where it would
-	// be one more goal on every fresh call.
-
-	const cell *d = tbl_delays_now(q, s);
-
-	if (d) {
-		CHECKED(top->caller_delays = TPL_malloc(sizeof(cell) * d->num_cells));
-		dup_cells(top->caller_delays, d, d->num_cells);
-		CHECKED(tbl_delays_build(q, NULL, NULL));
-	}
-
 	return true;
 }
 
@@ -4515,16 +4553,8 @@ static bool bif_tbl_saw_exception_0(query *q)
 	return s->saw_exception;
 }
 
-static bool bif_tbl_reset_incomplete_0(query *q)
+static void tbl_reset_incomplete(tbl_state *s)
 {
-	tbl_state *s = tbl(q);
-	CHECKED(s);
-
-	(void)q;
-
-	if (!s->scc_depth)
-		return true;
-
 	tscc *rtop = &s->scc[s->scc_depth-1];
 
 	for (table *t = rtop->fresh_head; t; ) {
@@ -4577,6 +4607,16 @@ static bool bif_tbl_reset_incomplete_0(query *q)
 	}
 
 	s->saw_exception = false;
+}
+
+static bool bif_tbl_reset_incomplete_0(query *q)
+{
+	tbl_state *s = tbl(q);
+	CHECKED(s);
+
+	if (s->scc_depth)
+		tbl_reset_incomplete(s);
+
 	return true;
 }
 

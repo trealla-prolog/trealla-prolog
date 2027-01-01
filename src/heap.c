@@ -543,6 +543,8 @@ cell *append_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)
 	return tmp;
 }
 
+// -1 if it's a new one, or -2 if out of memory
+
 static int accum_slot(query *q, pl_ctx ctx, unsigned var_num, unsigned new_var_num)
 {
 	uint64_t buf;
@@ -551,11 +553,10 @@ static int accum_slot(query *q, pl_ctx ctx, unsigned var_num, unsigned new_var_n
 	if (q->vars && sl_get(q->vars, k, &vnbr))
 		return (unsigned)(size_t)vnbr;
 
-	if (!q->vars)
-		q->vars = var_map_create();
+	if (!q->vars && !(q->vars = var_map_create()))
+		return -2;
 
-	var_map_app(q->vars, k, (void*)(size_t)new_var_num);
-	return -1;
+	return var_map_app(q->vars, k, (void*)(size_t)new_var_num) ? -1 : -2;
 }
 
 static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx)
@@ -600,7 +601,9 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 					q->tmp_heap = save_tmp_heap;
 					q->tmphp = save_tmp_hp;
 					q->tmph_size = save_tmph_size;
-					CHECKED(c->tmp_attrs);
+
+					if (!c->tmp_attrs)
+						return false;
 				}
 			}
 		} else {
@@ -624,7 +627,8 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 
 				if (create_vars(q, 1) < 0)
 					return false;
-			}
+			} else if (var_num == -2)
+				return false;
 
 			if (!q->tab_idx) {
 				q->tab0_varno = var_num;
@@ -650,7 +654,9 @@ static bool copy_vars(query *q, cell *c, bool copy_attrs, cell *from, pl_ctx fro
 				q->tmp_heap = save_tmp_heap;
 				q->tmphp = save_tmp_hp;
 				q->tmph_size = save_tmph_size;
-				CHECKED(c->tmp_attrs);
+
+				if (!c->tmp_attrs)
+					return false;
 			}
 		}
 	}
@@ -851,6 +857,8 @@ cell *join_cycles(query *q, cell *c)
 	return c + 2;
 }
 
+// UINT_MAX if out of memory
+
 unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 {
 	q->vars = NULL;
@@ -862,7 +870,7 @@ unsigned rebase_term(query *q, cell *c, unsigned start_nbr, bool copy_attrs)
 			sl_destroy(q->vars);
 
 		q->vars = NULL;
-		return q->varno;
+		return UINT_MAX;
 	}
 
 	if (q->vars) {
@@ -1481,6 +1489,7 @@ cell *allocate_structure(query *q, const char *functor, const cell *c)
 	tmp->tag = TAG_INTERNED;
 	tmp->num_cells = 1;
 	tmp->val_off = new_atom(q->pl, functor);
+	if (tmp->val_off == ERR_IDX) return NULL;
 	tmp->flags = 0;
 	set_arity(tmp, 0);
 	append_structure(q, c);
@@ -1557,8 +1566,19 @@ cell *import_term(query *q, cell *c, pl_ctx c_ctx)
 	if (!tmp) return NULL;
 	dup_cells_by_ref(tmp, c, c_ctx, c->num_cells);
 	const frame *f = GET_CURR_FRAME();
-	rebase_term(q, tmp, f->actual_slots, false);
-	undo_on_backtrack(q, tmp, UNDO_CELLS);
+
+	if (rebase_term(q, tmp, f->actual_slots, false) == UINT_MAX) {
+		unshare_cells(tmp, tmp->num_cells);
+		TPL_free(tmp);
+		return NULL;
+	}
+
+	if (!undo_on_backtrack(q, tmp, UNDO_CELLS)) {
+		unshare_cells(tmp, tmp->num_cells);
+		TPL_free(tmp);
+		return NULL;
+	}
+
 	return tmp;
 }
 
@@ -1586,6 +1606,5 @@ cell *import_term_to_heap(query *q, cell *c, pl_ctx c_ctx)
 	if (!tmp) return NULL;
 	dup_cells_by_ref(tmp, c, c_ctx, c->num_cells);
 	const frame *f = GET_CURR_FRAME();
-	rebase_term(q, tmp, f->actual_slots, false);
-	return join_cycles(q, tmp);
+	return rebase_term(q, tmp, f->actual_slots, false) != UINT_MAX ? join_cycles(q, tmp) : NULL;
 }

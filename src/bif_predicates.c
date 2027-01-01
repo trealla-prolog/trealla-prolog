@@ -256,7 +256,7 @@ static bool bif_findnsols_4(query *q)
 			return unify(q, p3, p3_ctx, make_nil(), q->st.cur_ctx);
 
 		if (!grab_queuen(q))
-			return throw_error(q, p2, p2_ctx, "resource_error", "max_queues");
+			return throw_error(q, p2, p2_ctx, "resource_error", (q->st.qnum + 1) >= MAX_QUEUES ? "max_queues" : "memory");
 
 		cell *tmp;
 		pl_idx num_cells;
@@ -320,7 +320,7 @@ static bool bif_iso_findall_3(query *q)
 			return throw_error(q, p2, p2_ctx, "type_error", "callable");
 
 		if (!grab_queuen(q))
-			return throw_error(q, p2, p2_ctx, "resource_error", "max_queues");
+			return throw_error(q, p2, p2_ctx, "resource_error", (q->st.qnum + 1) >= MAX_QUEUES ? "max_queues" : "memory");
 
 		cell *tmp = prepare_call_body(q, CALL_NOSKIP, tmp2, p2, p2_ctx, 1+p1->num_cells+2);
 		CHECKED(tmp, drop_queuen(q));
@@ -403,8 +403,10 @@ static enum trial trial_unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ct
 	if (is_iso_atomic(p1) && is_iso_atomic(p2))		// binds nothing, so there is nothing to undo
 		return unify(q, p1, p1_ctx, p2, p2_ctx) ? TRIAL_UNIFIES : TRIAL_APART;
 
-	if (!push_choice(q) || q->did_throw)
+	if (!push_choice(q)) {
+		throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 		return TRIAL_THREW;
+	}
 
 	const bool was_hooked = q->run_hook;			// pending from an earlier unify(), whose binding stays
 	const pl_idx was_tp = q->before_hook_tp;
@@ -516,6 +518,7 @@ static bool bif_iso_notunifiable_2(query *q)
 	make_instr(&tmp2, g_unify_s, bif_iso_unify_2, 2, 0);
 	SET_OP(&tmp2, OP_XFX);
 	cell *tmp = prepare_call(q, CALL_NOSKIP, &tmp2, q->st.cur_ctx, p1->num_cells+p2->num_cells+4);
+	CHECKED(tmp);
 	pl_idx num_cells = 0;
 	tmp[num_cells++].num_cells += p1->num_cells+p2->num_cells;
 	num_cells += dup_cells_by_ref(tmp+num_cells, p1, p1_ctx, p1->num_cells);
@@ -2174,7 +2177,7 @@ static bool bif_iso_univ_2(query *q)
 			CHECKED(tmp);
 
 			if (is_cstring(tmp) && is_string(save_p2))
-				convert_to_literal(q->st.m, tmp);
+				CHECKED(convert_to_literal(q->st.m, tmp));
 
 			l = PROLOG_LIST_TAIL(l);
 			l = deref(q, l, l_ctx);
@@ -2201,8 +2204,9 @@ static bool bif_iso_univ_2(query *q)
 
 			cell save = *tmp2;
 			share_cell(tmp2);
-			convert_to_literal(q->st.m, tmp2);
+			const bool ok = convert_to_literal(q->st.m, tmp2);
 			unshare_cell(&save);
+			CHECKED(ok);
 		}
 
 		if (!is_interned(tmp2) && arity)
@@ -2324,8 +2328,7 @@ static cell *do_term_variables(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	frame *f = GET_CURR_FRAME();
 	q->varno = f->actual_slots;
-	collect_vars(q, p1, p1_ctx);
-	return collected_vars_list(q, 0);
+	return collect_vars(q, p1, p1_ctx) ? collected_vars_list(q, 0) : NULL;
 }
 
 static bool bif_iso_term_variables_2(query *q)
@@ -2358,6 +2361,7 @@ static bool bif_sys_free_variable_set_3(query *q)
 	GET_FIRST_ARG(p1,any);
 	GET_NEXT_ARG(p2,any);
 	GET_NEXT_ARG(p3,any);
+	const unsigned failures = alloc_failures();
 	collect_vars_begin(q);
 
 	while (is_compound(p1) && is_named(p1, g_caret_s) && (get_arity(p1) == 2)) {
@@ -2371,6 +2375,7 @@ static bool bif_sys_free_variable_set_3(query *q)
 	const unsigned from = q->tab_idx;
 	collect_vars_add(q, p1, p1_ctx);
 	collect_vars_end(q);
+	CHECKED(alloc_failures() == failures);
 	cell *tmp = collected_vars_list(q, from);
 	CHECKED(tmp);
 	cell *tmp2 = alloc_heap(q, tmp->num_cells);
@@ -2387,7 +2392,7 @@ static cell *do_term_singletons(query *q, cell *p1, pl_ctx p1_ctx)
 {
 	frame *f = GET_CURR_FRAME();
 	q->varno = f->actual_slots;
-	collect_vars(q, p1, p1_ctx);
+	if (!collect_vars(q, p1, p1_ctx)) return NULL;
 	const unsigned cnt = q->tab_idx;
 	unsigned cnt2 = 0;
 
@@ -2613,7 +2618,7 @@ static bool bif_iso_functor_3(query *q)
 	return unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
 }
 
-// The key of Name/Arity, interned, since a name built at run time can be a cstring atom.
+// The key of Name/Arity, interned, since a name built at run time can be a cstring atom: its name ERR_IDX if out of memory.
 
 cell pi_key(query *q, cell *pn, unsigned arity)
 {
@@ -2708,6 +2713,7 @@ static bool bif_iso_current_rule_1(query *q)
 		return ok && pn;
 
 	cell key = pi_key(q, pn, arity);
+	CHECKED(key.val_off != ERR_IDX);
 	predicate *pr = search_predicate(m, &key);
 
 	if (pr)
@@ -2724,10 +2730,10 @@ static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p
 {
 	pl_idx last_off = 0;
 	unsigned last_arity = 0;
-	sliter *iter;
+	sliter space, *iter;
 
 	if (!q->retry) {
-		iter = sl_first(m->index);
+		iter = sl_first(m->index, &space);
 	} else {
 		last_off = (pl_idx)q->st.uv1;
 		last_arity = (unsigned)q->st.uv2;
@@ -2736,7 +2742,7 @@ static bool search_functor(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell *p
 		last.num_cells = 1;
 		last.val_off = last_off;
 		set_arity(&last, last_arity);
-		iter = sl_find_key(m->index, &last);
+		iter = sl_find_key(m->index, &last, &space);
 	}
 
 	predicate *pr = NULL;
@@ -2835,6 +2841,7 @@ static bool bif_iso_current_predicate_1(query *q)
 
 		bool ok = search_functor(q, m, p1, p1_ctx, p2, p2_ctx) ? true : false;
 		cell *tmp = alloc_heap(q, 3);
+		CHECKED(tmp);
 		make_instr(tmp, g_slash_s, NULL, 2, 2);
 		tmp[1] = *p1;
 		tmp[2] = *p2;
@@ -2871,6 +2878,7 @@ static bool bif_iso_current_predicate_1(query *q)
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
 	tmp.val_off = intern_text(q->pl, p1);
+	CHECKED(tmp.val_off != ERR_IDX);
 	set_arity(&tmp, get_smallint(p2));
 	predicate *pr;
 
@@ -3027,6 +3035,7 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "os")) {
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, host_os()));
+		CHECKED(tmp.val_off != ERR_IDX);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "rationals")) {
 		cell tmp;
@@ -3129,10 +3138,12 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "version_git")) {
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, g_version));
+		CHECKED(tmp.val_off != ERR_IDX);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "compiled_at")) {
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, g_compiled_at));
+		CHECKED(tmp.val_off != ERR_IDX);
 		return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "argv")) {
 		if (g_avc >= g_ac)
@@ -3574,8 +3585,10 @@ static bool do_op(query *q, cell *p3, pl_ctx p3_ctx)
 	if (!m)
 		return throw_no_module(q);
 
+	const unsigned failures = alloc_failures();
 	const bool ok = set_op(m, C_STR(q, p3), specifier, pri);
 	prolog_unlock_mod(q->pl, m);
+	CHECKED(alloc_failures() == failures);
 
 	if (!ok)
 		return throw_error(q, p3, p3_ctx, "resource_error", "too_many_ops");
@@ -3670,7 +3683,7 @@ void out_printf(query *q, const char *fmt, ...)
 
 static bool bif_help_0(query *q)
 {
-	sliter *iter = sl_first(q->pl->help);
+	sliter space, *iter = sl_first(q->pl->help, &space);
 	builtins *fn;
 
 	while (sl_next(iter, (void**)&fn)) {
@@ -3735,6 +3748,7 @@ static bool bif_source_info_2(query *q)
 		return false;
 
 	cell key = pi_key(q, f, arity);
+	CHECKED(key.val_off != ERR_IDX);
 	predicate *pr = find_predicate(q->st.m, &key);
 
 	if (!pr || pr->is_dynamic)
@@ -3772,7 +3786,7 @@ static bool bif_help_1(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 		const char *functor = C_STR(q, p1);
-		sliter *iter = sl_find_key(q->pl->help, functor);
+		sliter space, *iter = sl_find_key(q->pl->help, functor, &space);
 		builtins *fn;
 
 		while (sl_next_key(iter, (void**)&fn)) {
@@ -3858,7 +3872,7 @@ static bool bif_help_2(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 		const char *functor = C_STR(q, p1);
-		sliter *iter = sl_find_key(q->pl->help, functor);
+		sliter space, *iter = sl_find_key(q->pl->help, functor, &space);
 		builtins *fn;
 
 		while (sl_next_key(iter, (void**)&fn)) {
@@ -3935,7 +3949,7 @@ static bool bif_module_help_1(query *q)
 	if (!m)
 		return false;
 
-	sliter *iter = sl_first(q->pl->help);
+	sliter space, *iter = sl_first(q->pl->help, &space);
 	builtins *fn;
 
 	while (sl_next(iter, (void**)&fn)) {
@@ -3967,7 +3981,7 @@ static bool bif_module_help_2(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 		const char *functor = C_STR(q, p1);
-		sliter *iter = sl_find_key(q->pl->help, functor);
+		sliter space, *iter = sl_find_key(q->pl->help, functor, &space);
 		builtins *fn;
 
 		while (sl_next_key(iter, (void**)&fn)) {
@@ -4022,7 +4036,7 @@ static bool bif_module_help_3(query *q)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
 		const char *functor = C_STR(q, p1);
-		sliter *iter = sl_find_key(q->pl->help, functor);
+		sliter space, *iter = sl_find_key(q->pl->help, functor, &space);
 		builtins *fn;
 
 		while (sl_next_key(iter, (void**)&fn)) {
@@ -4617,12 +4631,13 @@ static bool bif_load_text_2(query *q)
 	}
 
 	const uint32_t mid = m->id;
+	const unsigned failures = alloc_failures();
 
 	if (!is_module_gone(m, mid))
 		load_text(m, src, load_filename(q->st.m));
 
 	if (src_alloced) TPL_free((void*)src);	// FIX: free owned buffer
-	return loaded_into(q, m, mid, true);
+	return loaded_into(q, m, mid, failures, true);
 }
 
 // A predicate indicator is Name/Arity, an atom over a non-negative
@@ -5267,6 +5282,7 @@ static bool bif_sys_flag_cas_3(query *q)
 	else
 		return throw_error(q, p3, p3_ctx, "type_error", "flag_value");
 
+	CHECKED(!is_interned(&v) || (v.val_off != ERR_IDX));
 	cell zero, *cur = &zero;
 	make_int(&zero, 0);
 	prolog_lock(q->pl);
@@ -5294,8 +5310,9 @@ static bool bif_sys_flag_cas_3(query *q)
 	}
 
 	*val = v;
-	sl_set(q->pl->flagtab, k, val);
+	ok = sl_set(q->pl->flagtab, k, val);
 	prolog_unlock(q->pl);
+	CHECKED(ok, TPL_free(k); TPL_free(val));
 	return true;
 }
 
@@ -5642,8 +5659,12 @@ static bool secret_text(query *q, const char *name, cell *p1, pl_ctx p1_ctx, boo
 		return true;
 
 	if (!is_var(e->c)) {
-		make_atom(tmp, new_atom(q->pl, name));
-		e->c = tmp, e->c_ctx = q->st.cur_ctx;
+		const pl_idx off = new_atom(q->pl, name);
+
+		if (off != ERR_IDX) {
+			make_atom(tmp, off);
+			e->c = tmp, e->c_ctx = q->st.cur_ctx;
+		}
 	}
 
 	return false;
@@ -7127,6 +7148,7 @@ static bool bif_sys_load_ec_key_8(query *q)
 			skip++;
 
 		make_atom(&tmp, new_atom(q->pl, curve));
+		CHECKED(tmp.val_off != ERR_IDX, tls_cleanse(priv, sizeof(priv)));
 		ok = unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx)
 			&& (!private || unify_hex(q, p6, p6_ctx, priv + skip, privlen - skip))
 			&& unify_hex(q, p7, p7_ctx, pub, publen);
@@ -7604,6 +7626,8 @@ static bool throw_ssl_error(query *q, const char *op, const char *pred, const ch
 	make_atom(tmp+3, new_atom(q->pl, "crypto"));
 	make_atom(tmp+4, new_atom(q->pl, pred));
 	make_atom(tmp+5, new_atom(q->pl, msg));
+	CHECKED((tmp[1].val_off != ERR_IDX) && (tmp[2].val_off != ERR_IDX) && (tmp[3].val_off != ERR_IDX)
+		&& (tmp[4].val_off != ERR_IDX) && (tmp[5].val_off != ERR_IDX));
 	make_ref(tmp+6, var_num, q->st.cur_ctx);
 	cell *img = make_ball_image(q, tmp, q->st.cur_ctx);
 
@@ -7984,6 +8008,7 @@ static bool unavailable_25519(query *q, const char *name)
 {
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, name));
+	CHECKED(tmp.val_off != ERR_IDX);
 	return throw_error(q, &tmp, q->st.cur_ctx, "domain_error", "algorithm");
 }
 
@@ -8913,6 +8938,9 @@ static bool bif_sys_predicate_property_2(query *q)
 
 static bool append_indicator(query *q, pl_idx name, unsigned arity)
 {
+	if (name == ERR_IDX)
+		return false;
+
 	cell tmp[3];
 	make_instr(tmp, g_slash_s, NULL, 2, 2);
 	SET_OP(tmp, OP_YFX);
@@ -8929,7 +8957,7 @@ static bool bif_sys_builtin_indicators_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 	CHECKED(init_tmp_heap(q));
-	sliter *iter = sl_first(q->pl->biftab);
+	sliter space, *iter = sl_first(q->pl->biftab, &space);
 	builtins *ptr;
 
 	while (sl_next(iter, (void**)&ptr)) {
@@ -8943,7 +8971,7 @@ static bool bif_sys_builtin_indicators_1(query *q)
 	module *mods[] = { q->pl->system_m, q->pl->user_m };
 
 	for (unsigned i = 0; i < sizeof(mods)/sizeof(mods[0]); i++) {
-		iter = sl_first(mods[i]->index);
+		iter = sl_first(mods[i]->index, &space);
 		predicate *pr;
 
 		while (sl_next(iter, (void**)&pr)) {
@@ -9186,7 +9214,11 @@ static bool bif_sys_lt_3(query *q)
 
 	frame *f = GET_CURR_FRAME();
 	f->chgen = GET_CHOICE(cp)->gen;
-	cut(q);
+	const bool ok = cut(q);
+
+	if (!ok || q->did_throw)
+		return ok;
+
 	drop_barrier(q, cp);
 	return true;
 }
@@ -9327,6 +9359,7 @@ static bool bif_call_nth_2(query *q)
 
 	if (is_var(p2)) {
 		cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 6);
+		CHECKED(tmp);
 		pl_idx num_cells = p1->num_cells;
 		make_instr(tmp+num_cells++, g_sys_incr_s, bif_sys_incr_2, 2, 2);
 		GET_RAW_ARG(2,p2_raw);
@@ -9342,6 +9375,7 @@ static bool bif_call_nth_2(query *q)
 	}
 
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 7);
+	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_sys_ne_s, bif_sys_ne_2, 2, 2);
 	make_int(tmp+num_cells++, 1);
@@ -9573,7 +9607,7 @@ bool bif_iso_qualify_2(query *q)
 
 	if (is_cstring(p2)) {				// not in place, as it can be in a clause that other threads run
 		atom = *p2;
-		convert_to_literal(m, &atom);
+		CHECKED(convert_to_literal(m, &atom));
 		p2 = &atom;
 	}
 
@@ -9679,8 +9713,11 @@ static bool bif_use_module_1(query *q)
 	if (!is_atom(p1) && !is_compound(p1)) return false;
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
+	CHECKED(tmp);
 	module *m = running_module(q);
-	return loaded_into(q, m, q->st.mid, do_use_module_1(m, q->st.mid, tmp));
+	const unsigned failures = alloc_failures();
+	const bool ok = do_use_module_1(m, q->st.mid, tmp);
+	return loaded_into(q, m, q->st.mid, failures, ok);
 }
 
 static bool bif_use_module_2(query *q)
@@ -9690,8 +9727,11 @@ static bool bif_use_module_2(query *q)
 	GET_NEXT_ARG(p2,list_or_nil);
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_term_to_tmp(q, q->st.instr, q->st.cur_ctx);
+	CHECKED(tmp);
 	module *m = running_module(q);
-	return loaded_into(q, m, q->st.mid, do_use_module_2(m, q->st.mid, tmp));
+	const unsigned failures = alloc_failures();
+	const bool ok = do_use_module_2(m, q->st.mid, tmp);
+	return loaded_into(q, m, q->st.mid, failures, ok);
 }
 
 // The test create_predicate() refuses by: an ISO builtin, which nothing may declare.
@@ -9740,24 +9780,30 @@ typedef enum { DECL_OK, DECL_STATIC, DECL_NO_MEMORY } decl_result;
 
 static decl_result decl_one(query *q, module *m, cell *pn, unsigned arity, decl_kind kind, bool incremental)
 {
+	const unsigned failures = alloc_failures();
+
 	if (!end_text(q, &pn))
 		return DECL_NO_MEMORY;
 
 	if (kind == DECL_MULTIFILE)
-		return set_multifile_in_db(m, C_STR(q, pn), arity) ? DECL_OK : DECL_NO_MEMORY;
+		return set_multifile_in_db(m, C_STR(q, pn), arity) && (alloc_failures() == failures) ? DECL_OK : DECL_NO_MEMORY;
 
 	if (kind == DECL_DISCONTIGUOUS)
-		return set_discontiguous_in_db(m, C_STR(q, pn), arity) ? DECL_OK : DECL_NO_MEMORY;
+		return set_discontiguous_in_db(m, C_STR(q, pn), arity) && (alloc_failures() == failures) ? DECL_OK : DECL_NO_MEMORY;
 
 	// A static predicate with clauses stays static, as in the directive; a tabled one's clauses are its worker's
 
 	cell key = pi_key(q, pn, arity);
+
+	if (key.val_off == ERR_IDX)
+		return DECL_NO_MEMORY;
+
 	predicate *pr = find_predicate(m, &key);
 
 	if (pr && !pr->is_dynamic && pr->head && !pr->is_tabled)
 		return DECL_STATIC;
 
-	if (!(pr = set_dynamic_in_db(m, C_STR(q, pn), arity)))
+	if (!(pr = set_dynamic_in_db(m, C_STR(q, pn), arity)) || (alloc_failures() != failures))
 		return DECL_NO_MEMORY;
 
 	if (incremental)
@@ -9930,8 +9976,10 @@ static bool bif_meta_predicate_1(query *q)
 		if (!m)
 			return throw_no_module(q);
 
+		const unsigned failures = alloc_failures();
 		set_meta_predicate_in_db(m, lhs);
 		prolog_unlock_mod(q->pl, m);
+		CHECKED(alloc_failures() == failures);
 		p1 = deref(q, p1 + 1 + p1[1].num_cells, p1_ctx);
 		p1_ctx = q->latest_ctx;
 
@@ -9955,8 +10003,10 @@ static bool bif_meta_predicate_1(query *q)
 	if (!m)
 		return throw_no_module(q);
 
+	const unsigned failures = alloc_failures();
 	set_meta_predicate_in_db(m, p1);
 	prolog_unlock_mod(q->pl, m);
+	CHECKED(alloc_failures() == failures);
 	return true;
 }
 
@@ -9992,6 +10042,7 @@ static bool bif_prolog_load_context_2(query *q)
 	} else
 		return false;
 
+	CHECKED(off != ERR_IDX);
 	cell tmp;
 	make_atom(&tmp, off);
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
@@ -10380,10 +10431,7 @@ static bool bif_between_3(query *q)
 		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
 
 	if (cmp_int_cells(&tmp, p2) != 0) {
-		if (!push_choice(q)) {
-			unshare_cell(&tmp);
-			return false;
-		}
+		CHECKED(push_choice(q), unshare_cell(&tmp));
 	}
 
 	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
@@ -10863,7 +10911,7 @@ static bool bif_sys_current_ops_1(query *q)
 {
 	GET_FIRST_ARG(p1,var);
 	CHECKED(init_tmp_heap(q));
-	visit_ops(q->st.m, NULL, append_op, q);
+	CHECKED(visit_ops(q->st.m, NULL, append_op, q));
 	cell *l = end_list(q);
 	CHECKED(l);
 	return unify(q, p1, p1_ctx, l, q->st.cur_ctx);
@@ -10874,7 +10922,7 @@ static bool bif_sys_current_ops_2(query *q)
 	GET_FIRST_TEXT(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	CHECKED(init_tmp_heap(q));
-	visit_ops(q->st.m, C_STR(q, p1), append_op, q);
+	CHECKED(visit_ops(q->st.m, C_STR(q, p1), append_op, q));
 	cell *l = end_list(q);
 	CHECKED(l);
 	return unify(q, p2, p2_ctx, l, q->st.cur_ctx);

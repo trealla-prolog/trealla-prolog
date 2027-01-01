@@ -151,6 +151,7 @@ static void counter_sub(size_t *counter, size_t amount)
 typedef struct {
 	unsigned stripe;			// 0 = not yet picked
 	unsigned account;
+	unsigned failures;
 } alloc_thread;
 
 static pl_thread_local alloc_thread t_alloc;
@@ -296,8 +297,12 @@ static void update_peak(alloc_stripe *st, size_t current)
 
 static void count_failure(void)
 {
+	t_alloc.failures++;
 	counter_add(&s_stripes[my_stripe(&t_alloc)].failure_count, 1);
 }
+
+unsigned alloc_failures(void) { return t_alloc.failures; }
+void alloc_failures_forget(unsigned n) { t_alloc.failures = n; }
 
 static void header_set(allocation_header *header, size_t size, unsigned idx, unsigned account)
 {

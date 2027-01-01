@@ -41,6 +41,23 @@
 #include "history.h"
 #include "prolog.h"
 
+// What has been typed so far, with text after it. NULL, as it is lost, if out of memory.
+
+static char *add_typed(char *cmd, const char *text)
+{
+	const size_t n = cmd ? strlen(cmd) : 0, len = strlen(text);
+	char *tmp = TPL_realloc(cmd, n+len+1);
+
+	if (tmp)
+		memcpy(tmp+n, text, len+1);
+	else {
+		TPL_free(cmd);
+		fprintf(stderr, "Error: no memory, reading line\n");
+	}
+
+	return tmp;
+}
+
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -122,16 +139,12 @@ LOOP:
 	if ((line = readline(prompt)) == NULL)
 		return NULL;
 
-	if (cmd) {
-		size_t n = strlen(cmd), len = strlen(line);
-		cmd = TPL_realloc(cmd, n+len+1);
-		ENSURE(cmd);
-		memcpy(cmd+n, line, len+1);
-	} else {
-		cmd = TPL_strdup(line);
-	}
-
+	cmd = add_typed(cmd, line);
 	free(line);
+
+	if (!cmd)
+		goto LOOP;
+
 	const char *s = cmd;
 
 	for (;;) {
@@ -158,10 +171,9 @@ LOOP:
 		}
 
 		if (ch == 0) {
-			cmd = TPL_realloc(cmd, strlen(cmd)+1+1);
-			ENSURE(cmd);
-			strcat(cmd, "\n");
-			prompt = "";
+			if ((cmd = add_typed(cmd, "\n")) != NULL)
+				prompt = "";
+
 			goto LOOP;
 		}
 	}
@@ -386,16 +398,12 @@ LOOP:
 	if ((line = ic_readline(prompt)) == NULL)
 		return NULL;
 
-	if (cmd) {
-		size_t n = strlen(cmd), len = strlen(line);
-		cmd = TPL_realloc(cmd, n+len+1);
-		ENSURE(cmd);
-		memcpy(cmd+n, line, len+1);
-	} else {
-		cmd = TPL_strdup(line);
-	}
-
+	cmd = add_typed(cmd, line);
 	free(line);
+
+	if (!cmd)
+		goto LOOP;
+
 	const char *s = cmd;
 
 	for (;;) {
@@ -413,10 +421,9 @@ LOOP:
 		}
 
 		if (ch == 0) {
-			cmd = TPL_realloc(cmd, strlen(cmd)+1+1);
-			ENSURE(cmd);
-			strcat(cmd, "\n");
-			prompt = "";
+			if ((cmd = add_typed(cmd, "\n")) != NULL)
+				prompt = "";
+
 			goto LOOP;
 		}
 	}

@@ -130,6 +130,7 @@ static bool bif_posix_strptime_3(query *q)
 		return false;
 
 	cell *tmp = alloc_heap(q, 10);
+	CHECKED(tmp);
 	make_instr(tmp, g_tm_s, NULL, 9, 0);
 	pl_idx num_cells = 1;
 	make_int(tmp+num_cells++, tm.tm_sec);
@@ -186,6 +187,7 @@ static bool bif_posix_gmtime_2(query *q)
 		return 0;
 
 	cell *tmp = alloc_heap(q, 10);
+	CHECKED(tmp);
 	make_instr(tmp, g_tm_s, NULL, 9, 0);
 	pl_idx num_cells = 1;
 	make_int(tmp+num_cells++, tm.tm_sec);
@@ -220,6 +222,7 @@ static bool bif_posix_localtime_2(query *q)
 		return 0;
 
 	cell *tmp = alloc_heap(q, 10);
+	CHECKED(tmp);
 	make_instr(tmp, g_tm_s, NULL, 9, 0);
 	pl_idx num_cells = 1;
 	make_int(tmp+num_cells++, tm.tm_sec);
@@ -791,6 +794,7 @@ static bool bif_posix_file_type_2(query *q)
 
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, type));
+	CHECKED(tmp.val_off != ERR_IDX);
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 #else
 	POSIX_FILES_GUARD(q, p1, p1_ctx);

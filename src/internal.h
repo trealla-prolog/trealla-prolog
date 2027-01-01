@@ -1694,6 +1694,7 @@ struct load_ {
 	unsigned id;
 	unsigned *needs, num_needs;			// ids of those on pl->loads that it used what they read of, see load_end()
 	unsigned mark, seen;				// for all_needed() and needs_thread()
+	unsigned failures;					// alloc_failures() as it began, see load_oom()
 	int if_depth;
 	bool in_quad:1;						// consuming answer-description terms after '?- Query'
 	bool quad_recorded:1;				// at least one answer description seen for quad_query

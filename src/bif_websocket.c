@@ -658,6 +658,7 @@ static bool bif_sys_ws_read_4(query *q)
 	}
 
 	ws_unref(q->pl, ws);
+	CHECKED((op.val_off != ERR_IDX) && (!res.why || (data.val_off != ERR_IDX)), unshare_cell(&data));
 	bool ok = unify(q, p1, p1_ctx, &op, q->st.cur_ctx)
 		&& unify(q, p2, p2_ctx, &code, q->st.cur_ctx)
 		&& unify(q, p3, p3_ctx, &data, q->st.cur_ctx);
@@ -1177,6 +1178,7 @@ static bool bif_sys_ws_state_5(query *q)
 	cell mode, sub, c_sent, c_received;
 	make_atom(&mode, new_atom(q->pl, ws->is_server ? "server" : "client"));
 	make_atom(&sub, new_atom(q->pl, ws->subprotocol));
+	CHECKED(sub.val_off != ERR_IDX, ws_unref(q->pl, ws));
 	make_atom(&c_sent, sent ? g_true_s : g_false_s);
 	make_atom(&c_received, received ? g_true_s : g_false_s);
 	ws_unref(q->pl, ws);

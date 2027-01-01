@@ -39,6 +39,20 @@ static bool parser_oom(parser *p, const char *doing)
 	return false;
 }
 
+// Whether memory has run out in the load p is for, which ends it
+
+static bool load_ran_out(parser *p)
+{
+	if (!p->load || !load_oom(p->load))
+		return false;
+
+	if (!p->error_type)						// else it has been said
+		parser_oom(p, "loading file");
+
+	p->error = true;
+	return true;
+}
+
 char *slicedup(const char *s, size_t n)
 {
 	char *ptr = TPL_malloc(n+1);
@@ -589,7 +603,7 @@ static void consultall(parser *p, cell *l)
 		else {
 			char *s = C_STR(p, h);
 
-			if (!load_file(p->m, s, false, true))
+			if (!load_file(p->m, s, false, true) && !load_ran_out(p))
 				fprintf(stderr, "Error: file not found: '%s'\n", s);
 		}
 
@@ -887,14 +901,19 @@ static bool declares_iso_builtin(parser *p, cell *c_name, unsigned arity)
 	return true;
 }
 
-// For a directive or an expansion hook: prolog_load_context/2 gives p's module, whichever module asks
+// For a directive or an expansion hook: prolog_load_context/2 gives p's module, whichever module asks. Memory that runs
+// out in it is its own affair, not the load's, unless an exception ends a hook, as what it was to expand is lost.
 
-static void execute_loading(const parser *p, query *q, cell *goal, unsigned num_vars)
+static void execute_loading(const parser *p, query *q, cell *goal, unsigned num_vars, bool is_directive)
 {
 	const module *save = g_load_module;
+	const unsigned failures = alloc_failures();
 	g_load_module = p->m;
 	execute(q, goal, num_vars);
 	g_load_module = save;
+
+	if (is_directive || (!q->did_throw && !q->error))
+		alloc_failures_forget(failures);
 }
 
 // Runs a directive's goal, distinguishing a goal that raised from one
@@ -914,7 +933,7 @@ static bool goal_run_reporting(parser *p, cell *goal, bool *raised)
 		return false;
 	}
 
-	execute_loading(p, q, goal, p->cl->num_vars);
+	execute_loading(p, q, goal, p->cl->num_vars, true);
 	bool ok = (q->retry == QUERY_OK);
 
 	if (!ok)
@@ -942,7 +961,7 @@ static bool goal_run(parser *p, cell *goal)
 		return false;
 	}
 
-	execute_loading(p, q, goal, p->cl->num_vars);
+	execute_loading(p, q, goal, p->cl->num_vars, false);
 
 	if (q->retry != QUERY_OK) {
 		query_destroy(q);
@@ -1423,6 +1442,10 @@ static void quad_record(parser *p, cell *ad)
 
 	dst->tag = TAG_INTERNED;
 	dst->val_off = new_atom(p->pl, get_loaded(m, load_filename(m)));
+
+	if (dst->val_off == ERR_IDX)
+		make_atom(dst, g_nil_s);			// the load fails
+
 	dst->num_cells = 1;
 	dst++;
 
@@ -1889,7 +1912,8 @@ static bool directive_term(parser *p, cell *c)
 
 			if (is_compound(h) && is_atom(h+1) && !strcmp(C_STR(p, h), "desc")) {
 				cell *arg = h + 1;
-				ENSURE(desc = DUP_STRING(p, arg));
+				TPL_free(desc);
+				desc = DUP_STRING(p, arg);
 			}
 
 			p2 = PROLOG_LIST_TAIL(p2);
@@ -1912,9 +1936,8 @@ static bool directive_term(parser *p, cell *c)
 
 			for (unsigned i = 0; i < get_arity(p1); i++, arg += arg->num_cells) {
 				char *s = print_term_to_strbuf(&q, arg, p1_ctx, 0);
-				ENSURE(s);
 				if (i) SB_strcat(sb, ",");
-				SB_strcat(sb, s);
+				SB_strcat(sb, s ? s : "");
 				TPL_free(s);
 			}
 
@@ -1923,10 +1946,19 @@ static bool directive_term(parser *p, cell *c)
 		} else
 			dst = print_term_to_strbuf(&q, p1, p1_ctx, 0);
 
-		ENSURE(dst);
 		builtins *ptr = TPL_calloc(1, sizeof(builtins));
-		ENSURE(ptr);
-		ptr->name = TPL_strdup(C_STR(p, p1));
+		char *help_name = TPL_strdup(C_STR(p, p1));
+
+		if (!dst || !ptr || !help_name) {
+			TPL_free(desc);
+			TPL_free(dst);
+			TPL_free(ptr);
+			TPL_free(help_name);
+			parser_oom(p, "loading file");
+			return true;
+		}
+
+		ptr->name = help_name;
 		ptr->arity = get_arity(p1);
 		ptr->m = p->m;
 		ptr->desc = desc;
@@ -1951,7 +1983,12 @@ static bool directive_term(parser *p, cell *c)
 		ptr->help2 = dst;
 		ptr->iso = iso;
 		ptr->via_directive = true;
-		sl_app(p->pl->help, ptr->name, ptr);
+
+		if (!sl_app(p->pl->help, ptr->name, ptr)) {
+			ptrfree(NULL, ptr, NULL);
+			parser_oom(p, "loading file");
+			return true;
+		}
 
 		if (ptr->iso)
 			push_property(p->m, ptr->name, ptr->arity, "iso");
@@ -1972,7 +2009,7 @@ static bool directive_term(parser *p, cell *c)
 		}
 
 		if (!load_file(p->m, filename, true, false)) {
-			if (!p->do_read_term)
+			if (!load_ran_out(p) && !p->do_read_term)
 				fprintf(stderr, "Error: not found: %s:%d\n", filename, p->line_num);
 
 			TPL_free(filename);
@@ -2000,7 +2037,7 @@ static bool directive_term(parser *p, cell *c)
 		module *loaded_m = load_file(p->m, filename, false, false);
 
 		if (!loaded_m) {
-			if (!p->do_read_term)
+			if (!load_ran_out(p) && !p->do_read_term)
 				fprintf(stderr, "Error: not found: %s:%d\n", filename, p->line_num);
 
 			TPL_free(filename);
@@ -2073,7 +2110,7 @@ static bool directive_term(parser *p, cell *c)
 		module *tmp_m = p->load ? load_module(p, name, &is_loaded, &reload) : NULL;
 
 		if (!tmp_m) {
-			if (!p->do_read_term)
+			if (!load_ran_out(p) && !p->do_read_term)
 				fprintf(stderr, "Error: module creation failed: %s, %s:%d\n", name, get_loaded(p->m, load_filename(p->m)), p->line_num);
 
 			p->error = true;
@@ -3476,13 +3513,19 @@ static bool term_expansion_once(parser *p, module *m, bool *fixpoint)
 	check_error(q);
 	q->trace = false;
 	cell *tmp = alloc_heap(q, 1+c->num_cells+2);
+
+	if (!tmp) {
+		query_destroy(q);
+		return parser_oom(p, "expanding term");
+	}
+
 	unsigned num_cells = 0;
 	make_instr(tmp+num_cells++, g_term_expansion_s, NULL, 2, c->num_cells+1);
 	dup_cells(tmp+num_cells, c, c->num_cells);
 	num_cells += c->num_cells;
 	make_ref(tmp+num_cells++, p->cl->num_vars, 0);
 	make_end(tmp+num_cells);
-	execute_loading(p, q, tmp, p->cl->num_vars+1);
+	execute_loading(p, q, tmp, p->cl->num_vars+1, false);
 
 	// A builtin's error leaves retry at QUERY_OK, so it was taken as an expansion to an unbound term, and the load
 	// stopped with an instantiation error
@@ -3515,7 +3558,13 @@ static bool term_expansion_once(parser *p, module *m, bool *fixpoint)
 
 	strcat(src, "\n.");				// not glued on: the expansion may end in a symbol char, as the atom - does
 	parser *p2 = parser_create(p->m);
-	check_error(p2);
+
+	if (!p2) {
+		query_destroy(q);
+		TPL_free(src);
+		return parser_oom(p, "expanding term");
+	}
+
 	p2->srcptr = src;
 	p2->expand_dcg = true;		// a --> result gets translated (issue #1142)
 	tokenize(p2, false, false);
@@ -3824,7 +3873,7 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	}
 
 	process_clause(p2->m, p2->cl);
-	execute_loading(p, q, p2->cl->cells, p2->cl->num_vars);
+	execute_loading(p, q, p2->cl->cells, p2->cl->num_vars, false);
 	SB_free(s);
 	s_in_goal_expansion = false;
 
@@ -6264,6 +6313,10 @@ next_token:
 
 					if (p->expansion_raised) {
 						p->expansion_raised = false;
+
+						if (load_ran_out(p))
+							return 0;
+
 						p->end_of_term = true;
 						last_op = true;
 						last_num = false;
@@ -6312,6 +6365,9 @@ next_token:
 
 					p->cl->cidx = 0;
 				}
+
+				if (load_ran_out(p))
+					return 0;
 			}
 
 			p->end_of_term = true;

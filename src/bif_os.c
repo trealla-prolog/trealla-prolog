@@ -728,6 +728,7 @@ static bool bif_time_1(query *q)
 
 	bif_sys_timer_0(q);
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 4);
+	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
 	make_instr(tmp+num_cells++, g_sys_elapsed_s, bif_sys_elapsed_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
@@ -1895,6 +1896,7 @@ static bool bif_process_wait_3(query *q)
 		return false;
 
 	cell *tmp = alloc_heap(q, 2);
+	CHECKED(tmp);
 
 	if ( WIFSIGNALED(status)) {
 		int sig = WTERMSIG(status);

@@ -538,9 +538,16 @@ int main(int ac, char *av[])
 
 			goals[n_goals++] = av[i];
 		} else {
+			const unsigned failures = alloc_failures();
+
 			if (!pl_consult(pl, av[i]) && !get_halt(pl)) {
 				fflush(stdout);
-				fprintf(stderr, "Error: error(existence_error(source_sink,'%s'),consult/1)\n", av[i]);
+
+				if (alloc_failures() != failures)
+					fprintf(stderr, "Error: error(resource_error(memory),consult/1)\n");
+				else
+					fprintf(stderr, "Error: error(existence_error(source_sink,'%s'),consult/1)\n", av[i]);
+
 				pl_destroy(pl);
 				return 1;
 			}

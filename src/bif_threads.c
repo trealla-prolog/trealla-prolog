@@ -671,19 +671,20 @@ static int new_thread(prolog *pl)
 // query.h, toplevel.c, bif_os.c and bif_tabling.c used to reach as
 // threads[0]. It is pl->main_thread now rather than an array slot.
 
-void thread_initialize(prolog *pl)
+bool thread_initialize(prolog *pl)
 {
 	pl->threads = sl_create(NULL, NULL, NULL);
-	ENSURE(pl->threads);
-	int n = new_thread(pl);
-	ENSURE(n == 0);
-	thread *t = find_thread_by_id(pl, n);
-	ENSURE(t);
+	int n = pl->threads ? new_thread(pl) : -1;
+	thread *t = n == 0 ? find_thread_by_id(pl, n) : NULL;
+
+	if (!t)
+		return false;
+
 	pl->main_thread = t;
 	t->alertable = true;					// it runs as long as pl does
-	t->alias = TPL_strdup("main");
-	sl_app(pl->alias, t->alias, t);
 	t->is_detached = true;
+	t->alias = TPL_strdup("main");
+	return t->alias && sl_app(pl->alias, t->alias, t);
 }
 
 void thread_deinitialize(prolog *pl)
@@ -955,8 +956,7 @@ static bool do_send_message(query *q, unsigned chan, cell *c, pl_ctx c_ctx, bool
 
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
-	CHECKED(tmp);
-	rebase_term(q, tmp, 0, false);
+	CHECKED(tmp && (rebase_term(q, tmp, 0, false) != UINT_MAX));
 	CHECKED(queue_to_chan(t, tmp, q->my_chan, is_signal, false));
 	resume_thread(t);
 	return true;
@@ -1550,7 +1550,7 @@ static void *start_routine_thread_create(thread *t)
 	// Under the guard, as thread_property/2 reads how it ended under it (#1178).
 	acquire_lock(&t->guard);
 	t->ball = ball;
-	t->is_exception = t->q->did_unhandled_exception && t->ball;
+	t->is_exception = t->q->did_unhandled_exception || (t->q->oom && !t->q->halt);	// with no ball, it had no memory for one
 
 	// A goal that simply failed is not an exception and leaves no exit
 	// code, so without this join/2 could not tell it from success.
@@ -1636,6 +1636,22 @@ static void *start_routine_thread_create(thread *t)
 	release_lock(&t->guard);
 	retire_thread(t->pl, t);
     return 0;
+}
+
+// One that thread_create/3 couldn't start. retire_thread() puts t on the free list, where a *different* thread's
+// new_thread() can pop and start reusing it the moment the lock inside is released, so everything that still touches t
+// has to happen BEFORE that. This used to retire first, then kept writing into fields a concurrent thread_create/3 could
+// already own, which only bit under load.
+
+static void drop_unstarted(prolog *pl, thread *t)
+{
+	if (t->goal) { unshare_cells(t->goal, t->goal->num_cells); TPL_free(t->goal); t->goal = NULL; }
+	if (t->at_exit_goal) { unshare_cells(t->at_exit_goal, t->at_exit_goal->num_cells); TPL_free(t->at_exit_goal); t->at_exit_goal = NULL; }
+	if (t->q) query_destroy(t->q);
+	gvars_destroy(t);
+	thread_local_release(t);
+	t->q = NULL;
+	retire_thread(pl, t);
 }
 
 static bool bif_thread_create_3(query *q)
@@ -1745,9 +1761,10 @@ static bool bif_thread_create_3(query *q)
 
 	if (alias) {
 		t->alias = name;
-		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
+		CHECKED(sl_app(q->pl->alias, t->alias, t), drop_unstarted(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
+		CHECKED(tmp.val_off != ERR_IDX, drop_unstarted(q->pl, t));
 		unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;
@@ -1757,17 +1774,18 @@ static bool bif_thread_create_3(query *q)
 	}
 
 	THREAD_DEBUG DUMP_TERM(" - ", q->st.instr, q->st.cur_ctx, 1);
-	CHECKED(init_tmp_heap(q));
+	CHECKED(init_tmp_heap(q), drop_unstarted(q->pl, t));
 	cell *tmp = clone_goal_to_tmp(q, p1, p1_ctx);
-	CHECKED(tmp);
+	CHECKED(tmp, drop_unstarted(q->pl, t));
 	t->num_vars = rebase_term(q, tmp, 0, false);
+	CHECKED(t->num_vars != UINT_MAX, drop_unstarted(q->pl, t));
 	t->q = query_create_threaded(running_module(q));
-	CHECKED(t->q);
+	CHECKED(t->q, drop_unstarted(q->pl, t));
 	t->q->thread_ptr = t;
 	t->q->my_chan = n;
 	t->q->stack_limit = limit;
 	cell *tmp2 = TPL_calloc(1+tmp->num_cells+1+1, sizeof(cell));
-	CHECKED(tmp2);
+	CHECKED(tmp2, drop_unstarted(q->pl, t));
 	pl_idx num_cells = 0;
 	make_instr(tmp2+num_cells++, g_conjunction_s, bif_iso_conjunction_2, 2, tmp->num_cells+1);
 	num_cells += dup_cells(tmp2+num_cells, tmp, tmp->num_cells);
@@ -1782,15 +1800,17 @@ static bool bif_thread_create_3(query *q)
 	t->goal = tmp2;
 
 	if (at_exit_goal) {
-		CHECKED(init_tmp_heap(q));
+		CHECKED(init_tmp_heap(q), drop_unstarted(q->pl, t));
 		cell *tmp = clone_goal_to_tmp(q, at_exit_goal, at_exit_goal_ctx);
-		CHECKED(tmp);
+		CHECKED(tmp, drop_unstarted(q->pl, t));
 		t->at_exit_goal_num_vars = rebase_term(q, tmp, 0, false);
+		CHECKED(t->at_exit_goal_num_vars != UINT_MAX, drop_unstarted(q->pl, t));
 		t->at_exit_goal = TPL_calloc(tmp->num_cells+1, sizeof(cell));
-		CHECKED(t->at_exit_goal);
+		CHECKED(t->at_exit_goal, drop_unstarted(q->pl, t));
 		dup_cells(t->at_exit_goal, tmp, tmp->num_cells);
 	}
 
+	CHECKED(load_inherit(t), drop_unstarted(q->pl, t));
 	pthread_attr_t sa;
 	pthread_attr_init(&sa);
 
@@ -1824,31 +1844,33 @@ static bool bif_thread_create_3(query *q)
 		g_atom_pins++;					// text of an atom is read without a lock
 
 	q->pl->is_multithreaded = true;
-	load_inherit(t);
 	t->q->inherited = inherit_capture(q);	// made inside with_output_to/2, it writes into that as in SWI
 
 	if (pthread_create((pthread_t*)&t->id, &sa, (void*)start_routine_thread_create, (void*)t) != 0) {
-		// retire_thread() puts t on the free list, where a *different*
-		// thread's new_thread() can pop and start reusing it the moment
-		// the lock inside is released. Everything that still touches t
-		// - freeing goal/at_exit_goal, destroying t->q, dropping the
-		// alias - has to happen BEFORE that, not after: this used to
-		// retire first, then kept writing into fields a concurrent
-		// thread_create/3 could already own. Only bit under load
-		// (pthread_create has to actually fail) and only with a second
-		// thread racing to grab the slot, which is why it looked like a
-		// skynet-scale crash rather than a use-after-free.
-		if (t->goal) { unshare_cells(t->goal, t->goal->num_cells); TPL_free(t->goal); t->goal = NULL; }
-		if (t->at_exit_goal) { unshare_cells(t->at_exit_goal, t->at_exit_goal->num_cells); TPL_free(t->at_exit_goal); t->at_exit_goal = NULL; }
-		query_destroy(t->q);
-		gvars_destroy(t);
-		thread_local_release(t);
-		t->q = NULL;
-		retire_thread(q->pl, t);
+		drop_unstarted(q->pl, t);
 		return throw_error(q, p1, p1_ctx, "system_error", "pthread_create");
 	}
 
 	return true;
+}
+
+// The ball that ended t, in this query: a plain copy keeps its variables numbered against the dead thread's frames
+
+static cell *import_thread_ball(query *q, const thread *t)
+{
+	if (t->ball)
+		return import_term_to_heap(q, t->ball, q->st.cur_ctx);
+
+	cell *tmp = alloc_heap(q, 6);
+	if (!tmp) return NULL;
+	make_instr(tmp, g_error_s, NULL, 2, 5);
+	make_instr(tmp+1, new_atom(q->pl, "resource_error"), NULL, 1, 1);
+	make_atom(tmp+2, new_atom(q->pl, "memory"));
+	make_instr(tmp+3, g_slash_s, NULL, 2, 2);
+	SET_OP(tmp+3, OP_YFX);
+	make_atom(tmp+4, new_atom(q->pl, "thread_create"));
+	make_int(tmp+5, 3);
+	return tmp;
 }
 
 static bool bif_thread_join_2(query *q)
@@ -1922,9 +1944,8 @@ static bool bif_thread_join_2(query *q)
 
 	bool ok;
 
-	if (t->is_exception && t->ball) {
-		// Import the detached ball into this query first: a plain copy keeps its variables numbered against the dead thread's frames.
-		cell *ball = import_term_to_heap(q, t->ball, q->st.cur_ctx);
+	if (t->is_exception) {
+		cell *ball = import_thread_ball(q, t);
 		CHECKED(ball);
 		cell *tmp = alloc_heap(q, 1+ball->num_cells);
 		CHECKED(tmp);
@@ -2011,15 +2032,15 @@ bool do_signal(query *q, void *thread_ptr)
 	release_lock(&t->guard);
 	THREAD_DEBUG DUMP_TERM("do_signal", m->c, q->st.cur_ctx, 0);
 	cell *c = import_term_to_heap(q, m->c, q->st.cur_ctx);
-	CHECKED(c);
 	unshare_cells(m->c, m->c->num_cells);	// FIX: release cell refs (was leaked)
 	TPL_free(m);
+	CHECKED(c);
 	// The engine delivers this before running q->st.instr, so the handler
 	// returns to that goal, not past it: make_call() skipped it, and any
 	// signal, even true, could wreck the thread it interrupted.
 
 	cell *tmp = prepare_call(q, CALL_NOSKIP, c, q->st.cur_ctx, 1);
-	ENSURE(tmp);
+	CHECKED(tmp);
 	make_call_redo(q, tmp+c->num_cells);
 	q->st.instr = tmp;
 	return true;
@@ -2134,6 +2155,12 @@ static bool cancel_and_join(pthread_t id, uint64_t deadline)
 	pthread_cancel(id);
 
 	struct join_ctx_ *ctx = TPL_malloc(sizeof(*ctx));
+
+	if (!ctx) {
+		pthread_join(id, NULL);
+		return true;
+	}
+
 	*ctx = (struct join_ctx_){ .id = id, .done = false };
 	pthread_t joiner;
 
@@ -2268,9 +2295,10 @@ static bool bif_thread_self_1(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, (int)t->chan);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -2320,8 +2348,7 @@ static bool bif_thread_exit_1(query *q)
 	dup_cells_by_ref(exited+1, p1, p1_ctx, p1->num_cells);
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = clone_whole_to_tmp(q, exited, q->st.cur_ctx);
-	CHECKED(tmp);
-	rebase_term(q, tmp, 0, false);
+	CHECKED(tmp && (rebase_term(q, tmp, 0, false) != UINT_MAX));
 	cell *tmp2 = TPL_malloc(tmp->num_cells * sizeof(cell));
 	CHECKED(tmp2);
 	dup_cells(tmp2, tmp, tmp->num_cells);
@@ -2365,9 +2392,8 @@ static cell *make_thread_status(query *q, thread *t)
 		if (!(tmp = alloc_heap(q, 2))) return NULL;
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
 		make_atom(tmp+1, new_atom(q->pl, "running"));
-	} else if (t->is_exception && t->ball) {
-		// Imported, as thread_join/2 does: the ball's variables are numbered from 0, which are this frame's own.
-		cell *ball = import_term_to_heap(q, t->ball, q->st.cur_ctx);
+	} else if (t->is_exception) {
+		cell *ball = import_thread_ball(q, t);
 		if (!ball || !(tmp = alloc_heap(q, 2+ball->num_cells))) return NULL;
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1+ball->num_cells);
 		make_instr(tmp+1, new_atom(q->pl, "exception"), NULL, 1, ball->num_cells);
@@ -2489,9 +2515,10 @@ static bool do_thread_property_pin_property(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -2588,9 +2615,10 @@ static bool do_thread_property_wild(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -2740,6 +2768,7 @@ static bool bif_message_queue_create_2(query *q)
 		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
+		CHECKED(tmp.val_off != ERR_IDX, unwind_thread(q->pl, t));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;
@@ -2857,9 +2886,10 @@ static bool do_message_queue_property_pin_property(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -2936,9 +2966,10 @@ static bool do_message_queue_property_wild(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -3001,6 +3032,7 @@ static bool bif_mutex_create_2(query *q)
 		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
+		CHECKED(tmp.val_off != ERR_IDX, unwind_thread(q->pl, t));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	} else {
 		cell tmp;
@@ -3260,9 +3292,10 @@ static bool do_mutex_property_pin_property(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}
@@ -3352,9 +3385,10 @@ static bool do_mutex_property_wild(query *q)
 
 	cell tmp;
 
-	if (t->alias)
+	if (t->alias) {
 		make_atom(&tmp, new_atom(q->pl, t->alias));
-	else {
+		CHECKED(tmp.val_off != ERR_IDX);
+	} else {
 		make_int(&tmp, q->st.v1);
 		tmp.flags |= FLAG_INT_THREAD;
 	}

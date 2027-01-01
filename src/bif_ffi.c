@@ -360,9 +360,12 @@ static bool register_struct(prolog *pl, const char *name, unsigned arity, const 
 
 	foreign_struct *old;
 
-	if (!sl_get(pl->fortab, name, (void*)&old))
-		sl_app(pl->fortab, ptr->name, ptr);
-	else if (sl_replace(pl->fortab, name, old, ptr->name, ptr))
+	if (!sl_get(pl->fortab, name, (void*)&old)) {
+		if (!sl_app(pl->fortab, ptr->name, ptr)) {
+			TPL_free(ptr);
+			return false;
+		}
+	} else if (sl_replace(pl->fortab, name, old, ptr->name, ptr))
 		TPL_free(old);
 	else {
 		TPL_free(ptr);
@@ -979,7 +982,7 @@ static void precompile_cif(ffi_entry *e)
 
 static ffi_entry *find_ffi_entry(prolog *pl, pl_idx key, unsigned arity, bool evaluable)
 {
-	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)key);
+	sliter space, *iter = sl_find_key(pl->biftab, (void*)(size_t)key, &space);
 	builtins *ptr;
 
 	while (sl_next_key(iter, (void**)&ptr)) {
@@ -1057,18 +1060,22 @@ static bool register_ffi(prolog *pl, const char *name, unsigned arity, void *fn,
 			fprintf(stderr, "Warning: foreign %s %s/%u: the builtin of that name and arity is called instead\n",
 				evaluable ? "function" : "predicate", name, own_arity);
 
+		const bool ahead = !evaluable && found && found_evaluable;
+
+		if (!(ahead ? sl_set(pl->biftab, (void*)(size_t)key, ptr) : sl_app(pl->biftab, (void*)(size_t)key, ptr))) {
+			TPL_free(e->args);
+			TPL_free((void*)ptr->ret_name);
+			TPL_free(e);
+			return false;
+		}
+
 		e->next = g_ffi_entries;
 		g_ffi_entries = e;
 
-		if (!evaluable && found && found_evaluable) {
+		if (ahead)
 			e->twin = first;
-			sl_set(pl->biftab, (void*)(size_t)key, ptr);
-		} else {
-			sl_app(pl->biftab, (void*)(size_t)key, ptr);
-
-			if (evaluable && !same && found && !found_evaluable && first->ffi)
-				((ffi_entry*)first)->twin = ptr;
-		}
+		else if (evaluable && !same && found && !found_evaluable && first->ffi)
+			((ffi_entry*)first)->twin = ptr;
 	}
 
 	return true;
@@ -2616,6 +2623,7 @@ static bool bif_foreign_callback_4(query *q)
 			return throw_error(q, cm, cm_ctx, "type_error", "atom");
 
 		mod = intern_text(q->pl, cm);
+		CHECKED(mod != ERR_IDX);
 		g = deref(q, g+2, g_ctx);
 		g_ctx = q->latest_ctx;
 	}
@@ -2685,8 +2693,11 @@ static bool bif_foreign_callback_4(query *q)
 	make_atom(staged+1, mod);
 	copy_cells_by_ref(staged+2, g, g_ctx, nc);
 
-	if (is_cstring(g))
-		make_atom(staged+2, intern_text(q->pl, g));
+	if (is_cstring(g)) {
+		const pl_idx name = intern_text(q->pl, g);
+		CHECKED(name != ERR_IDX, TPL_free(staged));
+		make_atom(staged+2, name);
+	}
 
 	cell *tmp = clone_term_to_tmp(q, staged, q->st.cur_ctx);
 	TPL_free(staged);
@@ -2696,10 +2707,8 @@ static bool bif_foreign_callback_4(query *q)
 		return throw_error(q, g, g_ctx, "representation_error", "cyclic_term");
 	}
 
-	if (tmp) {
-		cb->num_vars = rebase_term(q, tmp, 0, false);
+	if (tmp && ((cb->num_vars = rebase_term(q, tmp, 0, false)) != UINT_MAX))
 		cb->goal = TPL_malloc(sizeof(cell) * tmp->num_cells);
-	}
 
 	if (!cb->goal) {
 		TPL_free(cb);
@@ -2829,7 +2838,10 @@ static bool bif_foreign_struct_2(query *q)
 	CHECKED(init_tmp_heap(q));
 	cell *tmp = copy_term_to_tmp(q, q->st.instr, q->st.cur_ctx, false);
 	CHECKED(tmp);
-	return do_foreign_struct(q->st.m, tmp);
+	const unsigned failures = alloc_failures();
+	const bool ok = do_foreign_struct(q->st.m, tmp);
+	CHECKED(alloc_failures() == failures);
+	return ok;
 }
 
 static bool bif_use_foreign_module_2(query *q)
@@ -2844,7 +2856,11 @@ static bool bif_use_foreign_module_2(query *q)
 	cell *tmp = copy_term_to_tmp(q, q->st.instr, q->st.cur_ctx, false);
 	CHECKED(tmp);
 
-	if (!do_use_foreign_module(q->st.m, tmp, false)) {
+	const unsigned failures = alloc_failures();
+	const bool ok = do_use_foreign_module(q->st.m, tmp, false);
+	CHECKED(alloc_failures() == failures);
+
+	if (!ok) {
 		pl_idx why = new_atom(q->pl, do_dlopen_error());
 
 		if (why == ERR_IDX)
@@ -3247,6 +3263,7 @@ static bool bif_sys_pointer_to_struct_3(query *q)
 	size_t nheld = 0, at = 0;
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, sptr->name));
+	CHECKED(tmp.val_off != ERR_IDX, TPL_free(held));
 	bool ok = allocate_list(q, &tmp);
 
 	for (unsigned k = 0; ok && (k < sptr->arity); k++) {

@@ -8,6 +8,7 @@
 // cap would instead fail whatever allocation happened to come first.
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +36,10 @@ static const char *g_goals[] = {
 static size_t g_lo, g_hi, g_cap;
 static int g_errno;		// what a malloc that works leaves in errno, as it may
 static int g_resize;		// whether a realloc may work where a malloc of its size fails
-static int g_kth;		// fail only this allocation of 1000 bytes up, counted from an allocation of KTH_ON bytes to one of KTH_OFF
+static int g_kth;		// fail only this allocation of g_least bytes up, counted from an allocation of KTH_ON bytes to one of KTH_OFF
+static size_t g_least = 1000;
 static bool g_counting;
+static long g_nth, g_seen;	// fail only the g_nth allocation of any size, with g_seen the count so far
 
 #define KTH_ON 2000000
 #define KTH_OFF 4000000
@@ -45,6 +48,9 @@ static bool g_counting;
 
 static bool fails(size_t size)
 {
+	if (g_nth)
+		return ++g_seen == g_nth;
+
 	if (g_cap) {
 		pl_allocator_stats st;
 		pl_get_allocator_stats(&st);
@@ -57,7 +63,7 @@ static bool fails(size_t size)
 			return false;
 		}
 
-		return g_counting && (size >= 1000) && !--g_kth;
+		return g_counting && (size >= g_least) && !--g_kth;
 	}
 
 	return g_hi && (size >= g_lo) && (size <= g_hi);
@@ -203,7 +209,12 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 // one, y, or a memory error, m. Many took a failed step's leavings for its result, and reading one ended the program, or
 // a text came back empty or cut short, and copying one ended the program.
 
-#define KTH_SRC ":- dynamic([n/5, x/3, w/2]).\n" \
+#define KTH_SRC ":- dynamic([n/5, x/3, w/2, i/2]).\n" \
+	":- use_module(library(tabling)).\n" \
+	":- table(path/2).\n" \
+	"path(X, Y) :- edge(X, Y).\n" \
+	"path(X, Y) :- path(X, Z), edge(Z, Y).\n" \
+	"edge(1, 2). edge(2, 3). edge(3, 1).\n" \
 	"on :- _ is 1<<16000080.\n" \
 	"off :- _ is 1<<32000080.\n" \
 	":- A is 7^8000, B is 3^7000, R is A rdiv 3^14000, S is R + 1 rdiv 5^900, number_codes(A, T), assertz(n(A,B,R,S,T)).\n" \
@@ -251,11 +262,18 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 	"g(41, V) :- x(_,L,_), sort(L, V).\n" \
 	"g(42, V) :- x(A,_,_), catch(atom_length(f(A), _), error(_, _), V = ok).\n" \
 	"g(43, V) :- x(A,_,_), catch(open(A, read, _), error(_, _), V = ok).\n" \
+	"g(44, V) :- retractall(i(_,_)), forall(between(1, 60, I), (J is I mod 7, assertz(i(I,J)))), i(30, _),\n" \
+	"  forall(between(61, 70, I), (J is I mod 9, assertz(i(I,J)))), findall(I-J, ((I = 65 ; J = 3), i(I,J)), V).\n" \
+	"g(45, V) :- abolish_all_tables, findall(Y, path(1, Y), L), sort(L, V).\n" \
+	"g(46, A-B) :- engine_create(X, member(X, [1,2]), E), engine_next(E, A), engine_next(E, B), engine_destroy(E).\n" \
+	"g(47, V) :- bb_put(oom_key, one), bb_put(oom_key, two), bb_get(oom_key, V).\n" \
+	"g(48, V) :- findall(X, catch(member(X, [a,b]), _, fail), L), length(L, N), V = N-L.\n" \
 	"right(I) :- g(I, V), assertz(w(I, V)).\n" \
 	"t(I) :- catch(( on, g(I, V), off, w(I, W), ( V == W -> write(y) ; write(wrong) ) ), error(E, _),\n" \
 	"  ( off, ( E == resource_error(memory) -> write(m) ; write(E) ) )).\n"
 
-#define KTH_GOALS 43
+#define KTH_GOALS 48
+#define KTH_SMALL 44		// from this goal on an allocation of any size fails
 
 static bool each_fails(int goal)
 {
@@ -268,6 +286,7 @@ static bool each_fails(int goal)
 		return false;
 
 	set_dump_vars(pl, 0);
+	g_least = goal >= KTH_SMALL ? 1 : 1000;
 
 	for (bool tripped = true; tripped && (tries < 1000); tries++) {
 		pl_sub_query *subq = NULL;
@@ -302,6 +321,119 @@ static bool each_fails(int goal)
 
 	fprintf(stderr, "oom: goal %d: expected y or m each time in %d, got %zu then \"%.100s\", %zu bytes leaked\n",
 		goal, tries - 1, strspn(out, "my"), out + strspn(out, "my"), leaked);
+	return false;
+}
+
+// A program loaded, or an instance created, with an allocation of any size failing: it works, or says it failed and then
+// works when done again. Loading could end the program, or leave clauses out.
+
+#define LOAD_SRC ":- module(oom_load, [load_check/0]).\n" \
+	":- use_module(library(lists)).\n" \
+	":- op(700, xfx, ===>).\n" \
+	":- dynamic(seen/1).\n" \
+	":- discontiguous(p/1).\n" \
+	":- initialization(assertz(seen(init))).\n" \
+	"term_expansion(gen(N), [q(N), q(M)]) :- M is N+1.\n" \
+	"gen(1). gen(3).\n" \
+	"p(1).\n" \
+	"r(a ===> b, \"text\", 'an atom longer than a cell has room for').\n" \
+	"p(2) :- \\+ fail, ( true -> true ; fail ).\n" \
+	"ab --> [a], ab.\n" \
+	"ab --> [b].\n" \
+	"load_check :- findall(X, p(X), [1,2]), findall(X, q(X), [1,2,3,4]), findall(X, seen(X), [init]), phrase(ab, [a,a,b]),\n" \
+	"  r(a ===> B, T, A), B == b, length(T, 4), atom_length(A, 39), append([1], [2], [1,2]).\n"
+
+#define LOAD_TRIES 300
+#define CREATE_TRIES 30
+
+static bool load_works(prolog *pl)
+{
+	pl_sub_query *subq = NULL;
+	const bool ok = pl_query(pl, "oom_load:load_check.", &subq, 0) && get_status(pl);
+
+	if (subq)
+		pl_done(subq);
+
+	return ok;
+}
+
+static bool load(prolog *pl, long nth)
+{
+	g_seen = 0;
+	g_nth = nth;
+	const bool ok = pl_consult_text(pl, LOAD_SRC, strlen(LOAD_SRC), "oom_load");
+	g_nth = 0;
+	return ok;
+}
+
+static prolog *create(long nth)
+{
+	g_seen = 0;
+	g_nth = nth;
+	prolog *pl = pl_create();
+	g_nth = 0;
+	return pl;
+}
+
+static const char *load_fails(long *at)
+{
+	prolog *pl = create(LONG_MAX);
+	const long creating = g_seen;
+
+	if (!pl)
+		return "no instance";
+
+	set_dump_vars(pl, 0);
+
+	if (!load(pl, LONG_MAX) || !load_works(pl))
+		return "the program doesn't load";
+
+	const long loading = g_seen;
+
+	for (long nth = *at = 1; nth <= loading; *at = nth += loading / LOAD_TRIES + 1) {
+		const bool ok = load(pl, nth);
+
+		if (ok && !load_works(pl))
+			return "loaded with no error, but not all there";
+
+		if (!ok && (!load(pl, 0) || !load_works(pl)))
+			return "couldn't be loaded after a failed load";
+	}
+
+	pl_destroy(pl);
+
+	for (long nth = *at = 1; nth <= creating; *at = nth += creating / CREATE_TRIES + 1) {
+		if ((pl = create(nth)) != NULL)
+			return "an instance short of memory was given";
+	}
+
+	return NULL;
+}
+
+static bool load_survives(void)
+{
+	pl_allocator_stats before, after;
+	pl_get_allocator_stats(&before);
+	int saved = dup(1), saved_err = dup(2);
+
+	if ((saved < 0) || (saved_err < 0) || !freopen(TMPFILE, "w+", stdout))
+		return false;
+
+	dup2(fileno(stdout), 2);		// each failure is reported, on stderr
+	long at = 0;
+	const char *wrong = load_fails(&at);
+	fflush(stdout);
+	dup2(saved, 1);
+	close(saved);
+	dup2(saved_err, 2);
+	close(saved_err);
+	clearerr(stdout);
+	pl_get_allocator_stats(&after);
+
+	if (!wrong && (after.current_bytes == before.current_bytes))
+		return true;
+
+	fprintf(stderr, "oom: loading, allocation %ld: %s, %zu bytes leaked\n", at, wrong ? wrong : "done", after.current_bytes - before.current_bytes);
 	return false;
 }
 
@@ -374,6 +506,9 @@ int main(void)
 		if (!each_fails(i))
 			return 1;
 	}
+
+	if (!load_survives())
+		return 1;
 
 	remove(TMPFILE);
 

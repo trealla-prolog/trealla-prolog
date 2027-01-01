@@ -26,10 +26,9 @@ static cell *engine_detach_term(query *q, cell *c, pl_ctx c_ctx)
 
 	cell *tmp = clone_whole_to_tmp(q, c, c_ctx);
 
-	if (!tmp)
+	if (!tmp || (rebase_term(q, tmp, 0, false) == UINT_MAX))
 		return NULL;
 
-	rebase_term(q, tmp, 0, false);
 	cell *img = TPL_malloc(sizeof(cell) * tmp->num_cells);
 
 	if (!img)
@@ -37,6 +36,63 @@ static cell *engine_detach_term(query *q, cell *c, pl_ctx c_ctx)
 
 	dup_cells(img, tmp, tmp->num_cells);
 	return img;
+}
+
+// Set engine q up to run p0, engine_create/4's call as its creator cloned it: false if out of memory, for the creator to raise
+
+static bool engine_start(query *q, stream *str, cell *p0, unsigned num_vars, cell *from)
+{
+	if (create_vars(q, num_vars) < 0)
+		return false;
+
+	const bool cyclic = is_image(p0);
+
+	if (cyclic) {
+		cell *img = alloc_heap(q, p0->num_cells);
+
+		if (!img)
+			return false;
+
+		dup_cells(img, p0, p0->num_cells);
+
+		if (!(p0 = join_cycles(q, img)))
+			return false;
+	}
+
+	GET_FIRST_RAW_ARG0(xp1,any,p0);
+	GET_NEXT_RAW_ARG(xp2,any);				// callable, checked above, though a cyclic one may be a variable here
+
+	if (cyclic) {
+		cell *goal = alloc_heap(q, 1+xp2->num_cells);
+
+		if (!goal)
+			return false;
+
+		make_instr(goal, g_call_s, bif_iso_call_1, 1, xp2->num_cells);
+		dup_cells(goal+1, xp2, xp2->num_cells);
+		xp2 = goal;
+	}
+
+	// Not CALL_NOSKIP: execute() starts on the goal itself, so no proceed() needs holding back and the first builtin ran twice.
+
+	cell *tmp = prepare_call(q, CALL_SKIP, xp2, xp2_ctx, 1);
+
+	if (!tmp)
+		return false;
+
+	make_call_engine(q, tmp+xp2->num_cells, from);
+	str->pattern = alloc_heap(q, xp1->num_cells);
+
+	if (!str->pattern)
+		return false;
+
+	dup_cells(str->pattern, xp1, xp1->num_cells);
+
+	if (!push_fail_on_retry_with_barrier(q))
+		return false;
+
+	q->st.instr = tmp;
+	return true;
 }
 
 static bool bif_engine_create_4(query *q)
@@ -85,6 +141,7 @@ static bool bif_engine_create_4(query *q)
 			CHECKED(add_alias(str, DUP_STRING(q, name)), unwind_stream(q, n));
 			cell tmp;
 			make_atom(&tmp, intern_text(q->pl, name));
+			CHECKED(tmp.val_off != ERR_IDX, unwind_stream(q, n));
 
 			if (!unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx))
 				{ unwind_stream(q, n); return false; }
@@ -120,7 +177,7 @@ static bool bif_engine_create_4(query *q)
 	str->cur_yield = str->cur_post = NULL;
 
 	str->engine = query_create(running_module(q));
-	CHECKED(str->engine);
+	CHECKED(str->engine, str->is_engine = false, unwind_stream(q, n));
 	str->engine->cur_engine = n;
 	str->engine->is_engine = true;
 	str->engine->out_of = NULL;			// its output is its own, as in SWI
@@ -130,45 +187,17 @@ static bool bif_engine_create_4(query *q)
 
 	// A context is a frame index, meaningless in the engine: clone the call whole and number its variables from 0 for the engine's frame 0.
 
-	CHECKED(init_tmp_heap(q));
-	cell *p0 = clone_whole_to_tmp(q, q->st.instr, q->st.cur_ctx);
-	CHECKED(p0);
-	unsigned num_vars = rebase_term(q, p0, 0, false);
+	cell *p0 = init_tmp_heap(q) ? clone_whole_to_tmp(q, q->st.instr, q->st.cur_ctx) : NULL;
+	const unsigned num_vars = p0 ? rebase_term(q, p0, 0, false) : UINT_MAX;
 
-	query *save_q = q;
-	q = str->engine;		// Operating in engine now
-
-	CHECKED(create_vars(q, num_vars) >= 0);
-	const bool cyclic = is_image(p0);
-
-	if (cyclic) {
-		cell *img = alloc_heap(q, p0->num_cells);
-		CHECKED(img);
-		dup_cells(img, p0, p0->num_cells);
-		CHECKED(p0 = join_cycles(q, img));
+	if ((num_vars == UINT_MAX) || !engine_start(str->engine, str, p0, num_vars, q->st.instr)) {
+		query_destroy(str->engine);
+		str->engine = NULL;
+		str->is_engine = false;
+		unwind_stream(q, n);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 	}
 
-	GET_FIRST_RAW_ARG0(xp1,any,p0);
-	GET_NEXT_RAW_ARG(xp2,any);				// callable, checked above, though a cyclic one may be a variable here
-
-	if (cyclic) {
-		cell *goal = alloc_heap(q, 1+xp2->num_cells);
-		CHECKED(goal);
-		make_instr(goal, g_call_s, bif_iso_call_1, 1, xp2->num_cells);
-		dup_cells(goal+1, xp2, xp2->num_cells);
-		xp2 = goal;
-	}
-
-	// Not CALL_NOSKIP: execute() starts on the goal itself, so no proceed() needs holding back and the first builtin ran twice.
-
-	cell *tmp = prepare_call(q, CALL_SKIP, xp2, xp2_ctx, 1);
-	CHECKED(tmp);
-	make_call_engine(q, tmp+xp2->num_cells, save_q->st.instr);
-	str->pattern = alloc_heap(q, xp1->num_cells);
-	CHECKED(str->pattern);
-	dup_cells(str->pattern, xp1, xp1->num_cells);
-	CHECKED(push_fail_on_retry_with_barrier(q));
-	q->st.instr = tmp;
 	stream_ready(str);
 	return true;
 }

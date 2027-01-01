@@ -23,10 +23,19 @@ void sl_set_wild_card(void *ctx);
 void sl_set_tmp(skiplist *l);
 bool sl_is_find(void *ctx);
 
-sliter *sl_find_key(skiplist *l, const void *k);
+// An iterator goes in the caller's space, so that starting one can't fail: NULL is an empty list, or no such key
+
+struct sliter_ {
+	skiplist *l;
+	struct slnode_ *p;
+	void *key;
+	struct { bool wild_card, is_find; } ctx;
+};
+
+sliter *sl_find_key(skiplist *l, const void *k, sliter *space);
 bool sl_next_key(sliter *i, void **v);
 
-sliter *sl_first(skiplist *l);
+sliter *sl_first(skiplist *l, sliter *space);			// space can be NULL for a temporary list
 bool sl_has_next(sliter *i, void **v);
 bool sl_next(sliter *i, void **v);
 void *sl_key(sliter *i);

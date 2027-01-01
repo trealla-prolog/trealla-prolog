@@ -213,7 +213,7 @@ static void test_iteration(void)
 
 	long seen = 0, prev = 0, unordered = 0, badval = 0;
 	void *val = NULL;
-	sliter *iter = sl_first(l);
+	sliter space, *iter = sl_first(l, &space);
 
 	while (sl_next(iter, &val)) {
 		long k = (long)sl_key(iter);
@@ -241,7 +241,7 @@ static void test_find_key(void)
 
 	long seen = 0;
 	void *val = NULL;
-	sliter *iter = sl_find_key(l, K(2));
+	sliter space, *iter = sl_find_key(l, K(2), &space);
 
 	while (sl_next_key(iter, &val))
 		seen++;
@@ -249,7 +249,7 @@ static void test_find_key(void)
 	sl_done(iter);
 	okv("find_key_matches", seen, 3);
 
-	iter = sl_find_key(l, K(99));
+	iter = sl_find_key(l, K(99), &space);
 	seen = 0;
 
 	if (iter) {
@@ -327,7 +327,7 @@ static void test_against_model(void)
 
 	long seen = 0, prev = 0, unordered = 0;
 	void *val = NULL;
-	sliter *iter = sl_first(l);
+	sliter space, *iter = sl_first(l, &space);
 
 	while (sl_next(iter, &val)) {
 		long k = (long)sl_key(iter);

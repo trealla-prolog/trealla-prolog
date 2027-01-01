@@ -17,8 +17,7 @@ bool bif_iso_fail_0(query *q)
 
 bool bif_iso_cut_0(query *q)
 {
-	cut(q);
-	return true;
+	return cut(q);
 }
 
 bool bif_sys_cut_1(query *q)
@@ -72,8 +71,7 @@ static bool bif_sys_cleanup_if_det_1(query *q)
 	pl_ctx c_ctx = q->latest_ctx;
 	c = deref(q, FIRST_ARG(c), c_ctx);
 	c_ctx = q->latest_ctx;
-	do_cleanup(q, c, c_ctx, ch->st.mid);
-	return true;
+	return do_cleanup(q, c, c_ctx, ch->st.mid);
 }
 
 // Whether a control construct holds a variable where a goal goes, so it has to be run as a body rebuilt with that
@@ -145,8 +143,10 @@ bool call_check(query *q, cell *p1, bool *status, bool calln)
 
 	// A goal's name is a predicate's, so intern a text atom: callers pass a tmp clone or a cell they made, holding no reference.
 
-	if (is_cstring(p1) && !is_string(p1))
-		convert_to_literal(q->st.m, p1);
+	if (is_cstring(p1) && !is_string(p1) && !convert_to_literal(q->st.m, p1)) {
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return false;
+	}
 
 	if (calln || !get_arity(p1))
 		bind_goal(q, q->st.m, p1);
@@ -382,7 +382,7 @@ static bool bif_iso_call_n(query *q)
 	tmp2->num_cells = tmp_heap_used(q);
 
 	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
-		convert_to_literal(q->st.m, tmp2);
+		CHECKED(convert_to_literal(q->st.m, tmp2));
 
 	set_arity(tmp2, arity);
 
@@ -867,7 +867,10 @@ static bool bif_sys_abort_0(query *q);
 static bool push_abort_on_fail(query *q)
 {
 	cell *tmp = alloc_heap(q, 2);
-	CHECKED(tmp);
+
+	if (!tmp)
+		return false;
+
 	make_instr(tmp, g_sys_abort_s, bif_sys_abort_0, 0, 0);
 	make_call(q, tmp+1);
 	cell *save = q->st.instr;
@@ -912,10 +915,8 @@ static bool bif_iso_catch_3(query *q)
 		make_uint(tmp+num_cells++, q->st.cp);
 		if (is_abort) make_instr(tmp+num_cells++, g_sys_abort_s, bif_sys_abort_0, 0, 0);
 		make_call(q, tmp+num_cells);
-		if (!push_catcher(q, QUERY_EXCEPTION))
-			return false;
-		if (is_abort && !push_abort_on_fail(q))
-			return false;
+		CHECKED(push_catcher(q, QUERY_EXCEPTION));
+		if (is_abort) CHECKED(push_abort_on_fail(q));
 
 		// NOT q->oom: see throw_error(). An oom still set here was never
 		// turned into a ball, so the allocation that failed is still
@@ -1340,7 +1341,7 @@ static bool bif_shift_1(query *q)
 	const bool qualify = (cs.first != user_m) || (cs.cur != user_m) || (GET_CHOICE(reset_cp)->st.m != user_m);
 	cell *tmp2 = alloc_heap(q, 1 + (qualify ? 2 : 0) + conj_cells);
 
-	if (!tmp2) { TPL_free(goals); return false; }
+	CHECKED(tmp2, TPL_free(goals));
 
 	make_instr(tmp2, g_cont_s, NULL, 1, (qualify ? 2 : 0) + conj_cells);
 	cell *dst = tmp2 + 1;
@@ -1437,17 +1438,23 @@ bool bif_sys_call_cleanup_3(query *q)
 
 		cell tmp2;
 		make_instr(&tmp2, g_call_s, bif_iso_call_1, 1, 0);
+		const bool oom = q->oom, error = q->error;
 		cell *tmp = prepare_call(q, CALL_NOSKIP, &tmp2, p3_ctx, p3->num_cells+3);
-		if (!tmp)
-			return false;
+
+		if (!tmp && release_oom_reserve(q)) {			// as do_cleanup()
+			q->oom = oom;
+			q->error = error;
+			tmp = prepare_call(q, CALL_NOSKIP, &tmp2, p3_ctx, p3->num_cells+3);
+		}
+
+		CHECKED(tmp);
 		tmp->num_cells += p3->num_cells;
 		pl_idx num_cells = 1;
 		num_cells += dup_cells_by_ref(tmp+num_cells, p3, p3_ctx, p3->num_cells);
 		make_instr(tmp+num_cells++, g_sys_cleanup_if_det_s, bif_sys_cleanup_if_det_1, 1, 1);
 		make_uint(tmp+num_cells++, q->st.cp);
 		make_call(q, tmp+num_cells);
-		if (!push_catcher(q, QUERY_EXCEPTION))
-			return false;
+		CHECKED(push_catcher(q, QUERY_EXCEPTION));
 
 		// NOT q->oom: see throw_error(). An oom still set here was never
 		// turned into a ball, so the allocation that failed is still
@@ -2484,6 +2491,18 @@ static bool throw_no_room(query *q, cell *instr, cell *goal, bool is_memory_erro
 	return throw_error3_(q, instr, q->st.cur_ctx, "resource_error", "memory", goal);
 }
 
+// The name of part of an error, hardly ever a new one. Short of memory for it, it spends a block of the reserve.
+
+static pl_idx error_atom(query *q, const char *name)
+{
+	pl_idx off = new_atom(q->pl, name);
+
+	if ((off == ERR_IDX) && release_oom_reserve(q))
+		off = new_atom(q->pl, name);
+
+	return off != ERR_IDX ? off : g_error_s;
+}
+
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
 {
 	const bool is_memory_error = !strcmp(err_type, "resource_error") && expected && !strcmp(expected, "memory");
@@ -2609,12 +2628,12 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5+(c->num_cells-1));
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1+(c->num_cells-1));
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 1, 1+(c->num_cells-1));
 		dup_cells_by_ref(tmp+num_cells, c, c_ctx, c->num_cells);
 		num_cells += c->num_cells;
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "type_error") && !strcmp(expected, "var")) {
 		err_type = "uninstantiation_error";
@@ -2626,12 +2645,12 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5+(c->num_cells-1));
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1+(c->num_cells-1));
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 1, 1+(c->num_cells-1));
 		dup_cells_by_ref(tmp+num_cells, c, c_ctx, c->num_cells);
 		num_cells += c->num_cells;
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "type_error") && !strcmp(expected, "evaluable")) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, C_STR(q, c), get_arity(c), functor, get_arity(goal));
@@ -2642,7 +2661,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2, 4);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 2, 4);
 		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
@@ -2653,7 +2672,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_int(tmp+num_cells++, get_arity(c));
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "permission_error") && is_compound(c) && CMP_STRING_TO_CSTR(q, c, "/") && (c->num_cells > 1) && is_var(FIRST_ARG(c))) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
@@ -2664,7 +2683,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 2+extra, 4+extra);
 
 		num_cells += make_expected(tmp+num_cells, expected, &made);
 
@@ -2677,7 +2696,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_int(tmp+num_cells++, get_arity(c));
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "permission_error") && (is_builtin || (is_op && get_arity(c)) || want_pi) && !is_abolish) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
@@ -2688,7 +2707,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 2+extra, 4+extra);
 
 		num_cells += make_expected(tmp+num_cells, expected, &made);
 
@@ -2701,7 +2720,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_int(tmp+num_cells++, get_arity(c));
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "instantiation_error")) {
 		//printf("error(%s,(%s)/%u).\n", err_type, functor, get_arity(goal));
@@ -2715,7 +2734,7 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		made &= make_cstring(tmp+num_cells++, err_type);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "existence_error") && !strcmp(expected, "procedure") && is_callable(c)) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
@@ -2726,15 +2745,17 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2, 4);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 2, 4);
 		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, intern_text(q->pl, c));
+		const pl_idx name = intern_text(q->pl, c);
+		made &= name != ERR_IDX;
+		make_atom(tmp+num_cells++, name);
 		make_int(tmp+num_cells++, get_arity(c));
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else if (!strcmp(err_type, "representation_error")
 		|| !strcmp(err_type, "evaluation_error")
@@ -2748,11 +2769,11 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 1, 1);
 		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	} else {
 		//printf("error(%s(%s,(%s)),(%s)/%u).\n", err_type, expected, C_STR(q, c), functor, get_arity(goal));
@@ -2763,14 +2784,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 6+(c->num_cells-1)+extra);
-		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 2+(c->num_cells-1)+extra);
+		make_instr(tmp+num_cells++, error_atom(q, err_type), NULL, 2+extra, 2+(c->num_cells-1)+extra);
 
 		num_cells += make_expected(tmp+num_cells, expected, &made);
 
 		num_cells += dup_cells_by_ref(tmp+num_cells, c, c_ctx, c->num_cells);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
-		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
+		make_atom(tmp+num_cells++, error_atom(q, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	}
 

@@ -520,7 +520,9 @@ static bool check_choice(query *q)
 
 bool check_frame(query *q, unsigned max_vars)
 {
-	CHECKED(check_slot(q, max_vars));
+	if (!check_slot(q, max_vars))
+		return false;
+
 	pl_idx page_idx = q->st.fp >> FRAME_PAGE_SHIFT;
 
 	if (page_idx >= q->frame_pages_size) {
@@ -2923,9 +2925,13 @@ void drop_choice(query *q)
 	pop_choice(q);
 }
 
+// Like the others that push one, false if out of memory, for the caller to raise: a caught error comes back true
+
 bool push_choice(query *q)
 {
-	CHECKED(check_choice(q));
+	if (!check_choice(q))
+		return false;
+
 	const frame *f = GET_CURR_FRAME();
 	choice *ch = q->choice_next++;
 	ch->skip = 0;
@@ -2960,7 +2966,9 @@ bool push_choice(query *q)
 
 bool push_succeed_on_retry(query *q, pl_idx skip)
 {
-	CHECKED(push_choice(q));
+	if (!push_choice(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 	ch->succeed_on_retry = true;
 	ch->skip = skip;
@@ -2972,7 +2980,9 @@ bool push_succeed_on_retry(query *q, pl_idx skip)
 
 bool push_barrier(query *q)
 {
-	CHECKED(push_choice(q));
+	if (!push_choice(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 	frame *f = GET_CURR_FRAME();
 	ch->gen = f->chgen = ++q->chgen;
@@ -2982,7 +2992,9 @@ bool push_barrier(query *q)
 
 bool push_succeed_on_retry_with_barrier(query *q, pl_idx skip)
 {
-	CHECKED(push_barrier(q));
+	if (!push_barrier(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 	ch->succeed_on_retry = true;
 	ch->skip = skip;
@@ -2991,7 +3003,9 @@ bool push_succeed_on_retry_with_barrier(query *q, pl_idx skip)
 
 bool push_fail_on_retry_with_barrier(query *q)
 {
-	CHECKED(push_barrier(q));
+	if (!push_barrier(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 	ch->fail_on_retry = true;
 	return true;
@@ -3011,7 +3025,9 @@ uint8_t open_captures(const query *q)
 
 bool push_reset_handler(query *q)
 {
-	CHECKED(push_fail_on_retry_with_barrier(q));
+	if (!push_fail_on_retry_with_barrier(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 	ch->reset = true;
 	ch->capture_depth = open_captures(q);
@@ -3020,7 +3036,9 @@ bool push_reset_handler(query *q)
 
 bool push_catcher(query *q, enum q_retry retry)
 {
-	CHECKED(push_barrier(q));
+	if (!push_barrier(q))
+		return false;
+
 	choice *ch = GET_CURR_CHOICE();
 
 	if (retry == QUERY_RETRY)
@@ -3058,7 +3076,9 @@ bool drop_barrier(query *q, pl_idx cp)
 static void drop_cut_frames(query *q);
 static void collapse_cut_frame(query *q);
 
-void cut(query *q)
+// False, or true with q->did_throw if it was caught, if out of memory to run a cleanup
+
+bool cut(query *q)
 {
 	const frame *f = GET_CURR_FRAME();
 
@@ -3093,13 +3113,13 @@ void cut(query *q)
 
 			// The frames go when the ! do_cleanup() appends comes back here, once the cleanup has run in one of them.
 
-			do_cleanup(q, c, c_ctx, ch->st.mid);
-			return;
+			return do_cleanup(q, c, c_ctx, ch->st.mid);
 		}
 	}
 
 	drop_cut_frames(q);
 	collapse_cut_frame(q);
+	return true;
 }
 
 static bool resume_any_choices(const query *q, const frame *f)
@@ -3736,7 +3756,7 @@ static void index_check(query *q, predicate *pr, cell *goal, pl_ctx goal_ctx, ce
 			(unsigned long long)c->db_id);
 		DUMP_TERM("", ch, q->st.cur_ctx, 1);
 
-		sliter *probe = sl_find_key(idx, ck);
+		sliter space, *probe = sl_find_key(idx, ck, &space);
 		const rule *probe_r;
 		bool self = false;
 
@@ -3974,6 +3994,7 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	if (!cloned && (composite || is_compound(key))) {
 		CHECKED(init_tmp_heap(q));
 		goal = clone_term_to_tmp(q, goal, goal_ctx);
+		CHECKED(goal);
 		goal_ctx = q->st.cur_ctx;
 
 		if (composite)
@@ -3993,9 +4014,9 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	if (!composite)
 		idx = idx_arg ? pr->ovf2 : pr->ovf1;
 
-	sliter *iter;
+	sliter space, *iter;
 
-	if (!(iter = sl_find_key(idx, key))) {
+	if (!(iter = sl_find_key(idx, key, &space))) {
 		if (g_index_check)
 			index_check(q, pr, goal, goal_ctx, key, NULL, 0, idx_arg, idx, composite);
 
@@ -4066,11 +4087,12 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 
 		if (!tmp_idx) {
 			tmp_idx = sl_create(NULL, NULL, NULL);
+			CHECKED(tmp_idx);
 			sl_set_tmp(tmp_idx);
-			sl_app(tmp_idx, (void*)(size_t)first->db_id, (void*)first);
+			CHECKED(sl_app(tmp_idx, (void*)(size_t)first->db_id, (void*)first), sl_destroy(tmp_idx));
 		}
 
-		sl_app(tmp_idx, (void*)(size_t)r->db_id, (void*)r);
+		CHECKED(sl_app(tmp_idx, (void*)(size_t)r->db_id, (void*)r), sl_destroy(tmp_idx));
 	}
 
 	sl_done(iter);
@@ -4093,7 +4115,7 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	// More than one: results must come back in database order, so the
 	// prefetch stands.
 
-	iter = sl_first(tmp_idx);
+	iter = sl_first(tmp_idx, NULL);
 
 	if (!sl_next(iter, (void*)&q->st.dbe)) {
 		sl_done(iter);
@@ -4143,15 +4165,15 @@ static predicate *search_cached(query *q, cell *c)
 // cached match could belong to another module. Reading it, clause/2 sees
 // what M inherits from user, as in SWI; changing it, retract/1 doesn't
 // reach past M, as in SWI and Scryer, so retract(m:foo) never takes a
-// clause of user's foo.
+// clause of user's foo. NULL with c still text if out of memory.
 
 static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 {
 	predicate *pr = NULL;
 
 	if (m) {
-		if (is_cstring(c))
-			convert_owned_to_literal(m, c);
+		if (is_cstring(c) && !convert_owned_to_literal(m, c))
+			return NULL;
 
 		pr = inherit ? search_db_predicate(m, c) : find_predicate(m, c);
 		return pr ? db_predicate(pr) : NULL;
@@ -4159,8 +4181,8 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 
 	if (is_interned(c))
 		pr = c->match;
-	else if (is_cstring(c))
-		convert_owned_to_literal(q->st.m, c);
+	else if (is_cstring(c) && !convert_owned_to_literal(q->st.m, c))
+		return NULL;
 
 	if (running_module(q)->is_sandbox) {
 		pr = find_predicate(q->st.m, c);				// its own only, whatever match the term has cached
@@ -4223,6 +4245,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		cell *c = deref(q, get_head(p1), p1_ctx);
 		pl_ctx c_ctx = q->latest_ctx;
 		predicate *pr = find_db_predicate(q, m, c, false);
+		CHECKED(pr || !is_cstring(c));
 
 		if (sandbox_db_barred(q, pr))
 			return throw_error(q, c, c_ctx, "permission_error", "modify,static_procedure");
@@ -4326,6 +4349,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		cell *c = p1;
 		pl_ctx c_ctx = p1_ctx;
 		predicate *pr = find_db_predicate(q, m, c, (is_retract == DO_CLAUSE) || (is_retract == DO_CLAUSE_STATIC));
+		CHECKED(pr || !is_cstring(c));
 
 		if (sandbox_db_barred(q, pr)) {
 			if ((is_retract != DO_CLAUSE) && (is_retract != DO_CLAUSE_STATIC))
@@ -4482,7 +4506,7 @@ bool match_head(query *q)
 		if (is_interned(c))
 			pr = c->match;
 		else if (is_cstring(c))
-			convert_owned_to_literal(q->st.m, c);
+			CHECKED(convert_owned_to_literal(q->st.m, c));
 
 		// One abolished and since redefined is cached afresh, or every call here would search for it.
 
@@ -4726,11 +4750,20 @@ void raise_cleanup_ball(query *q)
 }
 
 // The cleanup runs in m, the module its setup_call_cleanup/3 was called in, as SWI's does, and returns to the cutter's.
+// Its choice has gone, so it is now or never: short of memory it spends a block of the reserve.
 
-void do_cleanup(query *q, cell *c, pl_ctx c_ctx, uint32_t mid)
+bool do_cleanup(query *q, cell *c, pl_ctx c_ctx, uint32_t mid)
 {
+	const bool oom = q->oom, error = q->error;
 	cell *tmp = prepare_call(q, CALL_NOSKIP, c, c_ctx, 4);
-	ENSURE(tmp);
+
+	if (!tmp && release_oom_reserve(q)) {
+		q->oom = oom;
+		q->error = error;
+		tmp = prepare_call(q, CALL_NOSKIP, c, c_ctx, 4);
+	}
+
+	CHECKED(tmp);
 	pl_idx num_cells = c->num_cells;
 	make_instr(tmp+num_cells++, g_cut_s, bif_iso_cut_0, 0, 0);
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
@@ -4738,6 +4771,7 @@ void do_cleanup(query *q, cell *c, pl_ctx c_ctx, uint32_t mid)
 	make_call(q, tmp+num_cells);
 	q->st.instr = tmp;
 	enter_module_by_id(q, mid);
+	return true;
 }
 
 static bool consultall(query *q, cell *l, pl_ctx l_ctx)
@@ -4979,8 +5013,17 @@ static bool start_(query *q)
 					break;
 			}
 
+			q->did_throw = false;
 			do_signal(q, sig_t);
-			proceed(q);
+
+			if (q->abort)
+				break;
+
+			if (q->st.instr)
+				proceed(q);
+
+			if (q->did_throw)				// no memory to run it in
+				goto MORE;
 		}
 #endif
 
@@ -5244,10 +5287,12 @@ static bool start_(query *q)
 
 		if (q->oom) {
 			q->error = true;
-			printf("\nresource_error(memory). %%query terminated\n");
 			break;
 		}
 	}
+
+	if (q->oom && q->error)
+		printf("\nresource_error(memory). %%query terminated\n");
 
 	if (q->deferred_frees)
 		release_deferred(q);
@@ -5751,6 +5796,12 @@ static query *create_subquery(query *q, cell *instr, bool is_task)
 	subq->top = q->top;
 
 	cell *tmp = prepare_call(subq, false, instr, q->st.cur_ctx, 1);
+
+	if (!tmp) {
+		query_destroy(subq);
+		return NULL;
+	}
+
 	pl_idx num_cells = tmp->num_cells;
 	make_end(tmp+num_cells);
 	subq->st.instr = tmp;

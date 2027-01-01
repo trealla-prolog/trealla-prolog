@@ -23,6 +23,7 @@ struct loaded_file_ {
 	predicate **others;					// not its own in this module, but it gave them clauses: under load_guard, can repeat
 	unsigned num_others, max_others;
 	bool is_loaded:1;
+	bool is_scan_needed;				// others hasn't all that has a clause of it, for want of memory
 };
 
 static const op_table g_ops[] =
@@ -106,7 +107,7 @@ static const op_table g_ops[] =
 
 builtins *get_module_help(module *m, const char *name, unsigned arity, bool *found, bool *evaluable)
 {
-	sliter *iter = sl_find_key(m->pl->help, name);
+	sliter space, *iter = sl_find_key(m->pl->help, name, &space);
 	builtins *ptr;
 
 	while (sl_next_key(iter, (void**)&ptr)) {
@@ -156,19 +157,27 @@ static loaded_file *find_file(const module *m, const char *filename)
 
 // The list only grows, at the front, and is read without the lock
 
+// NULL if out of memory
+
 static loaded_file *need_file(module *m, const char *filename, const char *orig_filename)
 {
 	prolog_lock_mod(m->pl, m);
 	loaded_file *ptr = find_file(m, filename);
 
-	if (!ptr) {
-		ptr = TPL_calloc(1, sizeof(loaded_file));
-		ENSURE(ptr);
+	if (!ptr && ((ptr = TPL_calloc(1, sizeof(loaded_file))) != NULL)) {
 		ptr->next = m->loaded_files;
 		ptr->orig_filename = TPL_strdup(orig_filename);
 		ptr->filename = TPL_strdup(filename);
-		pl_publish_barrier();
-		m->loaded_files = ptr;
+
+		if (ptr->orig_filename && ptr->filename) {
+			pl_publish_barrier();
+			m->loaded_files = ptr;
+		} else {
+			TPL_free(ptr->orig_filename);
+			TPL_free(ptr->filename);
+			TPL_free(ptr);
+			ptr = NULL;
+		}
 	}
 
 	prolog_unlock_mod(m->pl, m);
@@ -177,12 +186,17 @@ static loaded_file *need_file(module *m, const char *filename, const char *orig_
 
 static const char *set_known(module *m, const char *filename)
 {
-	return need_file(m, filename, filename)->filename;
+	const loaded_file *ptr = need_file(m, filename, filename);
+	return ptr ? ptr->filename : NULL;
 }
 
 static const char *set_loaded(module *m, const char *filename, const char *orig_filename, time_t mtime)
 {
 	loaded_file *ptr = need_file(m, filename, orig_filename);
+
+	if (!ptr)
+		return NULL;
+
 	ptr->mtime = mtime;						// a reload, or make/0 sees it as changed ever after
 	ptr->is_loaded = true;
 	return ptr->filename;
@@ -272,7 +286,7 @@ predicate *find_predicate(module *m, cell *c)
 	if (pr && !pr->is_abolished)
 		return pr;
 
-	sliter *iter = sl_find_key(m->index, &tmp);
+	sliter space, *iter = sl_find_key(m->index, &tmp, &space);
 
 	while (sl_next_key(iter, (void*)&pr)) {
 		if (!pr || pr->is_abolished)
@@ -407,7 +421,7 @@ static predicate *revive_abolished(module *m, const cell *c, bool is_dynamic)
 	tmp.num_cells = 1;
 	tmp.match = NULL;
 	set_arity(&tmp, get_arity(c));
-	sliter *iter = sl_find_key(m->index, &tmp);
+	sliter space, *iter = sl_find_key(m->index, &tmp, &space);
 	predicate *pr = NULL;
 
 	while (sl_next_key(iter, (void*)&pr)) {
@@ -490,11 +504,6 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 		return NULL;
 	}
 
-	list_push_back(&m->predicates, pr);
-
-	if (created)
-		*created = true;
-
 	pr->filename = load_filename(m);
 	pr->m = m;
 	pr->mid = m->id;
@@ -506,8 +515,19 @@ static predicate *create_predicate_(module *m, cell *c, bool *created, bool is_d
 	pr->is_noindex = m->pl->noindex || !get_arity(&pr->key);
 	pr->is_dynamic = is_dynamic;
 	pl_publish_barrier();
-	sl_app(m->index, &pr->key, pr);
+
+	if (!sl_app(m->index, &pr->key, pr)) {
+		TPL_free(pr);
+		g_assert_oom = true;
+		return NULL;
+	}
+
+	list_push_back(&m->predicates, pr);
 	m->pl->pred_gen++;
+
+	if (created)
+		*created = true;
+
 	return pr;
 }
 
@@ -723,7 +743,10 @@ void create_goal_expansion(module *m, cell *c)
 	}
 
 	pi *g = TPL_calloc(1, sizeof(pi));
-	ENSURE(g);
+
+	if (!g)
+		return;
+
 	g->prev = m->gex_tail;
 
 	if (m->gex_tail)
@@ -1102,7 +1125,10 @@ void build_predicate_composite_index(predicate *pr)
 		if (r->dbgen_retracted)
 			continue;
 
-		sl_app(idx3, get_head(r->cl.cells), r);
+		if (!sl_app(idx3, get_head(r->cl.cells), r)) {
+			sl_destroy(idx3);
+			return;
+		}
 	}
 
 	pl_publish_barrier();				// complete before any reader can see it
@@ -1237,8 +1263,12 @@ static bool index_link_rule(predicate *pr, skiplist *idx1, rule *r, bool append)
 	cell *head = get_head(r->cl.cells);
 	r->cl.is_indexed = true;
 
-	return chain_link(idx1, pr->ovf1, chain_key(pr, head, 0), r, 0, append)
-		&& (!pr->idx2 || chain_link(pr->idx2, pr->ovf2, chain_key(pr, head, 1), r, 1, append));
+	if (!chain_link(idx1, pr->ovf1, chain_key(pr, head, 0), r, 0, append)) {
+		r->cl.is_indexed = false;		// on no chain, so nothing to take it off
+		return false;
+	}
+
+	return !pr->idx2 || chain_link(pr->idx2, pr->ovf2, chain_key(pr, head, 1), r, 1, append);
 }
 
 // Off its key chains, from predicate_delink(). Its own knext stays, as its next does, so a reader
@@ -1398,21 +1428,29 @@ static bool any_property(module *m, const char *name, unsigned arity)
 
 // Sized to the name, escaped, and the type: in 1024 bytes a long name was cut short, and the clause a syntax error
 
-void push_property(module *m, const char *name, unsigned arity, const char *type)
+// False if out of memory
+
+bool push_property(module *m, const char *name, unsigned arity, const char *type)
 {
 	//printf("*** PUSH %s/%u\n", name, arity);
+	const unsigned failures = alloc_failures();
+	note_property(m, name, arity);			// first, as clear_property() finds no other
+
+	if (alloc_failures() != failures)
+		return false;
+
 	size_t len = (strlen(name) * 6) + strlen(type) + 80;
 	char *tmpbuf = TPL_malloc(len);
 
 	if (!tmpbuf)
-		return;
+		return false;
 
 	format_property(m, tmpbuf, len, name, arity, type, false);
 	parser *p = parser_create(m);
 
 	if (!p) {
 		TPL_free(tmpbuf);
-		return;
+		return false;
 	}
 
 	p->srcptr = tmpbuf;
@@ -1421,7 +1459,7 @@ void push_property(module *m, const char *name, unsigned arity, const char *type
 	tokenize(p, false, false);
 	parser_destroy(p);
 	TPL_free(tmpbuf);
-	note_property(m, name, arity);
+	return alloc_failures() == failures;
 }
 
 static bool property_matches(module *m, const rule *r, pl_idx name_off, const char *name, unsigned arity)
@@ -1514,19 +1552,21 @@ bool module_library_loading(void) { return g_library_loads > 0; }
 static void rerecord_properties(predicate *pr);
 
 // What a module defines or declares itself takes the place of one of that name it imports, whichever comes first, as in
-// SWI. Said as in user, but not of a library's. The caller holds the module's lock.
+// SWI. Said as in user, but not of a library's. The caller holds the module's lock. False if out of memory.
 
-static void drop_import(predicate *pr)
+static bool drop_import(predicate *pr)
 {
 	if (pr->is_undeclared)
 		pr->is_undeclared = false;
 
 	if (!pr->alias)
-		return;
+		return true;
 
 	module *m = pr->m;
 	char *name = TPL_strdup(C_STR(m, &pr->key));			// clear_property() can move the atom table
-	ENSURE(name);
+
+	if (!name)
+		return false;
 
 	if (!g_library_loads)
 		fprintf(stderr, "Warning: overwriting %s:'%s'/%u\n", m->name, name, get_arity(&pr->key));
@@ -1536,6 +1576,34 @@ static void drop_import(predicate *pr)
 	clear_property(m, name, get_arity(&pr->key));
 	TPL_free(name);
 	rerecord_properties(pr);
+	return true;
+}
+
+// c names a predicate that is to be declared in m, whose lock the caller holds: made if there is none. Not being able to
+// make it is an error of the module's, but for want of memory, which is the load's or the goal's.
+
+static predicate *declare_predicate(module *m, const char *name, unsigned arity, bool *created)
+{
+	const unsigned failures = alloc_failures();
+	cell tmp = (cell){0};
+	tmp.tag = TAG_INTERNED;
+	tmp.val_off = new_atom(m->pl, name);
+
+	if (tmp.val_off == ERR_IDX)
+		return NULL;
+
+	set_arity(&tmp, arity);
+	predicate *pr = find_predicate(m, &tmp);
+
+	if (!pr)
+		pr = created ? create_dynamic_predicate(m, &tmp, created) : create_predicate(m, &tmp, NULL);
+	else if (!drop_import(pr))
+		return NULL;
+
+	if (!pr && (alloc_failures() == failures))
+		m->error = true;
+
+	return pr;
 }
 
 predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
@@ -1545,21 +1613,12 @@ predicate *set_discontiguous_in_db(module *m, const char *name, unsigned arity)
 		return NULL;
 	}
 
-	cell tmp = (cell){0};
-	tmp.tag = TAG_INTERNED;
-	tmp.val_off = new_atom(m->pl, name);
-	ENSURE(tmp.val_off != ERR_IDX);
-	set_arity(&tmp, arity);
 	prolog_lock_mod(m->pl, m);
-	predicate *pr = find_predicate(m, &tmp);
-	if (!pr) pr = create_predicate(m, &tmp, NULL);
-	else drop_import(pr);
+	predicate *pr = declare_predicate(m, name, arity, NULL);
 
 	if (pr && !pr->is_discontiguous) {
-		push_property(m, name, arity, "discontiguous");
-		pr->is_discontiguous = true;
-	} else if (!pr)
-		m->error = true;
+		pr->is_discontiguous = push_property(m, name, arity, "discontiguous");
+	}
 
 	prolog_unlock_mod(m->pl, m);
 	return pr;
@@ -1572,21 +1631,12 @@ predicate *set_multifile_in_db(module *m, const char *name, pl_idx arity)
 		return NULL;
 	}
 
-	cell tmp = (cell){0};
-	tmp.tag = TAG_INTERNED;
-	tmp.val_off = new_atom(m->pl, name);
-	ENSURE(tmp.val_off != ERR_IDX);
-	set_arity(&tmp, arity);
 	prolog_lock_mod(m->pl, m);
-	predicate *pr = find_predicate(m, &tmp);
-	if (!pr) pr = create_predicate(m, &tmp, NULL);
-	else drop_import(pr);
+	predicate *pr = declare_predicate(m, name, arity, NULL);
 
 	if (pr && !pr->is_multifile) {
-		push_property(m, name, arity, "multifile");
-		pr->is_multifile = true;
-	} else if (!pr)
-		m->error = true;
+		pr->is_multifile = push_property(m, name, arity, "multifile");
+	}
 
 	predicate *w = pr ? tbl_worker_of(pr) : NULL;
 
@@ -1604,22 +1654,13 @@ predicate *set_dynamic_in_db(module *m, const char *name, unsigned arity)
 		return NULL;
 	}
 
-	cell tmp = (cell){0};
-	tmp.tag = TAG_INTERNED;
-	tmp.val_off = new_atom(m->pl, name);
-	ENSURE(tmp.val_off != ERR_IDX);
-	set_arity(&tmp, arity);
 	prolog_lock_mod(m->pl, m);
-	predicate *pr = find_predicate(m, &tmp);
 	bool created = false;
-	if (!pr) pr = create_dynamic_predicate(m, &tmp, &created);
-	else drop_import(pr);
+	predicate *pr = declare_predicate(m, name, arity, &created);
 
 	if (pr && (created || !pr->is_dynamic)) {
-		push_property(m, name, arity, "dynamic");
-		pr->is_dynamic = true;
-	} else if (!pr)
-		m->error = true;
+		pr->is_dynamic = push_property(m, name, arity, "dynamic");
+	}
 
 	predicate *w = pr ? tbl_worker_of(pr) : NULL;
 
@@ -1769,24 +1810,27 @@ const char *meta_spec_error(module *m, const cell *a, const char **type)
 	return "meta_argument_specifier";
 }
 
-static void note_meta_predicate(module *m, cell *c)
+static bool note_meta_predicate(module *m, cell *c)
 {
 	query q = (query){0};
 	q.pl = m->pl;
 	enter_module(&q, m);
 	q.depth_limit = g_max_depth;
 	char *dst = print_canonical_to_strbuf(&q, c, 0, 0);
-	ENSURE(dst);
-	size_t len = strlen(dst) + 20;
-	char *tmpbuf = TPL_malloc(len);
-	ENSURE(tmpbuf);
-	snprintf(tmpbuf, len, "meta_predicate(%s)", dst);
+	size_t len = dst ? strlen(dst) + 20 : 0;
+	char *tmpbuf = dst ? TPL_malloc(len) : NULL;
+	char *name = tmpbuf ? TPL_strdup(C_STR(m, c)) : NULL;	// push_property() can move the atom table
+	bool ok = false;
+
+	if (name) {
+		snprintf(tmpbuf, len, "meta_predicate(%s)", dst);
+		ok = push_property(m, name, get_arity(c), tmpbuf);
+	}
+
 	TPL_free(dst);
-	char *name = TPL_strdup(C_STR(m, c));					// push_property() can move the atom table
-	ENSURE(name);
-	push_property(m, name, get_arity(c), tmpbuf);
 	TPL_free(name);
 	TPL_free(tmpbuf);
+	return ok;
 }
 
 // An import stays one: these are for the module's own, if it goes on to define it
@@ -1801,27 +1845,32 @@ void set_meta_predicate_in_db(module *m, cell *c)
 		return;
 	}
 
+	const unsigned failures = alloc_failures();
 	cell tmp = (cell){0};
 	tmp.tag = TAG_INTERNED;
 	tmp.val_off = new_atom(m->pl, name);
-	ENSURE(tmp.val_off != ERR_IDX);
+
+	if (tmp.val_off == ERR_IDX)
+		return;
+
 	set_arity(&tmp, arity);
 	prolog_lock_mod(m->pl, m);
 	predicate *pr = find_predicate(m, &tmp);
 	if (!pr) pr = create_predicate(m, &tmp, NULL);
+	cell *meta_args = pr && !pr->is_meta_predicate ? TPL_malloc(sizeof(cell)*c->num_cells) : NULL;
 
-	if (pr && !pr->is_meta_predicate) {
-		note_meta_predicate(m, c);
-
+	if (meta_args && !note_meta_predicate(m, c))
+		TPL_free(meta_args);
+	else if (meta_args) {
 		if (pr->meta_args) {
 			unshare_cells(pr->meta_args, pr->meta_args->num_cells);
 			TPL_free(pr->meta_args);
 		}
 
 		pr->is_meta_predicate = true;
-		pr->meta_args = TPL_malloc(sizeof(cell)*c->num_cells);
+		pr->meta_args = meta_args;
 		dup_cells(pr->meta_args, c, c->num_cells);
-	} else if (!pr)
+	} else if (!pr && (alloc_failures() == failures))
 		m->error = true;
 
 	prolog_unlock_mod(m->pl, m);
@@ -1864,11 +1913,13 @@ bool module_keeps_no_state(const module *m)
 
 static void unload_realfile(module *m, const char *filename, load *l);
 static load *load_begin(module *m, const char *path, bool init, bool *waited);
+static void load_undo(load *l, const char *filename);
 static void load_end(load *l);
 static module *load_source_text(load *l, const char *src, const char *filename);
 static void load_wait_module(module *m);
 
-// library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add every clause twice.
+// library(builtins) and library(iso_ext) have no module of their own and load into m: loading one there again would add
+// every clause twice. NULL if out of memory.
 
 module *load_library(module *m, const library *lib)
 {
@@ -1881,8 +1932,14 @@ module *load_library(module *m, const library *lib)
 	src[*lib->len] = '\0';
 	SB(s1);
 	SB_sprintf(s1, "library/%s", lib->name);
-	ENSURE(!SB_oom(s1));
-	load *l = load_begin(m, SB_cstr(s1), true, NULL);
+	load *l = SB_oom(s1) ? NULL : load_begin(m, SB_cstr(s1), true, NULL);
+
+	if (!l) {
+		SB_free(s1);
+		TPL_free(src);
+		return NULL;
+	}
+
 	module *m2 = m;
 
 	if (!is_loaded(m, SB_cstr(s1))) {
@@ -1890,8 +1947,13 @@ module *load_library(module *m, const library *lib)
 		m2 = load_source_text(l, src, SB_cstr(s1));
 		g_library_loads--;
 
-		if ((m2 == m) && !m2->error)
+		if ((m2 == m) && !m2->error && !load_oom(l))
 			set_loaded(m, SB_cstr(s1), SB_cstr(s1), 0);		// mtime 0: make/0 has no file to check
+
+		if (load_oom(l)) {
+			load_undo(l, SB_cstr(s1));
+			m2 = NULL;
+		}
 	}
 
 	load_end(l);
@@ -2050,8 +2112,11 @@ static bool do_use_module(module *cur_m, uint32_t mid, cell *c, module **mptr, b
 		return !m->error;
 	}
 
+	const unsigned failures = alloc_failures();
 	char *filename = is_library ? TPL_strdup(dstbuf) : relative_to(loading_base(cur_m), name);
-	ENSURE(filename);
+
+	if (!filename)
+		return false;
 
 	const unsigned num_used = cur_m->idx_used;		// before the module/2 directive adds it
 	g_library_loads += is_library;
@@ -2059,7 +2124,9 @@ static bool do_use_module(module *cur_m, uint32_t mid, cell *c, module **mptr, b
 	g_library_loads -= is_library;
 
 	if (!m) {
-		fprintf(stderr, "Warning: module file not found: %s\n", filename);
+		if (alloc_failures() == failures)
+			fprintf(stderr, "Warning: module file not found: %s\n", filename);
+
 		TPL_free(filename);
 		return false;
 	}
@@ -2085,6 +2152,17 @@ static bool is_own(const predicate *pr)
 }
 
 // False if out of memory, or if cur_m, whose id was mid, has been destroyed
+
+// Out of memory, an import that lacks a property is gone, for another load to make again. Call with cur_m locked.
+
+static bool drop_half_import(module *cur_m, predicate *pr, const char *name, unsigned arity)
+{
+	clear_property(cur_m, name, arity);
+	pr->is_abolished = true;
+	cur_m->pl->pred_gen++;
+	prolog_unlock_mod(cur_m->pl, cur_m);
+	return false;
+}
 
 static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicate *pr, cell *as, bool again)
 {
@@ -2123,14 +2201,13 @@ static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicat
 		pr2->is_bif_override = cur_m->bif_overrides = true;
 	char *mname = formatted(m->name, strlen(m->name));
 	SB(imp);
-	SB_sprintf(imp, "imported_from('%s')", mname);
+	SB_sprintf(imp, "imported_from('%s')", mname ? mname : "");
+	const bool ok = mname && !SB_oom(imp) && push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(imp));
 	TPL_free(mname);
-	ENSURE(!SB_oom(imp));
-	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(imp));
 	SB_free(imp);
 
-	if (pr->is_dynamic)
-		push_property(cur_m, C_STR(m, as), get_arity(as), "dynamic");
+	if (!ok || (pr->is_dynamic && !push_property(cur_m, C_STR(m, as), get_arity(as), "dynamic")))
+		return drop_half_import(cur_m, pr2, C_STR(m, as), get_arity(as));
 
 	if (!pr->meta_args) {
 		prolog_unlock_mod(cur_m->pl, cur_m);
@@ -2139,8 +2216,7 @@ static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicat
 
 	SB(pr);
 	char *qname = formatted(C_STR(m, as), C_STRLEN(m, as));
-	SB_sprintf(pr, "meta_predicate('%s'(", qname);		// quoted, or 't not' reads as an operator
-	TPL_free(qname);
+	SB_sprintf(pr, "meta_predicate('%s'(", qname ? qname : "");		// quoted, or 't not' reads as an operator
 	cell *key = pr->meta_args + 1;
 
 	for (unsigned i = 0; i < get_arity(&pr->key); i++, key++) {
@@ -2155,9 +2231,13 @@ static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicat
 	}
 
 	SB_strcat(pr, "))");
-	ENSURE(!SB_oom(pr));
-	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(pr));
+	const bool made = qname && !SB_oom(pr) && push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(pr));
+	TPL_free(qname);
 	SB_free(pr);
+
+	if (!made)
+		return drop_half_import(cur_m, pr2, C_STR(m, as), get_arity(as));
+
 	prolog_unlock_mod(cur_m->pl, cur_m);
 	return true;
 }
@@ -2310,7 +2390,9 @@ bool do_foreign_struct(module *m, cell *p)
 	cell *p2 = p1 + p1->num_cells;
 	char *symbol = dup_text(m->pl, p1, NULL);
 	cell *l = p2;
-	ENSURE(symbol);
+
+	if (!symbol)
+		return false;
 
 	void *handle = NULL;
 	do_register_struct(m, NULL, handle, symbol, l, 0, "invalid");
@@ -2327,7 +2409,10 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 	PROLOG_LIST_HANDLER(p2);
 
 	char *name = dup_text(m->pl, p1, NULL);
-	ENSURE(name);
+
+	if (!name)
+		return false;
+
 	void *handle = do_dlopen(name, 0);
 
 	if (!handle) {
@@ -2354,24 +2439,35 @@ bool do_use_foreign_module(module *m, cell *p, bool report)
 }
 #endif
 
-void convert_to_literal(module *m, cell *c)
+// False, leaving c as it was, if out of memory
+
+bool convert_to_literal(module *m, cell *c)
 {
 	uint32_t arity = is_string(c) ? 0 : get_arity(c);
 	pl_idx off = intern_text(m->pl, c);
+
+	if (off == ERR_IDX)
+		return false;
+
 	c->tag = TAG_INTERNED;
 	c->val_off = off;
 	c->match = NULL;
 	c->flags = 0;
 	set_arity(c, arity);
+	return true;
 }
 
 // For a cell that owns a reference to its text, as a heap, frame or clause cell does; a tmp copy owns none.
 
-void convert_owned_to_literal(module *m, cell *c)
+bool convert_owned_to_literal(module *m, cell *c)
 {
 	cell save = *c;
-	convert_to_literal(m, c);
+
+	if (!convert_to_literal(m, c))
+		return false;
+
 	unshare_cell(&save);
+	return true;
 }
 
 predicate *find_functor(module *m, const char *name, unsigned arity)
@@ -2459,7 +2555,7 @@ static bool op_visible(const op_table *ptr, op_mode mode, bool is_default)
 
 static bool set_op_locked(module *m, const char *name, unsigned specifier, unsigned priority)
 {
-	sliter *iter = sl_find_key(m->ops, name);
+	sliter space, *iter = sl_find_key(m->ops, name, &space);
 	op_table *ptr;
 
 	while (sl_next_key(iter, (void**)&ptr)) {
@@ -2487,7 +2583,7 @@ static bool set_op_locked(module *m, const char *name, unsigned specifier, unsig
 	}
 
 	sl_done(iter);
-	iter = sl_find_key(m->defops, name);
+	iter = sl_find_key(m->defops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (IS_INFIX(ptr->specifier) != IS_INFIX(specifier))
@@ -2521,7 +2617,7 @@ static bool set_op_locked(module *m, const char *name, unsigned specifier, unsig
 	// One that is no operator any more is taken again, if where a new one would go
 
 	op_table *last = NULL;
-	iter = sl_find_key(m->ops, name);
+	iter = sl_find_key(m->ops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr))
 		last = ptr;
@@ -2537,14 +2633,24 @@ static bool set_op_locked(module *m, const char *name, unsigned specifier, unsig
 	}
 
 	op_table *tmp = TPL_malloc(sizeof(op_table));
-	ENSURE(tmp);
-	tmp->name = set_known(m, name);
+	const char *known = tmp ? set_known(m, name) : NULL;
+
+	if (!known) {
+		TPL_free(tmp);
+		return false;
+	}
+
+	tmp->name = known;
 	tmp->priority = priority;
 	tmp->specifier = specifier;
 	tmp->exported = tmp->changed = false;
 	note_op_name(m->pl, tmp->name);
-	sl_app(m->ops, tmp->name, tmp);
-	return true;
+
+	if (sl_app(m->ops, tmp->name, tmp))
+		return true;
+
+	TPL_free(tmp);
+	return false;
 }
 
 static bool set_op_internal(module *m, const char *name, unsigned specifier, unsigned priority)
@@ -2565,9 +2671,9 @@ bool set_op(module *m, const char *name, unsigned specifier, unsigned priority)
 // in the order a lookup tries them, a name in the same class as one
 // already seen being shadowed by it.
 
-static void visit_ops_table(skiplist *seen, skiplist *table, op_mode mode, bool is_default, const char *name, void (*fn)(void*, const op_table*), void *ctx)
+static bool visit_ops_table(skiplist *seen, skiplist *table, op_mode mode, bool is_default, const char *name, void (*fn)(void*, const op_table*), void *ctx)
 {
-	sliter *iter = name ? sl_find_key(table, name) : sl_first(table);
+	sliter space, *iter = name ? sl_find_key(table, name, &space) : sl_first(table, &space);
 	op_table *ptr;
 
 	while (name ? sl_next_key(iter, (void**)&ptr) : sl_next(iter, (void**)&ptr)) {
@@ -2581,11 +2687,19 @@ static void visit_ops_table(skiplist *seen, skiplist *table, op_mode mode, bool 
 		if (sl_get(seen, key, &v))
 			continue;
 
-		sl_set(seen, TPL_strdup(key), NULL);
+		char *k = TPL_strdup(key);
+
+		if (!k || !sl_set(seen, k, NULL)) {
+			TPL_free(k);
+			sl_done(iter);
+			return false;
+		}
+
 		fn(ctx, ptr);
 	}
 
 	sl_done(iter);
+	return true;
 }
 
 static void seen_free(const void *key, const void *val, const void *p)
@@ -2593,27 +2707,29 @@ static void seen_free(const void *key, const void *val, const void *p)
 	TPL_free((void*)key);
 }
 
-void visit_ops(module *m, const char *name, void (*fn)(void*, const op_table*), void *ctx)
+bool visit_ops(module *m, const char *name, void (*fn)(void*, const op_table*), void *ctx)
 {
 	skiplist *seen = sl_create((void*)fake_strcmp, (void*)seen_free, NULL);
 
 	if (!seen)
-		return;
+		return false;
 
 	module *user_m = m->pl->user_m;
+	bool ok;
 
 	if (!user_m || (m == user_m)) {
-		visit_ops_table(seen, m->defops, OPS_ALL, true, name, fn, ctx);
-		visit_ops_table(seen, m->ops, OPS_ALL, false, name, fn, ctx);
+		ok = visit_ops_table(seen, m->defops, OPS_ALL, true, name, fn, ctx)
+			&& visit_ops_table(seen, m->ops, OPS_ALL, false, name, fn, ctx);
 	} else {
-		visit_ops_table(seen, m->defops, OPS_CHANGED, true, name, fn, ctx);
-		visit_ops_table(seen, m->ops, OPS_CHANGED, false, name, fn, ctx);
-		visit_ops_table(seen, user_m->defops, OPS_CHANGED, true, name, fn, ctx);
-		visit_ops_table(seen, user_m->ops, OPS_CHANGED, false, name, fn, ctx);
-		visit_ops_table(seen, m->defops, OPS_DEFAULTS, true, name, fn, ctx);
+		ok = visit_ops_table(seen, m->defops, OPS_CHANGED, true, name, fn, ctx)
+			&& visit_ops_table(seen, m->ops, OPS_CHANGED, false, name, fn, ctx)
+			&& visit_ops_table(seen, user_m->defops, OPS_CHANGED, true, name, fn, ctx)
+			&& visit_ops_table(seen, user_m->ops, OPS_CHANGED, false, name, fn, ctx)
+			&& visit_ops_table(seen, m->defops, OPS_DEFAULTS, true, name, fn, ctx);
 	}
 
 	sl_destroy(seen);
+	return ok;
 }
 
 // An op(P,T,Name) in a module's export list: marked, for a module that
@@ -2625,7 +2741,7 @@ void export_op(module *m, const char *name, unsigned specifier)
 	unsigned priority = 0;
 
 	for (unsigned k = 0; k < 2; k++) {
-		sliter *iter = sl_find_key(k ? m->defops : m->ops, name);
+		sliter space, *iter = sl_find_key(k ? m->defops : m->ops, name, &space);
 		op_table *ptr;
 
 		while (sl_next_key(iter, (void**)&ptr)) {
@@ -2657,7 +2773,7 @@ void export_op(module *m, const char *name, unsigned specifier)
 static void import_ops(module *m, module *used)
 {
 	for (unsigned k = 0; k < 2; k++) {
-		sliter *iter = sl_first(k ? used->defops : used->ops);
+		sliter space, *iter = sl_first(k ? used->defops : used->ops, &space);
 		op_table *ptr;
 
 		while (sl_next(iter, (void**)&ptr)) {
@@ -2681,7 +2797,7 @@ static bool op_in_class(unsigned specifier, int cls)
 static unsigned search_op_internal(const module *m, const char *name, unsigned *specifier, int cls, op_mode mode)
 {
 	for (unsigned k = 0; k < 2; k++) {
-		sliter *iter = sl_find_key(k ? m->ops : m->defops, name);
+		sliter space, *iter = sl_find_key(k ? m->ops : m->defops, name, &space);
 		const op_table *ptr;
 
 		while (sl_next_key(iter, (void**)&ptr)) {
@@ -2744,7 +2860,7 @@ unsigned search_op(module *m, const char *name, unsigned *specifier, bool prefer
 static unsigned match_op_internal(const module *m, const char *name, unsigned *specifier, unsigned arity, op_mode mode)
 {
 	const op_table *ptr;
-	sliter *iter = sl_find_key(m->defops, name);
+	sliter space, *iter = sl_find_key(m->defops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -2766,7 +2882,7 @@ static unsigned match_op_internal(const module *m, const char *name, unsigned *s
 	}
 
 	sl_done(iter);
-	iter = sl_find_key(m->ops, name);
+	iter = sl_find_key(m->ops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -2788,7 +2904,7 @@ static unsigned match_op_internal(const module *m, const char *name, unsigned *s
 	}
 
 	sl_done(iter);
-	iter = sl_find_key(m->defops, name);
+	iter = sl_find_key(m->defops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -2810,7 +2926,7 @@ static unsigned match_op_internal(const module *m, const char *name, unsigned *s
 	}
 
 	sl_done(iter);
-	iter = sl_find_key(m->ops, name);
+	iter = sl_find_key(m->ops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -2867,7 +2983,7 @@ unsigned match_op(module *m, const char *name, unsigned *specifier, unsigned ari
 static unsigned get_op_internal(const module *m, const char *name, unsigned specifier, op_mode mode)
 {
 	const op_table *ptr;
-	sliter *iter = sl_find_key(m->defops, name);
+	sliter space, *iter = sl_find_key(m->defops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -2885,7 +3001,7 @@ static unsigned get_op_internal(const module *m, const char *name, unsigned spec
 	}
 
 	sl_done(iter);
-	iter = sl_find_key(m->ops, name);
+	iter = sl_find_key(m->ops, name, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (!ptr->priority)
@@ -3335,8 +3451,7 @@ static bool intern_body_goals(module *m, cell *body)
 
 	for (cell *c = body; c < end;) {
 		if (is_cstring(c) && !is_string(c)) {
-			convert_owned_to_literal(m, c);
-			any = true;
+			any |= convert_owned_to_literal(m, c);		// left as text, a call of it will
 			c += c->num_cells;
 		} else if (is_body_construct(c))
 			c = is_named(c, g_colon_s) ? c + 1 + c[1].num_cells : c + 1;	// M:Goal's M is no goal
@@ -3422,34 +3537,101 @@ static void note_clause(module *m, predicate *pr, const rule *r)
 		sort_others(file);
 
 		if (file->num_others >= (file->max_others / 2)) {
-			file->max_others = file->max_others ? file->max_others * 2 : 4;
-			file->others = TPL_realloc(file->others, sizeof(predicate*) * file->max_others);
-			ENSURE(file->others);
+			const unsigned max = file->max_others ? file->max_others * 2 : 4;
+			predicate **others = TPL_realloc(file->others, sizeof(predicate*) * max);
+
+			if (others) {
+				file->others = others;
+				file->max_others = max;
+			}
 		}
 	}
 
-	file->others[file->num_others++] = pr;
+	if (file->num_others < file->max_others)
+		file->others[file->num_others++] = pr;
+	else
+		file->is_scan_needed = true;
+
 	release_lock(&pl->load_guard);
 }
 
 typedef struct {
 	cell *cells;
+	rule *room;								// for put_copy(), which comes too late to run out of memory
 	const char *filename;
 	unsigned num_vars, line_num_start, line_num_end;
 	bool is_after;
 } clause_copy;
 
-static clause_copy copy_clause(const rule *r)
+static pl_thread_local clause_copy *g_moving;	// the one put_copy() is adding, whose room assert_begin() is to use
+
+static size_t rule_size(unsigned num_cells)
+{
+	return sizeof(rule) + (sizeof(cell) * (num_cells + 1));
+}
+
+static void free_copy(clause_copy *c)
+{
+	unshare_cells(c->cells, c->cells->num_cells);
+	TPL_free(c->cells);
+	TPL_free(c->room);
+}
+
+// False if out of memory
+
+static bool copy_clause(clause_copy *c, const rule *r)
 {
 	const pl_idx num_cells = r->cl.cells->num_cells;
 	cell *p1 = TPL_malloc(sizeof(cell) * num_cells);
-	ENSURE(p1);
+	rule *room = TPL_calloc(1, rule_size(num_cells));
+
+	if (!p1 || !room) {
+		TPL_free(p1);
+		TPL_free(room);
+		return false;
+	}
+
 	dup_cells(p1, r->cl.cells, num_cells);
 
-	return (clause_copy){
-		.cells = p1, .filename = r->filename, .num_vars = r->cl.num_vars,
+	*c = (clause_copy){
+		.cells = p1, .room = room, .filename = r->filename, .num_vars = r->cl.num_vars,
 		.line_num_start = r->line_num_start, .line_num_end = r->line_num_end, .is_after = r->cl.is_after
 	};
+
+	return true;
+}
+
+// A copy of each clause of pr that is wanted, which are put back once all there are have been copied. False, with none
+// kept, if out of memory.
+
+typedef struct {
+	clause_copy *v;
+	unsigned num, max;
+} clause_copies;
+
+static bool add_copy(clause_copies *cc, const rule *r)
+{
+	if (cc->num == cc->max) {
+		const unsigned max = cc->max ? cc->max * 2 : 16;
+		clause_copy *v = TPL_realloc(cc->v, sizeof(clause_copy) * max);
+
+		if (v) {
+			cc->v = v;
+			cc->max = max;
+		}
+	}
+
+	if ((cc->num < cc->max) && copy_clause(&cc->v[cc->num], r)) {
+		cc->num++;
+		return true;
+	}
+
+	for (unsigned i = 0; i < cc->num; i++)
+		free_copy(&cc->v[i]);
+
+	TPL_free(cc->v);
+	*cc = (clause_copies){0};
+	return false;
 }
 
 // It goes at the end of pr, which is in the module the clause was in but can be of another name. False if it couldn't.
@@ -3461,9 +3643,13 @@ static bool put_copy(clause_copy *c, predicate *pr, bool consulting)
 	h->val_off = pr->key.val_off;
 	h->match = NULL;
 	const char *save_moved = g_moved;
+	clause_copy *save_moving = g_moving;
 	g_moved = c->filename;
+	g_moving = c;
 	rule *r = clause_to_db(pr->m, pr->m, c->num_vars, c->cells, consulting, false);
+	TPL_free(c->room);
 	g_moved = save_moved;
+	g_moving = save_moving;
 
 	if (r) {
 		r->line_num_start = c->line_num_start;
@@ -3489,12 +3675,18 @@ static void detach_all(predicate *pr)
 }
 
 // A predicate that is now tabled or no longer: its clauses are put in its worker, or its worker's in it, their own files'
-// still. With process they are of a module that isn't being loaded, which would do it.
+// still. With process they are of a module that isn't being loaded, which would do it. False if out of memory, and they
+// stay where they are.
 
-static void move_clauses(predicate *from, predicate *to, bool process)
+static bool move_clauses(predicate *from, predicate *to, bool process)
 {
 	module *m = from->m;
-	bool any = false;
+	clause_copies cc = {0};
+
+	for (const rule *r = from->head; r; r = r->next) {
+		if (!r->dbgen_retracted && !table_goal(m, get_body((cell*)r->cl.cells)) && !add_copy(&cc, r))
+			return false;
+	}
 
 	if (!to->head)
 		to->filename = from->filename;
@@ -3505,14 +3697,10 @@ static void move_clauses(predicate *from, predicate *to, bool process)
 	if (from->is_dynamic)
 		set_dynamic_in_db(m, C_STR(m, &to->key), get_arity(&to->key));
 
-	for (rule *r = from->head; r; r = r->next) {
-		if (r->dbgen_retracted || table_goal(m, get_body(r->cl.cells)))
-			continue;
+	for (unsigned i = 0; i < cc.num; i++)
+		put_copy(&cc.v[i], to, true);
 
-		clause_copy c = copy_clause(r);
-		put_copy(&c, to, true);
-		any = true;
-	}
+	TPL_free(cc.v);
 
 	if (from->is_dynamic) {
 		for (rule *r = from->head; r; r = r->next)
@@ -3520,8 +3708,8 @@ static void move_clauses(predicate *from, predicate *to, bool process)
 	} else
 		detach_all(from);
 
-	if (!any)
-		return;
+	if (!cc.num)
+		return true;
 
 	to->is_processed = false;
 
@@ -3529,6 +3717,8 @@ static void move_clauses(predicate *from, predicate *to, bool process)
 		process_predicate(to);
 		to->is_processed = false;
 	}
+
+	return true;
 }
 
 // lm is the module the clause goes in, see lock_clause_module()
@@ -3605,8 +3795,10 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	if (!c || !m)
 		return NULL;
 
-	if (is_cstring(c))
-		convert_owned_to_literal(m, c);
+	if (is_cstring(c) && !convert_owned_to_literal(m, c)) {
+		g_assert_oom = true;
+		return NULL;
+	}
 
 	// A text goal never had what process_clause() looks up, so such a clause is processed again once it is in
 
@@ -3625,13 +3817,16 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 
 	check_goal_expansion(m, c);
 
-	if (pr)
-		drop_import(pr);
-	else {
+	if (pr) {
+		if (!drop_import(pr)) {
+			g_assert_oom = true;
+			return NULL;
+		}
+	} else {
 		bool created = false;
 		pr = consulting ? create_predicate(m, c, &created) : create_dynamic_predicate(m, c, &created);
 
-		if (!pr && consulting)
+		if (!pr && consulting && !g_assert_oom)
 			fprintf(stderr, "Error: permission error modifying %s:(%s)/%u\n", m->name, C_STR(m, c), get_arity(c));
 
 		check_error(pr);
@@ -3671,15 +3866,19 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	if (wrapper) {
 		cell *worker = wrapper + 1 + wrapper[1].num_cells;
 
-		if (is_cstring(worker))
-			convert_owned_to_literal(m, worker);
+		if (is_cstring(worker) && !convert_owned_to_literal(m, worker)) {
+			g_assert_oom = true;
+			return NULL;
+		}
 	}
 
 	if (wrapper && pr->head) {
 		predicate *w = need_predicate(m, wrapper + 1 + wrapper[1].num_cells);
 
-		if (w)
-			move_clauses(pr, w, m != from_m);
+		if (!w || !move_clauses(pr, w, m != from_m)) {
+			g_assert_oom = true;
+			return NULL;
+		}
 	}
 
 	// The file a static predicate's first clause is from is its own, not one that only declared it or named it a table
@@ -3715,8 +3914,13 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	if (num_vars > pr->max_vars)
 		pr->max_vars = num_vars;
 
-	size_t dbe_size = sizeof(rule) + (sizeof(cell) * (p1->num_cells+1));
-	rule *r = TPL_calloc(1, dbe_size);
+	rule *r;
+
+	if (g_moving && (g_moving->cells == p1)) {		// not one for push_property() on the way
+		r = g_moving->room;
+		g_moving->room = NULL;
+	} else
+		r = TPL_calloc(1, rule_size(p1->num_cells));
 
 	if (!r) {
 		g_assert_oom = true;
@@ -4044,7 +4248,20 @@ void build_predicate_index(predicate *pr)
 	pr->needs_index = false;
 }
 
-static void assert_commit(module *m, rule *r, predicate *pr, bool append)
+static void drop_composite_index(predicate *pr)
+{
+	if (pr->refcnt)
+		pr->idx3_old = pr->idx3;	// a reader inside may be iterating it
+	else
+		sl_destroy(pr->idx3);
+
+	pr->idx3 = NULL;
+	pr->no_idx3 = true;
+}
+
+// False if there was no memory to index r, which is then for not_committed()
+
+static bool assert_commit(module *m, rule *r, predicate *pr, bool append)
 {
 	if (pr->db_id)
 		r->db_id = append ? pr->db_id : -pr->db_id;
@@ -4058,7 +4275,7 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 	// Note: indexing here refers to the dynamic index...
 
 	if (pr->is_noindex)
-		return;
+		return true;
 
 	if (!pr->idx1) {
 		// Rules wait longer, as wanting an index stops process_predicate() compiling their bodies.
@@ -4067,7 +4284,7 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 
 		if (pr->cnt < INDEX_THRESHOLD) {
 			pr->needs_index = false;	// facts may have asked for one before a rule came
-			return;
+			return true;
 		}
 
 		// Past the threshold this predicate wants an index, but building it here charges
@@ -4079,7 +4296,7 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 		if (g_no_jit_index)
 			build_predicate_index(pr);
 
-		return;
+		return true;
 	}
 
 	cell *c = get_head(r->cl.cells);
@@ -4101,26 +4318,26 @@ static void assert_commit(module *m, rule *r, predicate *pr, bool append)
 	// A variable in either key argument cannot be ordered, so the composite index goes and
 	// does not come back: the shape it answers no longer holds for this predicate.
 
-	if (pr->idx3 && (key_unorderable(k1) || (pr->idx2_arg && key_unorderable(get_nth_arg(c, pr->idx2_arg))))) {
-		if (pr->refcnt)
-			pr->idx3_old = pr->idx3;	// a reader inside may be iterating it
-		else
-			sl_destroy(pr->idx3);
+	if (pr->idx3 && (key_unorderable(k1) || (pr->idx2_arg && key_unorderable(get_nth_arg(c, pr->idx2_arg)))))
+		drop_composite_index(pr);
 
-		pr->idx3 = NULL;
-		pr->no_idx3 = true;
-	}
+	if (!index_link_rule(pr, pr->idx1, r, append))
+		return false;
 
-	// A failed link (out of memory) leaves the clause out of indexed lookups, as a failed sl_set() did.
+	if (pr->idx3 && !(append ? sl_app(pr->idx3, c, r) : sl_set(pr->idx3, c, r)))
+		drop_composite_index(pr);		// it can be done without
 
-	index_link_rule(pr, pr->idx1, r, append);
+	return true;
+}
 
-	if (pr->idx3) {
-		if (append)
-			sl_app(pr->idx3, c, r);
-		else
-			sl_set(pr->idx3, c, r);
-	}
+// A clause there was no memory to index: retracted, as a reader may be on it, its cells its own and the caller's still to free
+
+static rule *not_committed(rule *r)
+{
+	share_cells(r->cl.cells, r->cl.cidx);
+	retract_from_db(r);
+	g_assert_oom = true;
+	return NULL;
 }
 
 // The module atom c names, made if there is none, locked. NULL if out of memory.
@@ -4184,11 +4401,25 @@ bool throw_module_gone(query *q)
 	return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "module");
 }
 
-// What loading or importing into m, whose id was mid, came to: it can have been destroyed as the other was read
+// What loading or importing into m, whose id was mid, came to: it can have been destroyed as the other was read. Memory
+// ran out if failures isn't the alloc_failures() there are.
 
-bool loaded_into(query *q, const module *m, uint32_t mid, bool ok)
+bool loaded_into(query *q, const module *m, uint32_t mid, unsigned failures, bool ok)
 {
+	if (alloc_failures() != failures)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
 	return is_module_gone(m, mid) ? throw_module_gone(q) : ok;
+}
+
+// As what c names gave no module
+
+bool throw_not_loaded(query *q, cell *c, pl_ctx c_ctx, unsigned failures)
+{
+	if (alloc_failures() != failures)
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
+	return throw_error(q, c, c_ctx, "existence_error", "source_sink");
 }
 
 // As lock_module() or lock_running_module() came back with NULL
@@ -4249,7 +4480,7 @@ static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 	if (!pr->tail)
 		pr->tail = r;
 
-	assert_commit(m, r, pr, false);
+	const bool is_committed = assert_commit(m, r, pr, false);
 
 	if (!consulting && !pr->idx1 && !pr->needs_index)
 		pr->is_processed = false;
@@ -4262,6 +4493,9 @@ static rule *asserta_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 
 		pr->is_dirty = false;
 	}
+
+	if (!is_committed)
+		return not_committed(r);
 
 	if (consulting)
 		note_clause(from_m, pr, r);
@@ -4311,7 +4545,7 @@ static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 	if (!pr->head)
 		pr->head = r;
 
-	assert_commit(m, r, pr, true);
+	const bool is_committed = assert_commit(m, r, pr, true);
 
 	if (!consulting && !pr->idx1 && !pr->needs_index)
 		pr->is_processed = false;
@@ -4324,6 +4558,9 @@ static rule *assertz_to_db_(module *m, module *lm, unsigned num_vars, cell *p1, 
 
 		pr->is_dirty = false;
 	}
+
+	if (!is_committed)
+		return not_committed(r);
 
 	if (consulting)
 		note_clause(from_m, pr, r);
@@ -4393,7 +4630,7 @@ static bool made_in(const thread *t, const load *l)
 	return false;
 }
 
-// l if it is going on, what it needs, and what that does
+// l if it is going on, what it needs, and what that does. NULL if out of memory, when there's no telling.
 
 static load **all_needed(prolog *pl, load *l, unsigned *num)
 {
@@ -4404,8 +4641,10 @@ static load **all_needed(prolog *pl, load *l, unsigned *num)
 		max++;
 
 	load **all = TPL_malloc(sizeof(load*) * (max + 1));
-	ENSURE(all);
 	*num = 0;
+
+	if (!all)
+		return NULL;
 
 	if (!l->ended) {
 		l->mark = mark;
@@ -4459,7 +4698,7 @@ static bool needs_thread(prolog *pl, const thread *me, load *l)
 // Whether l, or a load it needs, is still going on and can end without this thread. As in SWI a thread doesn't wait for
 // what may be waiting for it, but goes on with what there is so far, as one does when two files load each other. Only
 // waits for a load or in one are known of: a directive that wants a mutex this thread has, say, is waited for for ever,
-// as it is there.
+// as it is there. Nor does one out of memory, which is the end of what it is reading too.
 
 static bool should_wait(prolog *pl, const thread *me, load *l)
 {
@@ -4488,8 +4727,12 @@ static void add_need(load *l, load *l2)
 			return;
 	}
 
-	l->needs = TPL_realloc(l->needs, sizeof(unsigned) * (l->num_needs + 1));
-	ENSURE(l->needs);
+	unsigned *needs = TPL_realloc(l->needs, sizeof(unsigned) * (l->num_needs + 1));
+
+	if (!needs)
+		return;
+
+	l->needs = needs;
 	l->needs[l->num_needs++] = l2->id;
 	l2->is_needed = true;
 }
@@ -4565,9 +4808,9 @@ static bool load_wait(prolog *pl, load *l)
 	return me->load_wait_ok;
 }
 
-// For a thread about to be made by this one, the loads going on that this is in, or was made in
+// For a thread about to be made by this one, the loads going on that this is in, or was made in. False if out of memory.
 
-void load_inherit(thread *t)
+bool load_inherit(thread *t)
 {
 	prolog *pl = t->pl;
 	const thread *me = current_thread(pl);
@@ -4582,7 +4825,11 @@ void load_inherit(thread *t)
 
 	if (n) {
 		t->in_loads = TPL_malloc(sizeof(unsigned) * n);
-		ENSURE(t->in_loads);
+
+		if (!t->in_loads) {
+			release_lock(&pl->load_guard);
+			return false;
+		}
 	}
 
 	for (const load *l = pl->loads; n && l; l = l->next) {
@@ -4591,6 +4838,7 @@ void load_inherit(thread *t)
 	}
 
 	release_lock(&pl->load_guard);
+	return true;
 }
 #endif
 
@@ -4609,18 +4857,27 @@ static void load_wait_module(module *m)
 #endif
 }
 
-// With a path, waits for another thread's load of the same, *waited if there was one that will do for m and ended well
+// With a path, waits for another thread's load of the same, *waited if there was one that will do for m and ended well.
+// NULL if out of memory.
 
 static load *load_begin(module *m, const char *path, bool init, bool *waited)
 {
 	prolog *pl = m->pl;
+	const unsigned failures = alloc_failures();
 	load *l = TPL_calloc(1, sizeof(load));
-	ENSURE(l);
+	char *dup = l && path ? TPL_strdup(path) : NULL;
+
+	if (!l || (path && !dup)) {
+		TPL_free(l);
+		return NULL;
+	}
+
+	l->failures = failures;
 	l->owner = current_thread(pl);
 	l->m = m;
 	l->filename = load_filename(m);
 	l->outer = g_load;
-	l->path = path ? TPL_strdup(path) : NULL;
+	l->path = dup;
 	l->init_by = init || !g_load ? l : g_load->module ? g_load : g_load->init_by;
 	acquire_lock(&pl->load_guard);
 
@@ -4643,6 +4900,11 @@ static load *load_begin(module *m, const char *path, bool init, bool *waited)
 	g_load = l;
 	return l;
 }
+
+// Whether memory ran out in l, but not in a goal it ran, which was told of it. Something of the file is then missing,
+// however little, so none of it is kept.
+
+bool load_oom(const load *l) { return alloc_failures() != l->failures; }
 
 static void load_free(load *l)
 {
@@ -4799,7 +5061,9 @@ module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reloa
 		break;
 	}
 
-	if (m && !module_is_implicit(pl, m)) {
+	const bool is_new = !m || module_is_implicit(pl, m);
+
+	if (!is_new) {
 		bool reading = false;
 
 		for (const load *l2 = g_load; l2; l2 = l2->outer)
@@ -4807,27 +5071,27 @@ module *load_module(parser *p, const char *name, bool *is_loaded, bool *is_reloa
 
 		*is_reload = p->is_reconsult && !reading && find_file(m, file);
 		*is_loaded = !*is_reload;
-	} else {
-		if (!m)
-			m = module_create(pl, name);
+	} else if (!m)
+		m = module_create(pl, name);
 
-		if (m) {
+	const char *filename = m && !*is_loaded ? set_known(m, file) : NULL;
+
+	if (filename) {
+		if (is_new) {
 			m->from_file = true;
 			m->is_library = module_library_loading();
 		}
-	}
 
-	if (m && !*is_loaded) {
-		const char *filename = set_known(m, file);
 		acquire_lock(&pl->load_guard);
 		l->module = m;
 		l->module_filename = filename;
 		release_lock(&pl->load_guard);
-	}
+	} else if (!*is_loaded)
+		m = NULL;
 
 	release_lock(&pl->create_guard);
 
-	if (*is_reload)
+	if (m && *is_reload)
 		unload_realfile(m, file, l);			// what the old copy put there, not what was asserted since
 
 	return m;
@@ -4876,13 +5140,21 @@ static void run_initialization_goals(parser *p)
 	p->is_command = p->run_init = true;
 	char *name = formatted(p->m->name, strlen(p->m->name));
 	SB(src);
-	SB_sprintf(src, "sys_forall('%s':retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", name, p->load->id);
+	SB_sprintf(src, "sys_forall('%s':retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", name ? name : "", p->load->id);
+	const bool made = name && !SB_oom(src);
 	TPL_free(name);
-	ENSURE(!SB_oom(src));
+
+	if (!made) {
+		SB_free(src);
+		p->run_init = false;
+		return;
+	}
+
 	const char *save_source = g_load_source, *save_file = g_load_file;
 	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;
 	g_load_module = NULL;
+	const unsigned failures = alloc_failures();
 	unsigned n = count_initialization_goals(p->m, p->load->id), before;
 
 	do {
@@ -4894,6 +5166,9 @@ static void run_initialization_goals(parser *p)
 		n = count_initialization_goals(p->m, p->load->id);
 	}
 	 while (n && (n < before) && !p->halted && !p->pl->halt && !g_tpl_interrupt);
+
+	if (!n)									// else one is left, as there wasn't the memory to run it
+		alloc_failures_forget(failures);
 
 	g_load_source = save_source;
 	g_load_file = save_file;
@@ -4917,11 +5192,13 @@ static void load_finish(parser *p)
 
 	// An if left open blocked all that was loaded into the module after this file: as in SWI, reported
 
-	if (!p->already_loaded_error && l->if_depth)
+	if (!p->already_loaded_error && l->if_depth && !load_oom(l))
 		fprintf(stderr, "Error: unterminated conditional compilation, %s:%d\n", g_load_file, p->line_num);
 
-	if (!p->error) {
+	if (!p->error && !load_oom(l))
 		process_module(p->m);
+
+	if (!p->error && !load_oom(l)) {
 		p->is_directive = true;
 
 		if (l->saw_initialization) {
@@ -4936,22 +5213,25 @@ static void load_finish(parser *p)
 				p->mid = mid;
 			}
 
-			run_initialization_goals(p);
+			if (!load_oom(l))
+				run_initialization_goals(p);
 		}
 
 		p->is_command = p->is_directive = false;
 	}
 
+	p->error |= load_oom(l);
 	l->ok = !p->error;
 }
 
 static module *load_source_text(load *l, const char *src, const char *filename)
 {
-	parser *p = parser_create(l->m);
+	const char *known = set_known(l->m, filename);
+	parser *p = known ? parser_create(l->m) : NULL;
 	check_error(p);
 	p->load = l;
 	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
-	g_load_base = g_load_source = g_load_file = l->filename = set_known(l->m, filename);
+	g_load_base = g_load_source = g_load_file = l->filename = known;
 	p->is_consulting = true;
 	p->srcptr = (char*)src;
 	tokenize(p, false, false);
@@ -4968,10 +5248,22 @@ static module *load_source_text(load *l, const char *src, const char *filename)
 	return save_m;
 }
 
+// NULL if out of memory
+
 module *load_text(module *m, const char *src, const char *filename)
 {
+	const bool is_new = !find_file(m, filename);	// else what is there can be from before, with no telling which is which
 	load *l = load_begin(m, NULL, true, NULL);
+	check_error(l);
 	module *save_m = load_source_text(l, src, filename);
+
+	if (load_oom(l)) {
+		if (is_new)
+			load_undo(l, filename);
+
+		save_m = NULL;
+	}
+
 	load_end(l);
 	return save_m;
 }
@@ -5053,12 +5345,17 @@ static void rerecord_properties(predicate *pr)
 	if (pr->is_meta_predicate) note_meta_predicate(m, pr->meta_args);
 }
 
+// ERR_IDX, which names no predicate, if out of memory
+
 static pl_idx tabled_name(module *m, const predicate *worker)
 {
 	const char *name = C_STR(m, &worker->key);
 	const size_t len = strlen(name) - strlen(" tabled");
 	char *tmpbuf = TPL_strdup(name);
-	ENSURE(tmpbuf);
+
+	if (!tmpbuf)
+		return ERR_IDX;
+
 	tmpbuf[len] = 0;
 	const pl_idx off = new_atom(m->pl, tmpbuf);
 	TPL_free(tmpbuf);
@@ -5085,37 +5382,33 @@ static void remove_clause(predicate *pr, rule *r)
 }
 
 // A static one's readers aren't counted, so they are left the chain it had, and it is given another: without the file's
-// clauses, or with those marked put after the others.
+// clauses, or with those marked put after the others. False if out of memory, and it is as it was.
 
-static void rebuild_clauses(predicate *pr, const char *without)
+static bool rebuild_clauses(predicate *pr, const char *without)
 {
-	clause_copy *copies = NULL;
-	unsigned num = 0, max = 0;
+	clause_copies cc = {0};
 
 	for (unsigned marked = 0; marked <= (without ? 0 : 1); marked++) {
 		for (rule *r = pr->head; r; r = r->next) {
 			if (r->dbgen_retracted || (without ? r->filename == without : r->cl.is_after != marked))
 				continue;
 
-			if (num == max) {
-				max = max ? max * 2 : 16;
-				copies = TPL_realloc(copies, sizeof(clause_copy) * max);
-				ENSURE(copies);
-			}
+			if (!add_copy(&cc, r))
+				return false;
 
-			copies[num] = copy_clause(r);
-			copies[num++].is_after &= without != NULL;
+			cc.v[cc.num-1].is_after &= without != NULL;
 		}
 	}
 
 	detach_all(pr);
 
-	for (unsigned i = 0; i < num; i++)
-		put_copy(&copies[i], pr, true);
+	for (unsigned i = 0; i < cc.num; i++)
+		put_copy(&cc.v[i], pr, true);
 
-	TPL_free(copies);
+	TPL_free(cc.v);
 	pr->is_processed = false;
 	process_predicate(pr);
+	return true;
 }
 
 struct moved_ {
@@ -5170,9 +5463,11 @@ static bool unload_clauses(predicate *pr, const char *filename, load *l, bool *a
 
 	if (after) {
 		moved *mv = TPL_malloc(sizeof(moved));
-		ENSURE(mv);
-		*mv = (moved){ .next = l->moved, .pr = pr, .filename = filename };
-		l->moved = mv;
+
+		if (mv) {
+			*mv = (moved){ .next = l->moved, .pr = pr, .filename = filename };
+			l->moved = mv;
+		}
 	}
 
 	return true;
@@ -5206,9 +5501,9 @@ static void move_after(predicate *pr, const char *filename)
 		r->cl.is_after = false;
 
 		if (move) {
-			clause_copy c = copy_clause(r);
+			clause_copy c;
 
-			if (put_copy(&c, pr, false))
+			if (copy_clause(&c, r) && put_copy(&c, pr, false))
 				remove_clause(pr, r);
 		}
 	}
@@ -5246,19 +5541,30 @@ static void restore_order(load *l)
 	}
 }
 
-// What the file put in m: its own predicates and, in others, clauses. True if there was anything.
+static bool has_clause_from(const predicate *pr, const char *filename)
+{
+	for (const rule *r = pr->head; r; r = r->next) {
+		if (!r->dbgen_retracted && (r->filename == filename))
+			return true;
+	}
 
-static bool unload_from(module *m, const char *filename, bool is_own, predicate **others, unsigned num_others, load *l)
+	return false;
+}
+
+// What the file put in m: its own predicates and, in others, clauses. With is_scan it isn't known which others, so all
+// of m's are looked at. True if there was anything.
+
+static bool unload_from(module *m, const char *filename, bool is_own, bool is_scan, predicate **others, unsigned num_others, load *l)
 {
 	skiplist *keys = create_key_set();
 	predicate **kept = NULL;
 	unsigned num_kept = 0, max_kept = 0, i = 0;
 	bool any = false;
 	prolog_lock_mod(m->pl, m);				// a reader enters under it, so none comes in once a predicate is found to have none
-	predicate *pr = is_own ? list_front(&m->predicates) : NULL;
+	predicate *pr = is_own || is_scan ? list_front(&m->predicates) : NULL;
 
 	for (;;) {
-		if (pr && (pr->filename != filename)) {
+		if (pr && (!is_own || (pr->filename != filename)) && !(is_scan && has_clause_from(pr, filename))) {
 			pr = list_next(pr);
 			continue;
 		}
@@ -5338,7 +5644,7 @@ static bool unload_from(module *m, const char *filename, bool is_own, predicate 
 
 		cell key = w->key;
 		key.val_off = tabled_name(m, w);
-		predicate *pr = need_predicate(m, &key);
+		predicate *pr = key.val_off != ERR_IDX ? need_predicate(m, &key) : NULL;
 
 		if (pr && !pr->is_tabled && !pr->is_thread_local)
 			move_clauses(w, pr, false);
@@ -5373,21 +5679,34 @@ static void unload_realfile(module *m, const char *filename, load *l)
 		return;
 
 	prolog *pl = m->pl;
+	const unsigned failures = alloc_failures();
 	acquire_lock(&pl->load_guard);
 	sort_others(file);
 	predicate **others = file->others;
 	const unsigned num_others = file->num_others;
+	const bool is_scan = file->is_scan_needed;
 	file->others = NULL;
 	file->num_others = file->max_others = 0;
+	file->is_scan_needed = false;
 	release_lock(&pl->load_guard);
-	bool any = unload_from(m, file->filename, true, others, num_others, l);
+	bool any = unload_from(m, file->filename, true, is_scan, others, num_others, l);
 
-	for (unsigned i = 0; i < num_others; i++) {
+	for (unsigned i = 0; !is_scan && (i < num_others); i++) {
 		module *m2 = others[i]->m;
 
 		if ((m2 != m) && (!i || (others[i-1]->m != m2)))
-			any |= unload_from(m2, file->filename, false, others, num_others, l);
+			any |= unload_from(m2, file->filename, false, false, others, num_others, l);
 	}
+
+	for (module *m2 = is_scan ? list_front(&pl->modules) : NULL; m2; m2 = list_next(m2)) {
+		if (m2 != m)
+			any |= unload_from(m2, file->filename, false, true, NULL, 0, l);
+	}
+
+	// Some of it can have been left for want of memory, for the next time to find
+
+	if (alloc_failures() != failures)
+		file->is_scan_needed = true;
 
 	TPL_free(others);
 	unload_attributes(pl, file->filename);
@@ -5395,6 +5714,22 @@ static void unload_realfile(module *m, const char *filename, load *l)
 
 	if (any)
 		tabling_reloaded(pl);
+}
+
+// A load that ran out of memory leaves nothing of the file, as if it was never read. Nor is the module it made, or read
+// again, taken for loaded, as it would be for ever after.
+
+static void load_undo(load *l, const char *filename)
+{
+	unload_realfile(l->m, filename, NULL);
+
+	if (!l->module)
+		return;
+
+	if (l->module != l->m)
+		unload_realfile(l->module, l->module_filename, NULL);
+
+	l->module->from_file = false;
 }
 
 // Search order for a consulted name that may or may not carry an
@@ -5409,29 +5744,22 @@ pl_thread_local const char *g_load_source, *g_load_file;
 pl_thread_local const module *g_load_module;		// whose directive or expansion hook is being run
 
 #if TPL_FEATURE_FILESYSTEM
-// The real path of the source file a consulted name means, ~ expanded and the suffixes tried in order, or NULL
+// The real path of the source file a consulted name means, ~ expanded and the suffixes tried in order, or NULL, if out
+// of memory too
 
 static char *find_source(const char *filename)
 {
-	size_t len = strlen(filename);
-	size_t size = len + 20;
+	const char *home = filename[0] == '~' ? getenv("HOME") : NULL;
+	size_t size = (home ? strlen(home) : 0) + strlen(filename) + 20;
 	char *tmpbuf = TPL_malloc(size);
-	ENSURE(tmpbuf);
-	memcpy(tmpbuf, filename, len+1);
+	char *savebuf = tmpbuf ? TPL_malloc(size) : NULL;
 
-	if (tmpbuf[0] == '~') {
-		const char *ptr = getenv("HOME");
-
-		if (ptr) {
-			size = strlen(ptr) + 10 + strlen(filename) + 20;
-			tmpbuf = TPL_realloc(tmpbuf, size);
-			ENSURE(tmpbuf);
-			snprintf(tmpbuf, size, "%s%s", ptr, filename+1);
-		}
+	if (!savebuf) {
+		TPL_free(tmpbuf);
+		return NULL;
 	}
 
-	char *savebuf = TPL_strdup(tmpbuf);
-	ENSURE(savebuf);
+	snprintf(savebuf, size, "%s%s", home ? home : "", home ? filename+1 : filename);
 	char *realbuf = NULL;
 
 	// ".pl" is tried before the bare name. Quintus and SICStus both
@@ -5514,16 +5842,22 @@ bool unload_file(module *m, const char *filename)
 #endif
 }
 
-// Read from fp, or else from all of the text src
+// Read from fp, or else from all of the text src. NULL, with nothing of it loaded, if out of memory.
 
 static module *load_source_fp(load *l, FILE *fp, const char *src, const char *filename, bool including, bool reload)
 {
-	parser *p = parser_create(l->m);
-	if (!p) return NULL;
+	const char *known = including ? NULL : set_known(l->m, filename);
+	parser *p = including || known ? parser_create(l->m) : NULL;
+
+	if (!p) {
+		load_undo(l, filename);
+		return NULL;
+	}
+
 	p->load = l;
 	p->is_reconsult = reload;
 	const char *save_base = g_load_base, *save_source = g_load_source, *save_file = g_load_file;
-	if (!including) l->filename = g_load_source = set_known(l->m, filename);
+	if (!including) l->filename = g_load_source = known;
 	g_load_base = g_load_file = filename;
 	p->is_consulting = true;
 	p->fp = fp;
@@ -5556,7 +5890,7 @@ static module *load_source_fp(load *l, FILE *fp, const char *src, const char *fi
 
 		ok = !p->error;
 	}
-	 while (ok && !p->already_loaded_error && !g_tpl_interrupt);
+	 while (ok && !p->already_loaded_error && !g_tpl_interrupt && !load_oom(l));
 
 	module *save_m = NULL;
 
@@ -5565,7 +5899,10 @@ static module *load_source_fp(load *l, FILE *fp, const char *src, const char *fi
 		save_m = p->m;
 		parser_destroy(p);
 
-		if (!l->ok)
+		if (load_oom(l)) {
+			load_undo(l, filename);
+			save_m = NULL;
+		} else if (!l->ok)
 			unload_realfile(l->m, filename, NULL);
 	}
 
@@ -5578,6 +5915,7 @@ static module *load_source_fp(load *l, FILE *fp, const char *src, const char *fi
 module *load_fp(module *m, FILE *fp, const char *filename, bool including, bool init)
 {
 	load *l = load_begin(m, NULL, init, NULL);
+	check_error(l);
 	module *save_m = load_source_fp(l, fp, NULL, filename, including, false);
 	load_end(l);
 	return save_m;
@@ -5603,13 +5941,19 @@ static module *load_user(module *m, bool including, bool init)
 		for (predicate *pr = list_front(&m->predicates); pr; pr = list_next(pr))
 			pr->is_reload = true;
 
-		load *l = load_begin(m, NULL, init, NULL);
+		load *l = filename ? load_begin(m, NULL, init, NULL) : NULL;
+		check_error(l);
 		l->filename = filename;
 		parser *top = m->pl->p;
 
 		while (top && top->srcptr && *top->srcptr) {
 			parser *p = parser_create(m);
-			ENSURE(p);
+
+			if (!p) {
+				load_end(l);
+				return NULL;
+			}
+
 			p->load = l;
 			p->srcptr = top->srcptr;
 			p->is_consulting = true;
@@ -5641,7 +5985,7 @@ static module *load_realfile(load *l, const char *filename, const char *orig_fil
 	struct stat st = {0};
 	stat(filename, &st);
 	filename = set_loaded(m, filename, orig_filename, st.st_mtime);
-	FILE *fp = tpl_fopen(filename, "r");
+	FILE *fp = filename ? tpl_fopen(filename, "r") : NULL;
 
 	if (!fp)
 		return NULL;
@@ -5660,7 +6004,7 @@ static module *load_realfile(load *l, const char *filename, const char *orig_fil
 	module *save_m = load_source_fp(l, fp, NULL, filename, including, reload);
 	fclose(fp);
 
-	if (!including && l->ok && (save_m != m))
+	if (!including && l->ok && save_m && (save_m != m))
 		find_file(m, filename)->module = save_m;
 
 	return save_m;
@@ -5695,7 +6039,7 @@ static module *load_source(module *m, const char *filename, bool including, bool
 	if ((st.st_mode & S_IFMT) == S_IFDIR) {
 		size_t size = strlen(filename) + 20;
 		char *tmpbuf = TPL_malloc(size);
-		ENSURE(tmpbuf);
+		check_error(tmpbuf, TPL_free(realbuf));
 		snprintf(tmpbuf, size, "%s.pl", filename);
 		m = load_source(m, tmpbuf, including, init, reload);
 		TPL_free(tmpbuf);
@@ -5705,6 +6049,7 @@ static module *load_source(module *m, const char *filename, bool including, bool
 
 	bool waited = false;
 	load *l = load_begin(m, including ? NULL : realbuf, init, &waited);
+	check_error(l, TPL_free(realbuf));
 	const unsigned reloads = m->pl->tbl_reloads;
 	module *save_m = m;
 
@@ -5764,14 +6109,14 @@ module *load_stream(module *m, const char *src, const char *id)
 	if (!path)
 		path = TPL_strdup(id);
 
-	ENSURE(path);
-	load *l = load_begin(m, path, true, NULL);
+	load *l = path ? load_begin(m, path, true, NULL) : NULL;
+	check_error(l, TPL_free(path));
 	const unsigned reloads = m->pl->tbl_reloads;
 	unload_realfile(m, path, l);
 	const char *filename = set_loaded(m, path, path, st.st_mtime);
-	module *save_m = load_source_fp(l, NULL, src, filename, false, true);
+	module *save_m = filename ? load_source_fp(l, NULL, src, filename, false, true) : NULL;
 
-	if (l->ok && (save_m != m))
+	if (l->ok && save_m && (save_m != m))
 		find_file(m, filename)->module = save_m;
 
 	restore_order(l);
@@ -5779,9 +6124,10 @@ module *load_stream(module *m, const char *src, const char *id)
 	if (reloads != m->pl->tbl_reloads)
 		tabling_reloaded(m->pl);
 
+	const bool oom = load_oom(l);
 	load_end(l);
 	TPL_free(path);
-	return save_m ? save_m : m;
+	return save_m || oom ? save_m : m;
 }
 
 static void module_save_fp(module *m, FILE *fp, int canonical, int dq)
@@ -5832,7 +6178,7 @@ void module_destroy(module *m)
 	sl_destroy(m->props);
 	sl_destroy(m->defops);
 	TPL_free(m->std_ops);
-	sliter *iter = sl_first(m->ops);
+	sliter space, *iter = sl_first(m->ops, &space);
 	op_table *opptr;
 
 	while (sl_next(iter, (void**)&opptr))
@@ -5916,7 +6262,7 @@ void module_empty(module *m)
 		a->is_gone = true;
 
 	m->pl->ops_gen++;
-	sliter *iter = sl_first(m->ops);
+	sliter space, *iter = sl_first(m->ops, &space);
 	op_table *opptr;
 
 	while (sl_next(iter, (void**)&opptr)) {
@@ -6195,10 +6541,34 @@ module *module_need_of(prolog *pl, const cell *c)
 	return m;
 }
 
+// Out of memory, one that was made before is buried again, as others can still point to it
+
+static module *module_drop(module *m, bool is_reused)
+{
+	prolog *pl = m->pl;
+	prolog_unlock_mod(pl, m);
+
+	if (!is_reused) {
+		module_destroy(m);
+		return NULL;
+	}
+
+	prolog_lock(pl);
+	m->is_destroyed = true;
+	m->dead_next = pl->dead_modules;
+	pl->dead_modules = m;
+	prolog_unlock(pl);
+	return NULL;
+}
+
+// NULL if out of memory
+
 module *module_create(prolog *pl, const char *name)
 {
 	pl->ops_gen++;
+	const unsigned failures = alloc_failures();
 	module *m = module_reuse(pl);
+	const bool is_reused = m != NULL;
 
 	if (!m) {
 		if (!(m = TPL_calloc(1, sizeof(module))))
@@ -6241,11 +6611,8 @@ module *module_create(prolog *pl, const char *name)
 		if (strcmp(name, "system")) {
 			m->std_ops = TPL_malloc(sizeof(g_ops));
 
-			if (!m->std_ops) {
-				prolog_unlock_mod(pl, m);
-				module_destroy(m);
-				return NULL;
-			}
+			if (!m->std_ops)
+				return module_drop(m, is_reused);
 
 			memcpy(m->std_ops, g_ops, sizeof(g_ops));
 
@@ -6257,8 +6624,10 @@ module *module_create(prolog *pl, const char *name)
 
 		m->index = sl_create(predicate_cmpkey, NULL, m);
 		m->p = parser_create(m);
-		check_error(m->p);
 	}
+
+	if (alloc_failures() != failures)
+		return module_drop(m, is_reused);
 
 	m->p->flags = m->flags;
 	set_multifile_in_db(m, "$predicate_property", 3);
@@ -6271,12 +6640,8 @@ module *module_create(prolog *pl, const char *name)
 		parser_destroy(p);
 	}
 
-	if (!m->name || (m->name_idx == ERR_IDX) || !m->p || m->error || !p) {
-		prolog_unlock_mod(pl, m);
-		module_destroy(m);
-		m = NULL;
-		return m;
-	}
+	if (!m->name || (m->name_idx == ERR_IDX) || !m->p || m->error || !p)
+		return module_drop(m, is_reused);
 
 	set_discontiguous_in_db(m, "term_expansion", 2);
 	set_discontiguous_in_db(m, "goal_expansion", 2);
@@ -6289,6 +6654,9 @@ module *module_create(prolog *pl, const char *name)
 	set_dynamic_in_db(m, "term_expansion", 2);
 	set_dynamic_in_db(m, "goal_expansion", 2);
 	set_dynamic_in_db(m, "$directive", 2);
+
+	if (alloc_failures() != failures)
+		return module_drop(m, is_reused);
 
 	memcpy(&m->made_flags, &m->flags, sizeof(prolog_flags));
 	pl_publish_barrier();				// find_module() walks the list unlocked

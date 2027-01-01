@@ -814,6 +814,9 @@ static bool list_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *
 	tmp[1].flags |= FLAG_INT_STREAM | (q->pl->streams[n].is_engine ? FLAG_INT_ENGINE : 0);
 	make_atom(tmp+2, new_atom(q->pl, name));
 
+	if (tmp[2].val_off == ERR_IDX)
+		return false;
+
 	if (arg) {
 		tmp[2].num_cells = 2;
 		set_arity(tmp+2, 1);
@@ -827,7 +830,7 @@ static bool list_atom_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const c
 {
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, arg));
-	return list_property(q, n, p1, p1_ctx, name, &tmp);
+	return (tmp.val_off != ERR_IDX) && list_property(q, n, p1, p1_ctx, name, &tmp);
 }
 
 static bool list_text_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const char *name, const char *arg)
@@ -854,7 +857,7 @@ static bool list_int_property(query *q, int n, cell *p1, pl_ctx p1_ctx, const ch
 static bool list_stream_properties(query *q, int n, cell *p1, pl_ctx p1_ctx, bool at_end)
 {
 	stream *str = &q->pl->streams[n];
-	sliter *iter = sl_first(str->alias);
+	sliter space, *iter = sl_first(str->alias, &space);
 	bool ok = iter || !str->alias;
 
 	while (ok && sl_next(iter, NULL))
@@ -1006,7 +1009,7 @@ static bool do_stream_property(query *q, int n)
 
 	if (!CMP_STRING_TO_CSTR(q, p1, "alias")) {
 		cell tmp;
-		sliter *iter = sl_first(str->alias);
+		sliter space, *iter = sl_first(str->alias, &space);
 		CHECKED(iter || !str->alias);
 		bool ok = false;
 
@@ -1028,6 +1031,7 @@ static bool do_stream_property(query *q, int n)
 
 		cell tmp;
 		make_atom(&tmp, new_atom(q->pl, str->mode));
+		CHECKED(tmp.val_off != ERR_IDX);
 		return unify(q, c, c_ctx, &tmp, q->st.cur_ctx);
 	}
 
@@ -1937,6 +1941,20 @@ void stream_unmap(void *addr, size_t len)
 #endif
 }
 
+// Gives standard stream n back its alias, which it can't be left without, out of the reserve if need be
+
+static void std_alias(query *q, int n, const char *name)
+{
+	const bool save_oom = q->oom, save_error = q->error;
+	stream *str = &q->pl->streams[n];
+
+	if (!add_alias(str, TPL_strdup(name)) && release_oom_reserve(q))
+		add_alias(str, TPL_strdup(name));
+
+	q->oom = save_oom;
+	q->error = save_error;
+}
+
 // Takes the stream off what names it: the current streams and the user aliases it held. Aliases change under the lock
 // get_named_stream() reads every stream's under.
 
@@ -1955,20 +1973,14 @@ static void stream_unname(query *q, int n)
 
 	prolog_lock(q->pl);
 
-	if (sl_get(str->alias, "user_input", NULL)) {
-		stream *str2 = &q->pl->streams[0];
-		sl_app(str2->alias, TPL_strdup("user_input"), NULL);
-	}
+	if (sl_get(str->alias, "user_input", NULL))
+		std_alias(q, 0, "user_input");
 
-	if (sl_get(str->alias, "user_output", NULL)) {
-		stream *str2 = &q->pl->streams[1];
-		sl_app(str2->alias, TPL_strdup("user_output"), NULL);
-	}
+	if (sl_get(str->alias, "user_output", NULL))
+		std_alias(q, 1, "user_output");
 
-	if (sl_get(str->alias, "user_error", NULL)) {
-		stream *str2 = &q->pl->streams[2];
-		sl_app(str2->alias, TPL_strdup("user_error"), NULL);
-	}
+	if (sl_get(str->alias, "user_error", NULL))
+		std_alias(q, 2, "user_error");
 
 	prolog_unlock(q->pl);
 }
@@ -3282,7 +3294,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 	q->tab_idx = 0;
 
 	if (str->p->num_vars)
-		collect_vars(q, str->p->cl->cells, q->st.cur_ctx);
+		CHECKED(collect_vars(q, str->p->cl->cells, q->st.cur_ctx));
 
 	if (vars) {
 		vars = refresh_output(q, vars, &vars_ctx);
@@ -3930,9 +3942,10 @@ static query *portray_subquery(query *q, cell *c, pl_ctx c_ctx, cell *outer, pl_
 	}
 
 	unsigned num_vars = rebase_term(q, goal, 0, false);
-	pl_idx *copy_names = num_vars ? TPL_malloc(sizeof(pl_idx) * num_vars) : NULL;
+	pl_idx *copy_names = num_vars && (num_vars != UINT_MAX) ? TPL_malloc(sizeof(pl_idx) * num_vars) : NULL;
 
-	if (num_vars && !copy_names) {
+	if ((num_vars == UINT_MAX) || (num_vars && !copy_names)) {
+		TPL_free(copy_names);
 		TPL_free(names);
 		return NULL;
 	}
@@ -5954,7 +5967,7 @@ static bool unify_edinburgh_name(query *q, cell *p1, pl_ctx p1_ctx, int n, int u
 	cell tmp;
 
 	if (str->alias) {
-		sliter *iter = sl_first(str->alias);
+		sliter space, *iter = sl_first(str->alias, &space);
 		CHECKED(iter);
 
 		if (sl_next(iter, NULL))
@@ -6180,6 +6193,8 @@ static bool bif_read_file_to_string_3(query *q)
 
 static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 {
+	const unsigned failures = alloc_failures();
+
 	if (is_atom(p1)) {
 		module *into = running_module(q);
 		const uint32_t mid = q->st.mid;
@@ -6196,10 +6211,10 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 		TPL_free(filename);
 
 		if (!m)
-			return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
+			return throw_not_loaded(q, p1, p1_ctx, failures);
 
 		import_module_file(into, mid, m);
-		return loaded_into(q, into, mid, true);
+		return loaded_into(q, into, mid, failures, true);
 	}
 
 	if (!is_compound(p1))
@@ -6230,10 +6245,10 @@ static bool load_one_file(query *q, cell *p1, pl_ctx p1_ctx, bool reload)
 	TPL_free(filename);
 
 	if (!m)
-		return throw_error(q, p1, p1_ctx, "existence_error", "source_sink");
+		return throw_not_loaded(q, p1, p1_ctx, failures);
 
 	import_module_file(tmp_m, mid, m);
-	return loaded_into(q, tmp_m, mid, true);
+	return loaded_into(q, tmp_m, mid, failures, true);
 }
 
 bool do_load_file(query *q, cell *p1, pl_ctx p1_ctx)
@@ -6261,6 +6276,7 @@ static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 	if (!is_atom(file))
 		return throw_error(q, p1, p1_ctx, "type_error", "source_sink");
 
+	const unsigned failures = alloc_failures();
 	char *src = DUP_STRING(q, file);
 	CHECKED(src);
 	char *filename = relative_to(is_loaded(m, src) ? NULL : loading_base(q->st.m), src);	// as it is if from a stream
@@ -6269,6 +6285,7 @@ static bool do_unload_file(query *q, cell *p1, pl_ctx p1_ctx)
 	unload_file(m, filename);
 	forget_file(m, filename);
 	TPL_free(filename);
+	CHECKED(alloc_failures() == failures);
 	return true;
 }
 
@@ -6341,7 +6358,9 @@ static bool ensure_loaded_one(query *q, cell *c, pl_ctx c_ctx)
 		tmp->num_cells = tmp_heap_used(q);
 		set_arity(tmp, 1);
 		module *m = running_module(q);
-		return loaded_into(q, m, q->st.mid, do_use_module_1(m, q->st.mid, tmp));
+		const unsigned failures = alloc_failures();
+		const bool ok = do_use_module_1(m, q->st.mid, tmp);
+		return loaded_into(q, m, q->st.mid, failures, ok);
 	}
 
 	return load_one_file(q, c, c_ctx, false);
@@ -6417,11 +6436,14 @@ static bool bif_unload_files_1(query *q)
 
 static bool bif_make_0(query *q)
 {
+	const unsigned failures = alloc_failures();
+
 	for (module *m = list_front(&q->pl->modules);
 		m; m = list_next(m)) {
 		make(m);
 	}
 
+	CHECKED(alloc_failures() == failures);
 	return true;
 }
 
@@ -7797,11 +7819,12 @@ static bool load_from_stream(query *q, cell *p1, pl_ctx p1_ctx, cell *pstr)
 
 	char *id = DUP_STRING(q, p1);
 	CHECKED(id, rs_free(&r));
+	const unsigned failures = alloc_failures();
 	module *m2 = load_stream(m, r.data, id);
 	TPL_free(id);
 	rs_free(&r);
 	import_module_file(m, mid, m2);
-	return loaded_into(q, m, mid, true);
+	return loaded_into(q, m, mid, failures, true);
 }
 
 // Length characters, fewer at the end, or all to the end, counted: read_string/3 and get_n_chars/3.

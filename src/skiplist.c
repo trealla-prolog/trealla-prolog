@@ -44,23 +44,13 @@ struct slnode_ {
 // Traversal state: one per lookup, never shared between them.
 typedef struct { bool wild_card, is_find; } slctx;
 
-struct sliter_ {
-	sliter *next;
-	skiplist *l;
-	slnode_t *p;
-	void *key;
-	slctx ctx;
-};
-
 struct skiplist_ {
 	slnode_t *header;
 	int (*cmpkey)(const void*, const void*, const void*, void *l);
 	void (*delkey)(void*, void*, const void*);
 	const void *p;
 	sliter tmp_iter;
-	sliter *iters;
 	size_t count;
-	lock guard;
 	int level;
 	unsigned seed;
 	bool is_tmp_list;
@@ -95,7 +85,6 @@ skiplist *sl_create(int (*cmpkey)(const void*, const void*, const void*, void *)
 	skiplist *l = (skiplist*)TPL_calloc(1, sizeof(struct skiplist_));
 	if (!l) return NULL;
 
-	init_lock(&l->guard);
 	l->header = new_node_of_level(MAX_LEVEL);
 	if (!l->header) {
 		TPL_free(l);
@@ -169,13 +158,6 @@ void sl_destroy(skiplist *l)
 		p = q;
 	}
 
-	while (l->iters) {
-		sliter *iter = l->iters;
-		l->iters = iter->next;
-		TPL_free(iter);
-	}
-
-	deinit_lock(&l->guard);
 	TPL_free(l);
 }
 
@@ -433,33 +415,12 @@ bool sl_del(skiplist *l, const void *key)
 	return true;
 }
 
-// A temporary list's one iterator, or one off the list's free pool, or a new one.
-
-static sliter *new_iter(skiplist *l)
-{
-	if (l->is_tmp_list)
-		return &l->tmp_iter;
-
-	acquire_lock(&l->guard);
-	sliter *iter = l->iters;
-
-	if (iter)
-		l->iters = iter->next;
-
-	release_lock(&l->guard);
-	return iter ? iter : TPL_malloc(sizeof(sliter));
-}
-
-sliter *sl_first(skiplist *l)
+sliter *sl_first(skiplist *l, sliter *space)
 {
 	if (!l)
 		return NULL;
 
-	sliter *iter = new_iter(l);
-
-	if (!iter)
-		return NULL;
-
+	sliter *iter = l->is_tmp_list ? &l->tmp_iter : space;
 	iter->key = NULL;
 	iter->l = l;
 	iter->p = l->header->forward[0];
@@ -505,7 +466,7 @@ void *sl_key(sliter *iter)
 	return (void*)iter->key;
 }
 
-sliter *sl_find_key(skiplist *l, const void *key)
+sliter *sl_find_key(skiplist *l, const void *key, sliter *space)
 {
 	if (!l)
 		return NULL;
@@ -521,11 +482,7 @@ sliter *sl_find_key(skiplist *l, const void *key)
 	if (!q)								// as in sl_get(), not p->forward[0] read again
 		return NULL;
 
-	sliter *iter = new_iter(l);
-
-	if (!iter)
-		return NULL;
-
+	sliter *iter = l->is_tmp_list ? &l->tmp_iter : space;
 	iter->key = (void*)key;
 	iter->l = l;
 	iter->p = q;
@@ -559,20 +516,10 @@ bool sl_next_key(sliter *iter, void **val)
 	return false;
 }
 
+// A temporary list goes with its iterator
+
 void sl_done(sliter *iter)
 {
-	if (!iter)
-		return;
-
-	skiplist *l = iter->l;
-	acquire_lock(&l->guard);
-
-	if (!l->is_tmp_list) {
-		iter->next = l->iters;
-		l->iters = iter;
-		release_lock(&l->guard);
-	} else {
-		release_lock(&l->guard);
-		sl_destroy(l);
-	}
+	if (iter && iter->l->is_tmp_list)
+		sl_destroy(iter->l);
 }

@@ -296,7 +296,8 @@ run_scc_(false, T, Wrapper) :-
 % argument bound at call, a suspension from inside findall/3 or
 % with_output_to/2, and a refused update to an incremental predicate a
 % table being computed has called: failing the branch would turn a
-% misuse into a wrong answer, as SWI does not. An unwind (abort/0,
+% misuse into a wrong answer, as SWI does not. Running out of memory
+% goes on for the same reason. An unwind (abort/0,
 % task_cancel/1) goes on too, so the '$call_cleanup'/3 above resets the tables.
 
 delim(T, Wrapper, Worker) :-
@@ -317,6 +318,7 @@ misuse_error(E) :-
 	;  subsumes_term(error(type_error(callable, _), (tnot)/1), E)
 	;  subsumes_term(error(existence_error(reset, _), shift/1), E)
 	;  subsumes_term(error(permission_error(update, variant, _), _), E)
+	;  subsumes_term(error(resource_error(memory), _), E)
 	;  subsumes_term(error(uninstantiation_error(_), _/_), E),
 	   E = error(_, Name/Arity),
 	   moded_predicate(Name, Arity)

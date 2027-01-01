@@ -19,6 +19,12 @@ void *tpl_realloc(void *ptr, size_t size);
 void tpl_free(void *ptr);
 char *tpl_strdup(const char *src);
 
+// How many of this thread's allocations have failed, so a load can tell that one did however deep it was, or dealt with
+// by what it was for. Set back after a goal it ran, which was told.
+
+unsigned alloc_failures(void);
+void alloc_failures_forget(unsigned n);
+
 // Accounts: what a thread allocates while it has one entered is charged to it, and freed, on any thread, credited back.
 // Account 0 is none; where the header has no room for one (32-bit), none is ever opened.
 

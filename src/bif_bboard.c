@@ -56,17 +56,21 @@ static bool bb_scan_push_blk(bb_attv_scan *sc, cell *c, pl_ctx ctx)
 	}
 
 	if (sc->num_seen >= sc->max_seen) {
-		sc->max_seen = sc->max_seen ? sc->max_seen*2 : 64;
-		sc->seen_blks = TPL_realloc(sc->seen_blks, sizeof(cell*)*sc->max_seen);
-		if (!sc->seen_blks) return false;
+		const unsigned max = sc->max_seen ? sc->max_seen*2 : 64;
+		void *at = TPL_realloc(sc->seen_blks, sizeof(cell*)*max);
+		if (!at) return false;
+		sc->seen_blks = at;
+		sc->max_seen = max;
 	}
 
 	sc->seen_blks[sc->num_seen++] = c;
 
 	if (sc->num_blks >= sc->max_blks) {
-		sc->max_blks = sc->max_blks ? sc->max_blks*2 : 64;
-		sc->blks = TPL_realloc(sc->blks, sizeof(bb_blk_ent)*sc->max_blks);
-		if (!sc->blks) return false;
+		const unsigned max = sc->max_blks ? sc->max_blks*2 : 64;
+		void *at = TPL_realloc(sc->blks, sizeof(bb_blk_ent)*max);
+		if (!at) return false;
+		sc->blks = at;
+		sc->max_blks = max;
 	}
 
 	sc->blks[sc->num_blks].c = c;
@@ -123,9 +127,11 @@ static bool bb_collect_attv(query *q, cell *T, pl_ctx T_ctx, bb_attv_scan *sc)
 				continue;
 
 			if (sc->num_ents >= sc->max_ents) {
-				sc->max_ents = sc->max_ents ? sc->max_ents*2 : 64;
-				sc->ents = TPL_realloc(sc->ents, sizeof(bb_attv_ent)*sc->max_ents);
-				if (!sc->ents) return false;
+				const unsigned max = sc->max_ents ? sc->max_ents*2 : 64;
+				void *at = TPL_realloc(sc->ents, sizeof(bb_attv_ent)*max);
+				if (!at) return false;
+				sc->ents = at;
+				sc->max_ents = max;
 			}
 
 			sc->ents[sc->num_ents].ctx = d_ctx;
@@ -352,11 +358,11 @@ static bool bif_bb_b_put_2(query *q)
 	val->flags |= FLAG_LIVE;
 	char *key = TPL_strdup(tmpbuf);
 	CHECKED(key, unshare_cells(val, num_cells); TPL_free(val));
-	CHECKED(undo_bb_on_backtrack(q, m, key, val), TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
 
 	prolog_lock(q->pl);
 	CHECK_BB_MODULE(TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
-	sl_set(m->keyval, key, val);
+	CHECKED(sl_set(m->keyval, key, val), prolog_unlock(q->pl); TPL_free(key); unshare_cells(val, num_cells); TPL_free(val));
+	CHECKED(undo_bb_on_backtrack(q, m, key, val), sl_rem(m->keyval, key, val); prolog_unlock(q->pl));
 	prolog_unlock(q->pl);
 
 	pin_refs(q, val, num_cells, 0);
@@ -412,6 +418,22 @@ static cell *bb_make_value(query *q, cell *p2, pl_ctx p2_ctx, bool *cyclic)
 	}
 
 	return val;
+}
+
+// Puts val under key2 in place of what it and the backtrackable key1 had: false, with nothing changed, if out of memory
+
+static bool bb_store(module *m, const char *key1, char *key2, cell *val)
+{
+	if (!sl_app(m->keyval, key2, val))
+		return false;
+
+	while (sl_del(m->keyval, key1))
+		;
+
+	for (const void *old; sl_get(m->keyval, key2, &old) && (old != val); )
+		sl_rem(m->keyval, key2, old);
+
+	return true;
 }
 
 static bool bif_bb_put_2(query *q)
@@ -471,13 +493,7 @@ static bool bif_bb_put_2(query *q)
 	prolog_lock(q->pl);
 	CHECK_BB_MODULE(TPL_free(key2); unshare_cells(val, val->num_cells); TPL_free(val));
 
-	while (sl_del(m->keyval, key1))
-		;
-
-	while (sl_del(m->keyval, key2))
-		;
-
-	sl_app(m->keyval, key2, val);
+	CHECKED(bb_store(m, key1, key2, val), prolog_unlock(q->pl); TPL_free(key2); unshare_cells(val, val->num_cells); TPL_free(val));
 	prolog_unlock(q->pl);
 
 	return true;
@@ -767,13 +783,7 @@ static bool bif_sys_bb_update_4(query *q)
 
 	CHECKED(newval, prolog_unlock(q->pl); TPL_free(key2));
 
-	while (sl_del(m->keyval, tmpbuf1))
-		;
-
-	while (sl_del(m->keyval, tmpbuf2))
-		;
-
-	sl_app(m->keyval, key2, newval);
+	CHECKED(bb_store(m, tmpbuf1, key2, newval), prolog_unlock(q->pl); TPL_free(key2); unshare_cells(newval, newval->num_cells); TPL_free(newval));
 	prolog_unlock(q->pl);
 	return true;
 }
@@ -891,7 +901,7 @@ void undo_item_value(query *q, const undo_item *u, void (*fn)(void *arg, cell *c
 {
 	if (u->is_gvar) {
 		const gvar_store *s = u->tptr;
-		sliter *it = s->sl ? sl_find_key(s->sl, u->key) : NULL;
+		sliter space, *it = s->sl ? sl_find_key(s->sl, u->key, &space) : NULL;
 		gvar *g;
 
 		while (sl_next_key(it, (void**)&g)) {
@@ -904,7 +914,7 @@ void undo_item_value(query *q, const undo_item *u, void (*fn)(void *arg, cell *c
 		sl_done(it);
 	} else if (u->is_bboard && u->tptr) {
 		prolog_lock(q->pl);
-		sliter *it = sl_find_key(u->m->keyval, u->key);
+		sliter space, *it = sl_find_key(u->m->keyval, u->key, &space);
 		cell *v;
 
 		while (sl_next_key(it, (void**)&v)) {
@@ -930,7 +940,8 @@ static bool gvar_key(query *q, cell *p1, pl_ctx p1_ctx)
 	return true;
 }
 
-static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool backtrackable);
+static bool gvar_store_(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool backtrackable, bool *cyclic);
+static bool gvar_put(query *q, const char *key, cell *p2, pl_ctx p2_ctx, bool backtrackable);
 
 // '$gvar_put'(+Key, +'$bb'(Value), +Backtrackable)
 
@@ -961,51 +972,55 @@ cell *gvar_peek(query *q, const char *key)
 	return g->val + 1;			// the V of '$bb'(V)
 }
 
-// b_setval/2 for C callers, who pass V rather than '$bb'(V).
+// b_setval/2 for C callers, who pass V rather than '$bb'(V), and raise the error if it's false, for no memory.
 
 bool gvar_b_set(query *q, const char *key, cell *v, pl_ctx v_ctx)
 {
 	cell *tmp = alloc_heap(q, 1 + v->num_cells);
-	CHECKED(tmp);
+
+	if (!tmp)
+		return false;
+
 	make_struct(tmp, new_atom(q->pl, "$bb"), 1, v->num_cells);
 	dup_cells_by_ref(tmp+1, v, v_ctx, v->num_cells);
-	return gvar_put(q, key, tmp, q->st.cur_ctx, true);
+	bool cyclic = false;
+	return gvar_store_(q, key, tmp, q->st.cur_ctx, true, &cyclic);
 }
 
-static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool backtrackable)
+// False if out of memory, or if cyclic, which only one not backtrackable can't be
+
+static bool gvar_store_(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool backtrackable, bool *cyclic)
 {
 	gvar_store *s = gvar_home(q);
 
-	if (!s->sl)
-		CHECKED(s->sl = sl_create((void*)fake_strcmp, (void*)gvar_free, NULL));
+	if (!s->sl && !(s->sl = sl_create((void*)fake_strcmp, (void*)gvar_free, NULL)))
+		return false;
 
 	cell *val;
 
 	if (backtrackable) {
 		// As bb_b_put/2 stores it: sharing the term's variables, like SWI.
 
-		CHECKED(init_tmp_heap(q));
-		cell *tmp = clone_term_to_tmp(q, p2, p2_ctx);
-		CHECKED(tmp);
-		pl_idx num_cells = tmp->num_cells;
-		CHECKED(val = TPL_malloc(sizeof(cell)*num_cells));
+		cell *tmp = init_tmp_heap(q) ? clone_term_to_tmp(q, p2, p2_ctx) : NULL;
+		pl_idx num_cells = tmp ? tmp->num_cells : 0;
+
+		if (!tmp || !(val = TPL_malloc(sizeof(cell)*num_cells)))
+			return false;
+
 		dup_cells(val, tmp, num_cells);
 
 		if (!unslice_cells(val, num_cells)) {
 			unshare_cells(val, num_cells);
 			TPL_free(val);
-			return throw_error(q, tmp, q->st.cur_ctx, "resource_error", "memory");
+			return false;
 		}
 
 		val->flags |= FLAG_LIVE;
 	} else {
-		bool cyclic;
-		val = bb_make_value(q, p2, p2_ctx, &cyclic);
+		val = bb_make_value(q, p2, p2_ctx, cyclic);
 
-		if (cyclic)
-			return throw_error(q, p2, p2_ctx, "representation_error", "cyclic_term");
-
-		CHECKED(val);
+		if (*cyclic || !val)
+			return false;
 	}
 
 	gvar *g = TPL_malloc(sizeof(gvar));
@@ -1016,7 +1031,7 @@ static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool
 		TPL_free(key);
 		unshare_cells(val, val->num_cells);
 		TPL_free(val);
-		return throw_error(q, p2, p2_ctx, "resource_error", "memory");
+		return false;
 	}
 
 	g->id = ++s->seq;
@@ -1025,19 +1040,38 @@ static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool
 	if (backtrackable) {
 		if (!undo_gvar_on_backtrack(q, s, key, g->id)) {
 			gvar_free(key, g, NULL);
-			return throw_error(q, p2, p2_ctx, "resource_error", "memory");
+			return false;
 		}
 
-		CHECKED(sl_set(s->sl, key, g), gvar_free(key, g, NULL));			// on top of what it shadows
+
+		if (!sl_set(s->sl, key, g)) {			// on top of what it shadows
+			gvar_free(key, g, NULL);
+			return false;
+		}
+
 		pin_refs(q, val, val->num_cells, 0);
 	} else {
 		while (sl_del(s->sl, key))
 			;
 
-		CHECKED(sl_app(s->sl, key, g), gvar_free(key, g, NULL));
+		if (!sl_app(s->sl, key, g)) {
+			gvar_free(key, g, NULL);
+			return false;
+		}
 	}
 
 	return true;
+}
+
+static bool gvar_put(query *q, const char *key, cell *p2, pl_ctx p2_ctx, bool backtrackable)
+{
+	bool cyclic = false;
+
+	if (gvar_store_(q, key, p2, p2_ctx, backtrackable, &cyclic))
+		return true;
+
+	return cyclic ? throw_error(q, p2, p2_ctx, "representation_error", "cyclic_term")
+		: throw_error(q, p2, p2_ctx, "resource_error", "memory");
 }
 
 // '$gvar_get'(+Key, ?'$bb'(Value))
@@ -1101,7 +1135,7 @@ static bool bif_sys_gvar_keys_1(query *q)
 	CHECKED(init_tmp_heap(q));
 
 	if (s->sl) {
-		sliter *iter = sl_first(s->sl);
+		sliter space, *iter = sl_first(s->sl, &space);
 		const char *prev = NULL;
 
 		while (sl_next(iter, NULL)) {
@@ -1113,6 +1147,7 @@ static bool bif_sys_gvar_keys_1(query *q)
 			prev = key;
 			cell tmp;
 			make_atom(&tmp, new_atom(q->pl, key));
+			CHECKED(tmp.val_off != ERR_IDX, sl_done(iter));
 			append_list(q, &tmp);
 		}
 

@@ -119,7 +119,13 @@ static pl_idx add_to_global_atoms(const char *name)
 	memcpy(g_global_atoms + offset, name, len+1);
 	s_global_atoms_offset += len + 1;
 	const char *key = TPL_strdup(name);
-	sl_app(g_symtab, key, (void*)(size_t)offset);
+
+	if (!key || !sl_app(g_symtab, key, (void*)(size_t)offset)) {
+		TPL_free((void*)key);
+		s_global_atoms_offset = offset;
+		return ERR_IDX;
+	}
+
 	return (pl_idx)offset;
 }
 
@@ -621,16 +627,18 @@ bool pl_done(pl_sub_query *subq)
 
 bool pl_consult_fp(prolog *pl, FILE *fp, const char *filename)
 {
+	const unsigned failures = alloc_failures();
 	module *m = load_fp(pl->user_m, fp, filename, false, true);
 	import_module_file(pl->user_m, pl->user_m->id, m);
-	return m != NULL;
+	return m && (alloc_failures() == failures);
 }
 
 bool pl_consult(prolog *pl, const char *filename)
 {
+	const unsigned failures = alloc_failures();
 	module *m = load_file(pl->user_m, filename, false, true);
 	import_module_file(pl->user_m, pl->user_m->id, m);
-	return m != NULL;
+	return m && (alloc_failures() == failures);
 }
 
 bool pl_consult_text(prolog *pl, const char *source, size_t source_len, const char *source_name)
@@ -646,10 +654,11 @@ bool pl_consult_text(prolog *pl, const char *source, size_t source_len, const ch
 
 	memcpy(copy, source, source_len);
 	copy[source_len] = '\0';
+	const unsigned failures = alloc_failures();
 	module *m = load_text(pl->user_m, copy, source_name);
 	TPL_free(copy);
 	import_module_file(pl->user_m, pl->user_m->id, m);
-	return m != NULL;
+	return m && (alloc_failures() == failures);
 }
 
 static void g_destroy()
@@ -712,7 +721,7 @@ void fake_free(const void *key, const void *val, const void *p)
 
 builtins *get_help(prolog *pl, const char *name, unsigned arity, bool *found, bool *evaluable)
 {
-	sliter *iter = sl_find_key(pl->help, name);
+	sliter space, *iter = sl_find_key(pl->help, name, &space);
 	builtins *ptr;
 
 	while (sl_next_key(iter, (void**)&ptr)) {
@@ -752,7 +761,7 @@ builtins *get_builtin_by_atom(prolog *pl, pl_idx off, unsigned arity, bool *foun
 		return ptr;
 	}
 
-	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)off);
+	sliter space, *iter = sl_find_key(pl->biftab, (void*)(size_t)off, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if (ptr->arity == arity) {
@@ -781,7 +790,7 @@ builtins *get_evaluable_by_atom(prolog *pl, pl_idx off, unsigned arity)
 	if ((ptr->arity == arity) && ptr->evaluable)
 		return ptr;
 
-	sliter *iter = sl_find_key(pl->biftab, (void*)(size_t)off);
+	sliter space, *iter = sl_find_key(pl->biftab, (void*)(size_t)off, &space);
 
 	while (sl_next_key(iter, (void**)&ptr)) {
 		if ((ptr->arity == arity) && ptr->evaluable) {
@@ -1261,6 +1270,26 @@ static unsigned detect_max_os_threads(void)
 #endif
 }
 
+// Names the built-ins use, made here so that none is new, and fails for want of memory, where new_atom() isn't checked
+
+static const char *const s_names[] = {
+	"$bad_quad_identifier", "$bb", "$bb_attv", "$catch_hook", "$current_prolog_flag", "$directive", "$halt",
+	"$memberchk_hooked", "$portray_hook", "$post_unify_hook_once", "$predicate_property", "$retract_erase",
+	"$retractall_hooked", "$string_prefix", "$task_cancel_signal", "$task_take_message", "$tbl_moded_join",
+	"$thread_take_message", "()", "...", "UTF-8", "abort", "active", "alias", "answer_write_options", "argument",
+	"at", "atom", "binary", "built_in", "cancelled", "changeable", "chars", "client", "codes", "complete",
+	"conditional", "crypto", "culprit", "dcg_body", "detached", "discontiguous", "domain_error", "double_quotes",
+	"dump_attvars_", "dynamic", "ec", "eof", "eof_code", "evaluation_error", "exception", "existence_error",
+	"exited", "exported", "filename", "first", "foreign", "fresh", "goal", "incremental", "inference_limit_exceeded",
+	"infinite", "instantiation_error", "join", "key", "last", "lines", "list", "memory", "locked", "max", "max_depth",
+	"meta_predicate", "min", "multifile", "must_be", "neg", "negations", "not", "op", "past", "pbkdf2-sha512",
+	"permission_error", "phrase", "portray", "pos", "posix", "program", "public", "quoted", "representation_error",
+	"reset", "resource_error", "running", "server", "sha256", "size", "sleep", "sort", "ssl", "ssl_error", "stack",
+	"static", "status", "syntax_error", "tag", "text", "thread_exit", "thread_local", "timeout", "tnot",
+	"toward_zero", "trealla", "type_error", "unbounded", "unconditional", "undefined", "unlocked", "update",
+	"use_module", "user", "variant", "visible", "warning", "fx", "fy", "xf", "yf", "xfx", "xfy", "yfx"
+};
+
 static bool g_init(prolog *pl)
 {
 	bool error = false;
@@ -1387,6 +1416,9 @@ static bool g_init(prolog *pl)
 	g_max_os_threads = detect_max_os_threads();
 	detect_cpu_count_performance();
 
+	for (unsigned k = 0; k < (sizeof(s_names) / sizeof(s_names[0])); k++)
+		CHECK_SENTINEL(new_atom(pl, s_names[k]), ERR_IDX);
+
 	return error;
 }
 
@@ -1435,8 +1467,12 @@ void pl_destroy(prolog *pl)
 		TPL_free(r);
 	}
 
-	module_destroy(pl->system_m);
-	module_destroy(pl->user_m);
+	if (pl->system_m)
+		module_destroy(pl->system_m);
+
+	if (pl->user_m)
+		module_destroy(pl->user_m);
+
 	sl_destroy(pl->biftab);
 	module *m;
 
@@ -1522,6 +1558,14 @@ void g_sigfn(int s)
 	g_tpl_interrupt = s;
 }
 
+// An instance that couldn't be made whole: NULL for pl_create() to return
+
+static prolog *not_created(prolog *pl)
+{
+	pl_destroy(pl);
+	return NULL;
+}
+
 prolog *pl_create()
 {
 	//printf("*** sizeof(cell) = %u bytes\n", (unsigned)sizeof(cell));
@@ -1529,6 +1573,7 @@ prolog *pl_create()
 
 	prolog *pl = TPL_calloc(1, sizeof(prolog));
 	if (!pl) return NULL;
+	const unsigned failures = alloc_failures();
 	bool error = false;
 	gc_config();
 	pl->gc = true;
@@ -1552,8 +1597,13 @@ prolog *pl_create()
 				src--;
 
 			*src = '\0';
-			g_tpl_lib = TPL_realloc(g_tpl_lib, strlen(g_tpl_lib)+40);
-			strcat(g_tpl_lib, "/library");
+			char *dir = g_tpl_lib;
+			g_tpl_lib = TPL_realloc(dir, strlen(dir)+40);
+
+			if (g_tpl_lib)
+				strcat(g_tpl_lib, "/library");
+			else
+				TPL_free(dir);
 		} else
 			g_tpl_lib = TPL_strdup("../library");
 #endif
@@ -1601,31 +1651,29 @@ prolog *pl_create()
 	// The alias map before thread_initialize(), which registers the main thread's alias, main, in it.
 
 	pl->alias = sl_create((void*)fake_strcmp, NULL, NULL);
-	thread_initialize(pl);
+	error |= !thread_initialize(pl);
 
 	pl->help = sl_create((void*)fake_strcmp, (void*)ptrfree, NULL);
 	pl->fortab = sl_create((void*)fake_strcmp, (void*)valfree, NULL);
 	pl->flagtab = sl_create((void*)fake_strcmp, (void*)keyvalfree, NULL);
 	pl->biftab = sl_create(NULL, NULL, NULL);	// keyed on the interned name
 
-	if (pl->biftab)
-		load_builtins(pl);
+	if (error || (alloc_failures() != failures))
+		return not_created(pl);
+
+	load_builtins(pl);
 
 	//printf("Library: %s\n", g_tpl_lib);
 
 	pl->system_m = module_create(pl, "system");
 
-	if (!pl->system_m || pl->system_m->error) {
-		pl_destroy(pl);
-		return NULL;
-	}
+	if (!pl->system_m || pl->system_m->error)
+		return not_created(pl);
 
 	pl->user_m = module_create(pl, "user");
 
-	if (!pl->user_m || pl->user_m->error) {
-		pl_destroy(pl);
-		return NULL;
-	}
+	if (!pl->user_m || pl->user_m->error || (alloc_failures() != failures))
+		return not_created(pl);
 
 	pl->user_m->flags.strict_iso = false;
 	pl->m = pl->user_m;
@@ -1667,7 +1715,10 @@ prolog *pl_create()
 		for (library *lib = g_libs; lib->name; lib++) {
 			if (!strcmp(lib->name, bootstrap[i])) {
 				module *m = load_library(pl->user_m, lib);
-				check_error(m, pl_destroy(pl));
+
+				if (!m || m->error)
+					return not_created(pl);
+
 				m->prebuilt = true;
 				found = true;
 				break;
@@ -1698,5 +1749,5 @@ prolog *pl_create()
 	}
 
 	pl->user_m->prebuilt = false;
-	return pl;
+	return alloc_failures() == failures ? pl : not_created(pl);
 }

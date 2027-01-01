@@ -167,7 +167,7 @@ static bool do_put_atts(query *q, cell *attr, pl_ctx attr_ctx)
 	q->st.hp = hp;
 	q->st.hp_num = hp_num;
 	trim_heap(q);
-	CHECKED(undo_on_backtrack(q, l, UNDO_CELLS));
+	CHECKED(undo_on_backtrack(q, l, UNDO_CELLS), unshare_cells(l, l->num_cells), TPL_free(l));
 	e->c.val_attrs = l;
 	pin_refs(q, l, l->num_cells, p1_ctx+1);
 	q->attrs_used = true;
@@ -380,7 +380,7 @@ static bool bif_sys_list_attributed_2(query *q)
 		if (!is_compound(c->val_attrs))
 			continue;
 
-		collect_vars(q, c->val_attrs, c_ctx);
+		CHECKED(collect_vars(q, c->val_attrs, c_ctx));
 
 		for (unsigned k = 0; k < q->tab_idx; k++) {
 			if (slot_gone(q, q->tabs[k].ctx, q->tabs[k].var_num))

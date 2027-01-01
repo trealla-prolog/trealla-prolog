@@ -800,6 +800,7 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const ce
 	cell key = (cell){0};
 	key.tag = TAG_INTERNED;
 	key.val_off = new_atom(q->pl, src);
+	CHECKED(key.val_off != ERR_IDX);
 	set_arity(&key, n);
 
 	if (!(m = mc ? lock_module(m, mc) : lock_running_module(q)))
@@ -816,16 +817,15 @@ static bool do_thread_local(query *q, cell *c, pl_ctx c_ctx, module *m, const ce
 		return throw_error(q, pi, q->st.cur_ctx, "permission_error", "modify,static_procedure");
 	}
 
+	const unsigned failures = alloc_failures();
 	set_dynamic_in_db(m, src, n);
 	pr = find_predicate(m, &key);
 
-	if (pr && !pr->is_thread_local) {
-		pr->is_thread_local = true;
-		push_property(m, src, n, "thread_local");
-	}
+	if (pr && !pr->is_thread_local)
+		pr->is_thread_local = push_property(m, src, n, "thread_local");
 
 	prolog_unlock_mod(q->pl, m);
-	return pr ? true : throw_error(q, c, c_ctx, "resource_error", "memory");
+	return pr && (alloc_failures() == failures) ? true : throw_error(q, c, c_ctx, "resource_error", "memory");
 }
 
 static bool bif_thread_local_1(query *q)
@@ -996,6 +996,7 @@ static bool abolish_pi(query *q, module *m, cell *pi, pl_ctx pi_ctx, cell *p_nam
 	// The key is interned, where a builtin's name built at run time got past this check and abolish succeeded
 
 	cell tmp = pi_key(q, pn, arity);
+	CHECKED(tmp.val_off != ERR_IDX);
 	bool found = false, evaluable = false;
 
 	if (get_builtin_by_atom(q->pl, tmp.val_off, arity, &found, &evaluable), found && !evaluable)

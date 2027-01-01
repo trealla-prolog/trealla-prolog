@@ -25,7 +25,7 @@ void load_builtins(prolog *pl);
 void uuid_gen(prolog *pl, uuid *u);
 void fake_free(const void *key, const void *val, const void *p);
 void ptrfree(const void *key, const void *val, const void *p);
-void thread_initialize(prolog *pl);
+bool thread_initialize(prolog *pl);
 void thread_deinitialize(prolog *pl);
 void thread_cancel_all(prolog *pl);
 bool is_closed_stream(prolog *pl, cell *p1);

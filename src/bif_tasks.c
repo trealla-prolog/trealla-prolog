@@ -1465,7 +1465,7 @@ static bool bif_task_call_n(query *q)
 	tmp2->num_cells = tmp_heap_used(q);
 
 	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
-		convert_to_literal(q->st.m, tmp2);
+		CHECKED(convert_to_literal(q->st.m, tmp2));
 
 	set_arity(tmp2, arity);
 
@@ -1505,7 +1505,7 @@ static bool bif_task_call_n(query *q)
 	cell *tmp = prepare_call(q, CALL_SKIP, goal, q->st.cur_ctx, 0);
 	CHECKED(tmp);
 	unsigned num_vars = rebase_term(q, tmp, 0, false);
-	query *task = query_create_task_rebased(q, tmp, num_vars);
+	query *task = num_vars != UINT_MAX ? query_create_task_rebased(q, tmp, num_vars) : NULL;
 	enter_module_by_id(q, ret_mid);
 	CHECKED(task);
 	task->yielded = task->spawned = true;
@@ -1607,7 +1607,7 @@ static bool do_task_create(query *q, bool held, bool actor, bool timer)
 	tmp2->num_cells = tmp_heap_used(q);
 
 	if (is_cstring(tmp2))	// a tmp copy holds no reference to the text, so there's none to take or give back
-		convert_to_literal(q->st.m, tmp2);
+		CHECKED(convert_to_literal(q->st.m, tmp2));
 
 	set_arity(tmp2, arity);
 
@@ -1637,7 +1637,7 @@ static bool do_task_create(query *q, bool held, bool actor, bool timer)
 	cell *tmp = prepare_call(q, CALL_SKIP, goal, q->st.cur_ctx, 0);
 	CHECKED(tmp);
 	unsigned num_vars = rebase_term(q, tmp, 0, false);
-	query *task = query_create_task_rebased(q, tmp, num_vars);
+	query *task = num_vars != UINT_MAX ? query_create_task_rebased(q, tmp, num_vars) : NULL;
 	enter_module_by_id(q, ret_mid);
 	CHECKED(task);
 	task->yielded = task->spawned = true;
@@ -2261,6 +2261,7 @@ static query *fork_task(query *q, cell *start, pl_idx code_cells, fork_var *vars
 		vals = prepare_call(q, CALL_SKIP, clone, q->st.cur_ctx, 0);
 		if (!vals) return NULL;
 		num_vars = rebase_term(q, vals, n, false);
+		if (num_vars == UINT_MAX) return NULL;
 
 		if (is_image(vals)) {						// the list, with a goal to join its values' cycles first
 			cycles = vals;

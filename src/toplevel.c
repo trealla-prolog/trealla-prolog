@@ -313,7 +313,10 @@ static void	clear_results()
 static void add_result(int num, cell *c, pl_ctx c_ctx)
 {
 	item *ptr = TPL_malloc(sizeof(item));
-	ENSURE(ptr);
+
+	if (!ptr)
+		return;								// it is only printed again if it comes again
+
 	ptr->c = c;
 	ptr->c_ctx = c_ctx;
 	ptr->num = num;
@@ -393,6 +396,10 @@ static void call_dump_goal(query *q, const char *name, pl_idx arg)
 	make_instr(p1+0, new_atom(q->pl, name), NULL, 1, 1);
 	make_atom(p1+1, arg);
 	cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
+
+	if (!tmp)
+		return;
+
 	pl_idx num_cells = 2;
 	make_end(tmp+num_cells);
 	query *q2 = query_create_subquery(q, tmp);
@@ -628,15 +635,20 @@ void dump_vars(query *q, bool partial)
 		make_instr(p1+0, new_atom(q->pl, "dump_attvars_"), NULL, 1, 1);
 		make_atom(p1+1, any ? g_true_s : g_false_s);
 		cell *tmp = prepare_call(q, CALL_SKIP, p1, q->st.cur_ctx, 1);
-		pl_idx num_cells = 2;
-		make_end(tmp+num_cells);
-		q->st.instr = tmp;
-		q->in_attvar_print = true;
-		bool save_trace = q->trace;
-		//q->trace = false;
-		start(q);
-		q->in_attvar_print = false;
-		q->trace = save_trace;
+
+		if (tmp) {
+			pl_idx num_cells = 2;
+			make_end(tmp+num_cells);
+			q->st.instr = tmp;
+			q->in_attvar_print = true;
+			bool save_trace = q->trace;
+			//q->trace = false;
+			start(q);
+			q->in_attvar_print = false;
+			q->trace = save_trace;
+		} else
+			fprintf(stdout, "resource_error(memory)");
+
 		any = true;
 	}
 
