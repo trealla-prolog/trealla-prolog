@@ -119,7 +119,7 @@ main :-
 	run(H, bigint_power, B, 0, user:(X1 is 3^30000000, X1 > 0), none, inference_limit_exceeded),
 	run(H, bigint_power_caught, B, 0, user:catch((X2 is 3^30000000, X2 > 0), _, true), none, inference_limit_exceeded),
 	run(H, bigint_power_killed, 1000000000000, 0, user:(X3 is 3^300000000, X3 > 0), kill_soon, killed),
-	run(H, bigint_gcd, 10000000, 0, user:(A is 1 << 3000000 + 1, C is 1 << 2999999 + 3, G is gcd(A, C), G > 0), none, inference_limit_exceeded),
+	run(H, bigint_gcd, 10000000, 0, user:(A is 3^1500000, C is 7^800000, G is gcd(A, C), G > 0), none, inference_limit_exceeded),
 	run(H, bigint_print, 100000, 0, user:(Y is 1 << 2000000, format(atom(_), "~d", [Y])), none, inference_limit_exceeded),
 	run(H, bigint_within, B, 0, user:(Z is 3^100000, _ is Z mod 1000, format(atom(_), "~d", [Z])), none, true),
 	run(H, password_hash, B, 0, user:crypto_password_hash(secret, _, [cost(24)]), none, inference_limit_exceeded),

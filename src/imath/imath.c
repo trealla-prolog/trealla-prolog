@@ -1205,7 +1205,96 @@ mp_result mp_int_invmod(mp_int a, mp_int m, mp_int c) {
   return MP_OK;
 }
 
-/* Binary GCD algorithm due to Josef Stein, 1961 */
+/* The gcd of two digits, either of which may be 0. */
+static mp_digit s_dgcd(mp_digit a, mp_digit b) {
+  while (b != 0) {
+    mp_digit r = a % b;
+    a = b;
+    b = r;
+  }
+  return a;
+}
+
+/* The top two digits of a, which has more than one and is shifted left by h
+   bits, or those of a smaller number z at the same place. */
+static mp_word s_top(mp_int z, mp_size n, int h) {
+  mp_digit d[3] = {0, 0, 0}; /* highest first */
+  for (mp_size i = 0; i < 3 && i < n; ++i) {
+    if (n - 1 - i < MP_USED(z)) d[i] = MP_DIGITS(z)[n - 1 - i];
+  }
+  mp_word w = (((mp_word)d[0] << MP_DIGIT_BIT) | d[1]) << h;
+  return h ? w | (d[2] >> (MP_DIGIT_BIT - h)) : w;
+}
+
+/* A round of Lehmer's gcd: take Euclid's steps on the top two digits of u and
+   v, u >= v, for as long as Collins' condition says that they are the steps of
+   the whole numbers, then make all of them at once. It takes up to a digit off
+   both. Returns false, with nothing done, if no step is sure. */
+static bool s_lehmer(mp_int u, mp_int v) {
+  const mp_size n = MP_USED(u);
+  int h = 0;
+  while (!((MP_DIGITS(u)[n - 1] << h) >> (MP_DIGIT_BIT - 1))) ++h;
+
+  /* Of the remainders, x is u * u1 - v * v1 and y is v * v2 - u * u2, or both
+     negated after an odd number of steps. A sure step's cofactors fit a digit. */
+  mp_word x = s_top(u, n, h), y = s_top(v, n, h);
+  mp_word u0 = 0, u1 = 1, u2 = 0, v0 = 0, v1 = 0, v2 = 1;
+  bool odd = false;
+  while (y >= v2 && x - y >= v1 + v2) {
+    mp_word q = 1, r = x - y; /* most quotients are 1 or 2 */
+    if (r >= y) {
+      ++q;
+      r -= y;
+    }
+    if (r >= y) {
+      q = x / y;
+      r = x - q * y;
+    }
+    mp_word t = u1 + q * u2;
+    u0 = u1;
+    u1 = u2;
+    u2 = t;
+    t = v1 + q * v2;
+    v0 = v1;
+    v1 = v2;
+    v2 = t;
+    x = y;
+    y = r;
+    odd = !odd;
+  }
+  if (v0 == 0) return false;
+
+  /* The last step isn't used, so u and v are u * u0 - v * v0 and v * v1 - u * u1,
+     or both negated if the steps were even */
+  mp_digit *du = MP_DIGITS(u), *dv = MP_DIGITS(v);
+  const mp_digit *dp = odd ? du : dv, *dq = odd ? dv : du;
+  const mp_digit p0 = odd ? u0 : v0, q0 = odd ? v0 : u0;
+  const mp_digit p1 = odd ? u1 : v1, q1 = odd ? v1 : u1;
+  mp_word a = 0, b = 0, c = 0, d = 0; /* carries */
+  mp_digit e = 0, f = 0;              /* borrows */
+  ZERO(dv + MP_USED(v), n - MP_USED(v));
+  for (mp_size i = 0; i < n; ++i) {
+    const mp_digit p = dp[i], q = dq[i];
+    a += (mp_word)p * p0;
+    b += (mp_word)q * q0;
+    c += (mp_word)q * q1;
+    d += (mp_word)p * p1;
+    mp_digit g = (mp_digit)a - (mp_digit)b, k = (mp_digit)c - (mp_digit)d;
+    du[i] = g - e;
+    dv[i] = k - f;
+    e = ((mp_digit)a < (mp_digit)b) | (g < e);
+    f = ((mp_digit)c < (mp_digit)d) | (k < f);
+    a >>= MP_DIGIT_BIT;
+    b >>= MP_DIGIT_BIT;
+    c >>= MP_DIGIT_BIT;
+    d >>= MP_DIGIT_BIT;
+  }
+  u->used = v->used = n;
+  CLAMP(u);
+  CLAMP(v);
+  return true;
+}
+
 mp_result mp_int_gcd(mp_int a, mp_int b, mp_int c) {
   assert(a != NULL && b != NULL && c != NULL);
 
@@ -1217,54 +1306,42 @@ mp_result mp_int_gcd(mp_int a, mp_int b, mp_int c) {
     return mp_int_abs(b, c);
   } else if (cb == 0) {
     return mp_int_abs(a, c);
+  } else if (MP_USED(a) == 1 && MP_USED(b) == 1) {
+    return mp_int_set_uvalue(c, s_dgcd(MP_DIGITS(a)[0], MP_DIGITS(b)[0]));
   }
 
   DECLARE_TEMP(3);
-  REQUIRE(mp_int_copy(a, TEMP(0)));
-  REQUIRE(mp_int_copy(b, TEMP(1)));
+  const bool swap = s_ucmp(a, b) < 0;
+  mp_int u = TEMP(0), v = TEMP(1), r = TEMP(2);
+  REQUIRE(mp_int_abs(swap ? b : a, u));
+  REQUIRE(mp_int_abs(swap ? a : b, v));
 
-  TEMP(0)->sign = MP_ZPOS;
-  TEMP(1)->sign = MP_ZPOS;
-
-  int k = 0;
-  { /* Divide out common factors of 2 from u and v */
-    int div2_u = s_dp2k(TEMP(0));
-    int div2_v = s_dp2k(TEMP(1));
-
-    k = MIN(div2_u, div2_v);
-    s_qdiv(TEMP(0), (mp_size)k);
-    s_qdiv(TEMP(1), (mp_size)k);
-  }
-
-  if (mp_int_is_odd(TEMP(0))) {
-    REQUIRE(mp_int_neg(TEMP(1), TEMP(2)));
-  } else {
-    REQUIRE(mp_int_copy(TEMP(0), TEMP(2)));
-  }
-
-  for (;;) {
-    REQUIRE(s_work_step((uint64_t)MP_USED(TEMP(0)) + MP_USED(TEMP(1))));
-    s_qdiv(TEMP(2), s_dp2k(TEMP(2)));
-
-    if (CMPZ(TEMP(2)) > 0) {
-      REQUIRE(mp_int_copy(TEMP(2), TEMP(0)));
-    } else {
-      REQUIRE(mp_int_neg(TEMP(2), TEMP(1)));
+  /* Lehmer's algorithm, with a division where it can't take a step, as when u
+     is much the longer */
+  while (MP_USED(v) > 1) {
+    REQUIRE(s_work_step(4 * (uint64_t)MP_USED(u)));
+    if (!s_pad(v, MP_USED(u))) REQUIRE(MP_MEMORY);
+    if (!s_lehmer(u, v)) {
+      REQUIRE(mp_int_div(u, v, NULL, r));
+      mp_int t = u;
+      u = v;
+      v = r;
+      r = t;
     }
-
-    REQUIRE(mp_int_sub(TEMP(0), TEMP(1), TEMP(2)));
-
-    if (CMPZ(TEMP(2)) == 0) break;
   }
 
-  REQUIRE(mp_int_abs(TEMP(0), c));
-  if (!s_qmul(c, (mp_size)k)) REQUIRE(MP_MEMORY);
+  if (CMPZ(v) != 0) {
+    REQUIRE(mp_int_div(u, v, NULL, r));
+    REQUIRE(mp_int_set_uvalue(c, s_dgcd(MP_DIGITS(v)[0], MP_DIGITS(r)[0])));
+  } else {
+    REQUIRE(mp_int_copy(u, c));
+  }
 
   CLEANUP_TEMP();
   return MP_OK;
 }
 
-/* This is the binary GCD algorithm again, but this time we keep track of the
+/* Binary GCD algorithm due to Josef Stein, 1961, where we keep track of the
    elementary matrix operations as we go, so we can get values x and y
    satisfying c = ax + by.
  */
