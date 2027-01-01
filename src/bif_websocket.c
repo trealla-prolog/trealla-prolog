@@ -985,6 +985,7 @@ static bool ws_write_end(query *q, ws_state *ws, int st)
 
 // '$ws_write'(+S, +Opcode, +Code, +Data): one frame, FIN set, masked when a client sends it. Data is text; for
 // binary, ping and pong its characters are bytes. A close has Code and Data as its payload, or none if Code is 0.
+// With any other opcode, Code 1 refuses a frame that would follow this side's close, which the peer may never read.
 // One writer at a time: the others wait, a task by yielding.
 
 static bool bif_sys_ws_write_4(query *q)
@@ -1048,6 +1049,11 @@ static bool bif_sys_ws_write_4(query *q)
 
 	if (ws->out && ((st = ws_push_out(q, str, ws)) == WS_OK))
 		ws_out_done(ws);
+
+	if ((st == WS_OK) && buf && !is_close && ws->close_sent && (get_smallint(p2) == 1)) {
+		throw_stream_gone(q, str);
+		st = WS_STOP;
+	}
 
 	if ((st == WS_OK) && buf) {
 		acquire_lock(&ws->io_lock);

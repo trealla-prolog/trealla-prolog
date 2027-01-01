@@ -238,7 +238,8 @@ write_frame(WS, Max, T, Ctx) :-
 	),
 	send_frame(WS, Max, T, Ctx).
 
-% As write_frame/4, for a term already known to be acyclic.
+% As write_frame/4, for a term already known to be acyclic. Like a connection that has gone, one this side has sent its
+% close on raises existence_error(stream, WS), as the peer may have stopped reading by then.
 
 send_frame(WS, Max, T, Ctx) :-
 	format(string(S), "~k .", [T]),
@@ -246,7 +247,7 @@ send_frame(WS, Max, T, Ctx) :-
 		throw(error(resource_error(max_message_size), Ctx))
 	;	true
 	),
-	ws_send(WS, text(S)).
+	'$ws_write'(WS, text, 1, S).
 
 % read_frame(+WS, -M): the next frame as term(T), or as read_message/2 has it. A frame holds one term, or it is a
 % syntax error.
@@ -1797,14 +1798,20 @@ since(Name, D0, G) :-
 % stopped, and only to the incarnation that asked; with no such connection node down takes the asker's fact.
 
 answer(Name, Inc, Make, R) :-
-	(conn(Name, Inc, Max, _, W, _) -> give(W, Max, Make, R) ; true).
+	(conn(Name, Inc, Max, _, _, _) -> give(Name, Inc, Max, Make, R) ; true).
 
 % The reader closes without the close handshake, as a writer parked on a full socket holds the write turn. Node
-% down's rules run only if this connection was still the registered one.
+% down's rules run only if this connection was still the registered one. One swapped out, or closed here, has its
+% writer told to close it, so that the frames owed before then are sent first, as no node down says they were lost.
 
 conn_ended(Name, WS, W, Why) :-
 	swap_wait(Name, WS, Why),
 	locked((retract(conn(Name, _, _, WS, _, _)) -> take_down(Name, D) ; D = none)),
+	(	D == none ->
+		handshake_seconds(Secs),
+		(task_recv('$node_written', [timeout(Secs)]) -> true ; true)
+	;	true
+	),
 	catch(task_cancel(W), _, true),
 	notify_down(D),
 	catch(close(WS), _, true).
@@ -2009,7 +2016,7 @@ io_main(Parent) :-
 io_loop :-
 	task_recv(M, []),
 	(	M = new_writer(From, Ref, WS, Tick) ->
-		catch(task_create(webnodes:writer(WS, Tick), W), _, W = none),
+		catch(task_create(webnodes:writer(From, WS, Tick), W), _, W = none),
 		(	catch(task_send(From, '$node_writer'(Ref, W)), _, fail) -> true
 		;	W == none -> true
 		;	catch(task_cancel(W), _, true)
@@ -2030,14 +2037,15 @@ new_writer(WS, Tick, W) :-
 	W \== none.
 
 % A writer sends tick(Ms), its node's tick in milliseconds, at once and then whenever Tick/4 seconds pass with nothing
-% else to send, the frames it is given (give/4), and a close when told. It ends at that, or at a write error, which the reader
-% sees as the connection going.
+% else to send, the frames it is given (give_text/4), and a close when told. It ends at that, or at a write error, which
+% the reader sees as the connection going, and tells Reader, which may be waiting to close WS (conn_ended/4).
 
-writer(WS, Tick) :-
+writer(Reader, WS, Tick) :-
 	Period is Tick / 4,
 	Ms is max(1, round(Tick * 1000.0)),
 	format(string(Beat), "tick(~d) .", [Ms]),
-	(beat(WS, Beat) -> writer_loop(WS, Period, Beat) ; true).
+	(beat(WS, Beat) -> writer_loop(WS, Period, Beat) ; true),
+	catch(task_send(Reader, '$node_written'), error(_, _), true).
 
 writer_loop(WS, Period, Beat) :-
 	(	task_recv(M, [timeout(Period)]) ->
@@ -2147,8 +2155,8 @@ actors:'$actor_remote'(whereis(X@Node, R)) :- webnodes:remote_whereis(X, Node, R
 remote_send(X@Node, Msg, Within) :-
 	(	acyclic_term(Msg) ->
 		connect(Node, Within, R),
-		(	R = ok(conn(Name, _, Max, WS, _, _)) ->
-			catch(send_frame(WS, Max, send(X@Name, Msg), actor_send/2), E, send_failed(E))
+		(	R = ok(C), C = conn(Name, _, _, _, _, _) ->
+			send_on(C, send(X@Name, Msg), actor_send/2)
 		;	true
 		)
 	;	throw(error(type_error(acyclic_term, Msg), actor_send/2))
@@ -2231,11 +2239,11 @@ remote_monitor(Me, P, Ref, Within) :-
 
 remote_exit(Kind, From, X@Node, R) :-
 	(acyclic_term(R) -> true ; throw(error(type_error(acyclic_term, R), actor_exit/2))),
-	connect(Node, C),
-	(	C = ok(conn(Name, _, Max, WS, _, _)) ->
+	connect(Node, C0),
+	(	C0 = ok(C), C = conn(Name, _, _, _, _, _) ->
 		'$actor_pid'(From, F),
 		T =.. [Kind, F, X@Name, R],
-		catch(send_frame(WS, Max, T, actor_exit/2), E, send_failed(E))
+		send_on(C, T, actor_exit/2)
 	;	true
 	).
 
@@ -2692,8 +2700,8 @@ spawn_reply(How, reply(Ref, D0), _@Name, Me) :-
 	'$actor_pid'(Me, P),
 	T = spawned(Ref, ok(P)),
 	(	How == now -> ignore(send_current(Name, D0, T, actor_spawn/3))
-	;	conn(Name, _, _, _, W, _), downs_of(Name, D0) -> give_term(W, T)
-	;	true
+	;	format(string(S), "~k .", [T]),
+		give_text(Name, _, D0, S)
 	).
 
 % Thread '$node', started by the first spawn from another node, holds the task actors spawned for other nodes and lasts
@@ -2773,6 +2781,18 @@ node_spawn(Name, Inc, D0, Ref, From, Goal0, Opts0) :-
 	;	answer(Name, Inc, spawned(Ref), error(E))
 	).
 
+% send_on(+Conn, +T, +Context): T sent on the connection Conn, as just looked up. A duplicate swap may have closed it
+% since, with no node down to say that T was lost, so a failed write is made again on the one that took its place.
+
+send_on(conn(Name, Inc, Max, WS, _, _), T, Ctx) :-
+	(	sent(WS, Max, T, Ctx) -> true
+	;	conn(Name, Inc, Max1, WS1, W1, D1), WS1 \== WS -> send_on(conn(Name, Inc, Max1, WS1, W1, D1), T, Ctx)
+	;	true
+	).
+
+sent(WS, Max, T, Ctx) :-
+	catch(send_frame(WS, Max, T, Ctx), E, (send_failed(E), fail)).
+
 % send_current(+Name, +Downs, +T, +Context): T sent on the connection to Name if node down has run for it Downs times,
 % as when the caller connected, so a fact node down has taken is never sent; a duplicate, which is no node down, may
 % have swapped the connection. Fails otherwise, and node down has run or will run for the facts. Incarnations can't
@@ -2782,32 +2802,41 @@ send_current(Name, Downs, T, Ctx) :-
 	conn(Name, _, Max, WS, _, _),
 	downs_of(Name, Downs),
 	!,
-	catch(send_frame(WS, Max, T, Ctx), E, send_failed(E)).
+	(	sent(WS, Max, T, Ctx) -> true
+	;	conn(Name, _, _, WS1, _, _), WS1 \== WS -> send_current(Name, Downs, T, Ctx)
+	;	true
+	).
 
 % owed(+Pid, +T) and owed(+Pid, +Make, +Reason): a control term for the node of Pid, given to its connection's writer,
 % so a death path neither waits on the socket nor raises; Make with the reason added as its last argument. With no
 % connection it is dropped, as node down has run or will run.
 
 owed(_@Name, T) :-
-	(conn(Name, _, _, _, W, _) -> give_term(W, T) ; true).
-
-give_term(W, T) :-
 	format(string(S), "~k .", [T]),
-	catch(task_send(W, text(S)), error(_, _), true).
+	give_text(Name, _, _, S).
 
 owed(_@Name, Make, R) :-
-	(conn(Name, _, Max, _, W, _) -> give(W, Max, Make, R) ; true).
+	(conn(Name, Inc, Max, _, _, _) -> give(Name, Inc, Max, Make, R) ; true).
 
-% give(+Writer, +Max, +Make, +Reason): Make with Reason added as its last argument, for the writer to send. A reason
-% that is cyclic, or that makes the frame too big for the peer, goes as cyclic_term or too_big.
+% give(+Name, +Inc, +Max, +Make, +Reason): Make with Reason added as its last argument, for the writer to send. A
+% reason that is cyclic, or that makes the frame too big for the peer, goes as cyclic_term or too_big.
 
-give(W, Max, Make, R) :-
+give(Name, Inc, Max, Make, R) :-
 	(acyclic_term(R) -> R0 = R ; R0 = cyclic_term),
 	with_reason(Make, R0, S0),
 	(	Max \== infinite, '$byte_length'(S0, N), N > Max -> with_reason(Make, too_big, S)
 	;	S = S0
 	),
-	catch(task_send(W, text(S)), error(_, _), true).
+	give_text(Name, Inc, _, S).
+
+% Text given to the writer of the connection to Name's incarnation Inc, if node down has run Downs times. Under the
+% mutex, so that it is in the writer's queue before the close a swap gives it (connection_up/8).
+
+give_text(Name, Inc, Downs, S) :-
+	locked((
+		conn(Name, Inc, _, _, W, _), downs_of(Name, Downs) -> catch(task_send(W, text(S)), error(_, _), true)
+	;	true
+	)).
 
 with_reason(Make, R, S) :-
 	Make =.. L0,
