@@ -55,6 +55,87 @@ int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int 
 	return d - dst;
 }
 
+// A rational with places digits after the point, all of them exact, and a half rounded away from zero as SWI does.
+// Worked out 18 digits at a time, so many places never need a number of that size. NULL is out of memory.
+
+static char *format_rational(cell *c, int places)
+{
+	const mp_small chunk = 1000000000000000000;
+	mp_int den = &c->val_bigint->irat.den;
+	mpz_t quo, rem;
+	char *dst = NULL;
+	mp_int_init(&quo);
+	mp_int_init(&rem);
+	bool ok = mp_int_abs(&c->val_bigint->irat.num, &rem) == MP_OK;
+	ok = ok && (mp_int_div(&rem, den, &quo, &rem) == MP_OK);
+	size_t len = ok ? mp_int_string_len(&quo, 10) : 0;
+
+	if (ok)
+		dst = TPL_malloc(len + places + 4);
+
+	ok = dst && (mp_int_to_string(&quo, 10, dst + 2, len) == MP_OK);
+
+	if (ok) {
+		dst[0] = dst[1] = '0';			// a sign and a carry, if wanted
+		len = 2 + strlen(dst + 2);
+
+		if (places > 0)
+			dst[len++] = '.';
+	}
+
+	bool cut = false, up = false;
+
+	for (int left = places; ok && (left > 0);) {
+		mp_small v = 0;
+		ok = (mp_int_mul_value(&rem, chunk, &rem) == MP_OK) && (mp_int_div(&rem, den, &quo, &rem) == MP_OK)
+			&& (mp_int_to_int(&quo, &v) == MP_OK);
+		char digits[18];
+
+		for (int i = 17; i >= 0; i--, v /= 10)
+			digits[i] = '0' + (v % 10);
+
+		int n = left < 18 ? left : 18;
+		memcpy(dst + len, digits, n);
+		len += n;
+		left -= n;
+		cut = n < 18;
+		up = cut && (digits[n] >= '5');
+	}
+
+	if (ok && !cut) {
+		ok = mp_int_mul_value(&rem, 2, &rem) == MP_OK;
+		up = ok && (mp_int_compare(&rem, den) >= 0);
+	}
+
+	if (ok && up) {
+		size_t i = len;
+
+		while ((dst[--i] == '9') || (dst[i] == '.')) {
+			if (dst[i] == '9')
+				dst[i] = '0';
+		}
+
+		dst[i]++;
+	}
+
+	mp_int_clear(&quo);
+	mp_int_clear(&rem);
+
+	if (!ok) {
+		TPL_free(dst);
+		return NULL;
+	}
+
+	dst[len] = '\0';
+	char *src = dst + (dst[1] == '0' ? 2 : 1);
+
+	if (mp_int_compare_zero(&c->val_bigint->irat.num) < 0)
+		*--src = '-';
+
+	memmove(dst, src, strlen(src) + 1);
+	return dst;
+}
+
 typedef struct {
 	cell *p;
 	pl_ctx p_ctx;
@@ -726,16 +807,17 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 
 			const int places = argval || argval_specified ? argval : 6;
 
-			// Any number, as SWI and Scryer take (#100); ~f prints an integer exactly, as SWI does, not through a double
-			if ((ch == 'f') && is_integer(c)) {
-				char *tmpbuf2 = print_term_to_strbuf(q, c, 0, 0);
+			// Any number, as SWI and Scryer take (#100); ~f prints an integer or a rational exactly, as SWI does, not
+			// through a double
+			if ((ch == 'f') && !is_float(c)) {
+				char *tmpbuf2 = is_integer(c) ? print_term_to_strbuf(q, c, 0, 0) : format_rational(c, places);
 				CHECKED(tmpbuf2, TPL_free(tmpbuf));
 				len = strlen(tmpbuf2);
 				CHECK_BUF(len + places + 2);
 				memcpy(dst, tmpbuf2, len);
 				TPL_free(tmpbuf2);
 
-				if (places > 0) {
+				if (is_integer(c) && (places > 0)) {
 					dst[len++] = '.';
 					memset(dst + len, '0', places);
 					len += places;
