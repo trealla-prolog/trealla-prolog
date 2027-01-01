@@ -394,8 +394,9 @@ Merged into main with `global-vars` and released as v4.0.0 on 2026-12-03.
 - **Exceptions:**
   - `gc_collect`'s "off" check, while `TPL_GC_EVERY` still overrode the flag.
     Now it doesn't, so the check holds;
-  - the `test1099*` files when run in parallel: `library(quads)` writes a fixed
-    `tmp.quads-input`. Run one at a time, they pass.
+  - the `test1099*` files when run in parallel: `library(quads)` wrote a fixed
+    `tmp.quads-input` then (each run has its own file now). Run one at a time,
+    they passed.
 - ASan at every 97 goals reported nothing, though 16 tests ran out of time.
 - **Misc at every 97 goals** passes, except three that run out of time:
   - `task_cancel` and `put_chars_backpressure` go quadratic when forced. Each

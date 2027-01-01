@@ -746,7 +746,7 @@ input_chars(no_input, []).
 input_chars(chars(Cs), Cs).
 
 input_file(Cs, Peek, File) :-
-	File = 'tmp.quads-input',
+	new_input_file(File),
 	open(File, write, S, []),
 	put_chars(Cs, S),
 	( Peek = char(P) -> put_char(S, P) ; true ),
@@ -757,6 +757,32 @@ input_file(Cs, Peek, File) :-
 
 put_chars([], _).
 put_chars([C|Cs], S) :- put_char(S, C), put_chars(Cs, S).
+
+% A file of this run's own: two runs at once in one folder wrote, read
+% and deleted each other's, and one of the name already there was lost.
+% Nothing standard tells runs apart, so pid/1 does where there is one.
+
+new_input_file(File) :-
+	(	catch(pid(P0), _, fail),
+		integer(P0)
+	->	P = P0
+	;	P = 0
+	),
+	new_input_file(P, 0, File).
+
+new_input_file(P, N, File) :-
+	number_chars(P, Ps),
+	number_chars(N, Ns),
+	atom_chars(PA, Ps),
+	atom_chars(NA, [-|Ns]),
+	atom_concat('tmp.quads-input-', PA, File0),
+	atom_concat(File0, NA, File1),
+	(	catch(open(File1, read, S, []), _, fail)
+	->	close(S),
+		N1 is N + 1,
+		new_input_file(P, N1, File)
+	;	File = File1
+	).
 
 % What the query did not consume. With peeks(P) the peeked character
 % must still be there - a peek that took it is exactly the bug #1101
