@@ -318,7 +318,10 @@ json_number(Number) -->
             json_fraction(Fraction),
             json_exponent(Exponent),
             { json_number_value(Sign, Integer, Fraction, Exponent, Number) }
-        ;   { number_chars(Number, NumberChars) },
+        ;   { (   integer(Number) -> number_chars(Number, NumberChars)
+              ;   rational(Number) -> N is float(Number), number_chars(N, NumberChars)   % JSON has none; as in SWI
+              ;   number_chars(Number, NumberChars)
+              ) },
             NumberChars
         ).
 
