@@ -34,4 +34,4 @@ main :-
 	freeze(Y3, (write(woke(Y3)), nl)), findall(X3, (k(Y3, X3), Y3 = 2), L3), write(L3), nl,
 	( frozen(Y3, freeze:freeze(Z3, _)), Z3 == Y3 -> write(still_frozen) ; write(lost) ), nl,
 	freeze(Y4, true), acc([Y4], [], X4), garbage_collect, X4 = [Z4],
-	( frozen(Z4, freeze:freeze(W4, true)), W4 == Y4 -> write(acc_ok) ; write(acc_lost) ), nl.
+	( frozen(Z4, freeze:freeze(W4, user:true)), W4 == Y4 -> write(acc_ok) ; write(acc_lost) ), nl.

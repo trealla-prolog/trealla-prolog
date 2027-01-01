@@ -1,0 +1,14 @@
+frozen: [a]
+frozen_twice: [1-a,2-a]
+frozen_bound: [b]
+frozen_aliased: [x,y]
+when: [a]
+lambda: [a,b]
+aggregate: 2-[a,b]
+op: 700
+declared: empty
+private: mine((a,b))
+other_module: [none,a]
+goals: [freeze:freeze(a,user:foo(a))]
+frozen_goal: user:foo
+own: assertz(fact(a))-[a]

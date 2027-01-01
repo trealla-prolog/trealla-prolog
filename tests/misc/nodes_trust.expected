@@ -1,5 +1,6 @@
 keyed: yes
 trusted_spawn: got
+trusted_fact_in_user: [trusted_note(1)]
 allowed_name: got
 other_name_dropped: 0
 given_pid_dropped: timeout
@@ -32,7 +33,8 @@ retractall_of_user_fact: true-[ledger(1)]
 same_name_fact: true-[ledger(1)]-[ledger(2)]
 unsafe_refused: permission_error(call,sandboxed,halt)
 user_predicate_refused: existence_error(procedure,'$sandbox_1':wipe)
-user_qualified_refused: permission_error(call,sandboxed,user:wipe)
+user_qualified_refused: existence_error(procedure,'$sandbox_1':wipe)
+user_qualified_inside_refused: permission_error(call,sandboxed,user:wipe)
 user_facts_after: [ledger(1)]
 entry_point_tag: 1
 sandbox_to_peer: hi

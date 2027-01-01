@@ -1,11 +1,11 @@
-freeze:freeze(K1,true)
+freeze:freeze(K1,user:true)
 fired
-freeze:freeze(K2,(write(fired),nl))
+freeze:freeze(K2,user:(write(fired),nl))
 sharing_preserved
 dif_blocks
 dif_allows
 plain_ok
-freeze:freeze(K3,true)
+freeze:freeze(K3,user:true)
 deleted
-freeze:freeze(K4,true)
-freeze:freeze(K5,true)
+freeze:freeze(K4,user:true)
+freeze:freeze(K5,user:true)

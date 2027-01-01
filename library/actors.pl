@@ -309,7 +309,8 @@ actor_spawn(Goal, Pid, Opts) :-
 '$actor_spawn_node'(Goal, Pid, Opts, N) :-
 	( var(Pid) -> true ; throw(error(uninstantiation_error(Pid), actor_spawn/3)) ),
 	task_self(Me),
-	'$actor_remote'(spawn(Me, Goal, Opts, N, Pid), N, actor_spawn/3).
+	( nonvar(Goal), Goal = user:G -> true ; G = Goal ),	% the other node's user, or its sandbox for us
+	'$actor_remote'(spawn(Me, G, Opts, N, Pid), N, actor_spawn/3).
 
 % For library(actors/webnodes): Goal spawned for From, an actor on another node, as actor_spawn/3 spawns it with Opts,
 % but linked to From by link(true) and monitored by it with monitor(Ref). Tag, the hook's own, is owed to From till

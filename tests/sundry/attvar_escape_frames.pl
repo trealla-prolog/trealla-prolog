@@ -30,7 +30,7 @@ main :-
 	freeze(V, true), bb_put(k, f(V, _)),
 	left(bb_get, bb(10000)),
 	self(S), garbage_collect, S = f(A), A = 1,
-	p(P), P = f(B), frozen(B, G), ( G = freeze:freeze(B1, true), B1 == B -> write(frozen_ok) ; write(G) ), nl,
-	p(C), copy_term(C, f(D), Gs), ( Gs = [freeze:freeze(D1, true)], D1 == D -> write(copy_ok) ; write(Gs) ), nl,
+	p(P), P = f(B), frozen(B, G), ( G = freeze:freeze(B1, user:true), B1 == B -> write(frozen_ok) ; write(G) ), nl,
+	p(C), copy_term(C, f(D), Gs), ( Gs = [freeze:freeze(D1, user:true)], D1 == D -> write(copy_ok) ; write(Gs) ), nl,
 	two(T), T = h(1, Z), ( Z = 1 -> write(dif_broken) ; write(dif_ok) ), nl,
 	two(U), U = h(2, 3), write(U), nl.

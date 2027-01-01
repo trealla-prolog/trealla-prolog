@@ -47,7 +47,11 @@ trusted(B) :-
 	actor_self(Me),
 	actor_spawn(actor_send(Me, hello), _, [node(B)]),
 	recv(hello, R),
-	say(trusted_spawn, R).
+	say(trusted_spawn, R),
+	actor_spawn((assertz(trusted_note(1)), actor_send(Me, noted)), _, [node(B)]),
+	recv(noted, _),
+	facts(B, user, trusted_note/1, F),
+	say(trusted_fact_in_user, F).
 
 % Sends reach the names on C's list for A, and nothing else, not even a Pid A was given.
 
@@ -202,6 +206,8 @@ sandboxed(D) :-
 	say(user_predicate_refused, E2),
 	run_on(D, user:wipe, E3),
 	say(user_qualified_refused, E3),
+	run_on(D, (true, user:wipe), E4),
+	say(user_qualified_inside_refused, E4),
 	facts(D, user, ledger/1, F7),
 	say(user_facts_after, F7),
 	actor_self(Me),

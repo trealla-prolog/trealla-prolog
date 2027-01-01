@@ -3598,11 +3598,10 @@ bool has_next_key(query *q)
 	return false;
 }
 
-// A closure (1..9) always gets the caller's module. A goal (0, or ^ for one
-// with V^ in front) needs it only from outside user: an unresolved call falls
-// back to user anyway, and goals written at user level stay as written.
+// A closure (1..9) always gets the caller's module, and so does a goal (0, or ^ for one
+// with V^ in front) unless user calls a predicate of its own, where it runs in user anyway.
 
-static bool meta_arg_wants_module(const query *q, const cell *m)
+static bool meta_arg_wants_module(const query *q, const predicate *pr, const cell *m)
 {
 	if (is_smallint(m) && (get_smallint(m) > 0) && (get_smallint(m) <= 9))
 		return true;
@@ -3610,7 +3609,7 @@ static bool meta_arg_wants_module(const query *q, const cell *m)
 	bool is_goal = (is_smallint(m) && (get_smallint(m) == 0))
 		|| (is_interned(m) && (m->val_off == g_caret_s));
 
-	return is_goal && (q->st.m != q->pl->user_m);
+	return is_goal && ((q->st.m != q->pl->user_m) || (pr->m != q->pl->user_m));
 }
 
 static bool expand_meta_predicate(query *q, predicate *pr)
@@ -3637,7 +3636,7 @@ static bool expand_meta_predicate(query *q, predicate *pr)
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
 			make_atom(tmp++, q->st.m->name_idx);
-		} else if (meta_arg_wants_module(q, m)) {
+		} else if (meta_arg_wants_module(q, pr, m)) {
 			make_instr(tmp, g_colon_s, bif_iso_qualify_2, 2, 1+k->num_cells);
 			SET_OP(tmp, OP_XFY); tmp++;
 			make_atom(tmp++, q->st.m->name_idx);

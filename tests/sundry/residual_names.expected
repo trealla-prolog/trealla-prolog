@@ -19,7 +19,7 @@
    freeze:freeze(_A,true), freeze:freeze(_B,true).
    X = f(_A), Vs = [_A],
    freeze:freeze(_A,true).
-   X = f(_A), Y = f(_B), Gs = [freeze:freeze(_B,true)],
+   X = f(_A), Y = f(_B), Gs = [freeze:freeze(_B,user:true)],
    freeze:freeze(_A,true).
    X = f(_A),
    freeze:freeze(V,true), freeze:freeze(_A,true).

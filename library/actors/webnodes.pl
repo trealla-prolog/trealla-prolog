@@ -2751,9 +2751,10 @@ spawn_one(M) :-
 	).
 
 % A spawn with code(Hashes) whose node lacks some is answered need_code(Missing) and not made. One made for a restricted
-% or sandboxed peer is recorded in spawned_by/2 even if node down took its place first.
+% or sandboxed peer is recorded in spawned_by/2 even if node down took its place first. A goal with no module runs in user.
 
-node_spawn(Name, Inc, D0, Ref, From, Goal, Opts0) :-
+node_spawn(Name, Inc, D0, Ref, From, Goal0, Opts0) :-
+	( callable(Goal0), Goal0 \= _:_ -> Goal = user:Goal0 ; Goal = Goal0 ),
 	(	nonvar(Opts0), select(code(Hs), Opts0, Opts) -> catch((code_shape(Hs), locked(code_missing(Hs, Missing))), E0, true)
 	;	Opts = Opts0, Missing = []
 	),

@@ -647,8 +647,23 @@ dump_attvars_(Any) :-
 	'$list_attributed'(0, Vs0),
 	sort(Vs0, Vs1),
 	reverse(Vs1, Vs),
-	dump_attvars_(Vs, Gs),
+	dump_attvars_(Vs, Gs0),
+	maplist(shown_goal_, Gs0, Gs),
 	print_goals_(Any, Gs).
+
+% A goal that one is to run later, as freeze/2 does, is shown without its user:, as SWI shows it.
+
+shown_goal_(M:G0, M:G) :-
+	catch(predicate_property(M:G0, meta_predicate(Spec)), _, fail),
+	!,
+	G0 =.. [F|As0],
+	Spec =.. [_|Ss],
+	maplist(shown_arg_, Ss, As0, As),
+	G =.. [F|As].
+shown_goal_(G, G).
+
+shown_arg_(0, A0, A) :- nonvar(A0), A0 = user:A, !.
+shown_arg_(_, A, A).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
