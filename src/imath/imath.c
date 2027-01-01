@@ -2544,15 +2544,15 @@ static int s_kmul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
     carry = s_uadd(db, b_top, t2, bot_size, bt_size); /* t2 = b1 + b0 */
     t2[bot_size] = carry;
 
-    (void)s_kmul(t1, t2, t3, bot_size + 1, bot_size + 1); /* t3 = t1 * t2 */
+    if (!s_kmul(t1, t2, t3, bot_size + 1, bot_size + 1)) goto FAILED; /* t3 = t1 * t2 */
 
     /* Now we'll get t1 = a0b0 and t2 = a1b1, and subtract them out so that
        we're left with only the pieces we want:  t3 = a1b0 + a0b1
      */
     ZERO(t1, buf_size);
     ZERO(t2, buf_size);
-    (void)s_kmul(da, db, t1, bot_size, bot_size);     /* t1 = a0 * b0 */
-    (void)s_kmul(a_top, b_top, t2, at_size, bt_size); /* t2 = a1 * b1 */
+    if (!s_kmul(da, db, t1, bot_size, bot_size)) goto FAILED;     /* t1 = a0 * b0 */
+    if (!s_kmul(a_top, b_top, t2, at_size, bt_size)) goto FAILED; /* t2 = a1 * b1 */
 
     /* Subtract out t1 and t2 to get the inner product */
     s_usub(t3, t1, t3, buf_size + 2, buf_size);
@@ -2568,9 +2568,14 @@ static int s_kmul(mp_digit *da, mp_digit *db, mp_digit *dc, mp_size size_a,
     assert(carry == 0);
 
     s_free(t1); /* note t2 and t3 are just internal pointers to t1 */
-  } else {
-    s_umul(da, db, dc, size_a, size_b);
+    return 1;
+
+  FAILED:
+    s_free(t1);
+    return 0;
   }
+
+  s_umul(da, db, dc, size_a, size_b);
 
   return 1;
 }
@@ -2620,10 +2625,12 @@ static int s_ksqr(mp_digit *da, mp_digit *dc, mp_size size_a) {
     t3 = t2 + buf_size;
     ZERO(t1, 4 * buf_size);
 
-    (void)s_ksqr(da, t1, bot_size);   /* t1 = a0 ^ 2 */
-    (void)s_ksqr(a_top, t2, at_size); /* t2 = a1 ^ 2 */
-
-    (void)s_kmul(da, a_top, t3, bot_size, at_size); /* t3 = a0 * a1 */
+    /* t1 = a0 ^ 2, t2 = a1 ^ 2 and t3 = a0 * a1 */
+    if (!s_ksqr(da, t1, bot_size) || !s_ksqr(a_top, t2, at_size) ||
+        !s_kmul(da, a_top, t3, bot_size, at_size)) {
+      s_free(t1);
+      return 0;
+    }
 
     /* Quick multiply t3 by 2, shifting left (can't overflow) */
     {

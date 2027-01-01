@@ -7,6 +7,7 @@
 // text needs, which nothing else in the goal asks for. An overall memory
 // cap would instead fail whatever allocation happened to come first.
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,8 @@ static const char *g_goals[] = {
 };
 
 static size_t g_lo, g_hi, g_cap;
+static int g_errno;		// what a malloc that works leaves in errno, as it may
+static int g_resize;		// whether a realloc may work where a malloc of its size fails
 
 // By size, or past a cap on everything held, which only the reserve leaves room under for building the error
 
@@ -49,13 +52,18 @@ static bool fails(size_t size)
 static void *lim_malloc(void *ctx, size_t size)
 {
 	(void)ctx;
-	return fails(size) ? NULL : malloc(size);
+	void *ptr = fails(size) ? NULL : malloc(size);
+
+	if (g_errno)
+		errno = g_errno;
+
+	return ptr;
 }
 
 static void *lim_realloc(void *ctx, void *ptr, size_t size)
 {
 	(void)ctx;
-	return fails(size) ? NULL : realloc(ptr, size);
+	return !g_resize && fails(size) ? NULL : realloc(ptr, size);
 }
 
 static void lim_free(void *ctx, void *ptr)
@@ -166,6 +174,17 @@ static const char *g_filled[] = {
 	"catch(call_cleanup(fill, true), error(E, _), true), write(E), nl.",
 };
 
+// A product is made of smaller ones, each with a buffer of its own. One whose buffer failed was ignored, so the product
+// was wrong, with no error. In the first goal the half-size products' buffers are of the size that fails, at any digit
+// size, as is the result, which is resized to it. Nor is errno a sign of failure: a power that worked was taken for one where malloc had left it set.
+
+static const struct { const char *goal; size_t lo, hi; int err; const char *right, *want; } g_bigints[] = {
+	{ "A is (1<<25000)-12345, B is (1<<14400)-6789, catch((X is A*B, Y is X mod 1000000007), error(Y,_), true), write(Y), nl.",
+		6250, 6360, 0, "791481126\n", "resource_error(memory)\n" },
+	{ "catch((X is 3^20000, Y is X mod 1000000007), error(Y,_), true), write(Y), nl.",
+		0, 0, ENOMEM, "883496652\n", "883496652\n" },
+};
+
 int main(void)
 {
 	pl_allocator a = { sizeof(a), NULL, lim_malloc, lim_realloc, lim_free };
@@ -211,6 +230,24 @@ int main(void)
 		}
 
 		free(out);
+	}
+
+	for (size_t i = 0; i < sizeof(g_bigints)/sizeof(g_bigints[0]); i++) {
+		for (int armed = 0; armed <= 1; armed++) {
+			const char *want = armed ? g_bigints[i].want : g_bigints[i].right;
+			size_t len = 0;
+			g_errno = armed ? g_bigints[i].err : 0;
+			g_resize = 1;
+			char *out = run(g_bigints[i].goal, armed ? g_bigints[i].lo : 0, armed ? g_bigints[i].hi : 0, &len);
+			g_errno = g_resize = 0;
+
+			if (!out || strcmp(out, want)) {
+				fprintf(stderr, "oom: bigint %zu: expected %.40s, got \"%.60s\"\n", i, want, out ? out : "(null)");
+				return 1;
+			}
+
+			free(out);
+		}
 	}
 
 	remove(TMPFILE);

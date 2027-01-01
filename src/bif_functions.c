@@ -1681,9 +1681,6 @@ static bool bif_iso_powi_2(query *q)
 	if ((small_base ? mp_int_expt_value(base, exp, &q->tmp_ival) : mp_int_expt(&p1.val_bigint->ival, exp, &q->tmp_ival)) != MP_OK)
 		return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
 
-	if (errno == ENOMEM)
-		return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-
 	mp_small i;
 
 	if (mp_int_to_int(&q->tmp_ival, &i) != MP_OK) {		// past either end of a smallint
