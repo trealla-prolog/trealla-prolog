@@ -80,12 +80,10 @@ static bool accum_int(query *q)
 	return true;
 }
 
-// q->tmp_irat, reduced, and an integer where its denominator is 1
+// q->tmp_irat, which is in lowest terms already, and an integer where its denominator is 1
 
 static bool accum_rat(query *q)
 {
-	mp_rat_reduce(&q->tmp_irat);
-
 	if (!mp_int_compare_value(&q->tmp_irat.den, 1)) {
 		mp_int_copy(&q->tmp_irat.num, &q->tmp_ival);
 		return accum_int(q);
@@ -1039,56 +1037,22 @@ static bool bif_rdiv_2(query *q)
 	if (is_zero(&p2))
 		return throw_error(q, &p2, q->st.cur_ctx, "evaluation_error", "zero_divisor");
 
-	if (is_rational(&p1) && is_rational(&p2)) {
-		if (mp_int_mul(&p1.val_bigint->irat.num, &p2.val_bigint->irat.den, &q->tmp_irat.num) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_mul(&p1.val_bigint->irat.den, &p2.val_bigint->irat.num, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_rational(&p1) && is_bigint(&p2)) {
-		if (mp_int_mul(&p1.val_bigint->irat.den, &p2.val_bigint->ival, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p1.val_bigint->irat.num, &q->tmp_irat.num) == MP_MEMORY)	// was 1, halving 2r3 rdiv 2^70
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_rational(&p1) && is_smallint(&p2)) {
-		if (mp_int_mul_value(&p1.val_bigint->irat.den, p2.val_int, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p1.val_bigint->irat.num, &q->tmp_irat.num) == MP_MEMORY)	// was left from the last rational worked out
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_bigint(&p1) && is_rational(&p2)) {
-		if (mp_int_mul(&p2.val_bigint->irat.den, &p1.val_bigint->ival, &q->tmp_irat.num) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p2.val_bigint->irat.num, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_bigint(&p1) && is_bigint(&p2)) {
-		if (mp_int_copy(&p1.val_bigint->ival, &q->tmp_irat.num) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p2.val_bigint->ival, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_bigint(&p1) && is_smallint(&p2)) {
-		if (mp_int_copy(&p1.val_bigint->ival, &q->tmp_irat.num) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_set_value(&q->tmp_irat.den, p2.val_int) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_smallint(&p1) && is_bigint(&p2)) {
-		if (mp_int_set_value(&q->tmp_irat.num, p1.val_int) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p2.val_bigint->ival, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		mp_rat_reduce(&q->tmp_irat);
-	} else if (is_smallint(&p1) && is_rational(&p2)) {
-		if (mp_int_mul_value(&p2.val_bigint->irat.den, p1.val_int, &q->tmp_irat.num) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-		if (mp_int_copy(&p2.val_bigint->irat.num, &q->tmp_irat.den) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else if (is_smallint(&p1) && is_smallint(&p2)) {
-		if (mp_rat_set_value(&q->tmp_irat, p1.val_int, p2.val_int) == MP_MEMORY)
-			return throw_error(q, &p1, q->st.cur_ctx, "resource_error", "memory");
-	} else {
-		return throw_error(q, &p2, q->st.cur_ctx, "type_error", "integer");
-	}
+	mpq_t t1, t2;
+	mp_rat_init(&t1);
+	mp_rat_init(&t2);
+	mp_result r;
 
-	if (!accum_rat(q)) return throw_oom(q, &p1);
-	return true;
+	if (is_rational(&p1) || is_rational(&p2))
+		r = mp_rat_div(rat_operand(&p1, &t1), rat_operand(&p2, &t2), &q->tmp_irat);
+	else if (is_smallint(&p1) && is_smallint(&p2))
+		r = mp_rat_set_value(&q->tmp_irat, p1.val_int, p2.val_int);
+	else if (((r = mp_int_copy(int_operand(&p1, &t1.num), &q->tmp_irat.num)) == MP_OK) &&
+		((r = mp_int_copy(int_operand(&p2, &t2.num), &q->tmp_irat.den)) == MP_OK))
+		r = mp_rat_reduce(&q->tmp_irat);
+
+	mp_rat_clear(&t1);
+	mp_rat_clear(&t2);
+	return (r == MP_OK) && accum_rat(q) ? true : throw_oom(q, &p1);
 }
 
 bool bif_iso_add_2(query *q)

@@ -52,6 +52,10 @@ static mp_result s_rat_reduce(mp_rat r);
 static mp_result s_rat_combine(mp_rat a, mp_rat b, mp_rat c,
                                mp_result (*comb_f)(mp_int, mp_int, mp_int));
 
+/* Common code for multiplication and division operations on rationals. */
+static mp_result s_rat_product(mp_int an, mp_int ad, mp_int bn, mp_int bd,
+                               mp_rat c);
+
 mp_result mp_rat_init(mp_rat r) {
   mp_result res;
 
@@ -229,57 +233,15 @@ mp_result mp_rat_sub(mp_rat a, mp_rat b, mp_rat c) {
 }
 
 mp_result mp_rat_mul(mp_rat a, mp_rat b, mp_rat c) {
-  mp_result res;
-
-  if ((res = mp_int_mul(MP_NUMER_P(a), MP_NUMER_P(b), MP_NUMER_P(c))) != MP_OK)
-    return res;
-
-  if (mp_int_compare_zero(MP_NUMER_P(c)) != 0) {
-    res = mp_int_mul(MP_DENOM_P(a), MP_DENOM_P(b), MP_DENOM_P(c));
-    if (res != MP_OK) {
-      return res;
-    }
-  }
-
-  return s_rat_reduce(c);
+  return s_rat_product(MP_NUMER_P(a), MP_DENOM_P(a), MP_NUMER_P(b),
+                       MP_DENOM_P(b), c);
 }
 
 mp_result mp_rat_div(mp_rat a, mp_rat b, mp_rat c) {
-  mp_result res = MP_OK;
-
   if (mp_rat_compare_zero(b) == 0) return MP_UNDEF;
 
-  if (c == a || c == b) {
-    mpz_t tmp;
-
-    if ((res = mp_int_init(&tmp)) != MP_OK) return res;
-    if ((res = mp_int_mul(MP_NUMER_P(a), MP_DENOM_P(b), &tmp)) != MP_OK) {
-      goto CLEANUP;
-    }
-    if ((res = mp_int_mul(MP_DENOM_P(a), MP_NUMER_P(b), MP_DENOM_P(c))) !=
-        MP_OK) {
-      goto CLEANUP;
-    }
-    res = mp_int_copy(&tmp, MP_NUMER_P(c));
-
-  CLEANUP:
-    mp_int_clear(&tmp);
-  } else {
-    if ((res = mp_int_mul(MP_NUMER_P(a), MP_DENOM_P(b), MP_NUMER_P(c))) !=
-        MP_OK) {
-      return res;
-    }
-    if ((res = mp_int_mul(MP_DENOM_P(a), MP_NUMER_P(b), MP_DENOM_P(c))) !=
-        MP_OK) {
-      return res;
-    }
-  }
-
-  if (res != MP_OK) {
-    return res;
-  } else {
-    return s_rat_reduce(c);
-  }
+  return s_rat_product(MP_NUMER_P(a), MP_DENOM_P(a), MP_DENOM_P(b),
+                       MP_NUMER_P(b), c);
 }
 
 mp_result mp_rat_add_int(mp_rat a, mp_int b, mp_rat c) {
@@ -893,6 +855,28 @@ CLEANUP:
   return res;
 }
 
+/* Divide out of a and b, in place, what divisor they have in common. */
+static mp_result s_cancel(mp_int a, mp_int b) {
+  mpz_t g;
+  mp_result res;
+
+  if ((res = mp_int_init(&g)) != MP_OK) return res;
+  if ((res = mp_int_gcd(a, b, &g)) != MP_OK) goto CLEANUP;
+
+  if (mp_int_compare_value(&g, 1) != 0) {
+    if ((res = mp_int_div(a, &g, a, NULL)) != MP_OK) goto CLEANUP;
+    res = mp_int_div(b, &g, b, NULL);
+  }
+
+CLEANUP:
+  mp_int_clear(&g);
+  return res;
+}
+
+/* With a and b in lowest terms and g the gcd of their denominators, the sum is
+   a.num * (b.den / g) + b.num * (a.den / g) over a.den * (b.den / g), which
+   have only a divisor of g in common (Knuth, 4.5.1). Taking the gcd of the
+   whole of them made a long sum slow. */
 static mp_result s_rat_combine(mp_rat a, mp_rat b, mp_rat c,
                                mp_result (*comb_f)(mp_int, mp_int, mp_int)) {
   mp_result res;
@@ -908,36 +892,78 @@ static mp_result s_rat_combine(mp_rat a, mp_rat b, mp_rat c,
     }
 
     return s_rat_reduce(c);
-  } else {
-    mpz_t temp[2];
-    int last = 0;
-
-    SETUP(mp_int_init_copy(TEMP(last), MP_NUMER_P(a)), last);
-    SETUP(mp_int_init_copy(TEMP(last), MP_NUMER_P(b)), last);
-
-    if ((res = mp_int_mul(TEMP(0), MP_DENOM_P(b), TEMP(0))) != MP_OK) {
-      goto CLEANUP;
-    }
-    if ((res = mp_int_mul(TEMP(1), MP_DENOM_P(a), TEMP(1))) != MP_OK) {
-      goto CLEANUP;
-    }
-    if ((res = (comb_f)(TEMP(0), TEMP(1), MP_NUMER_P(c))) != MP_OK) {
-      goto CLEANUP;
-    }
-
-    res = mp_int_mul(MP_DENOM_P(a), MP_DENOM_P(b), MP_DENOM_P(c));
-
-  CLEANUP:
-    while (--last >= 0) {
-      mp_int_clear(TEMP(last));
-    }
-
-    if (res == MP_OK) {
-      return s_rat_reduce(c);
-    } else {
-      return res;
-    }
   }
+
+  mpz_t temp[5];
+  int last = 0;
+  mp_int g = TEMP(0), x = TEMP(1), y = TEMP(2), ad = TEMP(3), bd = TEMP(4);
+
+  SETUP(mp_int_init(g), last);
+  SETUP(mp_int_init(x), last);
+  SETUP(mp_int_init(y), last);
+  SETUP(mp_int_init_copy(ad, MP_DENOM_P(a)), last);
+  SETUP(mp_int_init_copy(bd, MP_DENOM_P(b)), last);
+
+  if ((res = mp_int_gcd(ad, bd, g)) != MP_OK) goto CLEANUP;
+  const bool common = mp_int_compare_value(g, 1) != 0;
+
+  if (common) {
+    if ((res = mp_int_div(ad, g, ad, NULL)) != MP_OK) goto CLEANUP;
+    if ((res = mp_int_div(bd, g, bd, NULL)) != MP_OK) goto CLEANUP;
+  }
+
+  if ((res = mp_int_mul(MP_NUMER_P(a), bd, x)) != MP_OK) goto CLEANUP;
+  if ((res = mp_int_mul(MP_NUMER_P(b), ad, y)) != MP_OK) goto CLEANUP;
+  if ((res = (comb_f)(x, y, MP_NUMER_P(c))) != MP_OK) goto CLEANUP;
+
+  if (common) {
+    if ((res = s_cancel(MP_NUMER_P(c), g)) != MP_OK) goto CLEANUP;
+    if ((res = mp_int_mul(ad, g, ad)) != MP_OK) goto CLEANUP;
+  }
+
+  res = mp_int_mul(ad, bd, MP_DENOM_P(c));
+
+CLEANUP:
+  while (--last >= 0) {
+    mp_int_clear(TEMP(last));
+  }
+
+  return res;
+}
+
+/* c = an/ad * bn/bd, both in lowest terms: an can only have a divisor in common
+   with bd, and bn with ad. Of the denominators only bd may be negative. */
+static mp_result s_rat_product(mp_int an, mp_int ad, mp_int bn, mp_int bd,
+                               mp_rat c) {
+  mpz_t temp[4];
+  int last = 0;
+  mp_result res;
+
+  SETUP(mp_int_init_copy(TEMP(last), an), last);
+  SETUP(mp_int_init_copy(TEMP(last), ad), last);
+  SETUP(mp_int_init_copy(TEMP(last), bn), last);
+  SETUP(mp_int_init_copy(TEMP(last), bd), last);
+
+  if ((res = s_cancel(TEMP(0), TEMP(3))) != MP_OK) goto CLEANUP;
+  if ((res = s_cancel(TEMP(2), TEMP(1))) != MP_OK) goto CLEANUP;
+  if ((res = mp_int_mul(TEMP(0), TEMP(2), MP_NUMER_P(c))) != MP_OK) {
+    goto CLEANUP;
+  }
+  if ((res = mp_int_mul(TEMP(1), TEMP(3), MP_DENOM_P(c))) != MP_OK) {
+    goto CLEANUP;
+  }
+
+  if (MP_DENOM_SIGN(c) == MP_NEG) {
+    MP_DENOM_SIGN(c) = MP_ZPOS;
+    res = mp_int_neg(MP_NUMER_P(c), MP_NUMER_P(c));
+  }
+
+CLEANUP:
+  while (--last >= 0) {
+    mp_int_clear(TEMP(last));
+  }
+
+  return res;
 }
 
 /* Here there be dragons */
