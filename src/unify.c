@@ -735,8 +735,10 @@ static bool escape_cells(escape *x, const cell *src, pl_ctx ctx)
 			c = *src;
 			share_cell(&c);
 
-			if (!escape_push(q, &c))
+			if (!escape_push(q, &c)) {
+				unshare_cell(&c);
 				return false;
+			}
 		} else if (is_iso_list(src)) {
 			if (!escape_enter(q, src, q->esc_len, 1, true))
 				return false;
@@ -793,13 +795,12 @@ static cell *escape_block(escape *x, const cell *src, pl_ctx src_ctx)
 	query *q = x->q;
 	q->esc_len = 0;
 
-	if (!escape_cells(x, src, src_ctx))
-		return NULL;
+	cell *dst = escape_cells(x, src, src_ctx) ? alloc_gheap(q, q->esc_len) : NULL;
 
-	cell *dst = alloc_gheap(q, q->esc_len);
-
-	if (!dst)
+	if (!dst) {
+		unshare_cells(q->esc_buf, q->esc_len);
 		return NULL;
+	}
 
 	memcpy(dst, q->esc_buf, sizeof(cell) * q->esc_len);
 	return dst;

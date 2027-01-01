@@ -99,17 +99,16 @@ static bool bif_posix_strftime_3(query *q)
 	while (++tries <= max_tries) {
 		// make enough space for some long formats, e.g. `%c'
 		length = 128 + length * 2;
-		buffer = TPL_realloc(buffer, length);
+		char *tmpbuf = TPL_realloc(buffer, length);
+		CHECKED(tmpbuf, TPL_free(buffer));
+		buffer = tmpbuf;
 
 		// FIXME: `0' returned by strftime() does not always indicate
 		// an error, seems there is no easy way to check that.
 
 		if (strftime(buffer, length, format, &tm) > 0) {
-			cell tmp;
-			make_string(&tmp, buffer);
+			bool ok = unify_text(q, p3, p3_ctx, buffer, strlen(buffer), true);
 			TPL_free(buffer);
-			bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmp);
 			return ok;
 		}
 	}
@@ -256,11 +255,7 @@ static bool bif_posix_ctime_2(query *q)
 	if (!ctime_r(&when, tmpbuf))
 		return false;
 
-	cell tmp;
-	make_cstring(&tmp, tmpbuf);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p2, p2_ctx, tmpbuf, strlen(tmpbuf), false);
 }
 
 static bool bif_posix_time_1(query *q)
@@ -657,11 +652,7 @@ static bool bif_posix_readlink_2(query *q)
 		return posix_file_error(q, p1, p1_ctx, "readlink");
 
 	buf[n] = '\0';
-	cell tmp;
-	make_cstring(&tmp, buf);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p2, p2_ctx, buf, strlen(buf), false);
 #else
 	POSIX_FILES_GUARD(q, p1, p1_ctx);
 #endif
@@ -704,21 +695,17 @@ static bool bif_posix_realpath_2(query *q)
 		real = buf + 4;
 
 	tpl_prolog_path(buf);	// '/' as everywhere else a path reaches Prolog
-	cell tmp;
-	make_cstring(&tmp, real);
+	return unify_text(q, p2, p2_ctx, real, strlen(real), false);
 #else
 	char *real = realpath(C_STR(q, p1), NULL);
 
 	if (!real)
 		return posix_file_error(q, p1, p1_ctx, "realpath");
 
-	cell tmp;
-	make_cstring(&tmp, real);
+	bool ok = unify_text(q, p2, p2_ctx, real, strlen(real), false);
 	free(real);
-#endif
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
+#endif
 #else
 	POSIX_FILES_GUARD(q, p1, p1_ctx);
 #endif

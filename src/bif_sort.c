@@ -60,7 +60,12 @@ static cell *nodesort(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool keysor
 	unshare_cell(&tmp);
 	size_t cnt = skip;
 	basepair *base = TPL_malloc(sizeof(basepair)*cnt);
-	check_error(base);
+
+	if (!base) {
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return NULL;
+	}
+
 	PROLOG_LIST_HANDLER(p1);
 	size_t idx = 0, vars = 0;
 
@@ -109,6 +114,7 @@ static cell *nodesort(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool keysor
 
 	if (vnbr < 0) {
 		TPL_free(base);
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 		return NULL;
 	}
 
@@ -136,6 +142,10 @@ static cell *nodesort(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool keysor
 
 	cell *l = end_list(q);
 	TPL_free(base);
+
+	if (!l)
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
 	return l;
 }
 
@@ -168,10 +178,10 @@ static bool bif_iso_sort_2(query *q)
 		return false;
 
 	if (is_string(p1))
-		p1 = string_to_chars_list(q, p1);
+		CHECKED(p1 = string_to_chars_list(q, p1));
 
 	if (is_string(p2))
-		p2 = string_to_chars_list(q, p2);
+		CHECKED(p2 = string_to_chars_list(q, p2));
 
 	bool status = false;
 	cell *l = nodesort(q, p1, p1_ctx, true, false, &status);
@@ -210,10 +220,10 @@ static bool bif_iso_msort_2(query *q)
 		return false;
 
 	if (is_string(p1))
-		p1 = string_to_chars_list(q, p1);
+		CHECKED(p1 = string_to_chars_list(q, p1));
 
 	if (is_string(p2))
-		p2 = string_to_chars_list(q, p2);
+		CHECKED(p2 = string_to_chars_list(q, p2));
 
 	bool status = false;
 	cell *l = nodesort(q, p1, p1_ctx, false, false, &status);
@@ -317,7 +327,12 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 	unshare_cell(&tmp);
 	size_t cnt = skip;
 	basepair *base = TPL_malloc(sizeof(basepair)*cnt);
-	check_error(base);
+
+	if (!base) {
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return NULL;
+	}
+
 	PROLOG_LIST_HANDLER(p1);
 	size_t idx = 0, vars = 0;
 
@@ -333,6 +348,12 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 		if (key && is_string(h)) {
 			h = string_to_chars_list(q, h);
 			h_ctx = q->st.cur_ctx;
+
+			if (!h) {
+				TPL_free(base);
+				*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+				return NULL;
+			}
 		}
 
 		if (key && (is_var(h) || !is_compound(h) || (get_arity(h) < key))) {
@@ -381,6 +402,7 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 
 	if (vnbr < 0) {
 		TPL_free(base);
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
 		return NULL;
 	}
 
@@ -408,6 +430,10 @@ static cell *nodesort4(query *q, cell *p1, pl_ctx p1_ctx, bool dedup, bool ascen
 
 	cell *l = end_list(q);
 	TPL_free(base);
+
+	if (!l)
+		*status = throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+
 	return l;
 }
 
@@ -458,7 +484,7 @@ static bool bif_sort_4(query *q)
 		return false;
 
 	if (is_string(p3))
-		p3 = string_to_chars_list(q, p3);
+		CHECKED(p3 = string_to_chars_list(q, p3));
 
 	bool status = false;
 	cell *l = nodesort4(q, p3, p3_ctx, dedup, ascending, p1, &status);

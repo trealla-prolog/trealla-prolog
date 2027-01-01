@@ -547,6 +547,8 @@ static int take_thread_id(prolog *pl)
 	return -1;
 }
 
+// -1 if every id is taken, -2 if there is no memory
+
 static int new_thread(prolog *pl)
 {
 	prolog_lock(pl);
@@ -569,7 +571,7 @@ static int new_thread(prolog *pl)
 
 		if (!t) {
 			prolog_unlock(pl);
-			return -1;
+			return -2;
 		}
 	}
 
@@ -655,7 +657,7 @@ static int new_thread(prolog *pl)
 
 		pl->free_tail = t;
 		prolog_unlock(pl);
-		return -1;
+		return -2;
 	}
 
 	link_live(pl, t);
@@ -1730,16 +1732,20 @@ static bool bif_thread_create_3(query *q)
 
 	// Commit.
 
+	char *name = alias ? DUP_STRING(q, alias) : NULL;
+	CHECKED(name || !alias);
 	int n = new_thread(q->pl);
 
-	if (n < 0)
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
+	if (n < 0) {
+		TPL_free(name);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", n == -2 ? "memory" : "too_many_threads");
+	}
 
 	thread *t = find_thread_by_id(q->pl, n);
 
 	if (alias) {
-		t->alias = DUP_STRING(q, alias);
-		sl_app(q->pl->alias, t->alias, t);
+		t->alias = name;
+		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
@@ -2395,8 +2401,7 @@ static cell *make_thread_alias(query *q, thread *t)
 	cell *tmp = alloc_heap(q, 2);
 	if (!tmp) return NULL;
 	make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-	make_cstring(tmp+1, t->alias);
-	return tmp;
+	return make_cstring(tmp+1, t->alias) ? tmp : NULL;
 }
 
 // A named thread that has gone is an error; one met while enumerating is skipped.
@@ -2718,19 +2723,21 @@ static bool bif_message_queue_create_2(query *q)
 	if (!parse_thread_opts(q, p2, p2_ctx, &alias, "queue_option", "create,message_queue"))
 		return true;			// already thrown
 
+	char *name = alias ? DUP_STRING(q, alias) : NULL;
+	CHECKED(name || !alias);
 	int n = new_thread(q->pl);
 
-	if (n < 0)
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
+	if (n < 0) {
+		TPL_free(name);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", n == -2 ? "memory" : "too_many_threads");
+	}
 
 	thread *t = find_thread_by_id(q->pl, n);
 	t->is_queue_only = true;
 
-	// Commit. Nothing below can fail in a way that needs unwinding.
-
 	if (alias) {
-		t->alias = DUP_STRING(q, alias);
-		sl_app(q->pl->alias, t->alias, t);
+		t->alias = name;
+		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
@@ -2806,9 +2813,8 @@ static bool do_message_queue_property_pin_both(query *q)
 		if (!t->alias)		// created without one: the property does not hold
 			return false;
 
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		cell *tmp = make_thread_alias(q, t);
+		CHECKED(tmp);
 
 		if (!unify(q, c, c_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
@@ -2818,6 +2824,7 @@ static bool do_message_queue_property_pin_both(query *q)
 		return true;
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "size")) {
 		cell *tmp = alloc_heap(q, 2);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "size"), NULL, 1, 1);
 		make_int(tmp+1, queue_size(q->pl, n));
 
@@ -2890,9 +2897,8 @@ static bool do_message_queue_property_pin_id(query *q)
 
 	if (i == 0) {
 		CHECKED(push_choice(q));
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		cell *tmp = make_thread_alias(q, t);
+		CHECKED(tmp);
 
 		if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
@@ -2903,6 +2909,7 @@ static bool do_message_queue_property_pin_id(query *q)
 	}
 
 	cell *tmp = alloc_heap(q, 2);
+	CHECKED(tmp);
 	make_instr(tmp, new_atom(q->pl, "size"), NULL, 1, 1);
 	make_int(tmp+1, queue_size(q->pl, n));
 	return unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
@@ -2977,19 +2984,21 @@ static bool bif_mutex_create_2(query *q)
 	if (!parse_thread_opts(q, p2, p2_ctx, &alias, "mutex_option", "create,mutex"))
 		return true;			// already thrown
 
+	char *name = alias ? DUP_STRING(q, alias) : NULL;
+	CHECKED(name || !alias);
 	int n = new_thread(q->pl);
 
-	if (n < 0)
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_threads");
+	if (n < 0) {
+		TPL_free(name);
+		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", n == -2 ? "memory" : "too_many_threads");
+	}
 
 	thread *t = find_thread_by_id(q->pl, n);
 	t->is_mutex_only = true;
 
-	// Commit. Nothing below can fail in a way that needs unwinding.
-
 	if (alias) {
-		t->alias = DUP_STRING(q, alias);
-		sl_app(q->pl->alias, t->alias, t);
+		t->alias = name;
+		CHECKED(sl_app(q->pl->alias, t->alias, t), unwind_thread(q->pl, t));
 		cell tmp;
 		make_atom(&tmp, intern_text(q->pl, alias));
 		unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
@@ -3201,9 +3210,8 @@ static bool do_mutex_property_pin_both(query *q)
 		if (!t->alias)		// created without one: the property does not hold
 			return false;
 
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		cell *tmp = make_thread_alias(q, t);
+		CHECKED(tmp);
 
 		if (!unify(q, c, c_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
@@ -3214,12 +3222,14 @@ static bool do_mutex_property_pin_both(query *q)
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "status")) {
 		if (t->num_locks == 0) {
 			cell *tmp = alloc_heap(q, 2);
+			CHECKED(tmp);
 			make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
 			make_atom(tmp+1, new_atom(q->pl, "unlocked"));
 			return unify(q, c, c_ctx, tmp, q->st.cur_ctx);
 		}
 
 		cell *tmp = alloc_heap(q, 4);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 3);
 		make_instr(tmp+1, new_atom(q->pl, "locked"), NULL, 2, 2);
 		make_int(tmp+2, t->locked_by);
@@ -3290,9 +3300,8 @@ static bool do_mutex_property_pin_id(query *q)
 
 	if (i == 0) {
 		CHECKED(push_choice(q));
-		cell *tmp = alloc_heap(q, 2);
-		make_instr(tmp, new_atom(q->pl, "alias"), NULL, 1, 1);
-		make_cstring(tmp+1, t->alias);
+		cell *tmp = make_thread_alias(q, t);
+		CHECKED(tmp);
 
 		if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
 			unshare_cell(tmp+1);
@@ -3306,6 +3315,7 @@ static bool do_mutex_property_pin_id(query *q)
 
 	if (t->num_locks != 0) {
 		tmp = alloc_heap(q, 4);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 3);
 		make_instr(tmp+1, new_atom(q->pl, "locked"), NULL, 2, 2);
 		make_int(tmp+2, t->locked_by);
@@ -3313,6 +3323,7 @@ static bool do_mutex_property_pin_id(query *q)
 		make_int(tmp+3, t->num_locks);
 	} else {
 		tmp = alloc_heap(q, 2);
+		CHECKED(tmp);
 		make_instr(tmp, new_atom(q->pl, "status"), NULL, 1, 1);
 		make_atom(tmp+1, new_atom(q->pl, "unlocked"));
 	}

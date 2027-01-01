@@ -326,7 +326,7 @@ char *chars_list_to_string(query *q, cell *p, pl_ctx p_ctx)
 	}
 
 	const size_t len = SB_strlen(pr);
-	char *dst = TPL_malloc(len+2+1);				// room for the "\n." a reparse appends
+	char *dst = SB_oom(pr) ? NULL : TPL_malloc(len+2+1);	// room for the "\n." a reparse appends
 	check_error(dst, SB_free(pr));
 	memcpy(dst, SB_cstr(pr), len);
 	dst[len] = '\0';

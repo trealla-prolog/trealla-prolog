@@ -63,14 +63,15 @@ builtins *ffi_evaluable_twin(const builtins *bif_ptr);
 #define is_iso_atom_or_var(c) (is_iso_atom(c) || is_var(c))
 #define is_iso_atomic_or_var(c) (is_iso_atom(c) || is_number(c) || is_var(c))
 
-#define GET_SOURCE_SINK(p1, p1_ctx, filename) { \
-	if (is_iso_list(p1)) { \
-		size_t len = scan_is_chars_list(q, p1, p1_ctx, true); \
-		if (!len) \
-			return throw_error(q, p1, p1_ctx, "type_error", "source_sink"); \
-		filename = chars_list_to_string(q, p1, p1_ctx); \
-	} else \
-		filename = DUP_STRING(q, p1); \
+// A copy of p's text, which may be a list of characters or codes: the clean-up is for an error, a 'type' expected or no memory
+
+#define GET_TEXT_COPY(p, type, dst, ...) { \
+	if (is_iso_list(p) && !scan_is_chars_list(q, p, p##_ctx, true)) { \
+		__VA_ARGS__; \
+		return throw_error(q, p, p##_ctx, "type_error", type); \
+	} \
+	dst = is_iso_list(p) ? chars_list_to_string(q, p, p##_ctx) : DUP_STRING(q, p); \
+	CHECKED(dst, __VA_ARGS__); \
 }
 
 bool call_builtin(query *q, cell *c, pl_ctx c_ctx);
@@ -340,13 +341,13 @@ inline static cell *get_nth_arg(cell *c, unsigned n)
 #define GET_FIRST_CHARS(p,vt) \
 	cell *p = get_first_arg(q); \
 	pl_ctx p##_ctx = q->latest_ctx; \
-	pack_text(q, &p, p##_ctx); \
+	CHECKED(pack_text(q, &p, p##_ctx)); \
 	if (!is_##vt(p)) { return q->did_throw ? false : throw_error(q, p, p##_ctx, "type_error", #vt); }
 
 #define GET_NEXT_CHARS(p,vt) \
 	cell *p = get_next_arg(q); \
 	pl_ctx p##_ctx = q->latest_ctx; \
-	pack_text(q, &p, p##_ctx); \
+	CHECKED(pack_text(q, &p, p##_ctx)); \
 	if (!is_##vt(p)) { return q->did_throw ? false : throw_error(q, p, p##_ctx, "type_error", #vt); }
 
 // And for text that is then read up to its NUL
@@ -441,9 +442,8 @@ inline static cell *get_raw_arg(query *q, int n)
 	return c;
 }
 
-#define CHECKED(expr, ...) \
-	CHECK_SENTINEL(expr, 0, __VA_ARGS__; \
-	return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory"))
+#define CHECKED(expr, ...) do { if ((expr) == 0) { __VA_ARGS__; \
+	return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory"); } } while (0)
 
 // Visit stamps for the walk in progress, in a table beside the slots so a slot is just its cell. An entry counts only
 // while q->vgen is its generation, so a bump empties the table as it used to retire every slot's stamp.

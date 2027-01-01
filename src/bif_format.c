@@ -332,13 +332,13 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 	return is_list(fmt->p);
 }
 
-#define CHECK_BUF(len) {									\
+#define CHECK_BUF(len, ...) {								\
 	unsigned n = ((len) > 0 ? (len) : 1) + 1;	            \
 	if (n >= tmpbuf_free) {									\
 		size_t save_offset = dst - tmpbuf;					\
 		tmpbuf_size += n;									\
 		char *newbuf = TPL_realloc(tmpbuf, (tmpbuf_size*=2));	\
-		CHECKED(newbuf, TPL_free(tmpbuf));					\
+		CHECKED(newbuf, TPL_free(tmpbuf); __VA_ARGS__);		\
 		tmpbuf = newbuf;									\
 		dst = tmpbuf + save_offset;							\
 		tmpbuf_free = tmpbuf_size - save_offset;			\
@@ -734,7 +734,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf);
 			char name[MAX_BYTES_PER_CODEPOINT+1];
 			cell tmp;
-			make_cstringn(&tmp, name, put_char_utf8(name, ch));
+			make_smalln(&tmp, name, put_char_utf8(name, ch));
 			return throw_error(q, &tmp, q->st.cur_ctx, "existence_error", "format_character");
 		}
 
@@ -913,7 +913,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 						&c->val_bigint->irat.den, places);
 				CHECKED(tmpbuf2, TPL_free(tmpbuf));
 				len = strlen(tmpbuf2);
-				CHECK_BUF(len + zeros + 2);
+				CHECK_BUF(len + zeros + 2, TPL_free(tmpbuf2));
 				memcpy(dst, tmpbuf2, len);
 				TPL_free(tmpbuf2);
 
@@ -1115,7 +1115,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			len = n2;					// not strlen: an atom may hold a NUL
-			CHECK_BUF(len);
+			CHECK_BUF(len, TPL_free(tmpbuf2); clear_write_options(q));
 			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);
@@ -1188,7 +1188,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			}
 
 			len = n2;					// not strlen: an atom may hold a NUL
-			CHECK_BUF(len);
+			CHECK_BUF(len, TPL_free(tmpbuf2); clear_write_options(q));
 			memcpy(dst, tmpbuf2, len+1);
 			TPL_free(tmpbuf2);
 			clear_write_options(q);

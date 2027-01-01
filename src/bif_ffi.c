@@ -562,14 +562,13 @@ static int ffi_make_big_u64(cell *tmp, uint64_t v)
 // It and ffi_to_term() are kept inline, being on every call: out of line they cost about sixty instructions a
 // foreign call more than the chains they replaced.
 
-// Part of a mapped file for C, copied to the heap as it has no NUL after it. Bytes stay as they are, for C to have.
+// Part of a mapped file for C, copied to the heap as it has no NUL after it, or NULL if there was no memory. Bytes stay
+// as they are, for C to have.
 
 static const char *ffi_slice(query *q, const cell *c)
 {
 	cell *tmp = alloc_heap(q, 1);
-	ENSURE(tmp);
-	ENSURE(make_stringn(tmp, C_STR(q, c), C_STRLEN(q, c)));
-	return C_STR(q, tmp);
+	return tmp && make_stringn(tmp, C_STR(q, c), C_STRLEN(q, c)) ? C_STR(q, tmp) : NULL;
 }
 
 // An atom's text for C, with [] as "": "" reads as [], so C never gets "[]" for an empty string.
@@ -584,7 +583,7 @@ static inline size_t ffi_text_len(query *q, cell *c)
 	return is_nil(c) ? 0 : C_STRLEN(q, c);
 }
 
-enum { FFI_ARG_OK, FFI_ARG_TYPE, FFI_ARG_NONE, FFI_ARG_RANGE };
+enum { FFI_ARG_OK, FFI_ARG_TYPE, FFI_ARG_NONE, FFI_ARG_RANGE, FFI_ARG_MEMORY };
 
 #define FFI_FITS(test) if (!(test) && !is_var(c)) return FFI_ARG_TYPE
 
@@ -632,16 +631,19 @@ inline static int ffi_marshal(query *q, uint8_t tag, cell *c, bool predicate, re
 	case FFI_TAG_PTR:
 		FFI_FITS(is_smallint(c) || (predicate && is_atom(c)));
 		slot->val_ffi_pointer = is_atom(c) ? (void*)ffi_text(q, c) : (void*)c->val_ptr;
+		if (!slot->val_ffi_pointer && is_slice(c)) return FFI_ARG_MEMORY;
 		break;
 
 	case FFI_TAG_C_STR:
 		FFI_FITS(is_atom(c));
 		slot->val_ffi_pointer = is_atom(c) ? (void*)ffi_text(q, c) : (void*)c->val_ptr;
+		if (!slot->val_ffi_pointer && is_slice(c)) return FFI_ARG_MEMORY;
 		break;
 
 	case FFI_TAG_C_CSTR:
 		FFI_FITS(is_atom(c));
 		slot->val_ffi_pointer = (void*)ffi_text(q, c);
+		if (!slot->val_ffi_pointer) return FFI_ARG_MEMORY;
 		break;
 
 	default:
@@ -670,10 +672,12 @@ inline static int ffi_marshal(query *q, uint8_t tag, cell *c, bool predicate, re
 #undef FFI_FITS
 #undef FFI_INT
 
-// The error for an argument ffi_marshal() refused as FFI_ARG_TYPE or FFI_ARG_RANGE.
+// The error for an argument ffi_marshal() refused as FFI_ARG_TYPE, FFI_ARG_RANGE or FFI_ARG_MEMORY.
 
 static bool ffi_arg_error(query *q, int st, uint8_t tag, cell *c, pl_ctx c_ctx)
 {
+	CHECKED(st != FFI_ARG_MEMORY);
+
 	if (st == FFI_ARG_RANGE)
 		return throw_error(q, c, c_ctx, "domain_error", FFI_INT_DOMAIN);
 
@@ -1405,7 +1409,7 @@ bool wrap_ffi_function(query *q, builtins *ptr)
 
 		int st = h == FFI_HANDLE_OK ? FFI_ARG_OK : ffi_marshal(q, tag, arg, false, &cells[i], &s_args[i], &arg_values[i]);
 
-		if ((st == FFI_ARG_TYPE) || (st == FFI_ARG_RANGE)) {
+		if ((st != FFI_ARG_OK) && (st != FFI_ARG_NONE)) {
 			bool ok = ffi_arg_error(q, st, tag, arg, c_ctx);
 			clr_accum(&v);
 			return ok;
@@ -1627,6 +1631,12 @@ static bool ffi_pack_struct(query *q, const ffi_type *st, cell *l, pl_ctx l_ctx,
 				: is_foreign(h) ? (const void*)h->val_blob->ptr
 				: (is_atom(h) || is_string(h)) ? (const void*)ffi_text(q, h)
 				: NULL;
+
+			if (!ptr && is_slice(h)) {
+				throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+				return false;
+			}
+
 			memcpy(bytes + at, &ptr, sizeof(ptr));
 		} else {
 			const char *expected;
@@ -1871,7 +1881,7 @@ static int fs_pack(query *q, const foreign_struct *sptr, cell *l, pl_ctx l_ctx, 
 
 				if (blk) {
 					char *text = (char*)blk + *strs;
-					memcpy(text, ffi_text(q, h), len);
+					memcpy(text, len ? C_STR(q, h) : "", len);
 					text[len] = '\0';
 					memcpy(blk + at, &text, sizeof(text));
 				}
@@ -2147,7 +2157,7 @@ bool wrap_ffi_predicate(query *q, builtins *ptr)
 
 			int st = h == FFI_HANDLE_OK ? FFI_ARG_OK : ffi_marshal(q, ptr->types[i], c, true, &cells[i], &s_args[i], &arg_values[i]);
 
-			if ((st == FFI_ARG_TYPE) || (st == FFI_ARG_RANGE))
+			if ((st != FFI_ARG_OK) && (st != FFI_ARG_NONE))
 				return ffi_arg_error(q, st, ptr->types[i], c, c_ctx);
 
 			if (st == FFI_ARG_NONE) {
@@ -2285,9 +2295,8 @@ static void ffi_callback_error(query *q, query *subq, const char *kind, const ch
 
 	TPL_free(ctx);
 	TPL_free(culprit);
-	q->ffi_ball = TPL_strdup(SB_cstr(s));
+	q->ffi_ball = SB_detach(s);
 	q->ffi_pending = q->ffi_ball ? FFI_PENDING_BALL : FFI_PENDING_FAIL;
-	SB_free(s);
 }
 
 __attribute__((noinline, cold))

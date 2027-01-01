@@ -190,7 +190,7 @@ static bool bif_shell_1(query *q)
 {
 	GET_FIRST_ARG(p1,source_sink);
 	char *filename;
-	GET_SOURCE_SINK(p1, p1_ctx, filename);
+	GET_TEXT_COPY(p1, "source_sink", filename);
 	int status = system(filename);
 	TPL_free(filename);
 
@@ -205,7 +205,7 @@ static bool bif_shell_2(query *q)
 	GET_FIRST_ARG(p1,source_sink);
 	GET_NEXT_ARG(p2,var);
 	char *filename;
-	GET_SOURCE_SINK(p1, p1_ctx, filename);
+	GET_TEXT_COPY(p1, "source_sink", filename);
 	int status = system(filename);
 	TPL_free(filename);
 	cell tmp;
@@ -229,23 +229,14 @@ static bool bif_getenv_2(query *q)
 	GET_FIRST_ARG(p1,source_sink);
 	GET_NEXT_ARG(p2,any);
 	char *filename;
-	GET_SOURCE_SINK(p1, p1_ctx, filename);
+	GET_TEXT_COPY(p1, "source_sink", filename);
 	const char *value = getenv(filename);
 	TPL_free(filename);
 
 	if (!value)
 		return false;
 
-	cell tmp;
-
-	if (is_string(p1))
-		make_string(&tmp, value);
-	else
-		make_cstring(&tmp, value);
-
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p2, p2_ctx, value, strlen(value), is_string(p1));
 }
 
 static bool bif_setenv_2(query *q)
@@ -253,8 +244,8 @@ static bool bif_setenv_2(query *q)
 	GET_FIRST_ARG(p1,source_sink);
 	GET_NEXT_ARG(p2,source_sink);
 	char *filename, *filename2;
-	GET_SOURCE_SINK(p1, p1_ctx, filename);
-	GET_SOURCE_SINK(p2, p2_ctx, filename2);
+	GET_TEXT_COPY(p1, "source_sink", filename);
+	GET_TEXT_COPY(p2, "source_sink", filename2, TPL_free(filename));
 	setenv(filename, filename2, 1);
 	TPL_free(filename2);
 	TPL_free(filename);
@@ -265,7 +256,7 @@ static bool bif_unsetenv_1(query *q)
 {
 	GET_FIRST_ARG(p1,source_sink);
 	char *filename;
-	GET_SOURCE_SINK(p1, p1_ctx, filename);
+	GET_TEXT_COPY(p1, "source_sink", filename);
 	unsetenv(filename);
 	TPL_free(filename);
 	return true;
@@ -1009,6 +1000,7 @@ static bool bif_popen_4(query *q)
 
 	char *src = is_atom(p1) ? DUP_STRING(q, p1)
 	                        : chars_list_to_string(q, p1, p1_ctx);
+	CHECKED(src);
 	char *filename = src;
 
 	// Commit. From here only popen() itself can fail, and that path
@@ -1024,9 +1016,7 @@ static bool bif_popen_4(query *q)
 	stream *str = &q->pl->streams[n];
 	str->is_pipe = true;
 	str->is_popen = true;
-	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	CHECKED(str->filename = TPL_strdup(filename));
-	CHECKED(str->mode = DUP_STRING(q, p2));
+	CHECKED(name_stream(q, n, TPL_strdup(filename), DUP_STRING(q, p2)), TPL_free(src));
 	str->binary = binary;
 	str->eof_action = eof_action;
 
@@ -1063,7 +1053,7 @@ static bool bif_popen_4(query *q)
 	else if (std_alias == 3)
 		q->pl->current_error = n;
 	else if (alias)
-		sl_app(str->alias, DUP_STRING(q, alias), NULL);
+		CHECKED(add_alias(str, DUP_STRING(q, alias)), unwind_stream(q, n));
 
 	str->fp_out = str->fp;
 	stream_ready(str);
@@ -1416,10 +1406,12 @@ static bool proc_env_inherit(proc_env *env)
 	return ok;
 }
 
-// One K=V of env/1 or environment/1 as "K=V", or NULL if it is not that shape, which is passed over.
+// One K=V of env/1 or environment/1 as "K=V", or NULL if it is not that shape, which is passed over, or *oom is set.
 
-static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
+static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx, bool *oom)
 {
+	*oom = false;
+
 	if (!is_compound(c) || (get_arity(c) != 2) || !is_named(c, g_eq_s))
 		return NULL;
 
@@ -1427,8 +1419,10 @@ static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
 	cell *v = deref(q, c + 1 + c[1].num_cells, c_ctx);
 	SB(pr);
 
-	if (!end_text(q, &k) || !end_text(q, &v))
+	if (!end_text(q, &k) || !end_text(q, &v)) {
+		*oom = true;
 		return NULL;
+	}
 
 	if (is_atom(k) && is_atom(v)) {
 		SB_sprintf(pr, "%s=%s", C_STR(q, k), C_STR(q, v));
@@ -1439,9 +1433,9 @@ static char *proc_env_entry(query *q, cell *c, pl_ctx c_ctx)
 		return NULL;
 	}
 
-	char *s = TPL_strdup(SB_cstr(pr));
-	SB_free(pr);
-	return s;
+	char *entry = SB_detach(pr);
+	*oom = !entry;
+	return entry;
 }
 
 // env/1 starts from nothing, environment/1 from what this process has; either may come more than once.
@@ -1459,9 +1453,10 @@ static bool proc_env_option(query *q, proc_env *env, bool *use_env, bool fresh, 
 	while (is_iso_list(l)) {
 		cell *h = PROLOG_LIST_HEAD(l);
 		cell *kv = deref(q, h, l_ctx);
-		char *entry = proc_env_entry(q, kv, q->latest_ctx);
+		bool oom;
+		char *entry = proc_env_entry(q, kv, q->latest_ctx, &oom);
 
-		if (entry && !proc_env_put(env, entry))
+		if (oom || (entry && !proc_env_put(env, entry)))
 			return false;
 
 		l = PROLOG_LIST_TAIL(l);
@@ -1593,7 +1588,7 @@ static bool bif_process_create_3(query *q)
 		filename = src;
 	else if (is_atom(p1))
 		filename = src = DUP_STRING(q, p1);
-	else
+	else if (!is_iso_list(p1))
 		RETURN_CLEANUP(throw_error(q, p1, p1_ctx, "domain_error", "source_sink"));
 
 	if (is_iso_list(p1)) {
@@ -1606,7 +1601,10 @@ static bool bif_process_create_3(query *q)
 		filename = src;
 	}
 
-	arguments[args++] = TPL_strdup(filename);
+	if (!filename || !(arguments[args] = TPL_strdup(filename)))
+		RETURN_CLEANUP(throw_error(q, p1, p1_ctx, "resource_error", "memory"));
+
+	args++;
 	PROLOG_LIST_HANDLER(p2);
 
 	while (is_iso_list(p2)) {
@@ -1620,7 +1618,10 @@ static bool bif_process_create_3(query *q)
 		if (!is_atom(c))
 			RETURN_CLEANUP(throw_error(q, c, c_ctx, "domain_error", "args"));
 
-		arguments[args++] = DUP_STRING(q, c);
+		if (!(arguments[args] = DUP_STRING(q, c)))
+			RETURN_CLEANUP(throw_error(q, c, c_ctx, "resource_error", "memory"));
+
+		args++;
 		p2 = PROLOG_LIST_TAIL(p2);
 		p2 = deref(q, p2, p2_ctx);
 		p2_ctx = q->latest_ctx;
@@ -2362,7 +2363,7 @@ static bool bif_process_create_3(query *q)
 	si.lpAttributeList = attrs;
 	DWORD flags = EXTENDED_STARTUPINFO_PRESENT | (detached ? (CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS) : 0);
 
-	if (!(cmdline = TPL_strdup(SB_cstr(cmd))))
+	if (!(cmdline = SB_detach(cmd)))
 		RETURN_CLEANUP(throw_error(q, p1, p1_ctx, "resource_error", "memory"));
 
 	fflush(stdout);

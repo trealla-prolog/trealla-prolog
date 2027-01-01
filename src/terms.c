@@ -445,7 +445,7 @@ cell *term_next(query *q, cell *c, pl_ctx *c_ctx, bool *done)
 	return c;
 }
 
-// This uses Brent's algorithm...
+// This uses Brent's algorithm... NULL if there was no memory for the rest of a string
 
 cell *skip_max_list(query *q, cell *head, pl_ctx *head_ctx, pl_int max, pl_int *skip, cell *tmp)
 {
@@ -486,7 +486,8 @@ LOOP:
 		} else if (src == save_src) {
 			tmp = head;
 		} else {
-			make_stringn(tmp, src, C_STRLEN(q, head) - (src-save_src));
+			if (!make_stringn(tmp, src, C_STRLEN(q, head) - (src-save_src)))
+				return NULL;
 
 			// The rest is walked as the whole is, and holds codes if it did: nth0(1, Codes, X) gave the char
 
@@ -602,7 +603,7 @@ bool check_list(query *q, cell *p1, pl_ctx p1_ctx, bool *is_partial, pl_int *ski
 	if (skip_)
 		*skip_ = skip;
 
-	if (is_nil(c))
+	if (!c || is_nil(c))		// with none for the rest of a string, that is still a list
 		return true;
 
 	if (is_var(c)) {

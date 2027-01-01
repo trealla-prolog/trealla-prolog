@@ -184,7 +184,7 @@ static bool bif_sys_server_3(query *q)
 
 		named = true;
 	} else if (is_atom(p1))
-		filename = DUP_STRING(q, p1);
+		CHECKED(filename = DUP_STRING(q, p1));
 	else if (!is_iso_list(p1))
 		return throw_error(q, p1, p1_ctx, "domain_error", "source_sink");
 	else {
@@ -193,7 +193,7 @@ static bool bif_sys_server_3(query *q)
 		if (!len)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		filename = chars_list_to_string(q, p1, p1_ctx);
+		CHECKED(filename = chars_list_to_string(q, p1, p1_ctx));
 	}
 
 	PROLOG_LIST_HANDLER(p3);
@@ -329,10 +329,8 @@ static bool bif_sys_server_3(query *q)
 		snprintf(name, sizeof(name), ":%u", port);
 
 	stream *str = &q->pl->streams[n];
-	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	sl_app(str->alias, TPL_strdup(hostname), NULL);
-	CHECKED(str->filename = named ? TPL_strdup(name) : source_text(q, p1, p1_ctx));
-	CHECKED(str->mode = TPL_strdup("update"));
+	CHECKED(name_stream(q, n, named ? TPL_strdup(name) : source_text(q, p1, p1_ctx), TPL_strdup("update")), close(fd));
+	CHECKED(add_alias(str, TPL_strdup(hostname)), unwind_stream(q, n), close(fd));
 	str->is_socket = true;
 	str->nodelay = nodelay;
 	str->udp = udp;
@@ -444,12 +442,8 @@ static bool do_accept(query *q, cell *pstr, pl_ctx pstr_ctx, cell *p1, pl_ctx p1
 	}
 
 	stream *str2 = &q->pl->streams[n];
-	// FIX 13: new_stream() does not allocate the alias skiplist; create it before
-	// sl_app() (matching bif_sys_server_3 / bif_sys_client_5).
-	CHECKED(str2->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	sl_app(str2->alias, TPL_strdup(str->filename), NULL);
-	CHECKED(str2->filename = TPL_strdup(str->filename));
-	CHECKED(str2->mode = TPL_strdup("update"));
+	CHECKED(name_stream(q, n, TPL_strdup(str->filename), TPL_strdup("update")), close(fd), TPL_free(peer_addr));
+	CHECKED(add_alias(str2, TPL_strdup(str->filename)), unwind_stream(q, n), close(fd), TPL_free(peer_addr));
 	str2->addr = peer_addr;
 	str2->port = peer_port;
 	str2->is_socket = true;
@@ -588,7 +582,7 @@ static bool bif_sys_client_5(query *q)
 	bool named = false;
 
 	if (is_atom(p1))
-		filename = DUP_STRING(q, p1);
+		CHECKED(filename = DUP_STRING(q, p1));
 	else if (is_host_port(q, p1)) {
 		host_port hp;
 
@@ -606,7 +600,7 @@ static bool bif_sys_client_5(query *q)
 		if (!len)
 			return throw_error(q, p1, p1_ctx, "type_error", "atom");
 
-		filename = chars_list_to_string(q, p1, p1_ctx);
+		CHECKED(filename = chars_list_to_string(q, p1, p1_ctx));
 	} else
 		return throw_error(q, p1, p1_ctx, "domain_error", "source_sink");
 
@@ -726,10 +720,8 @@ static bool bif_sys_client_5(query *q)
 	}
 
 	stream *str = &q->pl->streams[n];
-	CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL));
-	sl_app(str->alias, named ? TPL_strdup(name) : source_text(q, p1, p1_ctx), NULL);
-	CHECKED(str->filename = named ? TPL_strdup(name) : source_text(q, p1, p1_ctx));
-	CHECKED(str->mode = TPL_strdup("update"));
+	CHECKED(name_stream(q, n, named ? TPL_strdup(name) : source_text(q, p1, p1_ctx), TPL_strdup("update")), close(fd));
+	CHECKED(add_alias(str, TPL_strdup(str->filename)), unwind_stream(q, n), close(fd));
 	str->is_socket = true;
 	str->nodelay = nodelay;
 	str->udp = udp;
@@ -738,14 +730,6 @@ static bool bif_sys_client_5(query *q)
 	str->fp = str->fp_in = fdopen(fd, "r");
 	str->port = port;
 	str->addr = TPL_strdup(hostname);
-
-	if (!str->filename || !str->mode) {
-		sl_destroy(str->alias);
-		TPL_free(str->filename);
-		TPL_free(str->mode);
-		str->is_active = false;
-		return false;
-	}
 
 	if (str->fp_in == NULL) {
 		str->is_active = false;
@@ -793,13 +777,10 @@ static bool bif_sys_client_5(query *q)
 	tpl_set_nonblocking(str);
 	stream_ready(str);
 
-	cell tmp;
-	make_string(&tmp, hostname);
-	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	make_string(&tmp, path);
-	unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
+	if (!unify_text(q, p2, p2_ctx, hostname, strlen(hostname), true) || q->did_throw
+		|| !unify_text(q, p3, p3_ctx, path, strlen(path), true) || q->did_throw)
+		return q->did_throw;
+
 	cell tmp2;
 	make_int(&tmp2, n);
 	tmp2.flags |= FLAG_INT_STREAM;
@@ -848,12 +829,7 @@ static bool bif_sys_server_tls_2(query *q)
 	if (!hostname)
 		return true;
 
-	cell tmp;
-	make_cstring(&tmp, hostname);
-	// FIX 1: succeed iff the unify succeeds (was inverted).
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p1, p1_ctx, hostname, strlen(hostname), false);
 }
 
 static bool bif_sys_client_tls_4(query *q)
@@ -911,11 +887,7 @@ static bool bif_sys_current_host_1(query *q)
 	if (!host)
 		return throw_error(q, p1, p1_ctx, "resource_error", "hostname_unavailable");
 
-	cell tmp;
-	make_cstring(&tmp, host);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p1, p1_ctx, host, strlen(host), false);
 }
 
 // '$udp_recv'(+Stream, -Data, -Host, -Port, +Options)
@@ -1035,13 +1007,8 @@ static bool bif_sys_udp_recv_5(query *q)
 			return false;
 	}
 
-	cell tmp2;
-	make_cstring(&tmp2, host);
-	bool ok = unify(q, p2, p2_ctx, &tmp2, q->st.cur_ctx);
-	unshare_cell(&tmp2);
-
-	if (!ok)
-		return false;
+	if (!unify_text(q, p2, p2_ctx, host, strlen(host), false) || q->did_throw)
+		return q->did_throw;
 
 	cell tmp3;
 	make_int(&tmp3, port);
@@ -1176,11 +1143,7 @@ static bool bif_sys_host_address_2(query *q)
 	if (!tpl_host_address(C_STR(q, p1), ip, sizeof(ip)))
 		return false;
 
-	cell tmp;
-	make_cstring(&tmp, ip);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p2, p2_ctx, ip, strlen(ip), false);
 }
 
 // '$host_addresses'(+Host, -Addresses): all of them, for host_address/3.
@@ -1193,11 +1156,8 @@ static bool bif_sys_host_addresses_2(query *q)
 	unsigned n = tpl_host_addresses(C_STR(q, p1), ips, 32);
 	CHECKED(init_tmp_heap(q));
 
-	for (unsigned i = 0; i < n; i++) {
-		cell tmp;
-		make_cstring(&tmp, ips[i]);
-		append_list(q, &tmp);
-	}
+	for (unsigned i = 0; i < n; i++)
+		append_text(q, ips[i], strlen(ips[i]), false);
 
 	cell *l = n ? end_list_made(q) : make_nil();
 	CHECKED(l);
@@ -1217,8 +1177,9 @@ static bool bif_sys_peer_addr_3(query *q)
 		return false;
 
 	cell tmp;
-	make_cstring(&tmp, str->addr);
+	CHECKED(make_cstring(&tmp, str->addr));
 	unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
 	make_int(&tmp, str->port);
 	unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	return true;

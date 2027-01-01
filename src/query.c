@@ -1369,6 +1369,40 @@ bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n)
 	return true;
 }
 
+// Unify p with the text as an atom or a string, or throw if there is no memory for it
+
+bool unify_text(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n, bool as_string)
+{
+	cell tmp;
+	CHECKED(as_string ? make_stringn(&tmp, s, n) : make_cstringn(&tmp, s, n));
+	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(&tmp);
+	return ok;
+}
+
+// With the text of a string buffer, which is freed
+
+bool unify_sb(query *q, cell *p, pl_ctx p_ctx, stringbuf *sb, bool as_string)
+{
+	CHECKED(!sb->oom, sb_free(sb));
+	bool ok = unify_text(q, p, p_ctx, sb->buf, sb->dst - sb->buf, as_string);
+	sb_free(sb);
+	return ok;
+}
+
+// As a list of characters, which is [] when empty
+
+bool unify_chars(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n)
+{
+	return n ? unify_text(q, p, p_ctx, s, n, true) : unify(q, p, p_ctx, make_nil(), q->st.cur_ctx);
+}
+
+bool make_chars(cell *d, const char *s, size_t n)
+{
+	make_atom(d, g_nil_s);
+	return !n || make_stringn(d, s, n);
+}
+
 #define MAX_LOCAL_VARS (1L<<30)
 
 int create_vars(query *q, unsigned cnt)
@@ -3856,8 +3890,10 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 	bool cloned = false;
 
 	if (pr->is_meta_predicate) {
-		if (!expand_meta_predicate(q, pr))
-			return false;
+		const bool ok = expand_meta_predicate(q, pr);
+
+		if (!ok || q->did_throw)		// a caught error comes back true
+			return ok;
 
 		key = q->st.key;
 		key_ctx = q->st.cur_ctx;
@@ -4162,6 +4198,21 @@ bool sandbox_db_barred(query *q, const predicate *pr)
 }
 #endif
 
+// find_key() for pr, just entered. False if it threw, for no memory: pr is left again, and *ok is what to return, as the
+// throw may have been caught, and q->st is then the catcher's.
+
+static inline bool find_key_of(query *q, predicate *pr, cell *key, pl_ctx key_ctx, bool *ok)
+{
+	const uint64_t dbgen = q->st.pr_dbgen;
+	*ok = find_key(q, pr, key, key_ctx);
+
+	if (!q->did_throw)
+		return true;
+
+	uncount_reader(q, pr, dbgen);
+	return false;
+}
+
 // Match HEAD :- BODY.
 
 // pass_gone passes by a clause another thread has taken since this walk began, which can_view() still shows.
@@ -4194,7 +4245,11 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
 		enter_predicate(q, pr, false);
-		find_key(q, pr, c, c_ctx);
+		bool ok;
+
+		if (!find_key_of(q, pr, c, c_ctx, &ok))
+			return ok;
+
 		setup_chain_key(q);
 	} else {
 		next_key(q);
@@ -4305,7 +4360,11 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
 		enter_predicate(q, pr, false);
-		find_key(q, pr, c, c_ctx);
+		bool ok;
+
+		if (!find_key_of(q, pr, c, c_ctx, &ok))
+			return ok;
+
 		setup_chain_key(q);
 	} else {
 		next_key(q);
@@ -4491,7 +4550,10 @@ bool match_head(query *q)
 		// enter_predicate() that stops leave_predicate() reclaiming
 		// what it parked.
 		enter_predicate(q, pr, true);
-		find_key(q, pr, c, c_ctx);
+		bool ok;
+
+		if (!find_key_of(q, pr, c, c_ctx, &ok))
+			return ok;
 	} else
 		next_key(q);
 

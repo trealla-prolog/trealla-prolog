@@ -38,16 +38,14 @@ static char *get_text(query *q, cell *c, pl_ctx c_ctx)
 	return DUP_STRING(q, c);
 }
 
-static bool unify_text(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n)
+// What get_text() gave no copy of is either no text or too much for what memory there is
+
+static bool throw_no_text(query *q, cell *c, pl_ctx c_ctx)
 {
-	cell tmp;
+	if (is_atom(c) || (is_iso_list(c) && scan_is_chars_list(q, c, c_ctx, true)))
+		return throw_error(q, c, c_ctx, "resource_error", "memory");
 
-	if (!make_cstringn(&tmp, s, n))
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return throw_error(q, c, c_ctx, "type_error", "atom");
 }
 
 // An absent component is reported by leaving the argument unbound, so
@@ -55,9 +53,22 @@ static bool unify_text(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n)
 // ("http://x/" vs "http://x/?"). A caller that passed something bound
 // there is asserting the component is present, so that has to fail.
 
-static bool unify_absent(cell *p)
+static bool unify_part(query *q, cell *p, pl_ctx p_ctx, bool present, const char *s, size_t n)
 {
-	return is_var(p);
+	if (q->did_throw)			// for the component before, so this goal is over
+		return true;
+
+	return present ? unify_text(q, p, p_ctx, s, n, false) : is_var(p);
+}
+
+// The copy a predicate ends with, freed once unified
+
+static bool unify_copy(query *q, cell *p, pl_ctx p_ctx, char *s)
+{
+	CHECKED(s);
+	bool ok = unify_text(q, p, p_ctx, s, strlen(s), false);
+	TPL_free(s);
+	return ok;
 }
 
 typedef struct {
@@ -148,17 +159,17 @@ static bool bif_sys_uri_parse_6(query *q)
 	char *src = get_text(q, p1, p1_ctx);
 
 	if (!src)
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return throw_no_text(q, p1, p1_ctx);
 
 	uri_parts u;
 	uri_split(src, &u);
 
 	bool ok =
-		(u.has_scheme ? unify_text(q, p2, p2_ctx, u.scheme, u.scheme_len) : unify_absent(p2))
-		&& (u.has_auth ? unify_text(q, p3, p3_ctx, u.auth, u.auth_len) : unify_absent(p3))
-		&& unify_text(q, p4, p4_ctx, u.path, u.path_len)
-		&& (u.has_search ? unify_text(q, p5, p5_ctx, u.search, u.search_len) : unify_absent(p5))
-		&& (u.has_frag ? unify_text(q, p6, p6_ctx, u.frag, u.frag_len) : unify_absent(p6));
+		unify_part(q, p2, p2_ctx, u.has_scheme, u.scheme, u.scheme_len)
+		&& unify_part(q, p3, p3_ctx, u.has_auth, u.auth, u.auth_len)
+		&& unify_part(q, p4, p4_ctx, true, u.path, u.path_len)
+		&& unify_part(q, p5, p5_ctx, u.has_search, u.search, u.search_len)
+		&& unify_part(q, p6, p6_ctx, u.has_frag, u.frag, u.frag_len);
 
 	TPL_free(src);
 	return ok;
@@ -195,9 +206,7 @@ static char *uri_recompose(const uri_parts *u)
 		SB_strcatn(pr, u->frag, u->frag_len);
 	}
 
-	char *out = slicedup(SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
-	return out;
+	return SB_detach(pr);
 }
 
 // '$uri_build'(-Uri, ?Scheme, ?Auth, ?Path, ?Search, ?Fragment)
@@ -228,7 +237,7 @@ static bool bif_sys_uri_build_6(query *q)
 			while (i-- > 0)
 				TPL_free(part[i]);
 
-			return throw_error(q, bad, bad_ctx, "type_error", "atom");
+			return throw_no_text(q, bad, bad_ctx);
 		}
 	}
 
@@ -250,13 +259,11 @@ static bool bif_sys_uri_build_6(query *q)
 	u.frag_len = part[4] ? strlen(part[4]) : 0;
 
 	char *out = uri_recompose(&u);
-	bool ok = unify_text(q, p1, p1_ctx, out, strlen(out));
-	TPL_free(out);
 
 	for (int i = 0; i < 5; i++)
 		TPL_free(part[i]);
 
-	return ok;
+	return unify_copy(q, p1, p1_ctx, out);
 }
 
 // '$uri_authority_parse'(+Auth, ?User, ?Password, ?Host, ?Port)
@@ -385,23 +392,20 @@ static bool bif_sys_uri_authority_parse_5(query *q)
 	char *src = get_text(q, p1, p1_ctx);
 
 	if (!src)
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return throw_no_text(q, p1, p1_ctx);
 
 	auth_parts a;
 	auth_split(src, &a);
 	cell tmp;
 
 	bool ok =
-		(a.has_user ? unify_text(q, p2, p2_ctx, a.user, a.user_len) : unify_absent(p2))
-		&& (a.has_pass ? unify_text(q, p3, p3_ctx, a.pass, a.pass_len) : unify_absent(p3))
-		&& unify_text(q, p4, p4_ctx, a.host, a.host_len);
+		unify_part(q, p2, p2_ctx, a.has_user, a.user, a.user_len)
+		&& unify_part(q, p3, p3_ctx, a.has_pass, a.pass, a.pass_len)
+		&& unify_part(q, p4, p4_ctx, true, a.host, a.host_len);
 
-	if (ok) {
-		if (a.has_port) {
-			make_int(&tmp, a.port);
-			ok = unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx);
-		} else
-			ok = unify_absent(p5);
+	if (ok && !q->did_throw) {
+		make_int(&tmp, a.port);
+		ok = a.has_port ? unify(q, p5, p5_ctx, &tmp, q->st.cur_ctx) : is_var(p5);
 	}
 
 	TPL_free(src);
@@ -507,7 +511,7 @@ static bool bif_sys_uri_authority_build_5(query *q)
 			while (i-- > 0)
 				TPL_free(part[i]);
 
-			return throw_error(q, bad, bad_ctx, "type_error", "atom");
+			return throw_no_text(q, bad, bad_ctx);
 		}
 	}
 
@@ -543,13 +547,10 @@ static bool bif_sys_uri_authority_build_5(query *q)
 	if (is_integer(p5))
 		SB_sprintf(pr, ":%lld", (long long)get_smallint(p5));
 
-	bool ok = unify_text(q, p1, p1_ctx, SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
-
 	for (int i = 0; i < 3; i++)
 		TPL_free(part[i]);
 
-	return ok;
+	return SB_unify(q, p1, p1_ctx, pr, false);
 }
 
 // RFC-3986 section 5.2.4. The output can never be longer than the
@@ -635,9 +636,7 @@ static char *merge_paths(const uri_parts *base, const char *ref, size_t ref_len)
 	}
 
 	SB_strcatn(pr, ref, ref_len);
-	char *out = slicedup(SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
-	return out;
+	return SB_detach(pr);
 }
 
 // '$uri_resolve'(+Ref, +Base, -Uri)
@@ -657,13 +656,13 @@ static bool bif_sys_uri_resolve_3(query *q)
 	char *ref_str = get_text(q, p1, p1_ctx);
 
 	if (!ref_str)
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return throw_no_text(q, p1, p1_ctx);
 
 	char *base_str = get_text(q, p2, p2_ctx);
 
 	if (!base_str) {
 		TPL_free(ref_str);
-		return throw_error(q, p2, p2_ctx, "type_error", "atom");
+		return throw_no_text(q, p2, p2_ctx);
 	}
 
 	uri_parts r, b, t;
@@ -741,24 +740,13 @@ static bool bif_sys_uri_resolve_3(query *q)
 	t.frag = r.frag;
 	t.frag_len = r.frag_len;
 
-	bool ok = false;
-
-	if (owned) {
-		t.path = owned;
-		t.path_len = strlen(owned);
-		char *out = uri_recompose(&t);
-
-		if (out) {
-			ok = unify_text(q, p3, p3_ctx, out, strlen(out));
-			TPL_free(out);
-		}
-
-		TPL_free(owned);
-	}
-
+	t.path = owned;
+	t.path_len = owned ? strlen(owned) : 0;
+	char *out = owned ? uri_recompose(&t) : NULL;
+	TPL_free(owned);
 	TPL_free(ref_str);
 	TPL_free(base_str);
-	return ok;
+	return unify_copy(q, p3, p3_ctx, out);
 }
 
 static int hexval(int ch)
@@ -844,15 +832,11 @@ static char *normalize_authority(const char *auth, size_t auth_len, const char *
 	SB(pr);
 
 	if (a.has_user) {
-		char *u = pct ? pct_normalize(a.user, a.user_len) : slicedup(a.user, a.user_len);
-		SB_strcat(pr, u ? u : "");
-		TPL_free(u);
+		SB_strcat_and_free(pr, pct ? pct_normalize(a.user, a.user_len) : slicedup(a.user, a.user_len));
 
 		if (a.has_pass) {
 			SB_strcat(pr, ":");
-			char *w = pct ? pct_normalize(a.pass, a.pass_len) : slicedup(a.pass, a.pass_len);
-			SB_strcat(pr, w ? w : "");
-			TPL_free(w);
+			SB_strcat_and_free(pr, pct ? pct_normalize(a.pass, a.pass_len) : slicedup(a.pass, a.pass_len));
 		}
 
 		SB_strcat(pr, "@");
@@ -860,27 +844,24 @@ static char *normalize_authority(const char *auth, size_t auth_len, const char *
 
 	char *h = pct ? pct_normalize(a.host, a.host_len) : slicedup(a.host, a.host_len);
 
-	if (h) {
-		for (char *c = h; *c; c++)
-			*c = ascii_tolower(*c);
+	for (char *c = h; c && *c; c++)
+		*c = ascii_tolower(*c);
 
-		if (is_ipv6_literal(h)) {
-			SB_strcat(pr, "[");
-			SB_strcat(pr, h);
-			SB_strcat(pr, "]");
-		} else
-			SB_strcat(pr, h);
+	const bool v6 = h && is_ipv6_literal(h);
 
-		TPL_free(h);
-	}
+	if (v6)
+		SB_strcat(pr, "[");
+
+	SB_strcat_and_free(pr, h);
+
+	if (v6)
+		SB_strcat(pr, "]");
 
 	if (a.has_port && !is_default_port(scheme, a.port))
 		SB_sprintf(pr, ":%lld", (long long)a.port);
 
-	char *out = slicedup(SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
 	TPL_free(src);
-	return out;
+	return SB_detach(pr);
 }
 
 // '$uri_normalize'(+Uri, +Mode, -Normalized)
@@ -909,7 +890,7 @@ static bool bif_sys_uri_normalize_3(query *q)
 	char *src = get_text(q, p1, p1_ctx);
 
 	if (!src)
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return throw_no_text(q, p1, p1_ctx);
 
 	uri_parts u, t;
 	uri_split(src, &u);
@@ -965,14 +946,8 @@ static bool bif_sys_uri_normalize_3(query *q)
 		t.frag_len = frag ? strlen(frag) : 0;
 	}
 
-	bool ok = false;
-	char *out = uri_recompose(&t);
-
-	if (out) {
-		ok = unify_text(q, p2, p2_ctx, out, strlen(out));
-		TPL_free(out);
-	}
-
+	const bool made = (scheme || !u.has_scheme) && (auth || !u.has_auth) && dots && (search || !u.has_search) && (frag || !u.has_frag);
+	char *out = made ? uri_recompose(&t) : NULL;
 	TPL_free(scheme);
 	TPL_free(auth);
 	TPL_free(path);
@@ -980,7 +955,7 @@ static bool bif_sys_uri_normalize_3(query *q)
 	TPL_free(search);
 	TPL_free(frag);
 	TPL_free(src);
-	return ok;
+	return unify_copy(q, p2, p2_ctx, out);
 }
 
 // Which characters have to be escaped, per component. These sets were
@@ -1218,18 +1193,11 @@ static bool bif_sys_uri_encode_3(query *q)
 	char *src = get_text(q, p2, p2_ctx);
 
 	if (!src)
-		return throw_error(q, p2, p2_ctx, "type_error", "atom");
+		return throw_no_text(q, p2, p2_ctx);
 
-	bool ok = false;
 	char *out = pct_encode(src, strlen(src), comp);
-
-	if (out) {
-		ok = unify_text(q, p3, p3_ctx, out, strlen(out));
-		TPL_free(out);
-	}
-
 	TPL_free(src);
-	return ok;
+	return unify_copy(q, p3, p3_ctx, out);
 }
 
 // '$uri_decode'(+Component, +Encoded, -Value)
@@ -1247,25 +1215,17 @@ static bool bif_sys_uri_decode_3(query *q)
 	char *src = get_text(q, p2, p2_ctx);
 
 	if (!src)
-		return throw_error(q, p2, p2_ctx, "type_error", "atom");
+		return throw_no_text(q, p2, p2_ctx);
 
-	bool ok = false;
-	size_t raw_len = 0;
+	size_t raw_len = 0, len = 0;
 	char *out = pct_decode(src, strlen(src), (comp == COMP_QUERY_VALUE) || (comp == COMP_WWW_FORM), &raw_len);
 
-	if (out) {
-		size_t len = 0;
-		char *clean = utf8_sanitize(out, raw_len, &len);
-
-		if (clean) {
-			ok = unify_text(q, p3, p3_ctx, clean, len);
-			TPL_free(clean);
-		}
-
-		TPL_free(out);
-	}
-
+	char *clean = out ? utf8_sanitize(out, raw_len, &len) : NULL;
+	TPL_free(out);
 	TPL_free(src);
+	CHECKED(clean);
+	bool ok = unify_text(q, p3, p3_ctx, clean, len, false);		// by its length: %00 is a NUL
+	TPL_free(clean);
 	return ok;
 }
 
@@ -1338,7 +1298,7 @@ static bool do_uri_iri(query *q, bool to_ascii)
 	char *src = get_text(q, p1, p1_ctx);
 
 	if (!src)
-		return throw_error(q, p1, p1_ctx, "type_error", "atom");
+		return throw_no_text(q, p1, p1_ctx);
 
 	uri_parts u, t;
 	uri_split(src, &u);
@@ -1377,34 +1337,25 @@ static bool do_uri_iri(query *q, bool to_ascii)
 		t.frag_len = frag ? strlen(frag) : 0;
 	}
 
-	bool ok = false;
-	char *out = uri_recompose(&t);
-
-	if (out) {
-		if (to_ascii)
-			ok = unify_text(q, p2, p2_ctx, out, strlen(out));
-		else {
-			// Only this direction puts decoded bytes back into the
-			// text, so only this direction can go ill-formed.
-
-			size_t len = 0;
-			char *clean = utf8_sanitize(out, strlen(out), &len);
-
-			if (clean) {
-				ok = unify_text(q, p2, p2_ctx, clean, len);
-				TPL_free(clean);
-			}
-		}
-
-		TPL_free(out);
-	}
-
+	const bool made = (auth || !u.has_auth) && path && (search || !u.has_search) && (frag || !u.has_frag);
+	char *out = made ? uri_recompose(&t) : NULL;
 	TPL_free(auth);
 	TPL_free(path);
 	TPL_free(search);
 	TPL_free(frag);
 	TPL_free(src);
-	return ok;
+
+	// Only this direction puts decoded bytes back into the
+	// text, so only this direction can go ill-formed.
+
+	if (out && !to_ascii) {
+		size_t len = 0;
+		char *clean = utf8_sanitize(out, strlen(out), &len);
+		TPL_free(out);
+		out = clean;
+	}
+
+	return unify_copy(q, p2, p2_ctx, out);
 }
 
 // '$iri_uri'(+IRI, -URI) - everything non-ASCII becomes UTF-8 escapes.

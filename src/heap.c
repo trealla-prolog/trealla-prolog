@@ -55,12 +55,11 @@ size_t alloc_grow(query *q, void **addr, size_t elem_size, size_t min_elements, 
 
 cell *init_tmp_heap(query *q)
 {
-	if (!q->tmp_heap) {
-		q->tmp_heap = TPL_malloc(q->tmph_size * sizeof(cell));
-		if (!q->tmp_heap) return NULL;
-	}
-
 	q->tmphp = 0;
+
+	if (!q->tmp_heap && !(q->tmp_heap = TPL_malloc(q->tmph_size * sizeof(cell))))
+		q->oom = true;
+
 	return q->tmp_heap;
 }
 
@@ -70,6 +69,9 @@ cell *init_tmp_heap(query *q)
 
 cell *alloc_tmp(query *q, unsigned num_cells)
 {
+	if (!q->tmp_heap && !init_tmp_heap(q))
+		return NULL;
+
 	pl_idx new_size = q->tmphp + num_cells;
 
 	if (new_size >= q->tmph_size) {
@@ -511,10 +513,8 @@ bool unslice_cells(cell *c, pl_idx num_cells)
 		cell tmp;
 		unsigned arity = get_arity(c);
 
-		if (is_string(c))
-			make_stringn(&tmp, c->val_str, c->str_len);
-		else
-			make_cstringn(&tmp, c->val_str, c->str_len);
+		if (!(is_string(c) ? make_stringn(&tmp, c->val_str, c->str_len) : make_cstringn(&tmp, c->val_str, c->str_len)))
+			return false;
 
 		tmp.flags |= c->flags & (FLAG_CSTR_CODES | FLAG_CSTR_BYTES);
 		tmp.num_cells = c->num_cells;
@@ -1105,16 +1105,16 @@ bool plain_text(query *q, cell **pp)
 // A list of characters, or of codes, as the string it is equal to: append/3 makes the one, and "..." reads as the other. Any
 // other term is left for the caller's own check.
 
-void pack_text(query *q, cell **pp, pl_ctx p_ctx)
+bool pack_text(query *q, cell **pp, pl_ctx p_ctx)
 {
 	cell *p = *pp;
 	bool has_var, is_partial, chars = false, codes = false;
 
 	if (!is_iso_list(p) || is_cyclic_term(q, p, p_ctx))
-		return;
+		return true;
 
 	if (!scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial) || is_partial)
-		return;
+		return true;
 
 	PROLOG_LIST_HANDLER(p);
 	SB(pr);
@@ -1127,20 +1127,23 @@ void pack_text(query *q, cell **pp, pl_ctx p_ctx)
 		p_ctx = q->latest_ctx;
 	}
 
-	cell *tmp = chars != codes ? alloc_heap(q, 1) : NULL;
-
-	if (tmp) {
-		make_atom(tmp, g_nil_s);
-
-		if (make_stringn(tmp, SB_cstr(pr), SB_strlen(pr))) {
-			if (codes)
-				tmp->flags |= FLAG_CSTR_CODES;
-
-			*pp = tmp;
-		}
+	if (chars == codes) {					// a mix of the two is no text
+		SB_free(pr);
+		return true;
 	}
 
+	cell *tmp = SB_oom(pr) ? NULL : alloc_heap(q, 1);
+	bool ok = tmp && make_stringn(tmp, SB_cstr(pr), SB_strlen(pr));
 	SB_free(pr);
+
+	if (!ok)
+		return false;
+
+	if (codes)
+		tmp->flags |= FLAG_CSTR_CODES;
+
+	*pp = tmp;
+	return true;
 }
 
 // A mark's hp_num is one past the num of the page it was taken on, as alloc_heap() numbers a page before counting it.
@@ -1393,9 +1396,11 @@ cell *append_list(query *q, const cell *c)
 	return save;
 }
 
+// NULL where there was no memory for it, or for a part of it that an append_list() dropped
+
 cell *end_list(query *q)
 {
-	cell *tmp = alloc_tmp(q, 1);
+	cell *tmp = q->oom ? NULL : alloc_tmp(q, 1);
 	if (!tmp) return NULL;
 	tmp->tag = TAG_INTERNED;
 	tmp->num_cells = 1;
@@ -1431,11 +1436,34 @@ void abandon_list_made(query *q)
 	init_tmp_heap(q);
 }
 
+// Text made and appended to such a list. With no memory for it there is no list: end_list() sees q->oom.
+
+void append_text(query *q, const char *s, size_t n, bool as_string)
+{
+	cell tmp;
+
+	if (!(as_string ? make_stringn(&tmp, s, n) : make_cstringn(&tmp, s, n)) || !append_list_made(q, &tmp))
+		q->oom = true;
+}
+
+// Append a cell made for the list, its reference now the list's or given up
+
+bool append_list_made(query *q, cell *c)
+{
+	if (append_list(q, c))
+		return true;
+
+	unshare_cell(c);
+	return false;
+}
+
 cell *end_list_made(query *q)
 {
 	cell *l = end_list(q);
 
-	if (l && !is_nil(l)) {
+	if (!l)
+		abandon_list_made(q);
+	else if (!is_nil(l)) {
 		for (pl_idx i = 0; i < l->num_cells; i++)
 			unshare_cell(l + i);
 	}
@@ -1472,7 +1500,7 @@ cell *append_structure(query *q, const cell *c)
 cell *end_structure_heap(query *q)
 {
 	pl_idx num_cells = tmp_heap_used(q);
-	cell *tmp = alloc_heap(q, num_cells);
+	cell *tmp = q->oom ? NULL : alloc_heap(q, num_cells);
 	if (!tmp) return NULL;
 	dup_cells(tmp, get_tmp_heap(q, 0), num_cells);
 	tmp->num_cells = num_cells;

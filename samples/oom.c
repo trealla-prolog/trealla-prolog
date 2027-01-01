@@ -199,13 +199,15 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 		0, 0, ENOMEM, "883496652\n", "883496652\n" },
 };
 
-// Each goal with big integers has every allocation of a number's size fail in turn: the answer must be the right one, y,
-// or a memory error, m. Many took a failed step's leavings for its result, and reading one ended the program.
+// Each goal with big integers or long text has every allocation of their size fail in turn: the answer must be the right
+// one, y, or a memory error, m. Many took a failed step's leavings for its result, and reading one ended the program, or
+// a text came back empty or cut short, and copying one ended the program.
 
-#define KTH_SRC ":- dynamic([n/5, w/2]).\n" \
+#define KTH_SRC ":- dynamic([n/5, x/3, w/2]).\n" \
 	"on :- _ is 1<<16000080.\n" \
 	"off :- _ is 1<<32000080.\n" \
 	":- A is 7^8000, B is 3^7000, R is A rdiv 3^14000, S is R + 1 rdiv 5^900, number_codes(A, T), assertz(n(A,B,R,S,T)).\n" \
+	":- findall(C, (between(1, 3000, I), J is I mod 26 + 0'a, char_code(C, J)), L), atom_chars(A, L), atom_codes(A, K), assertz(x(A,L,K)).\n" \
 	"g(1, V) :- n(A,B,_,_,_), V is -A div B.\n" \
 	"g(2, V) :- n(A,B,_,_,_), V is -A mod B.\n" \
 	"g(3, V) :- n(A,B,_,_,_), divmod(A, B, Q, V), Q > 0.\n" \
@@ -220,11 +222,40 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 	"g(12, V) :- n(_,_,_,_,T), append(T, [0'r,0'3,0'0], T2), number_codes(V, T2).\n" \
 	"g(13, V) :- n(A,_,_,_,_), hex_chars(A, Cs), hex_chars(V, Cs).\n" \
 	"g(14, V) :- n(A,_,_,_,_), B is A+2, between(A, B, V), V > A, !.\n" \
+	"g(15, V) :- x(_,L,_), atom_chars(V, L).\n" \
+	"g(16, V) :- x(A,_,_), atom_chars(A, V).\n" \
+	"g(17, V) :- x(_,_,K), atom_codes(V, K).\n" \
+	"g(18, V) :- x(A,_,_), atom_codes(A, V).\n" \
+	"g(19, V) :- x(A,_,_), atom_concat(A, A, V).\n" \
+	"g(20, V) :- x(A,_,_), sub_atom(A, 1, 2500, _, V).\n" \
+	"g(21, V) :- x(A,_,_), atomic_list_concat([A,1,A], V).\n" \
+	"g(22, V) :- x(A,_,_), atomic_list_concat(V, m, A).\n" \
+	"g(23, V) :- x(A,_,_), split_string(A, \"m\", \"\", V).\n" \
+	"g(24, V) :- x(A,_,_), string_concat(A, 12, V).\n" \
+	"g(25, V) :- x(A,_,_), string_upper(A, V).\n" \
+	"g(26, V) :- x(A,_,_), atom_string(A, V).\n" \
+	"g(27, V) :- x(A,_,_), term_to_atom(f(A,b), V).\n" \
+	"g(28, V) :- x(A,_,_), atom_concat(A, '(b)', T), term_to_atom(V, T).\n" \
+	"g(29, V) :- x(A,_,_), format(atom(V), \"~w~a~q\", [A,A,A]).\n" \
+	"g(30, V) :- x(A,_,_), with_output_to(string(V), (write(A), write(A))).\n" \
+	"g(31, V) :- x(A,_,_), urlenc(A, V, []).\n" \
+	"g(32, V) :- x(A,_,_), parse_csv_line(A, V).\n" \
+	"g(33, V) :- x(A,_,_), atom_concat('\"', A, T), atom_concat(T, '\",b', T2), parse_csv_line(T2, V).\n" \
+	"g(34, V) :- x(A,_,_), open_string(A, S), read_line_to_string(S, V), close(S).\n" \
+	"g(35, V) :- x(A,_,_), open_string(A, S), read_line_to_codes(S, V), close(S).\n" \
+	"g(36, V) :- x(A,_,_), open_string(A, S), getlines(S, V), close(S).\n" \
+	"g(37, V) :- x(A,_,_), atom_concat('f(', A, T), atom_concat(T, ').', T2), open_string(T2, S), read(S, V), close(S).\n" \
+	"g(38, V) :- x(A,_,_), open_string(A, S), read_string(S, 2000, V), close(S).\n" \
+	"g(39, V) :- x(A,_,_), absolute_file_name(A, V).\n" \
+	"g(40, V) :- x(A,_,_), setenv(oom_env, A), getenv(oom_env, V), unsetenv(oom_env).\n" \
+	"g(41, V) :- x(_,L,_), sort(L, V).\n" \
+	"g(42, V) :- x(A,_,_), catch(atom_length(f(A), _), error(_, _), V = ok).\n" \
+	"g(43, V) :- x(A,_,_), catch(open(A, read, _), error(_, _), V = ok).\n" \
 	"right(I) :- g(I, V), assertz(w(I, V)).\n" \
 	"t(I) :- catch(( on, g(I, V), off, w(I, W), ( V == W -> write(y) ; write(wrong) ) ), error(E, _),\n" \
 	"  ( off, ( E == resource_error(memory) -> write(m) ; write(E) ) )).\n"
 
-#define KTH_GOALS 14
+#define KTH_GOALS 43
 
 static bool each_fails(int goal)
 {
@@ -269,7 +300,7 @@ static bool each_fails(int goal)
 	if ((len == (size_t)tries - 1) && (strspn(out, "my") == len) && len && (out[len-1] == 'y') && !leaked)
 		return true;
 
-	fprintf(stderr, "oom: big integers %d: expected y or m each time in %d, got %zu then \"%.100s\", %zu bytes leaked\n",
+	fprintf(stderr, "oom: goal %d: expected y or m each time in %d, got %zu then \"%.100s\", %zu bytes leaked\n",
 		goal, tries - 1, strspn(out, "my"), out + strspn(out, "my"), leaked);
 	return false;
 }

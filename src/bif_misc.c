@@ -52,7 +52,7 @@ static bool bif_engine_create_4(query *q)
 		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "too_many_streams");
 
 	stream *str = &q->pl->streams[n];
-	if (!str->alias) str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL);
+	if (!str->alias) CHECKED(str->alias = sl_create((void*)fake_strcmp, (void*)keyfree, NULL), unwind_stream(q, n));
 	bool is_alias = false;
 	PROLOG_LIST_HANDLER(p4);
 
@@ -82,7 +82,7 @@ static bool bif_engine_create_4(query *q)
 			if (get_named_stream(q->pl, name) >= 0)
 				{ unwind_stream(q, n); return throw_error(q, name, q->latest_ctx, "permission_error", "create,engine"); }
 
-			sl_app(str->alias, DUP_STRING(q, name), NULL);
+			CHECKED(add_alias(str, DUP_STRING(q, name)), unwind_stream(q, n));
 			cell tmp;
 			make_atom(&tmp, intern_text(q->pl, name));
 
@@ -108,7 +108,7 @@ static bool bif_engine_create_4(query *q)
 		if (get_named_stream(q->pl, p3) >= 0)
 			{ unwind_stream(q, n); return throw_error(q, p3, p3_ctx, "permission_error", "create,engine"); }
 
-		sl_app(str->alias, DUP_STRING(q, p3), NULL);
+		CHECKED(add_alias(str, DUP_STRING(q, p3)), unwind_stream(q, n));
 	} else if (!is_alias) {
 		cell tmp2;
 		make_int(&tmp2, n);

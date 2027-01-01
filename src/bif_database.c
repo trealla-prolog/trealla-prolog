@@ -149,14 +149,15 @@ static bool tbl_worker_term(query *q, module **mp, cell **p1, pl_ctx *p1_ctx, bo
 // After it comes the clause's predicate, as ":Arity:ModuleLength:" then the module name and the
 // predicate name, so a lookup walks that one chain (docs/clause-ref-lookup.md, option B).
 
-static void make_clause_ref(rule *r, cell *c)
+MUST_CHECK static bool make_clause_ref(rule *r, cell *c)
 {
 	const predicate *pr = r->owner;
 	const char *mod = pr->m->name, *name = C_STR(pr->m, &pr->key);
 	SB(sb);
 	SB_sprintf(sb, "%016"PRIx64":%"PRIu32":%zu:%s%s", r->dbgen_created, (uint32_t)get_arity(&pr->key), strlen(mod), mod, name);
-	make_cstring(c, SB_cstr(sb));
+	bool ok = !SB_oom(sb) && make_cstring(c, SB_cstr(sb));
 	SB_free(sb);
+	return ok;
 }
 
 // Anything that is not one of these handles matches no clause. When the named predicate does not
@@ -269,7 +270,7 @@ static bool bif_clause_3(query *q)
 
 			// The reference and the body are looked up afresh: matching the head can bind them, as in clause(f(R), true, R).
 			cell tmp;
-			make_clause_ref(q->st.dbe, &tmp);
+			CHECKED(make_clause_ref(q->st.dbe, &tmp));
 			cell *r = deref(q, p3, p3_ctx);
 			pl_ctx r_ctx = q->latest_ctx;
 			const bool ref_ok = unify(q, r, r_ctx, &tmp, q->st.cur_ctx);
@@ -458,7 +459,7 @@ bool do_retract(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 	if (q->run_hook) {
 		cell goal[2];
 		make_instr(goal, new_atom(q->pl, "$retract_erase"), bif_erase_1, 1, 1);
-		make_clause_ref(r, goal+1);
+		CHECKED(make_clause_ref(r, goal+1));
 		const bool ok = do_post_unify_hook_then(q, true, goal);
 		unshare_cell(goal+1);
 		CHECKED(ok);
@@ -1203,8 +1204,7 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, cell *ref)
 	module *lm = lock_clause_module(running_module(q), q->st.mid, p->cl->cells);
 	rule *r = lm ? clause_to_db(q->st.m, lm, p->cl->num_vars, p->cl->cells, false, at_front) : NULL;
 
-	if (r && ref)
-		make_clause_ref(r, ref);
+	const bool made = !r || !ref || make_clause_ref(r, ref);
 
 	if (lm)
 		prolog_unlock_mod(q->pl, lm);
@@ -1233,6 +1233,7 @@ static bool assert_clause(query *q, cell *tmp, bool at_front, cell *ref)
 	}
 
 	parser_destroy(p);
+	CHECKED(made);							// the clause stays, as when its reference doesn't unify
 	return true;
 }
 

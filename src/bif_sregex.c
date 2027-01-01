@@ -35,6 +35,27 @@ bool bif_sre_compile_2(query *q)
 	return ok;
 }
 
+// Part of the text, [] when empty, which make_slice() and make_stringn() give as ''
+
+static bool make_piece(query *q, cell *d, const cell *c, size_t off, size_t n)
+{
+	make_atom(d, g_nil_s);
+	return !n || make_slice(q, d, c, off, n);
+}
+
+// Unify p3 with the n bytes of the text c at off, and p4 with all from rest, which is past the end when nothing matched
+
+static bool unify_pieces(query *q, const cell *c, size_t textlen, size_t off, size_t n, size_t rest, cell *p3, pl_ctx p3_ctx, cell *p4, pl_ctx p4_ctx)
+{
+	cell piece, left;
+	CHECKED(make_piece(q, &piece, c, off, n));
+	CHECKED(make_piece(q, &left, c, rest, rest < textlen ? textlen - rest : 0), unshare_cell(&piece));
+	bool ok = unify(q, p3, p3_ctx, &piece, q->st.cur_ctx) && unify(q, p4, p4_ctx, &left, q->st.cur_ctx);
+	unshare_cell(&piece);
+	unshare_cell(&left);
+	return ok;
+}
+
 bool bif_sre_matchp_4(query *q)
 {
 	GET_FIRST_ARG(p1,sregex);
@@ -46,25 +67,7 @@ bool bif_sre_matchp_4(query *q)
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
 	int off = re_matchp(re, text, textlen, is_bytes(p2), &len);
-	cell tmp;
-
-	if (!len)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off, len);
-
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	if (!ok) return false;
-
-	if ((size_t)(off + len) >= textlen)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off + len, textlen-(off+len));
-
-	ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_pieces(q, p2, textlen, off, len, off + len, p3, p3_ctx, p4, p4_ctx);
 }
 
 bool bif_sre_match_4(query *q)
@@ -78,25 +81,7 @@ bool bif_sre_match_4(query *q)
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
 	int off = re_match(pattern, text, textlen, is_bytes(p2), &len);
-	cell tmp;
-
-	if (!len)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off, len);
-
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	if (!ok) return false;
-
-	if ((size_t)(off + len) >= textlen)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off + len, textlen-(off+len));
-
-	ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_pieces(q, p2, textlen, off, len, off + len, p3, p3_ctx, p4, p4_ctx);
 }
 
 bool bif_sre_substp_4(query *q)
@@ -110,27 +95,7 @@ bool bif_sre_substp_4(query *q)
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
 	int off = re_matchp(re, text, textlen, is_bytes(p2), &len);
-	cell tmp;
-
-	if (!len && textlen)
-		make_slice(q, &tmp, p2, 0, textlen);
-	else if (!len || !off)
-		make_atom(&tmp, g_nil_s);		// make_slice() and make_stringn() give '' when empty
-	else
-		make_slice(q, &tmp, p2, 0, off);
-
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	if (!ok) return false;
-
-	if ((size_t)(off + len) >= textlen)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off + len, textlen-(off+len));
-
-	ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_pieces(q, p2, textlen, 0, len ? (size_t)off : textlen, off + len, p3, p3_ctx, p4, p4_ctx);
 }
 
 bool bif_sre_subst_4(query *q)
@@ -144,27 +109,7 @@ bool bif_sre_subst_4(query *q)
 	const char *text = sre_text(q, p2, &textlen);
 	int len = 0;
 	int off = re_match(pattern, text, textlen, is_bytes(p2), &len);
-	cell tmp;
-
-	if (!len && textlen)
-		make_slice(q, &tmp, p2, 0, textlen);
-	else if (!len || !off)
-		make_atom(&tmp, g_nil_s);		// make_slice() and make_stringn() give '' when empty
-	else
-		make_slice(q, &tmp, p2, 0, off);
-
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	if (!ok) return false;
-
-	if ((size_t)(off + len) >= textlen)
-		make_atom(&tmp, g_nil_s);
-	else
-		make_slice(q, &tmp, p2, off + len, textlen-(off+len));
-
-	ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_pieces(q, p2, textlen, 0, len ? (size_t)off : textlen, off + len, p3, p3_ctx, p4, p4_ctx);
 }
 
 builtins g_sregex_bifs[] =

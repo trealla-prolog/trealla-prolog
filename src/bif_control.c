@@ -2454,22 +2454,40 @@ static const predicate *library_caller(query *q, const cell *c)
 
 // One string cell per comma-separated part of expected; the caller sized the term by counting the commas
 
-static pl_idx make_expected(cell *tmp, const char *expected)
+static pl_idx make_expected(cell *tmp, const char *expected, bool *made)
 {
 	pl_idx n = 0;
 	const char *ptr;
 
 	while ((ptr = strchr(expected, ',')) != NULL) {
-		make_cstringn(tmp+n++, expected, ptr - expected);
+		*made &= make_cstringn(tmp+n++, expected, ptr - expected);
 		expected = ptr + 1;
 	}
 
-	make_cstring(tmp+n++, expected);
+	*made &= make_cstring(tmp+n++, expected);
 	return n;
+}
+
+static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
+
+// With no memory to make an error, that is the error, which the reserve has room for; the query ends if it has not
+
+static bool throw_no_room(query *q, cell *instr, cell *goal, bool is_memory_error)
+{
+	q->in_throw = false;
+
+	if (is_memory_error)
+		return find_exception_handler(q, NULL);
+
+	release_oom_reserve(q);
+	q->oom = false;
+	return throw_error3_(q, instr, q->st.cur_ctx, "resource_error", "memory", goal);
 }
 
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal)
 {
+	const bool is_memory_error = !strcmp(err_type, "resource_error") && expected && !strcmp(expected, "memory");
+
 	if (/*g_tpl_interrupt ||*/ q->halt || q->pl->halt)
 		return false;
 
@@ -2534,12 +2552,8 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 
 	const bool no_context = is_end(goal) || is_empty(goal);
 
-	{
-		char *tmpbuf = DUP_STRING(q, goal);
-		snprintf(functor, sizeof(functor), "%s", tmpbuf);
-		functor[sizeof(functor)-1] = '\0';
-		TPL_free(tmpbuf);
-	}
+	const size_t functor_len = MIN_OF(C_STRLEN(q, goal), sizeof(functor) - 1);
+	snprintf(functor, sizeof(functor), "%.*s", (int)functor_len, C_STR(q, goal));
 
 	int extra = 0;
 	const char *eptr = expected;
@@ -2578,16 +2592,21 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		&& (is_compound(c) || is_atom(c)) && !is_pi;
 
 	cell *tmp;
+	bool made = true;
 
-	// An unbound culprit is an instantiation error whatever was expected, and names the predicate as in SWI and Scryer.
+	// An unbound culprit is an instantiation error whatever was expected, and names the predicate as in SWI and Scryer. A
+	// resource has no culprit, and a goal that ran out of memory can be a variable.
 
-	if (is_var(c) && !q->cycle_error)
+	if (is_var(c) && !q->cycle_error && strcmp(err_type, "resource_error"))
 		err_type = "instantiation_error";
 
 	if (!strcmp(err_type, "unwind")) {
 		//printf("error(%s(%s),(%s)/%u).\n", err_type, C_STR(q, c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 6+(c->num_cells-1));
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5+(c->num_cells-1));
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1+(c->num_cells-1));
@@ -2601,7 +2620,10 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		err_type = "uninstantiation_error";
 		//printf("error(%s(%s),(%s)/%u).\n", err_type, C_STR(q, c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 6+(c->num_cells-1));
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5+(c->num_cells-1));
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1+(c->num_cells-1));
@@ -2614,11 +2636,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else if (!strcmp(err_type, "type_error") && !strcmp(expected, "evaluable")) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, C_STR(q, c), get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2, 4);
-		make_cstring(tmp+num_cells++, expected);
+		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		tmp[num_cells] = *c;
@@ -2633,12 +2658,15 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else if (!strcmp(err_type, "permission_error") && is_compound(c) && CMP_STRING_TO_CSTR(q, c, "/") && (c->num_cells > 1) && is_var(FIRST_ARG(c))) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9+extra);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
 
-		num_cells += make_expected(tmp+num_cells, expected);
+		num_cells += make_expected(tmp+num_cells, expected, &made);
 
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
@@ -2654,12 +2682,15 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else if (!strcmp(err_type, "permission_error") && (is_builtin || (is_op && get_arity(c)) || want_pi) && !is_abolish) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9+extra);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 4+extra);
 
-		num_cells += make_expected(tmp+num_cells, expected);
+		num_cells += make_expected(tmp+num_cells, expected, &made);
 
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
@@ -2675,10 +2706,13 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else if (!strcmp(err_type, "instantiation_error")) {
 		//printf("error(%s,(%s)/%u).\n", err_type, functor, get_arity(goal));
 		tmp = alloc_heap(q, 5);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 4);
-		make_cstring(tmp+num_cells++,  err_type);
+		made &= make_cstring(tmp+num_cells++, err_type);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
@@ -2686,11 +2720,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else if (!strcmp(err_type, "existence_error") && !strcmp(expected, "procedure") && is_callable(c)) {
 		//printf("error(%s(%s,(%s)/%u),(%s)/%u).\n", err_type, expected, tmpbuf, get_arity(c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 9);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 8);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2, 4);
-		make_cstring(tmp+num_cells++, expected);
+		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		make_atom(tmp+num_cells++, intern_text(q->pl, c));
@@ -2705,11 +2742,14 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		|| !strcmp(err_type, "resource_error")) {
 		//printf("error(%s(%s),(%s)/%u).\n", err_type, expected, functor, get_arity(goal));
 		tmp = alloc_heap(q, 6);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 5);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 1, 1);
-		make_cstring(tmp+num_cells++, expected);
+		made &= make_cstring(tmp+num_cells++, expected);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
 		SET_OP(tmp+num_cells, OP_YFX); num_cells++;
 		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
@@ -2717,12 +2757,15 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	} else {
 		//printf("error(%s(%s,(%s)),(%s)/%u).\n", err_type, expected, C_STR(q, c), functor, get_arity(goal));
 		tmp = alloc_heap(q, 7+(c->num_cells-1)+extra);
-		CHECKED(tmp);
+
+		if (!tmp)
+			return throw_no_room(q, instr, goal, is_memory_error);
+
 		pl_idx num_cells = 0;
 		make_instr(tmp+num_cells++, g_error_s, NULL, 2, 6+(c->num_cells-1)+extra);
 		make_instr(tmp+num_cells++, new_atom(q->pl, err_type), NULL, 2+extra, 2+(c->num_cells-1)+extra);
 
-		num_cells += make_expected(tmp+num_cells, expected);
+		num_cells += make_expected(tmp+num_cells, expected, &made);
 
 		num_cells += dup_cells_by_ref(tmp+num_cells, c, c_ctx, c->num_cells);
 		make_instr(tmp+num_cells, g_slash_s, NULL, 2, 2);
@@ -2730,6 +2773,9 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 		make_atom(tmp+num_cells++, new_atom(q->pl, functor));
 		make_int(tmp+num_cells, !is_string(goal)?get_arity(goal):0);
 	}
+
+	if (!made)
+		return throw_no_room(q, instr, goal, is_memory_error);
 
 	// Every branch that names a culprit ends with the '/' instr and its two args; swap them for a var.
 
@@ -2750,6 +2796,10 @@ static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type,
 	}
 
 	cell *ball = make_ball_image(q, tmp, c_ctx);
+
+	if (!ball)
+		return throw_no_room(q, instr, goal, is_memory_error);
+
 	bool ok = find_exception_handler(q, ball);
 	free_ball_image(ball);
 	q->in_throw = false;

@@ -1072,7 +1072,9 @@ static int sock_getc(stream *str)
 	return (unsigned char)*str->src++;
 }
 
-// Appends str's buffered bytes up to and including a newline to *lineptr at *pos: true once the newline is in.
+// Appends str's buffered bytes up to and including a newline to *lineptr at *pos: true once the newline is in. With no
+// memory none are taken and errno is ENOMEM.
+
 static bool sock_take_line(char **lineptr, size_t *n, size_t *pos, stream *str)
 {
 	const char *nl = memchr(str->src, '\n', str->srclen);
@@ -1081,7 +1083,12 @@ static bool sock_take_line(char **lineptr, size_t *n, size_t *pos, stream *str)
 	if ((*pos + take + 1) > *n) {
 		size_t new_size = *pos + take + 128;
 		char *ptr = TPL_realloc(*lineptr, new_size);
-		ENSURE(ptr);
+
+		if (!ptr) {
+			errno = ENOMEM;
+			return false;
+		}
+
 		*lineptr = ptr;
 		*n = new_size;
 	}
@@ -1529,7 +1536,12 @@ static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 
 	if (!*lineptr || (*n < pos + 128)) {
 		char *ptr = TPL_realloc(*lineptr, pos + 128);
-		ENSURE(ptr);
+
+		if (!ptr) {
+			errno = ENOMEM;
+			return EOF;
+		}
+
 		*lineptr = ptr;
 		*n = pos + 128;
 	}
@@ -1558,7 +1570,12 @@ static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 
 				if (pos) {
 					str->line_part = TPL_malloc(pos);
-					ENSURE(str->line_part);
+
+					if (!str->line_part) {
+						errno = ENOMEM;
+						return EOF;
+					}
+
 					memcpy(str->line_part, *lineptr, pos);
 					str->line_part_len = pos;
 				}
@@ -1570,8 +1587,13 @@ static int tpl_getline_task(char **lineptr, size_t *n, stream *str)
 			str->srclen = got;
 		}
 
+		errno = 0;
+
 		if (sock_take_line(lineptr, n, &pos, str))
 			break;
+
+		if (errno == ENOMEM)
+			return EOF;
 	}
 
 	if (!pos)
@@ -1632,7 +1654,12 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, stream *str)
 
 	if (!*lineptr) {
 		*lineptr = TPL_malloc(*n = 128);
-		ENSURE(*lineptr);
+
+		if (!*lineptr) {
+			*n = 0;
+			errno = ENOMEM;
+			return -1;
+		}
 	}
 
 	size_t pos = 0;
@@ -1667,8 +1694,13 @@ int tpl_getline_nb(char **lineptr, size_t *n, query *q, FILE *fp, stream *str)
 			str->srclen = got;
 		}
 
+		errno = 0;
+
 		if (sock_take_line(lineptr, n, &pos, str))
 			break;
+
+		if (errno == ENOMEM)
+			return -1;
 	}
 
 	if (!pos)

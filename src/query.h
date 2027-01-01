@@ -96,8 +96,13 @@ void free_alarms(alarm_entry *e);
 void drop_alarms(query *q);
 void enter_alarms(query *e);
 void leave_alarms(query *e);
-bool copy_text(cell *d, const cell *c, bool as_string);
-bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
+MUST_CHECK bool copy_text(cell *d, const cell *c, bool as_string);
+MUST_CHECK bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
+bool unify_text(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n, bool as_string);
+bool unify_sb(query *q, cell *p, pl_ctx p_ctx, stringbuf *sb, bool as_string);
+#define SB_unify(q,p,p_ctx,pr,as_string) unify_sb(q, p, p_ctx, &pr##_buf, as_string)
+MUST_CHECK bool make_chars(cell *d, const char *s, size_t n);
+bool unify_chars(query *q, cell *p, pl_ctx p_ctx, const char *s, size_t n);
 void check_pressure(query *q);
 void check_stack_limit(query *q);
 #define NO_STACK_LIMIT SIZE_MAX
@@ -145,7 +150,6 @@ bool is_control_pair(const cell *c);
 void bind_goal(query *q, module *m, cell *p1);
 bool call_check(query *q, cell *tmp2, bool *status, bool calln);
 bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status);
-bool make_slice(query *q, cell *d, const cell *orig, size_t off, size_t n);
 bool match_head(query *q);
 bool check_frame(query *q, unsigned max_vars);
 
@@ -239,6 +243,8 @@ void engine_discard(query *q, int n);
 // Release a stream slot handed out by new_stream() but never finished
 // being built - see the comment on the definition in bif_streams.c.
 void unwind_stream(query *q, int n);
+bool add_alias(stream *str, char *name);
+bool name_stream(query *q, int n, char *filename, char *mode);
 bool is_text_encoding(query *q, const cell *c);
 bool throw_stream_gone(query *q, stream *str);
 bool begin_capture(query *q, stream *str);

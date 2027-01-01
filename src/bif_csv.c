@@ -53,6 +53,27 @@ static bool make_csv_bigint(query *q, cell *tmpc, const char *src)
 	return true;
 }
 
+// A field's text, held by a fresh variable
+
+static bool make_csv_text(query *q, cell *tmpc, const char *src, size_t len, bool as_string)
+{
+	if (as_string && !len) {
+		make_atom(tmpc, g_nil_s);
+		return true;
+	}
+
+	int vnbr = create_vars(q, 1);
+
+	if ((vnbr == -1) || !(as_string ? make_stringn(tmpc, src, len) : make_cstringn(tmpc, src, len)))
+		return false;
+
+	cell tmp;
+	make_ref(&tmp, vnbr, q->st.cur_ctx);
+	unify(q, tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
+	unshare_cell(tmpc);
+	return true;
+}
+
 bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *p2, pl_ctx p2_ctx)
 {
 	bool quoted = false, was_quoted = false, first = true, was_sep = false, unterminated = false;
@@ -137,7 +158,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 
 		cell tmpc = {0};
 		int dots = 0, bad = 0, digits = 0;
-		bool num = params->numbers && !was_quoted;
+		bool num = params->numbers && !was_quoted && !SB_oom(pr);
 
 		if (num && !was_quoted) {
 			const char *tmp_src = SB_cstr(pr);
@@ -169,27 +190,9 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 			else if (errno != ERANGE)
 				make_int(&tmpc, v);
 			else
-				CHECKED(make_csv_bigint(q, &tmpc, SB_cstr(pr)));
-		} else if (params->use_strings) {
-			if (SB_strlen(pr)) {
-				cell tmp;
-				int vnbr = create_vars(q, 1);
-				CHECKED(vnbr != -1);
-				make_ref(&tmp, vnbr, q->st.cur_ctx);
-				CHECKED(make_stringn(&tmpc, SB_cstr(pr), SB_strlen(pr)));
-				unify(q, &tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
-				unshare_cell(&tmpc);
-			} else
-				make_atom(&tmpc, g_nil_s);
-		} else {
-			cell tmp;
-			int vnbr = create_vars(q, 1);
-			CHECKED(vnbr != -1);
-			make_ref(&tmp, vnbr, q->st.cur_ctx);
-			CHECKED(make_cstringn(&tmpc, SB_cstr(pr), SB_strlen(pr)));
-			unify(q, &tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmpc);
-		}
+				CHECKED(make_csv_bigint(q, &tmpc, SB_cstr(pr)), SB_free(pr));
+		} else
+			CHECKED(!SB_oom(pr) && make_csv_text(q, &tmpc, SB_cstr(pr), SB_strlen(pr), params->use_strings), SB_free(pr));
 
 		chars = 0;
 
@@ -209,7 +212,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 
 		args++;
 		quoted = was_quoted = false;
-		SB_init(pr);
+		SB_free(pr);
 
 		if (params->trim) {
 			while (is_space_utf8(peek_char_utf8(src)))
@@ -219,27 +222,7 @@ bool do_parse_csv_line(query *q, parser *p, csv *params, const char *src, cell *
 
 	if ((was_sep && !params->trim) || unterminated) {
 		cell tmpc;
-
-		if (params->use_strings) {
-			if (SB_strlen(pr)) {
-				cell tmp;
-				int vnbr = create_vars(q, 1);
-				CHECKED(vnbr != -1);
-				make_ref(&tmp, vnbr, q->st.cur_ctx);
-				CHECKED(make_stringn(&tmpc, SB_cstr(pr), SB_strlen(pr)));
-				unify(q, &tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
-				unshare_cell(&tmpc);
-			} else
-				make_atom(&tmpc, g_nil_s);
-		} else {
-			cell tmp;
-			int vnbr = create_vars(q, 1);
-			CHECKED(vnbr != -1);
-			make_ref(&tmp, vnbr, q->st.cur_ctx);
-			CHECKED(make_cstringn(&tmpc, SB_cstr(pr), SB_strlen(pr)));
-			unify(q, &tmpc, q->st.cur_ctx, &tmp, q->st.cur_ctx);
-			unshare_cell(&tmpc);
-		}
+		CHECKED(!SB_oom(pr) && make_csv_text(q, &tmpc, SB_cstr(pr), SB_strlen(pr), params->use_strings), SB_free(pr));
 
 		if (first) {
 			if (params->functor)

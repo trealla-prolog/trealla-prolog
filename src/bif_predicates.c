@@ -687,13 +687,8 @@ static bool bif_iso_atom_chars_2(query *q)
 	if (is_var(p2) && !C_STRLEN(q, p1))
 		return unify(q, p2, p2_ctx, make_nil(), q->st.cur_ctx);
 
-	if (is_var(p2)) {
-		cell tmp;
-		make_stringn(&tmp, C_STR(q, p1), C_STRLEN(q, p1));
-		bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
-	}
+	if (is_var(p2))
+		return unify_text(q, p2, p2_ctx, C_STR(q, p1), C_STRLEN(q, p1), true);
 
 	// An atom's text is UTF-8, and read up to its NUL. So a byte string, each byte of it a character, is encoded, and a slice
 	// of a mapped file copied: T =.. [A,1] made a functor named after all the rest of the file.
@@ -774,12 +769,7 @@ static bool bif_iso_atom_chars_2(query *q)
 			return throw_error(q, p2, p2_ctx, "type_error", "list");
 		}					// rejects improper lists first
 
-		cell tmp;
-		make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-		SB_free(pr);
-		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return SB_unify(q, p1, p1_ctx, pr, false);
 	}
 
 	const char *src = C_STR(q, p1);
@@ -948,11 +938,8 @@ static bool bif_iso_number_chars_2(query *q)
 	q->ignore_ops = false;
 	q->quoted = 0;
 	CHECKED(buf);
-	cell tmp;
-	make_string(&tmp, buf);
+	bool ok = unify_text(q, p2, p2_ctx, buf, strlen(buf), true);
 	TPL_free(buf);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -1044,18 +1031,13 @@ static bool bif_iso_atom_codes_2(query *q)
 			return throw_error(q, p2, p2_ctx, "type_error", "list");
 		}					// rejects improper lists first
 
-		cell tmp;
-		make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-		SB_free(pr);
-		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return SB_unify(q, p1, p1_ctx, pr, false);
 	}
 
 	cell tmp;
 
 	if (is_iso_atom(p1) || !is_codes(p1)) {
-		make_stringn(&tmp, C_STR(q, p1), C_STRLEN(q, p1));
+		CHECKED(make_stringn(&tmp, C_STR(q, p1), C_STRLEN(q, p1)));
 	} else {
 		tmp = *p1;
 		share_cell(&tmp);
@@ -1082,9 +1064,9 @@ static bool text_list_string(query *q, cell *p, pl_ctx p_ctx, const char *type, 
 
 	char *src = chars_list_to_string(q, p, p_ctx);
 	CHECKED(src);
-	bool ok = make_stringn(tmp, src, n);		// not to its first NUL
+	CHECKED(make_stringn(tmp, src, n), TPL_free(src));		// not to its first NUL
 	TPL_free(src);
-	return ok;
+	return true;
 }
 
 static bool do_string_codes(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
@@ -1180,18 +1162,13 @@ static bool do_string_codes(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 			return throw_error(q, p2, p2_ctx, "type_error", "list");
 		}					// rejects improper lists first
 
-		cell tmp;
-		make_stringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-		SB_free(pr);
-		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return SB_unify(q, p1, p1_ctx, pr, true);
 	}
 
 	cell tmp;
 
 	if (is_iso_atom(p1) || !is_codes(p1)) {
-		make_stringn(&tmp, C_STR(q, p1), C_STRLEN(q, p1));
+		CHECKED(make_stringn(&tmp, C_STR(q, p1), C_STRLEN(q, p1)));
 	} else {
 		tmp = *p1;
 		share_cell(&tmp);
@@ -1332,12 +1309,7 @@ static bool bif_hex_bytes_2(query *q)
 			return throw_error(q, p2, p2_ctx, "type_error", "list");
 		}
 
-		cell tmp;
-		make_string(&tmp, SB_cstr(pr));
-		SB_free(pr);
-		bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return SB_unify(q, p1, p1_ctx, pr, true);
 	}
 
 	PROLOG_LIST_HANDLER(p1);
@@ -1546,7 +1518,7 @@ static bool bif_iso_number_codes_2(query *q)
 	q->quoted = 0;
 	CHECKED(buf);
 	cell tmp;
-	make_string(&tmp, buf);
+	CHECKED(make_string(&tmp, buf), TPL_free(buf));
 	tmp.flags |= FLAG_CSTR_CODES;
 	TPL_free(buf);
 	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
@@ -1927,12 +1899,7 @@ static bool bif_iso_atom_concat_3(query *q)
 		SB(pr);
 		SB_strcatn(pr, C_STR(q, p1), C_STRLEN(q, p1));
 		SB_strcatn(pr, C_STR(q, p2), C_STRLEN(q, p2));
-		cell tmp;
-		make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-		SB_free(pr);
-		bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return SB_unify(q, p3, p3_ctx, pr, false);
 	}
 
 	if (is_var(p1)) {
@@ -3171,29 +3138,19 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		if (g_avc >= g_ac)
 			return unify(q, p2, p2_ctx, make_nil(), q->st.cur_ctx);
 
-		int i = g_avc;
-		cell tmp;
-		make_string(&tmp, g_av[i++]);
-		allocate_list(q, &tmp);
+		CHECKED(init_tmp_heap(q));
 
-		while (i < g_ac) {
-			make_string(&tmp, g_av[i++]);
-			append_list(q, &tmp);
-		}
+		for (int i = g_avc; i < g_ac; i++)
+			append_text(q, g_av[i], strlen(g_av[i]), true);
 
 		cell *l = end_list_made(q);
 		CHECKED(l);
 		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "raw_argv")) {
-		int i = 0;
-		cell tmp;
-		make_string(&tmp, g_argv[i++]);
-		allocate_list(q, &tmp);
+		CHECKED(init_tmp_heap(q));
 
-		while (i < g_argvc) {
-			make_string(&tmp, g_argv[i++]);
-			append_list(q, &tmp);
-		}
+		for (int i = 0; i < g_argvc; i++)
+			append_text(q, g_argv[i], strlen(g_argv[i]), true);
 
 		cell *l = end_list_made(q);
 		CHECKED(l);
@@ -3789,13 +3746,15 @@ static bool bif_source_info_2(query *q)
 		cell tmp[8];
 		make_instr(tmp+0, g_dot_s, NULL, 2, 7);
 		make_instr(tmp+1, new_atom(q->pl, "filename"), NULL, 1, 1);
-		make_cstring(tmp+2, r->filename);
+		q->oom |= !make_cstring(tmp+2, r->filename);
 		make_instr(tmp+3, g_dot_s, NULL, 2, 4);
 		make_instr(tmp+4, new_atom(q->pl, "lines"), NULL, 2, 2);
 		make_uint(tmp+5, r->line_num_start);
 		make_uint(tmp+6, r->line_num_end);
 		make_atom(tmp+7, g_nil_s);
-		append_list(q, tmp);
+
+		if (!append_list(q, tmp))
+			unshare_cell(tmp+2);
 	}
 
 	cell *l = end_list_made(q);
@@ -4527,30 +4486,16 @@ static bool bif_split_4(query *q)
 		ptr = next;
 
 	if (ptr < end) {
-		cell tmp;
-
-		if (ptr != start)
-			make_stringn(&tmp, start, ptr-start);
-		else
-			make_atom(&tmp, g_nil_s);
-
-		if (!unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx)) {
-			unshare_cell(&tmp);
-			return false;
-		}
-
-		unshare_cell(&tmp);
+		cell head, tail;
+		CHECKED(make_chars(&head, start, ptr - start));
 
 		while ((next < end) && isspace((unsigned char)*next))
 			next++;
 
-		if (next < end)
-			make_stringn(&tmp, next, end - next);
-		else
-			make_atom(&tmp, g_nil_s);
-
-		bool ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
+		CHECKED(make_chars(&tail, next, end - next), unshare_cell(&head));
+		bool ok = unify(q, p3, p3_ctx, &head, q->st.cur_ctx) && unify(q, p4, p4_ctx, &tail, q->st.cur_ctx);
+		unshare_cell(&head);
+		unshare_cell(&tail);
 		return ok;
 	}
 
@@ -5221,21 +5166,15 @@ static bool bif_sys_skip_max_list_4(query *q)
 	pl_ctx c_ctx = p3_ctx;
 	cell tmp = {0};
 	cell *c = skip_max_list(q, p3, &c_ctx, max, &skip, &tmp);
-
-	if (!c) {
-		c_ctx = p3_ctx;
-		c = p3;
-	}
-
-	bool ok = unify(q, p4, p4_ctx, c, c_ctx);
-
-	if (ok != true)
-		return ok;
-
-
+	CHECKED(c);
+	const bool no_list = !is_iso_list_or_nil(c) && !(is_cstring(c) && !strcmp(C_STR(q,c), "[]")) && !is_var(c);
+	const bool ok = unify(q, p4, p4_ctx, c, c_ctx);
 	unshare_cell(&tmp);
 
-	if (!is_iso_list_or_nil(c) && !(is_cstring(c) && !strcmp(C_STR(q,c), "[]")) && !is_var(c)) {
+	if (!ok)
+		return false;
+
+	if (no_list) {
 		make_int(&tmp, -1);
 		unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 	}
@@ -5530,7 +5469,7 @@ static bool bif_crypto_n_random_bytes_2(query *q)
 
 #define SHA_PUT(pr, ch, octet, err) {				\
 	if (!(octet))									\
-		SB_putchar(pr, ch)							\
+		SB_putchar(pr, ch);							\
 	else if (((ch) < 0) || ((ch) > 255))			\
 		err = "representation_error";				\
 	else {											\
@@ -5685,7 +5624,7 @@ static bool sha_text(query *q, cell *p1, pl_ctx p1_ctx, bool octet, char **out, 
 	}
 
 	*outlen = SB_strlen(pr);
-	*out = TPL_malloc(*outlen + 1);
+	*out = SB_oom(pr) ? NULL : TPL_malloc(*outlen + 1);
 
 	if (*out)
 		memcpy(*out, SB_cstr(pr), *outlen);
@@ -5853,17 +5792,7 @@ static bool bif_hash_atom_2(query *q)
 			: throw_error(q, p1, p1_ctx, "type_error", "list");
 	}
 
-	cell tmp;
-
-	if (!make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr))) {
-		SB_free(pr);
-		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-	}
-
-	SB_free(pr);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return SB_unify(q, p2, p2_ctx, pr, false);
 }
 
 #if TPL_FEATURE_TLS
@@ -5915,7 +5844,7 @@ static const char *hmac_key(query *q, cell *k, pl_ctx k_ctx, char **key, size_t 
 	}
 
 	*keylen = SB_strlen(pr);
-	*key = TPL_malloc(*keylen + 1);	// a key of no bytes is still a key
+	*key = SB_oom(pr) ? NULL : TPL_malloc(*keylen + 1);	// a key of no bytes is still a key
 
 	if (*key)
 		memcpy(*key, SB_cstr(pr), *keylen);
@@ -6062,11 +5991,7 @@ static bool unify_digest(query *q, cell *p, pl_ctx p_ctx, const unsigned char *d
 	for (size_t i = 0; i < n; i++)
 		snprintf(hex+(i*2), 3, "%02x", digest[i]);
 
-	cell tmp;
-	make_string(&tmp, hex);
-	bool ok = unify(q, p, p_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p, p_ctx, hex, strlen(hex), true);
 }
 
 // crypto_data_hash(+Data, -Hash, +Options): Hash is the digest as a string of lowercase hex. Data is an atom, a
@@ -6425,7 +6350,7 @@ static bool bif_crypto_open_hash_stream_3(query *q)
 
 	if (n < 0) {
 		hash_context_free(h);
-		return throw_error(q, pstr, pstr_ctx, "resource_error", "too_many_streams");
+		return throw_error(q, pstr, pstr_ctx, "resource_error", n == -2 ? "memory" : "too_many_streams");
 	}
 
 	cell tmp;
@@ -8170,11 +8095,8 @@ static int do_b64encode_2(query *q, const char *str, size_t len, cell *p2, pl_ct
 		}
 	}
 
-	cell tmp;						// unbound, or a partial list to unify with
-	make_stringn(&tmp, dstbuf, n);
+	bool ok = unify_text(q, p2, p2_ctx, dstbuf, n, true);	// unbound, or a partial list to unify with
 	TPL_free(dstbuf);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8189,11 +8111,8 @@ static int do_b64decode_2(query *q, cell *p1, pl_ctx p1_ctx, const char *str, si
 		return false;
 	}
 
-	cell tmp;
-	make_stringn(&tmp, dstbuf, n);
+	bool ok = unify_text(q, p1, p1_ctx, dstbuf, n, true);
 	TPL_free(dstbuf);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8283,16 +8202,8 @@ static bool do_urlencode_2(query *q)
 	char *dstbuf = TPL_malloc((len*3)+1);	// URL's can increase length x3
 	CHECKED(dstbuf);
 	url_encode(str, len, dstbuf, (len*3)+1);
-	cell tmp;
-
-	if (is_string(p1))
-		make_string(&tmp, dstbuf);
-	else
-		make_cstring(&tmp, dstbuf);
-
+	bool ok = unify_text(q, p2, p2_ctx, dstbuf, strlen(dstbuf), is_string(p1));
 	TPL_free(dstbuf);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8306,16 +8217,8 @@ static bool do_urldecode_2(query *q)
 	char *dstbuf = TPL_malloc(len+1);
 	CHECKED(dstbuf);
 	size_t n = url_decode(str, len, dstbuf);
-	cell tmp;
-
-	if (is_string(p2))
-		make_stringn(&tmp, dstbuf, n);
-	else
-		make_cstringn(&tmp, dstbuf, n);
-
+	bool ok = unify_text(q, p1, p1_ctx, dstbuf, n, is_string(p2));
 	TPL_free(dstbuf);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8348,11 +8251,8 @@ static bool bif_atom_lower_2(query *q)
 	}
 
 	*dst = '\0';
-	cell tmp;
-	make_cstringn(&tmp, tmps, dst - tmps);			// mapped, it need not be as long as the source
+	bool ok = unify_text(q, p2, p2_ctx, tmps, dst - tmps, false);
 	TPL_free(tmps);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8372,11 +8272,8 @@ static bool bif_atom_upper_2(query *q)
 	}
 
 	*dst = '\0';
-	cell tmp;
-	make_cstringn(&tmp, tmps, dst - tmps);			// mapped, it need not be as long as the source
+	bool ok = unify_text(q, p2, p2_ctx, tmps, dst - tmps, false);
 	TPL_free(tmps);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
@@ -8578,11 +8475,7 @@ static bool bif_uuid_1(query *q)
 	uuid_gen(q->pl, &u);
 	char tmpbuf[128];
 	uuid_to_buf(&u, tmpbuf, sizeof(tmpbuf));
-	cell tmp;
-	make_string(&tmp, tmpbuf);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return unify_text(q, p1, p1_ctx, tmpbuf, strlen(tmpbuf), true);
 }
 
 // A packed string joins as its text, as a string does in SWI, not written out as the list it also is.
@@ -8610,12 +8503,7 @@ static bool bif_atomic_concat_3(query *q)
 	SB_strcatn(pr, src2, n2);
 	TPL_free(src1);
 	TPL_free(src2);
-	cell tmp;
-	make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return SB_unify(q, p3, p3_ctx, pr, false);
 }
 
 // Split mode: Atom is bound and List isn't, so break Atom apart on
@@ -8658,9 +8546,7 @@ static bool do_atomic_list_concat_split(query *q, cell *p1, pl_ctx p1_ctx, cell 
 			}
 		}
 
-		cell tmp;
-		make_cstringn(&tmp, start, (ptr ? ptr : end) - start);
-		append_list(q, &tmp);
+		append_text(q, start, (ptr ? ptr : end) - start, false);
 
 		if (!ptr)
 			break;
@@ -8700,7 +8586,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 		}
 
 		const pl_ctx h_ctx = q->latest_ctx;
-		pack_text(q, &h, h_ctx);
+		CHECKED(pack_text(q, &h, h_ctx), SB_free(pr));
 
 		if (!is_atomic(h)) {
 			SB_free(pr);
@@ -8726,12 +8612,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 		}
 	}
 
-	cell tmp;
-	make_cstringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-	SB_free(pr);
-	bool ok = unify(q, p3, p3_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
+	return SB_unify(q, p3, p3_ctx, pr, false);
 }
 
 static bool bif_atomic_list_concat_2(query *q)
@@ -8808,32 +8689,25 @@ static bool bif_replace_4(query *q)
 		}
 	}
 
-	cell tmp;
-
-	if (SB_strlen(pr))
-		make_stringn(&tmp, SB_cstr(pr), SB_strlen(pr));
-	else
-		make_atom(&tmp, g_nil_s);
-
+	CHECKED(!SB_oom(pr), SB_free(pr));
+	bool ok = unify_chars(q, p4, p4_ctx, SB_cstr(pr), SB_strlen(pr));
 	SB_free(pr);
-	bool ok = unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
 	return ok;
 }
 
-static void load_properties(module *m);
+static bool load_properties(module *m);
 
 static bool bif_sys_load_properties_0(query *q)
 {
-	load_properties(q->st.m);
+	CHECKED(load_properties(q->st.m));
 	return true;
 }
 
-static void load_flags(query *q);
+static bool load_flags(query *q);
 
 static bool bif_sys_load_flags_0(query *q)
 {
-	load_flags(q);
+	CHECKED(load_flags(q));
 	return true;
 }
 
@@ -9254,21 +9128,13 @@ static bool bif_char_type_2(query *q)
 		pl_ctx arg21_ctx = q->latest_ctx;
 		char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 		put_char_utf8(tmpbuf, towlower(ch));
-		cell tmp;
-		make_string(&tmp, tmpbuf);
-		bool ok = unify(q, arg21, arg21_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return unify_text(q, arg21, arg21_ctx, tmpbuf, strlen(tmpbuf), true);
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "upper") && get_arity(p2)) {
 		cell *arg21 = deref(q, p2+1, p2_ctx);
 		pl_ctx arg21_ctx = q->latest_ctx;
 		char tmpbuf[MAX_BYTES_PER_CODEPOINT+1];
 		put_char_utf8(tmpbuf, towupper(ch));
-		cell tmp;
-		make_string(&tmp, tmpbuf);
-		bool ok = unify(q, arg21, arg21_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
+		return unify_text(q, arg21, arg21_ctx, tmpbuf, strlen(tmpbuf), true);
 	} else if (!CMP_STRING_TO_CSTR(q, p2, "graphic"))
 		return is_graphic_ch(ch);
 	else if (!CMP_STRING_TO_CSTR(q, p2, "graphic_token"))
@@ -9552,6 +9418,7 @@ static bool bif_string_concat_3(query *q)
 	if (is_var(p3)) {
 		SB_strcatn(pr, s1, len1);
 		SB_strcatn(pr, s2, len2);
+		CHECKED(!SB_oom(pr), SB_free(pr), TPL_free(buf1), TPL_free(buf2));
 		c = p3; c_ctx = p3_ctx; s = SB_cstr(pr); len = SB_strlen(pr);
 	} else if (is_var(p1) && is_var(p2))
 		ok = do_concat_split(q, p1, p1_ctx, p2, p2_ctx, p3, s3, len3, true);
@@ -10339,10 +10206,7 @@ bool bif_sys_make_string_2(query *q)
 
 	char *src = chars_list_to_string(q, p1, p1_ctx);
 	CHECKED(src);
-	cell tmp;
-	make_stringn(&tmp, src, len);
-	bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
+	bool ok = unify_text(q, p2, p2_ctx, src, len, true);
 	TPL_free(src);
 	return ok;
 }
@@ -10565,10 +10429,10 @@ void format_template(module *m, char *tmpbuf, size_t buflen, const char *name, u
 	dst += snprintf(dst, buflen-(dst-tmpbuf), ", %s, (%s))).\n", function?"function":"predicate", tmpbuf2);
 }
 
-static void load_properties(module *m)
+static bool load_properties(module *m)
 {
 	if (m->loaded_properties)
-		return;
+		return true;
 
 	m->loaded_properties = true;
 	SB_alloc(pr, 1024*64);
@@ -10877,28 +10741,31 @@ static void load_properties(module *m)
 		format_template(m, tmpbuf, sizeof(tmpbuf), ptr->name, ptr->arity, ptr, ptr->evaluable?true:false, true); SB_strcat(pr, tmpbuf);
  	}
 
-	parser *p = parser_create(m);
+	parser *p = SB_oom(pr) ? NULL : parser_create(m);
 
 	if (!p) {
 		SB_free(pr);
-		return;
+		m->loaded_properties = false;
+		return false;
 	}
 
 	p->srcptr = SB_cstr(pr);
 	p->is_consulting = true;
 	tokenize(p, false, false);
+	m->loaded_properties = !p->error;
 	parser_destroy(p);
 	SB_free(pr);
+	return m->loaded_properties;
 }
 
-static void load_flags(query *q)
+static bool load_flags(query *q)
 {
 	cell tmp;
 	make_atom(&tmp, new_atom(q->pl, "$current_prolog_flag"));
 	set_arity(&tmp, 2);
 
 	if (do_abolish(q, &tmp, &tmp, false) != true)
-		return;
+		return true;
 
 	module *m = running_module(q);
 	SB_alloc(pr, 1024*8);
@@ -10958,18 +10825,20 @@ static void load_flags(query *q)
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, %s).\n", "integer_rounding_function", "toward_zero");
 	SB_sprintf(pr, "'$current_prolog_flag'(%s, [max_depth(%u),quoted(%s),double_quotes(%s)]).\n", "answer_write_options", (unsigned)q->pl->def_max_depth, q->pl->def_quoted?"true":"false", q->pl->def_double_quotes?"true":"false");
 
-	parser *p = parser_create(m->pl->user_m);
+	parser *p = SB_oom(pr) ? NULL : parser_create(m->pl->user_m);
 
 	if (!p) {
 		SB_free(pr);
-		return;
+		return false;
 	}
 
 	p->srcptr = SB_cstr(pr);
 	p->is_consulting = true;
 	tokenize(p, false, false);
+	const bool ok = !p->error;
 	parser_destroy(p);
 	SB_free(pr);
+	return ok;
 }
 
 static void append_op(void *ctx, const op_table *ptr)

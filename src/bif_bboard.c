@@ -1028,13 +1028,13 @@ static bool gvar_put(query *q, const char *keystr, cell *p2, pl_ctx p2_ctx, bool
 			return throw_error(q, p2, p2_ctx, "resource_error", "memory");
 		}
 
-		sl_set(s->sl, key, g);			// on top of what it shadows
+		CHECKED(sl_set(s->sl, key, g), gvar_free(key, g, NULL));			// on top of what it shadows
 		pin_refs(q, val, val->num_cells, 0);
 	} else {
 		while (sl_del(s->sl, key))
 			;
 
-		sl_app(s->sl, key, g);
+		CHECKED(sl_app(s->sl, key, g), gvar_free(key, g, NULL));
 	}
 
 	return true;

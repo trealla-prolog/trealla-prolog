@@ -26,6 +26,22 @@ typedef struct {
 	bool oom;				// A try-append hit a failed allocation
 } stringbuf;
 
+static inline void sb_init(stringbuf *sb)
+{
+	sb->buf_size = sizeof(sb->tmpbuf);
+	sb->buf = sb->dst = sb->tmpbuf;
+	sb->oom = false;
+	sb->tmpbuf[0] = '\0';
+}
+
+static inline void sb_free(stringbuf *sb)
+{
+	if (sb->buf != sb->tmpbuf)
+		TPL_free(sb->buf);
+
+	sb_init(sb);
+}
+
 static inline bool sb_try_grow(stringbuf *sb, size_t len)
 {
 	size_t offset = sb->dst - sb->buf;
@@ -91,42 +107,27 @@ static inline bool sb_try_putchar(stringbuf *sb, int ch)
 	return true;
 }
 
+// A copy of its text, to be freed, in place of the buffer: NULL if there was no memory for either
+
+static inline char *sb_detach(stringbuf *sb)
+{
+	const size_t len = sb->dst - sb->buf;
+	char *dst = sb->oom ? NULL : TPL_malloc(len + 1);
+
+	if (dst) {
+		memcpy(dst, sb->buf, len);
+		dst[len] = '\0';
+	}
+
+	sb_free(sb);
+	return dst;
+}
+
+#define SB_detach(pr) sb_detach(&pr##_buf)
+
 #define SB(pr) stringbuf pr##_buf; SB_init(pr);
 
-#define SB_init(pr) {											\
-	pr##_buf.buf_size = sizeof(pr##_buf.tmpbuf);				\
-	pr##_buf.buf = pr##_buf.tmpbuf;								\
-	pr##_buf.dst = pr##_buf.buf;								\
-	pr##_buf.oom = false;										\
-	if (pr##_buf.buf) pr##_buf.dst[0] = '\0';					\
-}
-
-#define SB_alloc(pr,len) stringbuf pr##_buf; 					\
-	pr##_buf.buf_size = len;									\
-	pr##_buf.buf = TPL_malloc((len)+1024+1);								\
-	ENSURE(pr##_buf.buf);										\
-	pr##_buf.dst = pr##_buf.buf;								\
-	pr##_buf.oom = false;										\
-	*pr##_buf.dst = '\0';
-
-// Compared as sizes, not as dst + len against the end: on 32-bit x86 the stack sits under 4GB, so with tmpbuf
-// there dst + len wrapped for a long len, the check passed, and the memcpy ran over the stack.
-
-#define SB_check(pr,len) {												\
-	size_t sb_need_ = (len);											\
-	size_t offset = SB_strlen(pr);										\
-	if (sb_need_ >= pr##_buf.buf_size - offset) {						\
-		if (pr##_buf.buf != pr##_buf.tmpbuf) {							\
-			pr##_buf.buf = TPL_realloc(pr##_buf.buf, pr##_buf.buf_size += (sb_need_ + 1024));	\
-			ENSURE(pr##_buf.buf);										\
-		} else {														\
-			pr##_buf.buf = TPL_malloc(pr##_buf.buf_size += (sb_need_ + 1024));	\
-			ENSURE(pr##_buf.buf);										\
-			memcpy(pr##_buf.buf, pr##_buf.tmpbuf, offset+1);			\
-		}																\
-		pr##_buf.dst = pr##_buf.buf + offset;							\
-	}																	\
-}
+#define SB_alloc(pr,len) SB(pr) sb_try_grow(&pr##_buf, len);
 
 #define SB_strlen(pr) (pr##_buf.dst - pr##_buf.buf)
 #define SB_strlen_utf8(pr) strlen_utf8(pr##_buf.buf)
@@ -165,63 +166,35 @@ static inline bool sb_try_putchar(stringbuf *sb, int ch)
 	}															\
 }
 
+// An append with no room for it is dropped and SB_oom() is then true, so look there before the text is used
+
 #define SB_strcpy(pr,s) {										\
-	size_t len = strlen(s);										\
-	SB_check(pr, len);											\
 	pr##_buf.dst = pr##_buf.buf;								\
-	SB_strcatn(pr,s,len);										\
+	SB_strcat(pr, s);											\
 }
 
-#define SB_strcpy_and_free(pr,s) {								\
-	char *s2 = (s);												\
-	if (s2) {													\
-		SB_strcpy(pr, s2);										\
-		TPL_free(s2);												\
-	}															\
-}
+#define SB_strcat(pr,s) (void)sb_try_strcat(&pr##_buf, s)
+#define SB_strcatn(pr,s,len) (void)sb_try_strcatn(&pr##_buf, s, len)
+#define SB_fwrite(pr,s,len) (void)sb_try_strcatn(&pr##_buf, s, len)
+#define SB_putchar(pr,ch) (void)sb_try_putchar(&pr##_buf, ch)
 
-#define SB_strcat(pr,s) SB_strcatn(pr,s,strlen(s))
-
-#define SB_strcatn(pr,s,len) {									\
-	SB_check(pr, len);											\
-	memcpy(pr##_buf.dst, s, len);								\
-	pr##_buf.dst += len;										\
-	*pr##_buf.dst = '\0';										\
-}
+// NULL is a text there was no memory for
 
 #define SB_strcat_and_free(pr,s) {								\
-	char *s2 = (s);												\
-	if (s2) {													\
-		SB_strcat(pr, s2);										\
-		TPL_free(s2);												\
-	}															\
-}
-
-#define SB_fwrite(pr,ptr,buf_size) {							\
-	size_t len = buf_size;										\
-	SB_check(pr, len);											\
-	memcpy(pr##_buf.dst, ptr, len);								\
-	pr##_buf.dst += len;										\
-	*pr##_buf.dst = '\0';										\
+	char *s2_ = (s);											\
+	if (s2_) {													\
+		SB_strcat(pr, s2_);										\
+		TPL_free(s2_);											\
+	} else														\
+		pr##_buf.oom = true;									\
 }
 
 #define SB_sprintf(pr,fmt,...) {								\
 	size_t len = snprintf(NULL, 0, fmt, __VA_ARGS__);			\
-	SB_check(pr, len);											\
-	snprintf(pr##_buf.dst, (pr##_buf.buf_size-(pr##_buf.dst-pr##_buf.buf))+1, fmt, __VA_ARGS__);\
-	pr##_buf.dst += len;										\
-	*pr##_buf.dst = '\0';										\
-}
-
-#define SB_ungetchar(pr) {										\
-	SB_check(pr, 6);											\
-	if (pr##_buf.dst != pr##_buf.buf) pr##_buf.dst--;			\
-}
-
-#define SB_putchar(pr,ch) {										\
-	SB_check(pr, MAX_BYTES_PER_CODEPOINT+1);											\
-	pr##_buf.dst += put_char_utf8(pr##_buf.dst, ch);			\
-	*pr##_buf.dst = '\0'; 										\
+	if (sb_try_grow(&pr##_buf, len)) {							\
+		snprintf(pr##_buf.dst, len+1, fmt, __VA_ARGS__);		\
+		pr##_buf.dst += len;									\
+	}															\
 }
 
 // Drop everything past an offset taken earlier with SB_strlen()...
@@ -240,8 +213,5 @@ static inline bool sb_try_putchar(stringbuf *sb, int ch)
 #define SB_cstr(pr) (const char*) pr##_buf.buf ? pr##_buf.buf : ""
 #define SB_strcmp(pr,s) strcmp(pr##_buf.buf?pr##_buf.buf:"", s)
 
-#define SB_free(pr) {											\
-	if (pr##_buf.buf != pr##_buf.tmpbuf)						\
-		TPL_free(pr##_buf.buf);										\
-	SB_init(pr);												\
-}
+#define SB_init(pr) sb_init(&pr##_buf)
+#define SB_free(pr) sb_free(&pr##_buf)

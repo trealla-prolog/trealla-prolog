@@ -1881,6 +1881,7 @@ module *load_library(module *m, const library *lib)
 	src[*lib->len] = '\0';
 	SB(s1);
 	SB_sprintf(s1, "library/%s", lib->name);
+	ENSURE(!SB_oom(s1));
 	load *l = load_begin(m, SB_cstr(s1), true, NULL);
 	module *m2 = m;
 
@@ -2124,6 +2125,7 @@ static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicat
 	SB(imp);
 	SB_sprintf(imp, "imported_from('%s')", mname);
 	TPL_free(mname);
+	ENSURE(!SB_oom(imp));
 	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(imp));
 	SB_free(imp);
 
@@ -2153,6 +2155,7 @@ static bool do_import_predicate(module *cur_m, uint32_t mid, module *m, predicat
 	}
 
 	SB_strcat(pr, "))");
+	ENSURE(!SB_oom(pr));
 	push_property(cur_m, C_STR(m, as), get_arity(as), SB_cstr(pr));
 	SB_free(pr);
 	prolog_unlock_mod(cur_m->pl, cur_m);
@@ -4875,6 +4878,7 @@ static void run_initialization_goals(parser *p)
 	SB(src);
 	SB_sprintf(src, "sys_forall('%s':retract('$directive'(%u, __G_)), (once(__G_); format('Error: ~w~n', [__G_])))", name, p->load->id);
 	TPL_free(name);
+	ENSURE(!SB_oom(src));
 	const char *save_source = g_load_source, *save_file = g_load_file;
 	const module *save_module = g_load_module;
 	g_load_source = g_load_file = NULL;

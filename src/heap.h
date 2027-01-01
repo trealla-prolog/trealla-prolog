@@ -49,6 +49,8 @@ cell *allocate_list(query *q, const cell *c);
 cell *append_list(query *q, const cell *c);
 cell *end_list(query *q);
 cell *end_list_made(query *q);
+void append_text(query *q, const char *s, size_t n, bool as_string);
+MUST_CHECK bool append_list_made(query *q, cell *c);
 void abandon_list_made(query *q);
 
 cell *init_tmp_heap(query *q);
@@ -58,7 +60,7 @@ cell *init_tmp_heap(query *q);
 cell *alloc_heap(query *q, unsigned num_cells);
 bool end_text(query *q, cell **pp);
 bool plain_text(query *q, cell **pp);
-void pack_text(query *q, cell **pp, pl_ctx p_ctx);
+MUST_CHECK bool pack_text(query *q, cell **pp, pl_ctx p_ctx);
 cell *clone_term_to_heap(query *q, cell *c, pl_ctx c_ctx);
 cell *copy_term_to_heap(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs);
 cell *copy_term_to_heap_with_replacement(query *q, cell *c, pl_ctx c_ctx, bool copy_attrs, cell *from, pl_ctx from_ctx, cell *to, pl_ctx to_ctx);

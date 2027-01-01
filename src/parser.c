@@ -26,10 +26,26 @@ bool is_graphic(int ch)
 		|| (ch == '~');
 }
 
+// Reports no memory for text being read, for which a term read by a goal throws: false
+
+static bool parser_oom(parser *p, const char *doing)
+{
+	if (!p->do_read_term)
+		fprintf(stderr, "Error: no memory, %s, %s:%d\n", doing, get_loaded(p->m, load_filename(p->m)), p->line_num);
+
+	p->error_desc = "memory";
+	p->error_type = "resource_error";
+	p->error = true;
+	return false;
+}
+
 char *slicedup(const char *s, size_t n)
 {
 	char *ptr = TPL_malloc(n+1);
-	ENSURE (ptr);
+
+	if (!ptr)
+		return NULL;
+
 	memcpy(ptr, s, n);
 	ptr[n] = '\0';
 	return ptr;
@@ -183,6 +199,8 @@ static void *make_string_internal(cell *c, const char *s, size_t n, size_t off)
 	return strb;
 }
 
+// With no memory for the text these are false, and d is an atom with nothing to release
+
 bool make_cstring(cell *d, const char *s)
 {
 	return make_cstringn(d, s, strlen(s));
@@ -208,7 +226,12 @@ bool make_cstringn(cell *d, const char *s, size_t n)
 	*d = (cell){0};
 	d->tag = TAG_CSTR;
 	d->num_cells = 1;
-	return make_string_internal(d, s, n, 0) != NULL;
+
+	if (make_string_internal(d, s, n, 0))
+		return true;
+
+	make_atom(d, g_empty_s);
+	return false;
 }
 
 bool make_stringn(cell *d, const char *s, size_t n)
@@ -223,7 +246,12 @@ bool make_stringn(cell *d, const char *s, size_t n)
 	d->flags = FLAG_CSTR_STRING;
 	d->num_cells = 1;
 	set_arity(d, 2);
-	return make_string_internal(d, s, n, 0) != NULL;
+
+	if (make_string_internal(d, s, n, 0))
+		return true;
+
+	make_atom(d, g_empty_s);
+	return false;
 }
 
 void make_atom(cell *tmp, pl_idx offset)
@@ -382,10 +410,8 @@ static bool make_room(parser *p, unsigned num)
 		// Sticky, so a caller that cannot report the failure itself still
 		// stops the parse rather than writing past the clause.
 
-		if (!cl) {
-			p->error = true;
-			return false;
-		}
+		if (!cl)
+			return parser_oom(p, "parsing term");
 
 		p->cl = cl;
 		p->cl->num_allocated_cells = num_cells;
@@ -614,7 +640,10 @@ char *relative_to(const char *basefile, const char *relfile)
 {
 	const char *sep = basefile ? last_dir_sep(basefile) : NULL;
 	char *tmpbuf = TPL_malloc((sep ? strlen(basefile) : 0) + strlen(relfile) + 1);
-	ENSURE(tmpbuf);
+
+	if (!tmpbuf)
+		return NULL;
+
 	char *ptr = tmpbuf;
 
 	if (sep && !is_absolute_path(relfile)) {
@@ -678,6 +707,11 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 	unsigned specifier;
 	char *spec = DUP_STRING(p, p2);
 
+	if (!spec) {
+		parser_oom(p, "setting op");
+		return;
+	}
+
 	if (!strcmp(spec, "fx"))
 		specifier = OP_FX;
 	else if (!strcmp(spec, "fy"))
@@ -708,6 +742,11 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 		if (is_atom(h)) {
 			char *name = DUP_STRING(p, h);
+
+			if (!name) {
+				parser_oom(p, "setting op");
+				return;
+			}
 
 			unsigned tmp_optype = 0;
 			unsigned tmp_pri = parser_search_op(p, name, &tmp_optype, get_arity(p3));
@@ -757,6 +796,12 @@ static void do_op(parser *p, cell *c, bool make_public, bool exported)
 
 	if (is_atom(p3) && !is_nil(p3)) {
 		char *name = DUP_STRING(p, p3);
+
+		if (!name) {
+			parser_oom(p, "setting op");
+			return;
+		}
+
 		unsigned tmp_optype = 0;
 		unsigned tmp_pri = parser_search_op(p, name, &tmp_optype, get_arity(p3));
 
@@ -1844,7 +1889,7 @@ static bool directive_term(parser *p, cell *c)
 
 			if (is_compound(h) && is_atom(h+1) && !strcmp(C_STR(p, h), "desc")) {
 				cell *arg = h + 1;
-				desc = DUP_STRING(p, arg);
+				ENSURE(desc = DUP_STRING(p, arg));
 			}
 
 			p2 = PROLOG_LIST_TAIL(p2);
@@ -1874,8 +1919,7 @@ static bool directive_term(parser *p, cell *c)
 			}
 
 			SB_strcat(sb, ")");
-			dst = TPL_strdup(SB_cstr(sb));
-			SB_free(sb);
+			dst = SB_detach(sb);
 		} else
 			dst = print_term_to_strbuf(&q, p1, p1_ctx, 0);
 
@@ -1922,6 +1966,11 @@ static bool directive_term(parser *p, cell *c)
 		const char *name = C_STR(p, p1);
 		char *filename = relative_to(loading_base(p->m), name);
 
+		if (!filename) {
+			parser_oom(p, "loading file");
+			return true;
+		}
+
 		if (!load_file(p->m, filename, true, false)) {
 			if (!p->do_read_term)
 				fprintf(stderr, "Error: not found: %s:%d\n", filename, p->line_num);
@@ -1942,6 +1991,12 @@ static bool directive_term(parser *p, cell *c)
 		unsigned save_line_nbr = p->line_num;
 		const char *name = C_STR(p, p1);
 		char *filename = relative_to(loading_base(p->m), name);
+
+		if (!filename) {
+			parser_oom(p, "loading file");
+			return true;
+		}
+
 		module *loaded_m = load_file(p->m, filename, false, false);
 
 		if (!loaded_m) {
@@ -2957,7 +3012,7 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 		query *q = query_create(p->m);
 
 		if (!q) {
-			p->error = true;
+			parser_oom(p, "parsing term");
 			return;
 		}
 
@@ -2968,7 +3023,7 @@ static void replace_double_bar(parser *p, pl_idx i, pl_idx last_idx)
 
 		if (!tmp) {
 			query_destroy(q);
-			p->error = true;
+			parser_oom(p, "parsing term");
 			return;
 		}
 
@@ -3097,18 +3152,14 @@ static bool reduce_buffers(parser *p, unsigned items, pl_idx cells)
 	if (items > p->reduce_max) {
 		reduce_item *tmp = TPL_realloc(p->reduce_items, sizeof(reduce_item) * items);
 
-		if (!tmp) {
-			p->error = true;
-			return false;
-		}
+		if (!tmp)
+			return parser_oom(p, "parsing term");
 
 		p->reduce_items = tmp;
 		unsigned *stack = TPL_realloc(p->reduce_stack, sizeof(unsigned) * 2 * items);
 
-		if (!stack) {
-			p->error = true;
-			return false;
-		}
+		if (!stack)
+			return parser_oom(p, "parsing term");
 
 		p->reduce_stack = stack;
 		p->reduce_max = items;
@@ -3117,10 +3168,8 @@ static bool reduce_buffers(parser *p, unsigned items, pl_idx cells)
 	if (cells > p->reduce_cells_max) {
 		cell *tmp = TPL_realloc(p->reduce_cells, sizeof(cell) * cells);
 
-		if (!tmp) {
-			p->error = true;
-			return false;
-		}
+		if (!tmp)
+			return parser_oom(p, "parsing term");
 
 		p->reduce_cells = tmp;
 		p->reduce_cells_max = cells;
@@ -3728,6 +3777,13 @@ static cell *goal_expansion_(parser *p, cell *goal)
 	SB(s);
 	SB_sprintf(s, "goal_expansion((%s),_TermOut), !.", dst);
 	TPL_free(dst);
+
+	if (SB_oom(s)) {
+		SB_free(s);
+		query_destroy(q);
+		parser_oom(p, "expanding goal");
+		return goal;
+	}
 
 	//DUMP_TERM("old", p->cl->cells, 0, 0);
 
@@ -4544,14 +4600,8 @@ static bool set_integer(parser *p, mp_int v2, bool neg)
 
 static bool number_oom(parser *p, const char **srcptr, const char *s)
 {
-	if (!p->do_read_term)
-		fprintf(stderr, "Error: no memory, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
-
-	p->error_desc = "memory";
-	p->error_type = "resource_error";
-	p->error = true;
 	*srcptr = s;
-	return false;
+	return parser_oom(p, "parsing number");
 }
 
 // strtod() for a float whose integer part has digit groups, from the digits read (the text may be in an earlier line)
@@ -4951,6 +5001,7 @@ inline static bool is_matching_pair(int ch, int next_ch, int lh, int rh)
 static ssize_t getline_interruptible(parser *p)
 {
 	ssize_t got;
+	errno = 0;
 
 	if (p->strm)
 		got = tpl_getline(&p->save_line, &p->n_line, p->q, p->strm);
@@ -4960,6 +5011,10 @@ static ssize_t getline_interruptible(parser *p)
 		got = tpl_getline_fp(&p->save_line, &p->n_line, p->fp);
 
 	p->line_len = got > 0 ? (size_t)got : 0;
+
+	if ((got == -1) && (errno == ENOMEM))
+		parser_oom(p, "reading line");
+
 	return got;
 }
 
@@ -5219,7 +5274,7 @@ const char *eat_continuation(const char* src)
 	return src;
 }
 
-bool get_token(parser *p, bool last_op, bool was_postfix)
+static bool get_token_(parser *p, bool last_op, bool was_postfix)
 {
 	if (p->error || !p->srcptr || !*p->srcptr)
 		return false;
@@ -5712,6 +5767,17 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 	return true;
 }
 
+bool get_token(parser *p, bool last_op, bool was_postfix)
+{
+	bool ok = get_token_(p, last_op, was_postfix);
+
+	if (!SB_oom(p->token))
+		return ok;
+
+	SB_free(p->token);
+	return p->error ? ok : parser_oom(p, "parsing token");
+}
+
 static bool process_term(parser *p, cell *p1)
 {
 	if (conditionals(p, p1))
@@ -5922,10 +5988,8 @@ static bool push_parse_frame(parser *p, const tok_frame *f)
 		unsigned max = p->frames_max ? p->frames_max * 2 : 16;
 		tok_frame *frames = TPL_realloc(p->frames, sizeof(tok_frame) * max);
 
-		if (!frames) {
-			p->error = true;
-			return false;
-		}
+		if (!frames)
+			return parser_oom(p, "parsing term");
 
 		p->frames = frames;
 		p->frames_max = max;
@@ -6812,7 +6876,12 @@ next_token:
 
 			if (!p->is_number_chars) {
 				c->val_off = known != ERR_IDX ? known : parser_atom(p, SB_cstr(p->token), true);
-				ENSURE(c->val_off != ERR_IDX);
+
+				if (c->val_off == ERR_IDX) {
+					c->val_off = g_empty_s;
+					parser_oom(p, "parsing term");
+					break;
+				}
 			}
 		} else {
 			c->tag = TAG_CSTR;
@@ -6831,8 +6900,11 @@ next_token:
 					set_arity(c, 2);
 				}
 
-				if (!p->is_number_chars)
-					make_string_internal(c, SB_cstr(p->token), toklen, 0);
+				if (!p->is_number_chars && !make_string_internal(c, SB_cstr(p->token), toklen, 0)) {
+					make_atom(c, g_empty_s);
+					parser_oom(p, "parsing term");
+					break;
+				}
 			}
 		}
 
