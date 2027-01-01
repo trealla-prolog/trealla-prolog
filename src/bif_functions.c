@@ -85,8 +85,7 @@ static bool accum_int(query *q)
 static bool accum_rat(query *q)
 {
 	if (!mp_int_compare_value(&q->tmp_irat.den, 1)) {
-		mp_int_copy(&q->tmp_irat.num, &q->tmp_ival);
-		return accum_int(q);
+		return (mp_int_copy(&q->tmp_irat.num, &q->tmp_ival) == MP_OK) && accum_int(q);
 	}
 
 	bigint *b = TPL_malloc(sizeof(bigint));
@@ -147,6 +146,7 @@ static pl_flt BIGINT_TO_DOUBLE(mpz_t *v)
 
 // The nearest double, rounded once with ties to even, as SWI's mpz_fdiv: a 54-bit quotient whose last bit is
 // a guard and whose remainder is a sticky bit. Converting each half and dividing rounded twice, one step off.
+// NaN is out of memory.
 
 static pl_flt RATIONAL_TO_DOUBLE(mpq_t *v)
 {
@@ -169,20 +169,17 @@ static pl_flt RATIONAL_TO_DOUBLE(mpq_t *v)
 
 	mpz_t a, b, qt, r;
 	mp_int_init(&a); mp_int_init(&b); mp_int_init(&qt); mp_int_init(&r);
-	mp_int_abs(&v->num, &a);
-	mp_int_copy(&v->den, &b);
 	long k = 54 - (bn - bd);			// a * 2^k / b lies in [2^53, 2^55)
-
-	if (k > 0)
-		mp_int_mul_pow2(&a, k, &a);
-	else if (k < 0)
-		mp_int_mul_pow2(&b, -k, &b);
-
-	mp_int_div(&a, &b, &qt, &r);
+	const bool ok = (mp_int_abs(&v->num, &a) == MP_OK) && (mp_int_copy(&v->den, &b) == MP_OK)
+		&& ((k <= 0) || (mp_int_mul_pow2(&a, k, &a) == MP_OK)) && ((k >= 0) || (mp_int_mul_pow2(&b, -k, &b) == MP_OK))
+		&& (mp_int_div(&a, &b, &qt, &r) == MP_OK);
 	bool sticky = mp_int_compare_zero(&r) != 0;
 	mp_usmall q54 = 0;
 	mp_int_to_uint(&qt, &q54);
 	mp_int_clear(&a); mp_int_clear(&b); mp_int_clear(&qt); mp_int_clear(&r);
+
+	if (!ok)
+		return NAN;
 
 	if (q54 >> 54) {
 		sticky |= q54 & 1;
@@ -216,7 +213,7 @@ static pl_flt RATIONAL_TO_DOUBLE(mpq_t *v)
 	return sign < 0 ? -d : d;
 }
 
-// A number as a double, false where a bigint or rational is too big for one
+// A number as a double, false where a bigint or rational is too big for one, or, with NaN for it, out of memory
 
 bool num_to_double(cell *c, pl_flt *d)
 {
@@ -229,7 +226,14 @@ bool num_to_double(cell *c, pl_flt *d)
 	else
 		*d = BIGINT_TO_DOUBLE(&c->val_bigint->ival);
 
-	return is_float(c) || !isinf(*d);
+	return is_float(c) || isfinite(*d);
+}
+
+// For a number num_to_double() refused, leaving d
+
+static bool throw_no_double(query *q, cell *c, pl_flt d)
+{
+	return isnan(d) ? throw_oom(q, c) : throw_error(q, c, q->st.cur_ctx, "evaluation_error", "float_overflow");
 }
 
 // Seconds for a wait, a rational's value and not its cell's pointer bits: NaN reads as 0 and the size is capped at
@@ -270,15 +274,14 @@ typedef mp_result (*mpz_op_t)(mp_int, mp_int, mp_int);
 typedef mp_result (*mpq_op_t)(mp_rat, mp_rat, mp_rat);
 typedef pl_flt (*flt_op_t)(pl_flt, pl_flt);
 
-// An integer operand as an mpz: a bigint's own, else a smallint's value set in tmp
+// An integer operand as an mpz: a bigint's own, else a smallint's value set in tmp. NULL is out of memory, as below
 
 static mp_int int_operand(cell *c, mpz_t *tmp)
 {
 	if (is_bigint(c))
 		return &c->val_bigint->ival;
 
-	mp_int_set_value(tmp, c->val_int);
-	return tmp;
+	return mp_int_set_value(tmp, c->val_int) == MP_OK ? tmp : NULL;
 }
 
 // An exact operand as an mpq: a rational's own, else an integer's value over 1 set in tmp
@@ -288,13 +291,8 @@ static mp_rat rat_operand(cell *c, mpq_t *tmp)
 	if (is_rational(c))
 		return &c->val_bigint->irat;
 
-	if (is_bigint(c))
-		mp_int_copy(&c->val_bigint->ival, &tmp->num);
-	else
-		mp_int_set_value(&tmp->num, c->val_int);
-
-	mp_int_set_value(&tmp->den, 1);
-	return tmp;
+	mp_result r = is_bigint(c) ? mp_int_copy(&c->val_bigint->ival, &tmp->num) : mp_int_set_value(&tmp->num, c->val_int);
+	return (r == MP_OK) && (mp_int_set_value(&tmp->den, 1) == MP_OK) ? tmp : NULL;
 }
 
 typedef mp_result (*mpz_vop_t)(mp_int, mp_small, mp_int);
@@ -318,12 +316,18 @@ static bool arith_2(query *q, cell *p1, cell *p2, mpz_op_t zop, mpq_op_t qop, fl
 
 	if (is_float(p1) || is_float(p2)) {
 		pl_flt a, b;
-		const bool ok = num_to_double(p1, &a) && num_to_double(p2, &b);
+
+		if (!num_to_double(p1, &a))
+			return throw_no_double(q, p1, a);
+
+		if (!num_to_double(p2, &b))
+			return throw_no_double(q, p2, b);
+
 		q->accum.tag = TAG_FLOAT;
 		q->accum.flags = 0;
-		q->accum.val_float = ok ? fop(a, b) : 0.0;
+		q->accum.val_float = fop(a, b);
 
-		if (!ok || isinf(q->accum.val_float))
+		if (isinf(q->accum.val_float))
 			return throw_error(q, &q->accum, q->st.cur_ctx, "evaluation_error", "float_overflow");
 
 		return true;
@@ -333,7 +337,8 @@ static bool arith_2(query *q, cell *p1, cell *p2, mpz_op_t zop, mpq_op_t qop, fl
 		mpq_t t1, t2;
 		mp_rat_init(&t1);
 		mp_rat_init(&t2);
-		mp_result r = qop(rat_operand(p1, &t1), rat_operand(p2, &t2), &q->tmp_irat);
+		mp_rat a = rat_operand(p1, &t1), b = rat_operand(p2, &t2);
+		mp_result r = a && b ? qop(a, b, &q->tmp_irat) : MP_MEMORY;
 		mp_rat_clear(&t1);
 		mp_rat_clear(&t2);
 		return (r == MP_OK) && accum_rat(q) ? true : throw_oom(q, p1);
@@ -342,7 +347,8 @@ static bool arith_2(query *q, cell *p1, cell *p2, mpz_op_t zop, mpq_op_t qop, fl
 	mpz_t t1, t2;
 	mp_int_init(&t1);
 	mp_int_init(&t2);
-	mp_result r = zop(int_operand(p1, &t1), int_operand(p2, &t2), &q->tmp_ival);
+	mp_int a = int_operand(p1, &t1), b = int_operand(p2, &t2);
+	mp_result r = a && b ? zop(a, b, &q->tmp_ival) : MP_MEMORY;
 	mp_int_clear(&t1);
 	mp_int_clear(&t2);
 	return (r == MP_OK) && accum_int(q) ? true : throw_oom(q, p1);
@@ -367,7 +373,8 @@ static bool int_arith_2(query *q, cell *p1, cell *p2, mpz_op_t zop, bool div0)
 	mpz_t t1, t2;
 	mp_int_init(&t1);
 	mp_int_init(&t2);
-	mp_result r = zop(int_operand(p1, &t1), int_operand(p2, &t2), &q->tmp_ival);
+	mp_int a = int_operand(p1, &t1), b = int_operand(p2, &t2);
+	mp_result r = a && b ? zop(a, b, &q->tmp_ival) : MP_MEMORY;
 	mp_int_clear(&t1);
 	mp_int_clear(&t2);
 	return (r == MP_OK) && accum_int(q) ? true : throw_oom(q, p1);
@@ -386,9 +393,14 @@ static bool num_compare(query *q, cell *p1, cell *p2, int *cmp)
 	if (is_float(p1) || is_float(p2)) {
 		pl_flt a, b;
 
-		if (!num_to_double(p1, &a))
+		const bool ok1 = num_to_double(p1, &a), ok2 = num_to_double(p2, &b);
+
+		if ((!ok1 && isnan(a)) || (!ok2 && isnan(b)))
+			return throw_oom(q, p1);
+
+		if (!ok1)
 			*cmp = num_sign(p1);
-		else if (!num_to_double(p2, &b))
+		else if (!ok2)
 			*cmp = -num_sign(p2);
 		else
 			*cmp = (a > b) - (a < b);
@@ -398,20 +410,17 @@ static bool num_compare(query *q, cell *p1, cell *p2, int *cmp)
 
 	int c;
 
-	// A smallint against the other by value, with no temporaries
-
 	if (is_rational(p1) && is_smallint(p2))
-		c = mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int, 1);
+		c = mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int);
 	else if (is_smallint(p1) && is_rational(p2))
-		c = -mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int, 1);
-	else if (is_rational(p1) || is_rational(p2)) {
-		mpq_t t1, t2;
-		mp_rat_init(&t1);
-		mp_rat_init(&t2);
-		c = mp_rat_compare(rat_operand(p1, &t1), rat_operand(p2, &t2));
-		mp_rat_clear(&t1);
-		mp_rat_clear(&t2);
-	} else if (is_smallint(p1) && is_smallint(p2))
+		c = -mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int);
+	else if (is_rational(p1) && is_bigint(p2))
+		c = mp_rat_compare_int(&p1->val_bigint->irat, &p2->val_bigint->ival);
+	else if (is_bigint(p1) && is_rational(p2))
+		c = -mp_rat_compare_int(&p2->val_bigint->irat, &p1->val_bigint->ival);
+	else if (is_rational(p1))
+		c = mp_rat_compare(&p1->val_bigint->irat, &p2->val_bigint->irat);
+	else if (is_smallint(p1) && is_smallint(p2))
 		c = (p1->val_int > p2->val_int) - (p1->val_int < p2->val_int);
 	else if (is_bigint(p1) && is_bigint(p2))
 		c = mp_int_compare(&p1->val_bigint->ival, &p2->val_bigint->ival);
@@ -471,15 +480,17 @@ static pl_flt flt_mul(pl_flt a, pl_flt b) { return a * b; }
 		return true; \
 	}
 
-// The exact value of a finite double, reduced: an odd 53-bit mantissa over or times a power of two
+// The exact value of a finite double, reduced: an odd 53-bit mantissa over or times a power of two. False, as for the
+// two below, is out of memory
 
-static void float_to_rat(pl_flt f, mpq_t *r)
+static bool float_to_rat(pl_flt f, mpq_t *r)
 {
-	mp_int_set_value(&r->den, 1);
+	if (mp_int_set_value(&r->den, 1) != MP_OK)
+		return false;
 
 	if (f == 0.0) {
 		mp_int_zero(&r->num);
-		return;
+		return true;
 	}
 
 	int e;
@@ -491,37 +502,32 @@ static void float_to_rat(pl_flt f, mpq_t *r)
 		e++;
 	}
 
-	mp_int_set_value(&r->num, f < 0 ? -mant : mant);
+	if (mp_int_set_value(&r->num, f < 0 ? -mant : mant) != MP_OK)
+		return false;
 
-	if (e > 0)
-		mp_int_mul_pow2(&r->num, e, &r->num);
-	else if (e < 0)
-		mp_int_mul_pow2(&r->den, -e, &r->den);
+	return !e || ((e > 0 ? mp_int_mul_pow2(&r->num, e, &r->num) : mp_int_mul_pow2(&r->den, -e, &r->den)) == MP_OK);
 }
 
 // Halfway from x to the double next to it in that direction, mirrored where that neighbour is infinite
 
-static void float_half_ulp(pl_flt f, pl_flt toward, mpq_t *x, mpq_t *out)
+static bool float_half_ulp(pl_flt f, pl_flt toward, mpq_t *x, mpq_t *out)
 {
 	pl_flt nb = nextafter(f, toward);
 
-	if (isinf(nb)) {
-		float_to_rat(nextafter(f, -toward), out);
-		mp_rat_sub(x, out, out);
-		mp_rat_add(x, out, out);
-	} else
-		float_to_rat(nb, out);
+	bool ok = float_to_rat(isinf(nb) ? nextafter(f, -toward) : nb, out);
 
-	mp_rat_add(x, out, out);
-	mp_int_mul_pow2(&out->den, 1, &out->den);
-	mp_rat_reduce(out);
+	if (isinf(nb))
+		ok = ok && (mp_rat_sub(x, out, out) == MP_OK) && (mp_rat_add(x, out, out) == MP_OK);
+
+	return ok && (mp_rat_add(x, out, out) == MP_OK) && (mp_int_mul_pow2(&out->den, 1, &out->den) == MP_OK)
+		&& (mp_rat_reduce(out) == MP_OK);
 }
 
 // The first continued-fraction convergent of the float's exact value that rounds back to the float, as SWI's
 // mpq_set_double does: it stops on the convergent's correctly rounded double, here an exact test against the
 // interval of reals that round to f, ties going to the even mantissa
 
-static void float_rationalize(pl_flt f, mpq_t *out)
+static bool float_rationalize(pl_flt f, mpq_t *out)
 {
 	mpq_t x, lo, hi, c;
 	mpz_t m, n, p, qq, v, w, d, u, t;
@@ -529,53 +535,45 @@ static void float_rationalize(pl_flt f, mpq_t *out)
 	mp_int_init(&m); mp_int_init(&n); mp_int_init(&p); mp_int_init(&qq);
 	mp_int_init(&v); mp_int_init(&w); mp_int_init(&d); mp_int_init(&u); mp_int_init(&t);
 
-	float_to_rat(f, &x);
-	float_half_ulp(f, -INFINITY, &x, &lo);
-	float_half_ulp(f, INFINITY, &x, &hi);
+	bool ok = float_to_rat(f, &x) && float_half_ulp(f, -INFINITY, &x, &lo) && float_half_ulp(f, INFINITY, &x, &hi)
+		&& (mp_int_copy(&x.num, &v) == MP_OK) && (mp_int_copy(&x.den, &w) == MP_OK);
 	uint64_t bits;
 	memcpy(&bits, &f, sizeof(bits));
 	const bool even = !(bits & 1);
-	mp_int_set_value(&m, 1);
-	mp_int_set_value(&n, 0);
-	mp_int_set_value(&p, 0);
-	mp_int_set_value(&qq, 1);
-	mp_int_copy(&x.num, &v);
-	mp_int_copy(&x.den, &w);
+	ok = ok && (mp_int_set_value(&m, 1) == MP_OK) && (mp_int_set_value(&qq, 1) == MP_OK);	// n and p start at 0
 
-	for (;;) {
-		mp_int_div(&v, &w, &d, &u);
+	while (ok) {
+		ok = mp_int_div(&v, &w, &d, &u) == MP_OK;
 
-		if (mp_int_compare_zero(&u) < 0) {	// floor, whichever way imath rounds
-			mp_int_sub_value(&d, 1, &d);
-			mp_int_add(&u, &w, &u);
-		}
+		if (ok && (mp_int_compare_zero(&u) < 0))	// floor, whichever way imath rounds
+			ok = (mp_int_sub_value(&d, 1, &d) == MP_OK) && (mp_int_add(&u, &w, &u) == MP_OK);
 
-		mp_int_mul(&d, &m, &t);
-		mp_int_add(&p, &t, &p);
-		mp_int_mul(&d, &n, &t);
-		mp_int_add(&qq, &t, &qq);
+		ok = ok && (mp_int_mul(&d, &m, &t) == MP_OK) && (mp_int_add(&p, &t, &p) == MP_OK)
+			&& (mp_int_mul(&d, &n, &t) == MP_OK) && (mp_int_add(&qq, &t, &qq) == MP_OK);
 
-		if (!mp_int_compare_zero(&u))
+		if (!ok || !mp_int_compare_zero(&u))
 			break;
 
-		mp_int_copy(&p, &c.num);
-		mp_int_copy(&qq, &c.den);
+		ok = (mp_int_copy(&p, &c.num) == MP_OK) && (mp_int_copy(&qq, &c.den) == MP_OK);
+
+		if (!ok)
+			break;
+
 		int below = mp_rat_compare(&c, &lo), above = mp_rat_compare(&c, &hi);
 
 		if (((below > 0) && (above < 0)) || (even && (!below || !above)))
 			break;
 
-		mp_int_copy(&w, &v);
-		mp_int_copy(&u, &w);
+		ok = (mp_int_copy(&w, &v) == MP_OK) && (mp_int_copy(&u, &w) == MP_OK);
 		mp_int_swap(&m, &p);
 		mp_int_swap(&n, &qq);
 	}
 
-	mp_int_copy(&p, &out->num);
-	mp_int_copy(&qq, &out->den);
+	ok = ok && (mp_int_copy(&p, &out->num) == MP_OK) && (mp_int_copy(&qq, &out->den) == MP_OK);
 	mp_rat_clear(&x); mp_rat_clear(&lo); mp_rat_clear(&hi); mp_rat_clear(&c);
 	mp_int_clear(&m); mp_int_clear(&n); mp_int_clear(&p); mp_int_clear(&qq);
 	mp_int_clear(&v); mp_int_clear(&w); mp_int_clear(&d); mp_int_clear(&u); mp_int_clear(&t);
+	return ok;
 }
 
 static mp_result mp_int_divx(mp_int a, mp_int b, mp_int q)
@@ -772,18 +770,15 @@ bool bif_iso_float_1(query *q)
 			return true;
 		}
 
-		if (is_rational(&p1)) {
-			q->accum.tag = TAG_FLOAT;			// first: accum still said rational, and the error read the double as its pointer
-			q->accum.flags = 0;
-			q->accum.val_float = RATIONAL_TO_DOUBLE(&p1.val_bigint->irat);
-			if (isinf(q->accum.val_float)) return throw_error(q, &q->accum, q->st.cur_ctx, "evaluation_error", "float_overflow");
-			return true;
-		}
+		if (is_rational(&p1) || is_bigint(&p1)) {
+			pl_flt d;
 
-		if (is_bigint(&p1)) {
-			q->accum.val_float = BIGINT_TO_DOUBLE(&p1.val_bigint->ival);
-			if (isinf(q->accum.val_float)) return throw_error(q, &q->accum, q->st.cur_ctx, "evaluation_error", "float_overflow");
+			if (!num_to_double(&p1, &d))
+				return throw_no_double(q, &p1, d);
+
 			q->accum.tag = TAG_FLOAT;
+			q->accum.flags = 0;
+			q->accum.val_float = d;
 			return true;
 		}
 
@@ -819,9 +814,7 @@ bool bif_iso_integer_1(query *q)
 		}
 
 		if (is_float(&p1)) {
-			mp_int_set_double(&q->tmp_ival, p1.val_float);
-			if (!accum_int(q)) return throw_oom(q, &p1);
-			return true;
+			return (mp_int_set_double(&q->tmp_ival, p1.val_float) == MP_OK) && accum_int(q) ? true : throw_oom(q, &p1);
 		}
 
 		return throw_error(q, &p1, q->st.cur_ctx, "type_error", "integer_or_float");
@@ -838,17 +831,14 @@ static bool bif_iso_abs_1(query *q)
 	q->accum.tag = p1.tag;
 
 	if (is_smallint(&p1) && (p1.val_int == PL_INT_MIN)) {
-		mp_int_set_value(&q->tmp_ival, p1.val_int);
-		mp_int_abs(&q->tmp_ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, &p1);
+		if ((mp_int_set_value(&q->tmp_ival, p1.val_int) != MP_OK) || (mp_int_abs(&q->tmp_ival, &q->tmp_ival) != MP_OK) || !accum_int(q))
+			return throw_oom(q, &p1);
 	} else if (is_smallint(&p1))
 		q->accum.val_int = llabs((long long)p1.val_int);
 	else if (is_bigint(&p1)) {
-		mp_int_abs(&p1.val_bigint->ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, &p1);
+		if ((mp_int_abs(&p1.val_bigint->ival, &q->tmp_ival) != MP_OK) || !accum_int(q)) return throw_oom(q, &p1);
 	} else if (is_rational(&p1)) {
-		mp_rat_abs(&p1.val_bigint->irat, &q->tmp_irat);
-		if (!accum_rat(q)) return throw_oom(q, &p1);
+		if ((mp_rat_abs(&p1.val_bigint->irat, &q->tmp_irat) != MP_OK) || !accum_rat(q)) return throw_oom(q, &p1);
 	} else if (is_float(&p1))
 		q->accum.val_float = fabs(p1.val_float);
 	else
@@ -896,17 +886,14 @@ static bool bif_iso_negative_1(query *q)
 	q->accum.tag = p1.tag;
 
 	if (is_smallint(&p1) && (p1.val_int == PL_INT_MIN)) {
-		mp_int_set_value(&q->tmp_ival, p1.val_int);
-		mp_int_neg(&q->tmp_ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, &p1);
+		if ((mp_int_set_value(&q->tmp_ival, p1.val_int) != MP_OK) || (mp_int_neg(&q->tmp_ival, &q->tmp_ival) != MP_OK) || !accum_int(q))
+			return throw_oom(q, &p1);
 	} else if (is_smallint(&p1))
 		q->accum.val_int = -p1.val_int;
 	else if (is_bigint(&p1)) {
-		mp_int_neg(&p1.val_bigint->ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, &p1);
+		if ((mp_int_neg(&p1.val_bigint->ival, &q->tmp_ival) != MP_OK) || !accum_int(q)) return throw_oom(q, &p1);
 	} else if (is_rational(&p1)) {
-		mp_rat_neg(&p1.val_bigint->irat, &q->tmp_irat);
-		if (!accum_rat(q)) return throw_oom(q, &p1);
+		if ((mp_rat_neg(&p1.val_bigint->irat, &q->tmp_irat) != MP_OK) || !accum_rat(q)) return throw_oom(q, &p1);
 	} else if (is_float(&p1))
 		q->accum.val_float = -p1.val_float;
 	else if (is_var(&p1))
@@ -954,8 +941,7 @@ static bool bif_numerator_1(query *q)
 		return accum_take(q, &p1);
 	}
 
-	mp_int_copy(&p1.val_bigint->irat.num, &q->tmp_ival);
-	return accum_int(q) ? true : throw_oom(q, &p1);
+	return (mp_int_copy(&p1.val_bigint->irat.num, &q->tmp_ival) == MP_OK) && accum_int(q) ? true : throw_oom(q, &p1);
 }
 
 static bool bif_denominator_1(query *q)
@@ -974,8 +960,7 @@ static bool bif_denominator_1(query *q)
 		return true;
 	}
 
-	mp_int_copy(&p1.val_bigint->irat.den, &q->tmp_ival);
-	return accum_int(q) ? true : throw_oom(q, &p1);
+	return (mp_int_copy(&p1.val_bigint->irat.den, &q->tmp_ival) == MP_OK) && accum_int(q) ? true : throw_oom(q, &p1);
 }
 
 // A type test as a goal; in arithmetic a float's exact value as a rational, as SWI and ECLiPSe have it
@@ -997,8 +982,7 @@ bool bif_rational_1(query *q)
 	if (!is_float(&p1))
 		return throw_error(q, &p1, q->st.cur_ctx, "type_error", "evaluable");
 
-	float_to_rat(p1.val_float, &q->tmp_irat);
-	return accum_rat(q) ? true : throw_oom(q, &p1);
+	return float_to_rat(p1.val_float, &q->tmp_irat) && accum_rat(q) ? true : throw_oom(q, &p1);
 }
 
 // The simplest-looking rational that rounds back to the float, as SWI has it: rationalize(0.1) is 1r10
@@ -1016,8 +1000,7 @@ static bool bif_rationalize_1(query *q)
 	if (!is_float(&p1))
 		return throw_error(q, &p1, q->st.cur_ctx, "type_error", "evaluable");
 
-	float_rationalize(p1.val_float, &q->tmp_irat);
-	return accum_rat(q) ? true : throw_oom(q, &p1);
+	return float_rationalize(p1.val_float, &q->tmp_irat) && accum_rat(q) ? true : throw_oom(q, &p1);
 }
 
 static bool bif_rdiv_2(query *q)
@@ -1040,15 +1023,21 @@ static bool bif_rdiv_2(query *q)
 	mpq_t t1, t2;
 	mp_rat_init(&t1);
 	mp_rat_init(&t2);
-	mp_result r;
+	mp_result r = MP_MEMORY;
 
-	if (is_rational(&p1) || is_rational(&p2))
-		r = mp_rat_div(rat_operand(&p1, &t1), rat_operand(&p2, &t2), &q->tmp_irat);
-	else if (is_smallint(&p1) && is_smallint(&p2))
+	if (is_rational(&p1) || is_rational(&p2)) {
+		mp_rat a = rat_operand(&p1, &t1), b = rat_operand(&p2, &t2);
+
+		if (a && b)
+			r = mp_rat_div(a, b, &q->tmp_irat);
+	} else if (is_smallint(&p1) && is_smallint(&p2))
 		r = mp_rat_set_value(&q->tmp_irat, p1.val_int, p2.val_int);
-	else if (((r = mp_int_copy(int_operand(&p1, &t1.num), &q->tmp_irat.num)) == MP_OK) &&
-		((r = mp_int_copy(int_operand(&p2, &t2.num), &q->tmp_irat.den)) == MP_OK))
-		r = mp_rat_reduce(&q->tmp_irat);
+	else {
+		mp_int a = int_operand(&p1, &t1.num), b = int_operand(&p2, &t2.num);
+
+		if (a && b && (mp_int_copy(a, &q->tmp_irat.num) == MP_OK) && (mp_int_copy(b, &q->tmp_irat.den) == MP_OK))
+			r = mp_rat_reduce(&q->tmp_irat);
+	}
 
 	mp_rat_clear(&t1);
 	mp_rat_clear(&t2);
@@ -1128,7 +1117,7 @@ inline static bool float_fn_1(query *q, pl_flt (*fn)(pl_flt), unsigned how)
 	}
 
 	if (!is_float(&p1) && !num_to_double(&p1, &d))
-		return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+		return throw_no_double(q, &p1, d);
 
 	q->accum.tag = TAG_FLOAT;
 	q->accum.flags = 0;
@@ -1257,34 +1246,27 @@ static bool bif_msb_1(query *q)
 static bool rat_round(query *q, cell *p1, int how)
 {
 	mpz_t a, b, r;
-	mp_int_init_copy(&a, &p1->val_bigint->irat.num);
-	mp_int_init_copy(&b, &p1->val_bigint->irat.den);
+	mp_int_init(&a);
+	mp_int_init(&b);
 	mp_int_init(&r);
+	bool ok = (mp_int_copy(&p1->val_bigint->irat.num, &a) == MP_OK) && (mp_int_copy(&p1->val_bigint->irat.den, &b) == MP_OK);
 
-	if (mp_int_compare_zero(&b) < 0) {
-		mp_int_neg(&a, &a);
-		mp_int_neg(&b, &b);
-	}
+	if (how == 3)						// floor((2a+b) / 2b)
+		ok = ok && (mp_int_mul_value(&a, 2, &a) == MP_OK) && (mp_int_add(&a, &b, &a) == MP_OK) && (mp_int_mul_value(&b, 2, &b) == MP_OK);
 
-	if (how == 3) {						// floor((2a+b) / 2b)
-		mp_int_mul_value(&a, 2, &a);
-		mp_int_add(&a, &b, &a);
-		mp_int_mul_value(&b, 2, &b);
-	}
-
-	mp_int_div(&a, &b, &q->tmp_ival, &r);
+	ok = ok && (mp_int_div(&a, &b, &q->tmp_ival, &r) == MP_OK);
 	const int rs = mp_int_compare_zero(&r);
 
 	if (rs < 0)							// a truncating division: step down to the floor
-		mp_int_sub_value(&q->tmp_ival, 1, &q->tmp_ival);
+		ok = ok && (mp_int_sub_value(&q->tmp_ival, 1, &q->tmp_ival) == MP_OK);
 
 	if (rs && ((how == 1) || ((how == 2) && (mp_int_compare_zero(&a) < 0))))
-		mp_int_add_value(&q->tmp_ival, 1, &q->tmp_ival);
+		ok = ok && (mp_int_add_value(&q->tmp_ival, 1, &q->tmp_ival) == MP_OK);
 
 	mp_int_clear(&a);
 	mp_int_clear(&b);
 	mp_int_clear(&r);
-	return accum_int(q) ? true : throw_oom(q, p1);
+	return ok && accum_int(q) ? true : throw_oom(q, p1);
 }
 
 // An integral float, what truncate, round, ceiling or floor made, as accum: a smallint where it fits, else a bigint.
@@ -1299,8 +1281,7 @@ static bool accum_integral(query *q, cell *p1, double r)
 		return true;
 	}
 
-	mp_int_set_double(&q->tmp_ival, r);
-	return accum_int(q) ? true : throw_oom(q, p1);
+	return (mp_int_set_double(&q->tmp_ival, r) == MP_OK) && accum_int(q) ? true : throw_oom(q, p1);
 }
 
 static bool bif_iso_truncate_1(query *q)
@@ -1388,7 +1369,7 @@ static bool bif_iso_float_integer_part_1(query *q)
 		q->accum.flags = 0;
 
 		if (!num_to_double(&p1, &d))
-			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+			return throw_no_double(q, &p1, d);
 
 		q->accum.val_float = trunc(d);
 	} else if (is_var(&p1)) {
@@ -1425,7 +1406,7 @@ static bool bif_iso_float_fractional_part_1(query *q)
 		q->accum.flags = 0;
 
 		if (!num_to_double(&p1, &d))
-			return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+			return throw_no_double(q, &p1, d);
 
 		q->accum.val_float = d - trunc(d);
 	} else if (is_var(&p1)) {
@@ -1495,8 +1476,11 @@ static bool bif_iso_atan2_2(query *q)
 
 	pl_flt d1, d2;
 
-	if (!num_to_double(&p1, &d1) || !num_to_double(&p2, &d2))
-		return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+	if (!num_to_double(&p1, &d1))
+		return throw_no_double(q, &p1, d1);
+
+	if (!num_to_double(&p2, &d2))
+		return throw_no_double(q, &p2, d2);
 
 	q->accum.tag = TAG_FLOAT;
 	q->accum.flags = 0;
@@ -1550,18 +1534,13 @@ static bool bif_iso_copysign_2(query *q)
 		q->accum.tag = TAG_FLOAT;
 		q->accum.flags = 0;
 	} else if (is_rational(&p1)) {
-		mp_rat_abs(&p1.val_bigint->irat, &q->tmp_irat);
-		if (neg) mp_rat_neg(&q->tmp_irat, &q->tmp_irat);
-		if (!accum_rat(q)) return throw_oom(q, &p1);
+		if ((mp_rat_abs(&p1.val_bigint->irat, &q->tmp_irat) != MP_OK) || (neg && (mp_rat_neg(&q->tmp_irat, &q->tmp_irat) != MP_OK)) || !accum_rat(q))
+			return throw_oom(q, &p1);
 	} else {
-		if (is_smallint(&p1))
-			mp_int_set_value(&q->tmp_ival, p1.val_int);
-		else
-			mp_int_copy(&p1.val_bigint->ival, &q->tmp_ival);
+		mp_result r = is_smallint(&p1) ? mp_int_set_value(&q->tmp_ival, p1.val_int) : mp_int_copy(&p1.val_bigint->ival, &q->tmp_ival);
 
-		mp_int_abs(&q->tmp_ival, &q->tmp_ival);
-		if (neg) mp_int_neg(&q->tmp_ival, &q->tmp_ival);
-		return accum_int(q) ? true : throw_oom(q, &p1);
+		if ((r != MP_OK) || (mp_int_abs(&q->tmp_ival, &q->tmp_ival) != MP_OK) || (neg && (mp_int_neg(&q->tmp_ival, &q->tmp_ival) != MP_OK)) || !accum_int(q))
+			return throw_oom(q, &p1);
 	}
 
 	return true;
@@ -1579,10 +1558,10 @@ static bool float_pow(query *q, cell *p1, cell *p2)
 	pl_flt x, y;
 
 	if (!num_to_double(p1, &x))
-		return throw_error(q, p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+		return throw_no_double(q, p1, x);
 
 	if (!num_to_double(p2, &y))
-		return throw_error(q, p2, q->st.cur_ctx, "evaluation_error", "float_overflow");
+		return throw_no_double(q, p2, y);
 
 	if ((x == 0.0) && (y < 0.0))
 		return throw_error(q, p2, q->st.cur_ctx, "evaluation_error", "undefined");
@@ -1729,10 +1708,10 @@ static bool bif_iso_divide_2(query *q)
 	q->accum.flags = 0;
 
 	if (!num_to_double(&p1, &d1))
-		return throw_error(q, &p1, q->st.cur_ctx, "evaluation_error", "float_overflow");
+		return throw_no_double(q, &p1, d1);
 
 	if (!num_to_double(&p2, &d2))
-		return throw_error(q, &p2, q->st.cur_ctx, "evaluation_error", "float_overflow");
+		return throw_no_double(q, &p2, d2);
 
 	// A rational divisor too small for a double is not zero: 0 over it is 0, not undefined
 	q->accum.val_float = (d1 == 0.0) && (d2 == 0.0) ? (num_sign(&p2) < 0 ? -d1 : d1) : d1 / d2;
@@ -1771,20 +1750,17 @@ static pl_int mod(pl_int x, pl_int y)
   return r;
 }
 
-static void big_mod(mpz_t *x, mpz_t *y, mpz_t *r)
-{
-	mp_int_div(x, y, NULL, r);
+// imath's remainder, moved to the divisor's sign
 
-	if ((mp_int_compare_zero(r) != 0)
-		&& ((mp_int_compare_value(r, 0) < 0) != (mp_int_compare_value(y, 0) < 0))) {
-		mp_int_add(r, y, r);
-	}
-}
-
-static mp_result mp_int_modx(mp_int a, mp_int b, mp_int c)
+static mp_result mp_int_modx(mp_int x, mp_int y, mp_int r)
 {
-	big_mod(a, b, c);
-	return MP_OK;
+	mp_result res = mp_int_div(x, y, NULL, r);
+
+	if ((res == MP_OK) && (mp_int_compare_zero(r) != 0)
+		&& ((mp_int_compare_value(r, 0) < 0) != (mp_int_compare_value(y, 0) < 0)))
+		res = mp_int_add(r, y, r);
+
+	return res;
 }
 
 static mp_result mp_int_remx(mp_int a, mp_int b, mp_int c)
@@ -1799,9 +1775,11 @@ static mp_result mp_int_divfloor(mp_int a, mp_int b, mp_int c)
 	mpz_t m, t;
 	mp_int_init(&m);
 	mp_int_init(&t);
-	big_mod(a, b, &m);
-	mp_int_sub(a, &m, &t);
-	mp_result r = mp_int_div(&t, b, c, NULL);
+	mp_result r = mp_int_modx(a, b, &m);
+
+	if ((r == MP_OK) && ((r = mp_int_sub(a, &m, &t)) == MP_OK))
+		r = mp_int_div(&t, b, c, NULL);
+
 	mp_int_clear(&m);
 	mp_int_clear(&t);
 	return r;
@@ -2017,21 +1995,20 @@ static bool do_shift(query *q, cell *a, cell *b, bool left)
 			return true;
 		}
 
+		bool ok;
+
 		if (!neg)
-			mp_int_div_pow2(&a->val_bigint->ival, n, &q->tmp_ival, NULL);
+			ok = mp_int_div_pow2(&a->val_bigint->ival, n, &q->tmp_ival, NULL) == MP_OK;
 		else {
 			mpz_t tmp;							// floor, where imath truncates: -((-x - 1) >> n) - 1
 			mp_int_init(&tmp);
-			mp_int_neg(&a->val_bigint->ival, &tmp);
-			mp_int_sub_value(&tmp, 1, &tmp);
-			mp_int_div_pow2(&tmp, n, &q->tmp_ival, NULL);
+			ok = (mp_int_neg(&a->val_bigint->ival, &tmp) == MP_OK) && (mp_int_sub_value(&tmp, 1, &tmp) == MP_OK)
+				&& (mp_int_div_pow2(&tmp, n, &q->tmp_ival, NULL) == MP_OK)
+				&& (mp_int_add_value(&q->tmp_ival, 1, &q->tmp_ival) == MP_OK) && (mp_int_neg(&q->tmp_ival, &q->tmp_ival) == MP_OK);
 			mp_int_clear(&tmp);
-			mp_int_add_value(&q->tmp_ival, 1, &q->tmp_ival);
-			mp_int_neg(&q->tmp_ival, &q->tmp_ival);
 		}
 
-		if (!accum_int(q)) return throw_oom(q, a);
-		return true;
+		return ok && accum_int(q) ? true : throw_oom(q, a);
 	}
 
 	if (is_zero(a)) {
@@ -2049,16 +2026,12 @@ static bool do_shift(query *q, cell *a, cell *b, bool left)
 		return true;
 	}
 
-	if (is_smallint(a)) {
-		mpz_t tmp;
-		mp_int_init_value(&tmp, get_smallint(a));
-		mp_int_mul_pow2(&tmp, n, &q->tmp_ival);
-		mp_int_clear(&tmp);
-	} else
-		mp_int_mul_pow2(&a->val_bigint->ival, n, &q->tmp_ival);
-
-	if (!accum_int(q)) return throw_oom(q, a);
-	return true;
+	mpz_t tmp;
+	mp_int_init(&tmp);
+	mp_int x = int_operand(a, &tmp);
+	const bool ok = x && (mp_int_mul_pow2(x, n, &q->tmp_ival) == MP_OK);
+	mp_int_clear(&tmp);
+	return ok && accum_int(q) ? true : throw_oom(q, a);
 }
 
 static bool bif_iso_shl_2(query *q)
@@ -2091,9 +2064,8 @@ static bool bif_iso_neg_1(query *q)
 		q->accum.val_int = ~p1.val_int;
 		q->accum.tag = TAG_INT;
 	} else if (is_bigint(&p1)) {
-		mp_int_add_value(&p1.val_bigint->ival, 1, &q->tmp_ival);
-		mp_int_neg(&q->tmp_ival, &q->tmp_ival);
-		if (!accum_int(q)) return throw_oom(q, &p1);
+		if ((mp_int_add_value(&p1.val_bigint->ival, 1, &q->tmp_ival) != MP_OK) || (mp_int_neg(&q->tmp_ival, &q->tmp_ival) != MP_OK) || !accum_int(q))
+			return throw_oom(q, &p1);
 	} else if (is_var(&p1)) {
 		return throw_error(q, &p1, q->st.cur_ctx, "instantiation_error", "not_sufficiently_instantiated");
 	} else {
@@ -2244,7 +2216,7 @@ static bool bif_log_2(query *q)
 
 	for (int i = 0; i < 2; i++) {
 		if (!num_to_double(c[i], &d[i]))
-			return throw_error(q, c[i], q->st.cur_ctx, "evaluation_error", "float_overflow");
+			return throw_no_double(q, c[i], d[i]);
 
 		if (d[i] == 0.0)
 			return throw_error(q, c[i], q->st.cur_ctx, "evaluation_error", "zero_divisor");
@@ -2466,8 +2438,8 @@ static bool bif_powm_3(query *q)
 	mp_int_init(&t1);
 	mp_int_init(&t2);
 	mp_int_init(&t3);
-	mp_int m = int_operand(&p3, &t3);
-	mp_result r = mp_int_exptmod(int_operand(&p1, &t1), int_operand(&p2, &t2), m, &q->tmp_ival);
+	mp_int b = int_operand(&p1, &t1), e = int_operand(&p2, &t2), m = int_operand(&p3, &t3);
+	mp_result r = b && e && m ? mp_int_exptmod(b, e, m, &q->tmp_ival) : MP_MEMORY;
 
 	if ((r == MP_OK) && (mp_int_compare_value(m, 1) == 0))		// 0, not B^0
 		r = mp_int_set_value(&q->tmp_ival, 0);
@@ -2514,30 +2486,21 @@ static bool bif_divmod_4(query *q)
 		return unify(q, p4, p4_ctx, &tmp, q->st.cur_ctx);
 	}
 
-	mpz_t a, b;
-
-	if (is_bigint(p1))
-		mp_int_init_copy(&a, &p1->val_bigint->ival);
-	else
-		mp_int_init_value(&a, p1->val_int);
-
-	if (is_bigint(p2))
-		mp_int_init_copy(&b, &p2->val_bigint->ival);
-	else
-		mp_int_init_value(&b, p2->val_int);
+	mpz_t t1, t2;
+	mp_int_init(&t1);
+	mp_int_init(&t2);
+	mp_int a = int_operand(p1, &t1), b = int_operand(p2, &t2);
 
 	// The accumulator's bigint is freed after each unify unless a binding took it
-	bool oom = (mp_int_divfloor(&a, &b, &q->tmp_ival) != MP_OK) || !accum_int(q), ok = false;
+	bool oom = !a || !b || (mp_int_divfloor(a, b, &q->tmp_ival) != MP_OK) || !accum_int(q), ok = false;
 
 	if (!oom) {
 		ok = unify(q, p3, p3_ctx, &q->accum, q->st.cur_ctx);
 		clr_accum(&q->accum);
 	}
 
-	if (ok) {
-		big_mod(&a, &b, &q->tmp_ival);
-		oom = !accum_int(q);
-	}
+	if (ok)
+		oom = (mp_int_modx(a, b, &q->tmp_ival) != MP_OK) || !accum_int(q);
 
 	if (ok && !oom) {
 		p4 = deref(q, raw4, q->st.cur_ctx);
@@ -2546,8 +2509,8 @@ static bool bif_divmod_4(query *q)
 		clr_accum(&q->accum);
 	}
 
-	mp_int_clear(&a);
-	mp_int_clear(&b);
+	mp_int_clear(&t1);
+	mp_int_clear(&t2);
 	return oom ? throw_oom(q, p1) : ok;
 }
 

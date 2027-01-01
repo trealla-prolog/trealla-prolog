@@ -157,8 +157,11 @@ mp_result mp_rat_div_int(mp_rat a, mp_int b, mp_rat c);
     It returns `MP_RANGE` if `b < 0`. */
 mp_result mp_rat_expt(mp_rat a, mp_small b, mp_rat c);
 
-/** Returns the comparator of `a` and `b`. */
+/** Returns the comparator of `a` and `b`. None of these comparisons can fail. */
 int mp_rat_compare(mp_rat a, mp_rat b);
+
+/** Returns the comparator of `a` and the integer `z`. */
+int mp_rat_compare_int(mp_rat a, mp_int z);
 
 /** Returns the comparator of the magnitudes of `a` and `b`, disregarding their
     signs. Neither `a` nor `b` is modified by the comparison. */
@@ -167,9 +170,8 @@ int mp_rat_compare_unsigned(mp_rat a, mp_rat b);
 /** Returns the comparator of `r` and zero. */
 int mp_rat_compare_zero(mp_rat r);
 
-/** Returns the comparator of `r` and the signed ratio `n / d`.
-    It returns `MP_UNDEF` if `d` is zero. */
-int mp_rat_compare_value(mp_rat r, mp_small n, mp_small d);
+/** Returns the comparator of `r` and the integer `n`. */
+int mp_rat_compare_value(mp_rat r, mp_small n);
 
 /** Reports whether `r` is an integer, having canonical denominator 1. */
 bool mp_rat_is_integer(mp_rat r);

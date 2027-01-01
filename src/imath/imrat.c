@@ -369,50 +369,37 @@ int mp_rat_compare_unsigned(mp_rat a, mp_rat b) {
     return mp_int_compare_unsigned(MP_NUMER_P(a), MP_NUMER_P(b));
   }
 
-  else {
-    mpz_t temp[2];
-    mp_result res;
-    int cmp = INT_MAX, last = 0;
+  return mp_int_compare_products(MP_NUMER_P(a), MP_DENOM_P(b), MP_NUMER_P(b),
+                                 MP_DENOM_P(a));
+}
 
-    /* t0 = num(a) * den(b), t1 = num(b) * den(a) */
-    SETUP(mp_int_init_copy(TEMP(last), MP_NUMER_P(a)), last);
-    SETUP(mp_int_init_copy(TEMP(last), MP_NUMER_P(b)), last);
-
-    if ((res = mp_int_mul(TEMP(0), MP_DENOM_P(b), TEMP(0))) != MP_OK ||
-        (res = mp_int_mul(TEMP(1), MP_DENOM_P(a), TEMP(1))) != MP_OK) {
-      goto CLEANUP;
-    }
-
-    cmp = mp_int_compare_unsigned(TEMP(0), TEMP(1));
-
-  CLEANUP:
-    while (--last >= 0) {
-      mp_int_clear(TEMP(last));
-    }
-
-    return cmp;
+int mp_rat_compare_int(mp_rat a, mp_int z) {
+  if (MP_NUMER_SIGN(a) != MP_SIGN(z)) {
+    return (MP_NUMER_SIGN(a) == MP_ZPOS) ? 1 : -1;
   }
+
+  mpz_t one;
+  mp_int_init(&one);
+  one.single = 1;
+  int cmp = mp_int_compare_products(MP_NUMER_P(a), &one, z, MP_DENOM_P(a));
+  return (MP_NUMER_SIGN(a) == MP_ZPOS) ? cmp : -cmp;
 }
 
 int mp_rat_compare_zero(mp_rat r) { return mp_int_compare_zero(MP_NUMER_P(r)); }
 
-int mp_rat_compare_value(mp_rat r, mp_small n, mp_small d) {
-  mpq_t tmp;
-  mp_result res;
-  int out = INT_MAX;
+int mp_rat_compare_value(mp_rat r, mp_small n) {
+  /* The digits of n are on the stack, so there are none to allocate */
+  mp_digit buf[(sizeof(n) + sizeof(mp_digit) - 1) / sizeof(mp_digit)];
+  mp_usmall v = n < 0 ? 0 - (mp_usmall)n : (mp_usmall)n;
+  mpz_t z = {.digits = buf, .alloc = sizeof(buf) / sizeof(buf[0]),
+             .sign = n < 0 ? MP_NEG : MP_ZPOS};
 
-  if ((res = mp_rat_init(&tmp)) != MP_OK) {
-    return out;
-  }
-  if ((res = mp_rat_set_value(&tmp, n, d)) != MP_OK) {
-    goto CLEANUP;
-  }
+  do {
+    buf[z.used++] = (mp_digit)v;
+    v = (v >> (MP_DIGIT_BIT / 2)) >> (MP_DIGIT_BIT / 2);
+  } while (v != 0);
 
-  out = mp_rat_compare(r, &tmp);
-
-CLEANUP:
-  mp_rat_clear(&tmp);
-  return out;
+  return mp_rat_compare_int(r, &z);
 }
 
 bool mp_rat_is_integer(mp_rat r) {

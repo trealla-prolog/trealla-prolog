@@ -208,8 +208,7 @@ bool make_cstringn(cell *d, const char *s, size_t n)
 	*d = (cell){0};
 	d->tag = TAG_CSTR;
 	d->num_cells = 1;
-	make_string_internal(d, s, n, 0);
-	return true;
+	return make_string_internal(d, s, n, 0) != NULL;
 }
 
 bool make_stringn(cell *d, const char *s, size_t n)
@@ -224,8 +223,7 @@ bool make_stringn(cell *d, const char *s, size_t n)
 	d->flags = FLAG_CSTR_STRING;
 	d->num_cells = 1;
 	set_arity(d, 2);
-	make_string_internal(d, s, n, 0);
-	return true;
+	return make_string_internal(d, s, n, 0) != NULL;
 }
 
 void make_atom(cell *tmp, pl_idx offset)
@@ -4420,7 +4418,9 @@ static int get_escape(parser *p, const char **_src, bool *error, bool number)
 #define isbdigit(ch) (((ch) >= '0') && ((ch) <= '1'))
 #define isodigit(ch) (((ch) >= '0') && ((ch) <= '7'))
 
-void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
+// False is out of memory; for a syntax error it sets p->error
+
+bool read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 {
 	const char *src = *srcptr;
 	int spacers = 0;
@@ -4444,11 +4444,17 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 
 			*srcptr = src;
 			p->error = true;
-			return;
+			return true;
 		}
 
 		spacers = 0;
-		SB_putchar(p->token, *src);
+
+		if (!SB_try_putchar(p->token, *src)) {
+			SB_free(p->token);
+			*srcptr = src;
+			return false;
+		}
+
 		src++;
 
 		int last_ch = *src;
@@ -4476,7 +4482,7 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 
 		*srcptr = src;
 		p->error = true;
-		return;
+		return true;
 	}
 
 	// Not back past the start of a new line: src[-1] was outside it, and in WASM '1_\n' read as incomplete
@@ -4492,6 +4498,7 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 
 	const char *digits = SB_cstr(p->token);
 	size_t len = SB_strlen(p->token);
+	mp_result res;
 
 	if ((base == 10) && (len <= 18)) {
 		mp_small val = 0;
@@ -4499,12 +4506,52 @@ void read_integer(parser *p, mp_int v2, int base, const char **srcptr)
 		for (size_t i = 0; i < len; i++)
 			val = (val * 10) + (digits[i] - '0');
 
-		mp_int_set_value(v2, val);
+		res = mp_int_set_value(v2, val);
 	} else
-		mp_int_read_cstring(v2, base, (char*)digits, NULL);
+		res = mp_int_read_cstring(v2, base, (char*)digits, NULL);
 
 	SB_free(p->token);
 	*srcptr = src;
+	return res != MP_MEMORY;
+}
+
+// p->v as the integer v2, negated if neg. Takes v2's digits and clears it. False is out of memory.
+
+static bool set_integer(parser *p, mp_int v2, bool neg)
+{
+	mp_small val;
+	bigint *b = NULL;
+	const bool big = mp_int_to_int(v2, &val) == MP_RANGE;
+	p->v.tag = TAG_INT;
+
+	if (!big)
+		set_smallint(&p->v, neg ? -val : val);
+	else if ((b = TPL_malloc(sizeof(bigint))) != NULL) {
+		b->refcnt = 1;
+		mp_int_init(&b->ival);
+		mp_int_swap(&b->ival, v2);
+		if (neg) b->ival.sign = MP_NEG;
+		p->v.val_bigint = b;
+		p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
+		p->v_owned = true;
+	}
+
+	mp_int_clear(v2);
+	return !big || b;
+}
+
+// s is where reading goes on, to find the end of the term
+
+static bool number_oom(parser *p, const char **srcptr, const char *s)
+{
+	if (!p->do_read_term)
+		fprintf(stderr, "Error: no memory, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
+
+	p->error_desc = "memory";
+	p->error_type = "resource_error";
+	p->error = true;
+	*srcptr = s;
+	return false;
 }
 
 // strtod() for a float whose integer part has digit groups, from the digits read (the text may be in an earlier line)
@@ -4518,7 +4565,11 @@ static bool strtod_grouped(mp_int v2, const char *s, pl_flt *v, const char **end
 	if (!buf)
 		return false;
 
-	mp_int_to_string(v2, 10, buf, len);
+	if (mp_int_to_string(v2, 10, buf, len) != MP_OK) {
+		free(buf);
+		return false;
+	}
+
 	size_t dlen = strlen(buf);
 	memcpy(buf + dlen, s, n);
 	buf[dlen + n] = '\0';
@@ -4711,79 +4762,24 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 
 	mpz_t v2;
 	mp_int_init(&v2);
-	mp_small val;
 	char *tmpptr = (char*)s;
+	const int base = *s != '0' ? 10 : s[1] == 'b' ? 2 : s[1] == 'o' ? 8 : s[1] == 'x' ? 16 : 10;
 
-	if ((*s == '0') && (s[1] == 'b')) {
+	if (base != 10) {
 		s += 2;
+		const bool ok = read_integer(p, &v2, base, &s);
 
-		read_integer(p, &v2, 2, &s);
+		if (!set_integer(p, &v2, neg) || !ok)
+			return number_oom(p, srcptr, s);
 
-		if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-			p->v.val_bigint = TPL_malloc(sizeof(bigint));
-			ENSURE(p->v.val_bigint);
-			p->v.val_bigint->refcnt = 1;
-			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
-			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
-			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-		p->v_owned = true;
-		} else {
-			set_smallint(&p->v, neg ? -val : val);
-		}
-
-		mp_int_clear(&v2);
-		p->v.tag = TAG_INT;
 		*srcptr = s;
 		return true;
 	}
 
-	if ((*s == '0') && (s[1] == 'o')) {
-		s += 2;
-
-		read_integer(p, &v2, 8, &s);
-
-		if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-			p->v.val_bigint = TPL_malloc(sizeof(bigint));
-			ENSURE(p->v.val_bigint);
-			p->v.val_bigint->refcnt = 1;
-			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
-			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
-			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-		p->v_owned = true;
-		} else {
-			set_smallint(&p->v, neg ? -val : val);
-		}
-
+	if (!read_integer(p, &v2, 10, &s)) {
 		mp_int_clear(&v2);
-		p->v.tag = TAG_INT;
-		*srcptr = s;
-		return true;
+		return number_oom(p, srcptr, s);
 	}
-
-	if ((*s == '0') && (s[1] == 'x')) {
-		s += 2;
-
-		read_integer(p, &v2, 16, &s);
-
-		if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-			p->v.val_bigint = TPL_malloc(sizeof(bigint));
-			ENSURE(p->v.val_bigint);
-			p->v.val_bigint->refcnt = 1;
-			mp_int_init_copy(&p->v.val_bigint->ival, &v2);
-			if (neg) p->v.val_bigint->ival.sign = MP_NEG;
-			p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-		p->v_owned = true;
-		} else {
-			set_smallint(&p->v, neg ? -val : val);
-		}
-
-		mp_int_clear(&v2);
-		p->v.tag = TAG_INT;
-		*srcptr = s;
-		return true;
-	}
-
-	read_integer(p, &v2, 10, &s);
 
 	// An overflowing float is syntactically fine, it just exceeds an
 	// implementation defined limit, so 8.12.2 f applies and not
@@ -4804,10 +4800,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			v = strtod(tmpptr, &tmpptr);
 		else if (!strtod_grouped(&v2, s, &v, (const char**)&tmpptr)) {
 			mp_int_clear(&v2);
-			p->error_desc = "memory";
-			p->error_type = "resource_error";
-			p->error = true;
-			return false;
+			return number_oom(p, srcptr, s);
 		}
 
 		if (isinf(v) && (errno == ERANGE)) {
@@ -4839,10 +4832,7 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 			v = strtod(tmpptr, &tmpptr);
 		else if (!strtod_grouped(&v2, s, &v, (const char**)&tmpptr)) {
 			mp_int_clear(&v2);
-			p->error_desc = "memory";
-			p->error_type = "resource_error";
-			p->error = true;
-			return false;
+			return number_oom(p, srcptr, s);
 		}
 
 		if (isinf(v) && (errno == ERANGE)) {
@@ -4872,27 +4862,34 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	if (!p->flags.strict_iso && (*s == 'r') && isdigit((unsigned char)s[1])) {
 		s++;
 		rat = TPL_malloc(sizeof(bigint));
-		ENSURE(rat);
+
+		if (!rat) {
+			mp_int_clear(&v2);
+			return number_oom(p, srcptr, s);
+		}
+
 		mp_rat_init(&rat->irat);
-		read_integer(p, &rat->irat.den, 10, &s);
+		mp_int_swap(&v2, &rat->irat.num);
+		const bool ok = read_integer(p, &rat->irat.den, 10, &s), bad = ok && (p->error || !mp_int_compare_zero(&rat->irat.den));
 
-		if (p->error || !mp_int_compare_zero(&rat->irat.den)) {
-			if (!p->error && !p->do_read_term)
-				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
-
+		if (!ok || bad || (mp_rat_reduce(&rat->irat) != MP_OK)) {
 			mp_rat_clear(&rat->irat);
 			TPL_free(rat);
 			mp_int_clear(&v2);
+
+			if (!bad)
+				return number_oom(p, srcptr, s);
+
+			if (!p->error && !p->do_read_term)
+				fprintf(stderr, "Error: syntax error, parsing number, %s:%d\n", get_loaded(p->m, load_filename(p->m)), p->line_num);
+
 			p->error_desc = "number";
 			p->error = true;
 			return false;
 		}
 
-		mp_int_copy(&v2, &rat->irat.num);
-		mp_rat_reduce(&rat->irat);
-
 		if (!mp_int_compare_value(&rat->irat.den, 1)) {
-			mp_int_copy(&rat->irat.num, &v2);
+			mp_int_swap(&rat->irat.num, &v2);
 			mp_rat_clear(&rat->irat);
 			TPL_free(rat);
 			rat = NULL;
@@ -4900,24 +4897,15 @@ static bool parse_number(parser *p, const char **srcptr, bool neg)
 	}
 
 	if (rat) {
+		mp_int_clear(&v2);
 		rat->refcnt = 1;
 		if (neg) rat->irat.num.sign = MP_NEG;
 		p->v.val_bigint = rat;
 		p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
 		p->v_owned = true;
-	} else if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-		p->v.val_bigint = TPL_malloc(sizeof(bigint));
-		ENSURE(p->v.val_bigint);
-		p->v.val_bigint->refcnt = 1;
-		mp_int_init_copy(&p->v.val_bigint->ival, &v2);
-		if (neg) p->v.val_bigint->ival.sign = MP_NEG;
-		p->v.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-		p->v_owned = true;
-	} else {
-		set_smallint(&p->v, neg ? -val : val);
-	}
+	} else if (!set_integer(p, &v2, neg))
+		return number_oom(p, srcptr, s);
 
-	mp_int_clear(&v2);
 	int ch;
 	p->v.tag = rat ? TAG_RATIONAL : TAG_INT;
 
@@ -5338,9 +5326,10 @@ bool get_token(parser *p, bool last_op, bool was_postfix)
 		return true;
 	}
 
-	// 0'<bad byte> said why already: read on, a ')' after it named it start_expected. Other number errors read on.
+	// 0'<bad byte> said why already: read on, a ')' after it named it start_expected. So did running out of memory.
+	// Other number errors read on.
 
-	if (p->error && p->error_desc && !strcmp(p->error_desc, "character")) {
+	if (p->error && p->error_desc && (!strcmp(p->error_desc, "character") || !strcmp(p->error_desc, "memory"))) {
 		p->srcptr = (char*)src;
 		return false;
 	}

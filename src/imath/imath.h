@@ -257,6 +257,10 @@ int mp_int_compare(mp_int a, mp_int b);
     signs. Neither `a` nor `b` is modified by the comparison. */
 int mp_int_compare_unsigned(mp_int a, mp_int b);
 
+/** Returns the comparator of the magnitudes of `a * b` and `c * d`. It can't
+    fail: where there is no memory for the products, it does without. */
+int mp_int_compare_products(mp_int a, mp_int b, mp_int c, mp_int d);
+
 /** Returns the comparator of `z` and zero. */
 int mp_int_compare_zero(mp_int z);
 

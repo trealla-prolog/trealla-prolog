@@ -9,7 +9,7 @@
 
 // The digits in radix |radix|, letters upper case when it is negative, after a '-' for a negative value. The last
 // decimals digits go after a '.', zero-padded to leave one before it, and sep goes every grouping digits left of it.
-// dst needs room for the digits, the padding and the separators.
+// dst needs room for the digits, the padding and the separators. Gives the length, or 0 when out of memory.
 
 int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int radix)
 {
@@ -23,8 +23,12 @@ int format_integer(char *dst, cell *c, int grouping, int sep, int decimals, int 
 	} else {
 		size_t len = mp_int_string_len(&c->val_bigint->ival, abs(radix));
 		heap = TPL_malloc(len);
-		check_error(heap);
-		mp_int_to_string(&c->val_bigint->ival, abs(radix), heap, len);
+
+		if (!heap || (mp_int_to_string(&c->val_bigint->ival, abs(radix), heap, len) != MP_OK)) {
+			TPL_free(heap);
+			return 0;
+		}
+
 		neg = *heap == '-';
 		digits = heap + neg;
 
@@ -333,8 +337,9 @@ static bool is_more_data(query *q, list_reader_t *fmt)
 	if (n >= tmpbuf_free) {									\
 		size_t save_offset = dst - tmpbuf;					\
 		tmpbuf_size += n;									\
-		tmpbuf = TPL_realloc(tmpbuf, (tmpbuf_size*=2));			\
-		CHECKED(tmpbuf);							\
+		char *newbuf = TPL_realloc(tmpbuf, (tmpbuf_size*=2));	\
+		CHECKED(newbuf, TPL_free(tmpbuf));					\
+		tmpbuf = newbuf;									\
 		dst = tmpbuf + save_offset;							\
 		tmpbuf_free = tmpbuf_size - save_offset;			\
 	}                                                       \
@@ -950,6 +955,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*2+1);
 			len = format_integer(dst, c, noargval?3:argval, '_', 0, 10);
+			CHECKED(len, TPL_free(tmpbuf));
 			break;
 		}
 		case 'd': {
@@ -972,6 +978,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf2);
 			CHECK_BUF((len+(noargval?0:argval))*2+3);
 			len = format_integer(dst, c, 0, ',', noargval?0:argval, 10);
+			CHECKED(len, TPL_free(tmpbuf));
 			break;
 		}
 		case 'D': {
@@ -995,6 +1002,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf2);
 			CHECK_BUF((len+(noargval?0:argval))*2+3);
 			len = format_integer(dst, c, 3, ',', noargval?0:argval, 10);
+			CHECKED(len, TPL_free(tmpbuf));
 			break;
 		}
 		case 'r': {
@@ -1024,6 +1032,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*10);
 			len = format_integer(dst, c, 0, ',', 0, !argval?8:argval);
+			CHECKED(len, TPL_free(tmpbuf));
 			break;
 		}
 		case 'R': {
@@ -1053,6 +1062,7 @@ bool do_format(query *q, cell *str, pl_ctx str_ctx, cell *p1, pl_ctx p1_ctx, cel
 			TPL_free(tmpbuf2);
 			CHECK_BUF(len*10);
 			len = format_integer(dst, c, 0, ',', 0, !argval?-8:-argval);
+			CHECKED(len, TPL_free(tmpbuf));
 			break;
 		}
 		case 'p':

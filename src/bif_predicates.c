@@ -8475,7 +8475,33 @@ static bool bif_term_hash_2(query *q)
 	return unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 }
 
-static bool bif_hex_chars_2(query *q)
+// Make an integer cell from an mpz, demoting to a smallint when it fits.
+// On success the caller owns the cell and must unshare_cell() it. Takes v's digits, leaving it to be cleared.
+
+static bool make_int_from_mpz(cell *tmp, mpz_t *v)
+{
+	*tmp = (cell){0};
+	mp_small val;
+
+	if (mp_int_to_int(v, &val) == MP_RANGE) {
+		tmp->tag = TAG_INT;
+		tmp->num_cells = 1;
+		tmp->val_bigint = TPL_malloc(sizeof(bigint));
+
+		if (!tmp->val_bigint)
+			return false;
+
+		tmp->val_bigint->refcnt = 1;
+		mp_int_init(&tmp->val_bigint->ival);
+		mp_int_swap(&tmp->val_bigint->ival, v);
+		tmp->flags |= FLAG_INT_BIG | FLAG_MANAGED;
+	} else
+		make_int(tmp, (pl_int)val);
+
+	return true;
+}
+
+static bool radix_chars(query *q, int radix)
 {
 	GET_FIRST_ARG(p1,integer_or_var);
 	GET_NEXT_CHARS(p2,atom_or_var);
@@ -8484,128 +8510,60 @@ static bool bif_hex_chars_2(query *q)
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
 
 	if (is_var(p2)) {
-		char tmpbuf[256];
+		char tmpbuf[80];
 		char *dst = tmpbuf;
 
 		if (is_bigint(p1)) {
-			size_t len = mp_int_string_len(&p1->val_bigint->ival, 16) -1;
-			dst = TPL_malloc(len+10);
+			size_t len = mp_int_string_len(&p1->val_bigint->ival, radix);
+			dst = TPL_malloc(len);
 			CHECKED(dst);
-			mp_int_to_string(&p1->val_bigint->ival, 16, dst, len+1);
+			CHECKED(mp_int_to_string(&p1->val_bigint->ival, radix, dst, len) == MP_OK, TPL_free(dst));
 		} else {
 			pl_int v = get_smallint(p1);		// signed as number_chars is, not two's complement
-			uint64_t mag = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s%"PRIx64"", v < 0 ? "-" : "", mag);
+			tmpbuf[0] = '-';
+			sprint_uint(tmpbuf + (v < 0), sizeof(tmpbuf) - 1, v < 0 ? 0 - (pl_uint)v : (pl_uint)v, radix);
 		}
 
 		cell tmp;
-		make_string(&tmp, dst);
+		const bool made = make_string(&tmp, dst);
 		if (dst != tmpbuf) TPL_free(dst);
+		CHECKED(made);
 		bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
 		unshare_cell(&tmp);
 		return ok;
 	}
 
-	char *src = DUP_STRING(q, p2);
+	SB(pr);
+	CHECKED(SB_try_strcatn(pr, C_STR(q, p2), C_STRLEN(q, p2)), SB_free(pr));
+	const char *src = SB_cstr(pr);
 	char *end = NULL;
 	mpz_t v2;
 	mp_int_init(&v2);
 
 	// Digits in either case, but all of it: "1g" or "" isn't a number.
 
-	if ((mp_int_read_cstring(&v2, 16, src, &end) != MP_OK) || !*src || isspace((unsigned char)*src) || !end || *end) {
+	const mp_result res = mp_int_read_cstring(&v2, radix, src, &end);
+	const bool all = (res == MP_OK) && *src && !isspace((unsigned char)*src) && end && !*end;
+	SB_free(pr);
+	CHECKED(res != MP_MEMORY, mp_int_clear(&v2));
+
+	if (!all) {
 		mp_int_clear(&v2);
-		TPL_free(src);
 		return throw_error(q, p2, p2_ctx, "syntax_error", "illegal_number");
 	}
 
-	TPL_free(src);
-	mp_small val;
-	cell tmp = {0};
-
-	if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-		tmp.tag = TAG_INT;
-		tmp.num_cells = 1;
-		tmp.val_bigint = TPL_malloc(sizeof(bigint));
-		CHECKED(tmp.val_bigint);
-		tmp.val_bigint->refcnt = 1;
-		mp_int_init_copy(&tmp.val_bigint->ival, &v2);
-		tmp.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-	} else {
-		make_uint(&tmp, (unsigned long long)val);
-	}
-
+	cell tmp;
+	const bool made = make_int_from_mpz(&tmp, &v2);
 	mp_int_clear(&v2);
+	CHECKED(made);
 	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 	unshare_cell(&tmp);
 	return ok;
 }
 
-static bool bif_octal_chars_2(query *q)
-{
-	GET_FIRST_ARG(p1,integer_or_var);
-	GET_NEXT_CHARS(p2,atom_or_var);
+static bool bif_hex_chars_2(query *q) { return radix_chars(q, 16); }
 
-	if (is_var(p1) && is_var(p2))
-		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
-
-	if (is_var(p2)) {
-		char tmpbuf[256];
-		char *dst = tmpbuf;
-
-		if (is_bigint(p1)) {
-			size_t len = mp_int_string_len(&p1->val_bigint->ival, 8) -1;
-			dst = TPL_malloc(len+10);
-			CHECKED(dst);
-			mp_int_to_string(&p1->val_bigint->ival, 8, dst, len+1);
-		} else {
-			pl_int v = get_smallint(p1);		// signed as number_chars is, not two's complement
-			uint64_t mag = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
-			snprintf(tmpbuf, sizeof(tmpbuf), "%s%"PRIo64"", v < 0 ? "-" : "", mag);
-		}
-
-		cell tmp;
-		make_string(&tmp, dst);
-		if (dst != tmpbuf) TPL_free(dst);
-		bool ok = unify(q, p2, p2_ctx, &tmp, q->st.cur_ctx);
-		unshare_cell(&tmp);
-		return ok;
-	}
-
-	char *src = DUP_STRING(q, p2);
-	char *end = NULL;
-	mpz_t v2;
-	mp_int_init(&v2);
-
-	// Digits in either case, but all of it: "1g" or "" isn't a number.
-
-	if ((mp_int_read_cstring(&v2, 8, src, &end) != MP_OK) || !*src || isspace((unsigned char)*src) || !end || *end) {
-		mp_int_clear(&v2);
-		TPL_free(src);
-		return throw_error(q, p2, p2_ctx, "syntax_error", "illegal_number");
-	}
-
-	TPL_free(src);
-	mp_small val;
-	cell tmp = {0};
-
-	if (mp_int_to_int(&v2, &val) == MP_RANGE) {
-		tmp.tag = TAG_INT;
-		tmp.num_cells = 1;
-		tmp.val_bigint = TPL_malloc(sizeof(bigint));
-		CHECKED(tmp.val_bigint);
-		tmp.val_bigint->refcnt = 1;
-		mp_int_init_copy(&tmp.val_bigint->ival, &v2);
-		tmp.flags |= FLAG_INT_BIG | FLAG_MANAGED;
-	} else {
-		make_uint(&tmp, (unsigned long long)val);
-	}
-
-	mp_int_clear(&v2);
-	bool ok = unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
-	unshare_cell(&tmp);
-	return ok;
-}
+static bool bif_octal_chars_2(query *q) { return radix_chars(q, 8); }
 
 // Whether a term is stored as a packed string: internal, as a list of characters equal to it is the same term (#1187)
 
@@ -10479,36 +10437,6 @@ static int cmp_int_cells(const cell *c1, const cell *c2)
 	return v1 < v2 ? -1 : v1 > v2 ? 1 : 0;
 }
 
-// Make an integer cell from an mpz, demoting to a smallint when it fits.
-// On success the caller owns the cell and must unshare_cell() it.
-
-static bool make_int_from_mpz(cell *tmp, mpz_t *v)
-{
-	*tmp = (cell){0};
-	mp_small val;
-
-	if (mp_int_to_int(v, &val) == MP_RANGE) {
-		tmp->tag = TAG_INT;
-		tmp->num_cells = 1;
-		tmp->val_bigint = TPL_malloc(sizeof(bigint));
-
-		if (!tmp->val_bigint)
-			return false;
-
-		tmp->val_bigint->refcnt = 1;
-
-		if (mp_int_init_copy(&tmp->val_bigint->ival, v) == MP_MEMORY) {
-			TPL_free(tmp->val_bigint);
-			return false;
-		}
-
-		tmp->flags |= FLAG_INT_BIG | FLAG_MANAGED;
-	} else
-		make_int(tmp, (pl_int)val);
-
-	return true;
-}
-
 static bool bif_between_3(query *q)
 {
 	GET_FIRST_ARG(p1,integer);
@@ -10580,22 +10508,14 @@ static bool bif_between_3(query *q)
 	q->st.cnt++;
 
 	mpz_t v;
-
-	if (is_bigint(p1))
-		mp_int_init_copy(&v, &p1->val_bigint->ival);
-	else
-		mp_int_init_value(&v, get_smallint(p1));
-
-	mp_int_add_value(&v, q->st.cnt, &v);
-
 	cell tmp;
-
-	if (!make_int_from_mpz(&tmp, &v)) {
-		mp_int_clear(&v);
-		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
-	}
-
+	mp_int_init(&v);
+	mp_result res = is_bigint(p1) ? mp_int_copy(&p1->val_bigint->ival, &v) : mp_int_set_value(&v, get_smallint(p1));
+	const bool made = (res == MP_OK) && (mp_int_add_value(&v, q->st.cnt, &v) == MP_OK) && make_int_from_mpz(&tmp, &v);
 	mp_int_clear(&v);
+
+	if (!made)
+		return throw_error(q, p1, p1_ctx, "resource_error", "memory");
 
 	if (cmp_int_cells(&tmp, p2) != 0) {
 		if (!push_choice(q)) {

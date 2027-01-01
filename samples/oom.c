@@ -35,6 +35,11 @@ static const char *g_goals[] = {
 static size_t g_lo, g_hi, g_cap;
 static int g_errno;		// what a malloc that works leaves in errno, as it may
 static int g_resize;		// whether a realloc may work where a malloc of its size fails
+static int g_kth;		// fail only this allocation of 1000 bytes up, counted from an allocation of KTH_ON bytes to one of KTH_OFF
+static bool g_counting;
+
+#define KTH_ON 2000000
+#define KTH_OFF 4000000
 
 // By size, or past a cap on everything held, which only the reserve leaves room under for building the error
 
@@ -44,6 +49,15 @@ static bool fails(size_t size)
 		pl_allocator_stats st;
 		pl_get_allocator_stats(&st);
 		return st.current_bytes + size > g_cap;
+	}
+
+	if (g_kth) {
+		if (size >= KTH_ON) {
+			g_counting = size < KTH_OFF;
+			return false;
+		}
+
+		return g_counting && (size >= 1000) && !--g_kth;
 	}
 
 	return g_hi && (size >= g_lo) && (size <= g_hi);
@@ -185,6 +199,81 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 		0, 0, ENOMEM, "883496652\n", "883496652\n" },
 };
 
+// Each goal with big integers has every allocation of a number's size fail in turn: the answer must be the right one, y,
+// or a memory error, m. Many took a failed step's leavings for its result, and reading one ended the program.
+
+#define KTH_SRC ":- dynamic([n/5, w/2]).\n" \
+	"on :- _ is 1<<16000080.\n" \
+	"off :- _ is 1<<32000080.\n" \
+	":- A is 7^8000, B is 3^7000, R is A rdiv 3^14000, S is R + 1 rdiv 5^900, number_codes(A, T), assertz(n(A,B,R,S,T)).\n" \
+	"g(1, V) :- n(A,B,_,_,_), V is -A div B.\n" \
+	"g(2, V) :- n(A,B,_,_,_), V is -A mod B.\n" \
+	"g(3, V) :- n(A,B,_,_,_), divmod(A, B, Q, V), Q > 0.\n" \
+	"g(4, V) :- n(A,B,_,_,_), V is powm(B, 5, A).\n" \
+	"g(5, V) :- n(A,_,_,_,_), V is -A >> 100.\n" \
+	"g(6, V) :- n(_,_,R,_,_), V is float(R).\n" \
+	"g(7, V) :- n(_,_,R,_,_), V is round(R) + floor(-R).\n" \
+	"g(8, V) :- n(_,B,R,_,_), V is R + B.\n" \
+	"g(9, V) :- n(_,_,R,S,_), ( R < S, R @< S, R \\= S -> V = less ; V = wrong ).\n" \
+	"g(10, V) :- n(A,_,_,_,_), format(atom(V), \"~d ~D\", [A,A]).\n" \
+	"g(11, V) :- n(_,_,_,_,T), number_codes(V, T).\n" \
+	"g(12, V) :- n(_,_,_,_,T), append(T, [0'r,0'3,0'0], T2), number_codes(V, T2).\n" \
+	"g(13, V) :- n(A,_,_,_,_), hex_chars(A, Cs), hex_chars(V, Cs).\n" \
+	"g(14, V) :- n(A,_,_,_,_), B is A+2, between(A, B, V), V > A, !.\n" \
+	"right(I) :- g(I, V), assertz(w(I, V)).\n" \
+	"t(I) :- catch(( on, g(I, V), off, w(I, W), ( V == W -> write(y) ; write(wrong) ) ), error(E, _),\n" \
+	"  ( off, ( E == resource_error(memory) -> write(m) ; write(E) ) )).\n"
+
+#define KTH_GOALS 14
+
+static bool each_fails(int goal)
+{
+	pl_allocator_stats before, after;
+	pl_get_allocator_stats(&before);
+	prolog *pl = pl_create();
+	int saved = dup(1), tries = 0;
+
+	if (!pl || (saved < 0) || !pl_consult_text(pl, KTH_SRC, strlen(KTH_SRC), "oom") || !freopen(TMPFILE, "w+", stdout))
+		return false;
+
+	set_dump_vars(pl, 0);
+
+	for (bool tripped = true; tripped && (tries < 1000); tries++) {
+		pl_sub_query *subq = NULL;
+		char text[40];
+		snprintf(text, sizeof(text), "%s(%d).", tries ? "t" : "right", goal);
+
+		g_kth = tries;
+		pl_query(pl, text, &subq, 0);
+		tripped = !g_kth;
+		g_kth = 0;
+		g_counting = false;
+
+		if (subq)
+			pl_done(subq);
+	}
+
+	fflush(stdout);
+	char out[1001];
+	rewind(stdout);
+	out[fread(out, 1, sizeof(out)-1, stdout)] = '\0';
+	dup2(saved, 1);
+	close(saved);
+	clearerr(stdout);
+	pl_destroy(pl);
+	pl_get_allocator_stats(&after);
+	const size_t len = strlen(out), leaked = after.current_bytes - before.current_bytes;
+
+	// The last try ran out of allocations to fail
+
+	if ((len == (size_t)tries - 1) && (strspn(out, "my") == len) && len && (out[len-1] == 'y') && !leaked)
+		return true;
+
+	fprintf(stderr, "oom: big integers %d: expected y or m each time in %d, got %zu then \"%.100s\", %zu bytes leaked\n",
+		goal, tries - 1, strspn(out, "my"), out + strspn(out, "my"), leaked);
+	return false;
+}
+
 int main(void)
 {
 	pl_allocator a = { sizeof(a), NULL, lim_malloc, lim_realloc, lim_free };
@@ -248,6 +337,11 @@ int main(void)
 
 			free(out);
 		}
+	}
+
+	for (int i = 1; i <= KTH_GOALS; i++) {
+		if (!each_fails(i))
+			return 1;
 	}
 
 	remove(TMPFILE);

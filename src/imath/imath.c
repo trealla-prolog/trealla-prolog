@@ -354,7 +354,8 @@ static int s_isp2(mp_int z);
 /* Set z to 2^k.  May allocate; returns false in case this fails. */
 static int s_2expt(mp_int z, mp_small k);
 
-/* Normalize a and b for division, returns normalization constant */
+/* Normalize a and b for division, returns normalization constant, or -1 if out
+   of memory */
 static int s_norm(mp_int a, mp_int b);
 
 /* Compute constant mu for Barrett reduction, given modulus m, result
@@ -1056,6 +1057,71 @@ int mp_int_compare_unsigned(mp_int a, mp_int b) {
   assert(a != NULL && b != NULL);
 
   return s_ucmp(a, b);
+}
+
+/* Add digit k of the product of a and b to the two digits at *acc and what is
+   above them in *over, which start as what was carried from digit k - 1. */
+static void s_product_digit(mp_int a, mp_int b, mp_size k, mp_word *acc,
+                            uint64_t *over) {
+  mp_size ua = MP_USED(a), ub = MP_USED(b);
+  mp_digit *da = MP_DIGITS(a), *db = MP_DIGITS(b);
+
+  for (mp_size i = (k < ub) ? 0 : k - ub + 1; i < ua && i <= k; ++i) {
+    mp_word w = (mp_word)da[i] * db[k - i];
+    *acc += w;
+    *over += *acc < w;
+  }
+}
+
+static void s_product_carry(mp_word *acc, uint64_t *over) {
+  *acc = UPPER_HALF(*acc) | ((mp_word)(mp_digit)*over << MP_DIGIT_BIT);
+  *over = (*over >> (MP_DIGIT_BIT / 2)) >> (MP_DIGIT_BIT / 2);
+}
+
+int mp_int_compare_products(mp_int a, mp_int b, mp_int c, mp_int d) {
+  assert(a != NULL && b != NULL && c != NULL && d != NULL);
+
+  if (CMPZ(a) == 0 || CMPZ(b) == 0) return -(CMPZ(c) != 0 && CMPZ(d) != 0);
+  if (CMPZ(c) == 0 || CMPZ(d) == 0) return 1;
+
+  /* A product has as many bits as its two factors together, or one fewer */
+  int64_t bits = (int64_t)mp_int_count_bits(a) + mp_int_count_bits(b) -
+                 mp_int_count_bits(c) - mp_int_count_bits(d);
+  if (bits > 1) return 1;
+  if (bits < -1) return -1;
+
+  mp_size size = MAX(MP_USED(a) + MP_USED(b), MP_USED(c) + MP_USED(d));
+  uint64_t work = (uint64_t)MP_USED(a) * MP_USED(b) +
+                  (uint64_t)MP_USED(c) * MP_USED(d);
+
+  if (size > 2 * multiply_threshold) {
+    mpz_t x, y;
+    mp_int_init(&x);
+    mp_int_init(&y);
+    bool ok = mp_int_mul(a, b, &x) == MP_OK && mp_int_mul(c, d, &y) == MP_OK;
+    int cmp = ok ? mp_int_compare_unsigned(&x, &y) : 0;
+    mp_int_clear(&x);
+    mp_int_clear(&y);
+    if (ok) return cmp;
+  }
+
+  if (!s_work(work)) return 0; /* stopped: no answer is to be used */
+
+  /* Both products' digits, lowest first: the last two to differ decide */
+  mp_word acc1 = 0, acc2 = 0;
+  uint64_t over1 = 0, over2 = 0;
+  int cmp = 0;
+
+  for (mp_size k = 0; k < size; ++k) {
+    s_product_digit(a, b, k, &acc1, &over1);
+    s_product_digit(c, d, k, &acc2, &over2);
+    mp_digit d1 = LOWER_HALF(acc1), d2 = LOWER_HALF(acc2);
+    if (d1 != d2) cmp = d1 > d2 ? 1 : -1;
+    s_product_carry(&acc1, &over1);
+    s_product_carry(&acc2, &over2);
+  }
+
+  return cmp;
 }
 
 int mp_int_compare_zero(mp_int z) {
@@ -2998,11 +3064,8 @@ static int s_norm(mp_int a, mp_int b) {
     ++k;
   }
 
-  /* These multiplications can't fail */
-  if (k != 0) {
-    (void)s_qmul(a, (mp_size)k);
-    (void)s_qmul(b, (mp_size)k);
-  }
+  /* The first may need one more digit */
+  if (k != 0 && !(s_qmul(a, (mp_size)k) && s_qmul(b, (mp_size)k))) return -1;
 
   return k;
 }
@@ -3012,7 +3075,7 @@ static mp_result s_brmu(mp_int z, mp_int m) {
 
   if (!s_pad(z, um)) return MP_MEMORY;
 
-  s_2expt(z, MP_DIGIT_BIT * um);
+  if (!s_2expt(z, MP_DIGIT_BIT * um)) return MP_MEMORY;
   return mp_int_div(z, m, z, NULL);
 }
 
@@ -3072,7 +3135,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
   ZERO(TEMP(1)->digits, TEMP(1)->alloc);
   ZERO(TEMP(2)->digits, TEMP(2)->alloc);
 
-  (void)mp_int_set_value(c, 1);
+  REQUIRE(mp_int_set_value(c, 1));
 
   /* Take care of low-order digits */
   while (db < dbt) {
@@ -3085,7 +3148,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
         if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
           REQUIRE(MP_MEMORY);
         }
-        mp_int_copy(TEMP(0), c);
+        REQUIRE(mp_int_copy(TEMP(0), c));
       }
 
       if (!USQR(a, TEMP(0))) REQUIRE(MP_MEMORY);
@@ -3094,7 +3157,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
         REQUIRE(MP_MEMORY);
       }
       assert(MP_SIGN(TEMP(0)) == MP_ZPOS);
-      mp_int_copy(TEMP(0), a);
+      REQUIRE(mp_int_copy(TEMP(0), a));
     }
 
     ++db;
@@ -3108,7 +3171,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
       if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
         REQUIRE(MP_MEMORY);
       }
-      mp_int_copy(TEMP(0), c);
+      REQUIRE(mp_int_copy(TEMP(0), c));
     }
 
     d >>= 1;
@@ -3118,7 +3181,7 @@ static mp_result s_embar(mp_int a, mp_int b, mp_int m, mp_int mu, mp_int c) {
     if (!s_reduce(TEMP(0), m, mu, TEMP(1), TEMP(2))) {
       REQUIRE(MP_MEMORY);
     }
-    (void)mp_int_copy(TEMP(0), a);
+    REQUIRE(mp_int_copy(TEMP(0), a));
   }
 
   CLEANUP_TEMP();
@@ -3303,6 +3366,7 @@ CLEANUP:
 static mp_result s_udiv_recursive(mp_int u, mp_int v) {
   mp_result res;
   int norm = s_norm(u, v);
+  if (norm < 0) return MP_MEMORY;
   mp_size n = MP_USED(v);
   mpz_t t[5];
   mp_int Q = &t[0], RR = &t[1], HI = &t[2], LO = &t[3], Q1 = &t[4];
@@ -3391,6 +3455,7 @@ static mp_result s_udiv_knuth(mp_int u, mp_int v) {
      and it is never more than two larger than the actual quotient digit.
    */
   int k = s_norm(u, v);
+  if (k < 0) return MP_MEMORY;
 
   /* Extend size of u by one if needed.
 
@@ -3901,7 +3966,7 @@ mp_result mp_int_set_double(mp_int a, double b)
 	}
 
 	exp -= 1023 + 52;
-	mp_int_set_uvalue(a, frac);
+	if ((err = mp_int_set_uvalue(a, frac)) != MP_OK) return err;
 
 	err = exp < 0 ? mp_int_div_pow2(a, -exp, a, NULL) : mp_int_mul_pow2(a, exp, a);
 	if (err != MP_OK) return err;

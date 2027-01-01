@@ -402,27 +402,41 @@ static bool decimal_reads_as(const decimal *x, double num, char *res, size_t res
 
 static void format_double_exact(double num, char *res, size_t reslen)
 {
-	int e;
-	mpz_t n;
-	mp_int_init_uvalue(&n, (uint64_t)ldexp(frexp(fabs(num), &e), DBL_MANT_DIG));
+	int e, n = 0;
+	uint64_t v = ldexp(frexp(fabs(num), &e), DBL_MANT_DIG);
 	e -= DBL_MANT_DIG;
 
-	// num is n*2^e, so n*5^-e*10^e for a negative e.
+	// num is v*2^e, so v*5^-e*10^e for a negative e: nine digits to a part, lowest first, with nothing to allocate
 
-	if (e < 0) {
-		mpz_t p;
-		mp_int_init(&p);
-		mp_int_expt_value(5, -e, &p);
-		mp_int_mul(&n, &p, &n);
-		mp_int_clear(&p);
-	} else {
-		mp_int_mul_pow2(&n, e, &n);
-		e = 0;
+	const unsigned base = e < 0 ? 5 : 2;
+	uint32_t part[96];							// at most 803 digits: 2^53*5^1126
+
+	for (; v; v /= 1000000000)
+		part[n++] = v % 1000000000;
+
+	for (int left = abs(e); left > 0;) {
+		uint64_t mul = 1, carry = 0;
+
+		for (; (left > 0) && (mul < 1000000000); left--)
+			mul *= base;
+
+		for (int i = 0; (i < n) || carry; i++, carry /= 1000000000) {
+			if (i == n)
+				part[n++] = 0;
+
+			carry += part[i] * mul;
+			part[i] = carry % 1000000000;
+		}
 	}
 
-	char digits[1024];							// at most 803: 2^53*5^1126
-	mp_int_to_string(&n, 10, digits, sizeof(digits));
-	mp_int_clear(&n);
+	if (e > 0)
+		e = 0;
+
+	char digits[sizeof(part)/sizeof(part[0])*9+1], *dst = digits;
+
+	for (int i = n; i--;)
+		dst += sprintf(dst, i == n-1 ? "%u" : "%09u", (unsigned)part[i]);
+
 	const int len = strlen(digits);
 
 	for (int prec = 1; prec <= 17; prec++) {

@@ -190,21 +190,15 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_bigint(p1) && is_smallint(p2))
 		return mp_int_compare_value(&p1->val_bigint->ival, p2->val_int);
 
-	if (is_bigint(p1) && is_rational(p2)) {
-		mpq_t tmp;
-		mp_int_init_copy(&tmp.num, &p1->val_bigint->ival);
-		mp_int_init_value(&tmp.den, 1);
-		int ok = mp_rat_compare(&tmp, &p2->val_bigint->irat);
-		mp_rat_clear(&tmp);
-		return ok;
-	}
+	if (is_bigint(p1) && is_rational(p2))
+		return -mp_rat_compare_int(&p2->val_bigint->irat, &p1->val_bigint->ival);
 
 	// After a float and before anything not a number, where it came after both
 	if (is_bigint(p1))
 		return is_float(p2) ? 1 : -1;
 
 	if (is_smallint(p1) && is_rational(p2))
-		return -mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int, 1);
+		return -mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int);
 
 	if (is_smallint(p1) && is_bigint(p2))
 		return -mp_int_compare_value(&p2->val_bigint->ival, p1->val_int);
@@ -222,17 +216,11 @@ static int compare_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_rational(p1) && is_rational(p2))
 		return mp_rat_compare(&p1->val_bigint->irat, &p2->val_bigint->irat);
 
-	if (is_rational(p1) && is_bigint(p2)) {
-		mpq_t tmp;
-		mp_int_init_copy(&tmp.num, &p2->val_bigint->ival);
-		mp_int_init_value(&tmp.den, 1);
-		int ok = mp_rat_compare(&p1->val_bigint->irat, &tmp);
-		mp_rat_clear(&tmp);
-		return ok;
-	}
+	if (is_rational(p1) && is_bigint(p2))
+		return mp_rat_compare_int(&p1->val_bigint->irat, &p2->val_bigint->ival);
 
 	if (is_rational(p1) && is_smallint(p2))
-		return mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int, 1);
+		return mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int);
 
 	// After a float and before anything not a number, where it came after both
 	if (is_rational(p1))
@@ -1146,14 +1134,8 @@ static bool unify_string_to_list(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl
 static bool unify_integers(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth)
 {
 	if (is_bigint(p1)) {
-		if (is_rational(p2)) {
-			mpq_t tmp;
-			mp_int_init_copy(&tmp.num, &p1->val_bigint->ival);
-			mp_int_init_value(&tmp.den, 1);
-			bool ok = !mp_rat_compare(&p2->val_bigint->irat, &tmp);
-			mp_rat_clear(&tmp);
-			return ok;
-		}
+		if (is_rational(p2))
+			return !mp_rat_compare_int(&p2->val_bigint->irat, &p1->val_bigint->ival);
 
 		if (is_bigint(p2))
 			return !mp_int_compare(&p1->val_bigint->ival, &p2->val_bigint->ival);
@@ -1165,7 +1147,7 @@ static bool unify_integers(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 	}
 
 	if (is_rational(p2))
-		return !mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int, 1);
+		return !mp_rat_compare_value(&p2->val_bigint->irat, p1->val_int);
 
 	if (is_bigint(p2))
 		return !mp_int_compare_value(&p2->val_bigint->ival, p1->val_int);
@@ -1181,17 +1163,11 @@ static bool unify_rationals(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx 
 	if (is_rational(p1) && is_rational(p2))
 		return !mp_rat_compare(&p1->val_bigint->irat, &p2->val_bigint->irat);
 
-	if (is_rational(p1) && is_bigint(p2)) {
-		mpq_t tmp;
-		mp_int_init_copy(&tmp.num, &p2->val_bigint->ival);
-		mp_int_init_value(&tmp.den, 1);
-		bool ok = !mp_rat_compare(&p1->val_bigint->irat, &tmp);
-		mp_rat_clear(&tmp);
-		return ok;
-	}
+	if (is_rational(p1) && is_bigint(p2))
+		return !mp_rat_compare_int(&p1->val_bigint->irat, &p2->val_bigint->ival);
 
 	if (is_rational(p1) && is_integer(p2))
-		return !mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int, 1);
+		return !mp_rat_compare_value(&p1->val_bigint->irat, p2->val_int);
 
 	return false;
 }
