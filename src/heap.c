@@ -1102,6 +1102,47 @@ bool plain_text(query *q, cell **pp)
 	return (src == end) || text_to_heap(q, pp);
 }
 
+// A list of characters, or of codes, as the string it is equal to: append/3 makes the one, and "..." reads as the other. Any
+// other term is left for the caller's own check.
+
+void pack_text(query *q, cell **pp, pl_ctx p_ctx)
+{
+	cell *p = *pp;
+	bool has_var, is_partial, chars = false, codes = false;
+
+	if (!is_iso_list(p) || is_cyclic_term(q, p, p_ctx))
+		return;
+
+	if (!scan_is_chars_list2(q, p, p_ctx, true, &has_var, &is_partial) || is_partial)
+		return;
+
+	PROLOG_LIST_HANDLER(p);
+	SB(pr);
+
+	while (is_list(p)) {
+		const cell *h = deref(q, PROLOG_LIST_HEAD(p), p_ctx);
+		*(is_integer(h) ? &codes : &chars) = true;
+		SB_putchar(pr, is_integer(h) ? (int)get_smallint(h) : peek_char_utf8(C_STR(q, h)));
+		p = deref(q, PROLOG_LIST_TAIL(p), p_ctx);
+		p_ctx = q->latest_ctx;
+	}
+
+	cell *tmp = chars != codes ? alloc_heap(q, 1) : NULL;
+
+	if (tmp) {
+		make_atom(tmp, g_nil_s);
+
+		if (make_stringn(tmp, SB_cstr(pr), SB_strlen(pr))) {
+			if (codes)
+				tmp->flags |= FLAG_CSTR_CODES;
+
+			*pp = tmp;
+		}
+	}
+
+	SB_free(pr);
+}
+
 // A mark's hp_num is one past the num of the page it was taken on, as alloc_heap() numbers a page before counting it.
 
 void trim_heap(query *q)

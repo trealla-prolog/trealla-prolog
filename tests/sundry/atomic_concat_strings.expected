@@ -2,7 +2,8 @@
 ab
 'a--b'
 [a,b]
-type_error(atomic,[b,c])
+abc
+type_error(atomic,[b,cd])
 'a-1f'
 as
 abcd

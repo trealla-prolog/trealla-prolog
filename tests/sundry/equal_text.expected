@@ -1,0 +1,73 @@
+string_upper/2-['1','2',' ','A','B']
+string_lower/2-['1','2',' ',a,b]
+string_concat/3-['1','2',' ',a,b,x]
+string_concat/3-[x,'1','2',' ',a,b]
+(',')/2-(['1']-['2',' ',a,b])
+sub_string/5-['2',' ']
+sub_string/5-1
+urlenc/3-['1','2',+,a,b]
+urlenc/3-['1','2',' ',a,b]
+atomic_concat/3-'12 abx'
+atomic_list_concat/2-'x12 aby'
+atomic_list_concat/3-'x12 aby'
+atomic_list_concat/3-('12'-ab)
+replace/4-['1','2',' ',b,c,b]
+replace/4-[x,-,y]
+replace/4-[x,'1','2',' ',a,b,y]
+split/4-(['1','2']-[a,b])
+split/4-(['1','2',' ',a,b]-[])
+split_string/4-[['1','2'],[a,b]]
+sre_match/4-([a]-[b])
+sre_match/4-(['1','2',' ',a,b]-[y])
+sre_subst_all/4-[-,-,' ',a,b]
+name/2-[49,50,32,97,98]
+upcase_atom/2-'12 AB'
+atom_to_term/3-syntax_error(operator_expected)
+(',')/2-1
+(',')/2-1
+(\+)/1-yes
+atom_length/2-type_error(atom,['1','2',' ',a,b])
+atom_concat/3-type_error(atom,['1','2',' ',a,b])
+string_upper/2-['É','4','1']
+string_lower/2-[é,'4','1']
+string_concat/3-[é,'4','1',x]
+string_concat/3-[x,é,'4','1']
+(',')/2-([é]-['4','1'])
+sub_string/5-['4','1']
+sub_string/5-failed
+urlenc/3-['%','C','3','%','A','9','4','1']
+urlenc/3-[é,'4','1']
+atomic_concat/3-é41x
+atomic_list_concat/2-xé41y
+atomic_list_concat/3-xé41y
+atomic_list_concat/3-failed
+replace/4-[é,'4','1']
+replace/4-[x,'1','2',' ',a,b,y]
+replace/4-[x,é,'4','1',y]
+split/4-([é,'4','1']-[])
+split/4-([é,'4','1']-[])
+split_string/4-[[é,'4','1']]
+sre_match/4-([]-[])
+sre_match/4-([]-[])
+sre_subst_all/4-[é,-,-]
+name/2-[233,52,49]
+upcase_atom/2-'É41'
+atom_to_term/3-é41
+(',')/2-1
+(',')/2-1
+(\+)/1-yes
+atom_length/2-type_error(atom,[é,'4','1'])
+atom_concat/3-type_error(atom,[é,'4','1'])
+type_error(atom,[a|_22])
+no
+type_error(atom,[a,bc])
+no
+type_error(atom,[a,98])
+no
+type_error(string,[a,1])
+no
+type_error(atom,[a,b])
+no
+yes
+yes
+yes

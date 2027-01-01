@@ -18,5 +18,7 @@ upcase_compare ok
 upcase_atom_out ok
 downcase ok
 upcase_unbound threw instantiation_error
-upcase_codes threw type_error(string,[97])
+upcase_codes ok
+upcase_chars ok
+upcase_list threw type_error(string,[a,f(x)])
 downcase_compound threw type_error(string,f(x))

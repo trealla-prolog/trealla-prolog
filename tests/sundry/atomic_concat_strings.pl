@@ -10,7 +10,8 @@ main :-
 	t(atomic_list_concat(["ab"], X2), X2),
 	t(atomic_list_concat([a, b], "--", X3), X3),
 	t(atomic_list_concat(L4, "-", 'a-b'), L4),
-	t(atomic_list_concat([a, [b, c]], X5), X5),
+	t(atomic_list_concat([a, [b, c]], X5), X5),	% [b,c] == "bc"
+	t(atomic_list_concat([a, [b, cd]], X11), X11),
 	t(atomic_list_concat([a, -1, f], X6), X6),
 	t(atomic_concat(a, "s", X7), X7),
 	t(atomic_concat("ab", "cd", X8), X8),

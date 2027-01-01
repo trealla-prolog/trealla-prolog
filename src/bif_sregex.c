@@ -38,9 +38,9 @@ bool bif_sre_compile_2(query *q)
 bool bif_sre_matchp_4(query *q)
 {
 	GET_FIRST_ARG(p1,sregex);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom_or_var);
-	GET_NEXT_ARG(p4,atom_or_var);
+	GET_NEXT_CHARS(p2,atom);
+	GET_NEXT_CHARS(p3,atom_or_var);
+	GET_NEXT_CHARS(p4,atom_or_var);
 	re_t re = (void*)p1->val_blob->ptr;
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
@@ -70,9 +70,9 @@ bool bif_sre_matchp_4(query *q)
 bool bif_sre_match_4(query *q)
 {
 	GET_FIRST_TEXT(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom_or_var);
-	GET_NEXT_ARG(p4,atom_or_var);
+	GET_NEXT_CHARS(p2,atom);
+	GET_NEXT_CHARS(p3,atom_or_var);
+	GET_NEXT_CHARS(p4,atom_or_var);
 	const char *pattern = C_STR(q, p1);
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
@@ -102,9 +102,9 @@ bool bif_sre_match_4(query *q)
 bool bif_sre_substp_4(query *q)
 {
 	GET_FIRST_ARG(p1,sregex);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom_or_var);
-	GET_NEXT_ARG(p4,atom_or_var);
+	GET_NEXT_CHARS(p2,atom);
+	GET_NEXT_CHARS(p3,atom_or_var);
+	GET_NEXT_CHARS(p4,atom_or_var);
 	re_t re = (void*)p1->val_blob->ptr;
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);
@@ -136,9 +136,9 @@ bool bif_sre_substp_4(query *q)
 bool bif_sre_subst_4(query *q)
 {
 	GET_FIRST_TEXT(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom_or_var);
-	GET_NEXT_ARG(p4,atom_or_var);
+	GET_NEXT_CHARS(p2,atom);
+	GET_NEXT_CHARS(p3,atom_or_var);
+	GET_NEXT_CHARS(p4,atom_or_var);
 	const char *pattern = C_STR(q, p1);
 	size_t textlen;
 	const char *text = sre_text(q, p2, &textlen);

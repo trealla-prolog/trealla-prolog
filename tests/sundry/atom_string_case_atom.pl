@@ -1,5 +1,6 @@
 % atom_string/2, upcase_atom/2 and downcase_atom/2 as in SWI: any text in either
-% direction, a bound second argument compared as text, and SWI's errors.
+% direction, a bound second argument compared as text, and SWI's errors, but
+% for a list of codes or characters, which equals a string here and not in SWI.
 
 :- initialization(main).
 
@@ -24,7 +25,9 @@ main :-
 	check(upcase_atom_out, (upcase_atom("x", U4), atom(U4))),
 	check(downcase, (downcase_atom('AbC', D1), D1 == abc)),
 	throws(upcase_unbound, upcase_atom(_, _)),
-	throws(upcase_codes, upcase_atom([0'a], _)),
+	check(upcase_codes, (upcase_atom([0'a], U6), U6 == 'A')),
+	check(upcase_chars, (upcase_atom([a], U7), U7 == 'A')),
+	throws(upcase_list, upcase_atom([a,f(x)], _)),
 	throws(downcase_compound, downcase_atom(f(x), _)).
 
 check(Name, Goal) :-

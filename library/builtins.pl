@@ -253,10 +253,15 @@ name(X, Cs) :-
 name(X, Cs) :-
 	(	number(X) -> number_codes(X, Codes)
 	;	atom(X) -> atom_codes(X, Codes)
-	;	'$string'(X) -> atom_chars(A, X), atom_codes(A, Codes)
+	;	'$list_text'(X, A) -> atom_codes(A, Codes)
 	;	throw(error(type_error(atomic, X), name/2))
 	),
 	Cs = Codes.
+
+% The atom of a string, or of the list of characters or codes equal to it
+
+'$list_text'(T, A) :- '$string'(T), !, atom_chars(A, T).
+'$list_text'(T, A) :- T = [_|_], catch('$text_atom'(T, A, _), _, fail).
 
 '$text_codes'([C|Cs], Codes) :-
 	atom(C), !,
@@ -286,7 +291,7 @@ atom_to_term(A, T, Bs) :-
 	(	var(A) -> throw(error(instantiation_error, atom_to_term/3))
 	;	atom(A) -> Text = A
 	;	number(A) -> format(atom(Text), "~w", [A])
-	;	'$string'(A) -> atom_chars(Text, A)
+	;	'$list_text'(A, Text) -> true
 	;	throw(error(type_error(string, A), atom_to_term/3))
 	),
 	atom_codes(Text, Codes),
@@ -1033,8 +1038,10 @@ downcase_atom(T, U) :- '$case_atom'(T, U, atom_lower, downcase_atom/2).
 
 '$case_atom'(T, _, _, PI) :- var(T), !, throw(error(instantiation_error, PI)).
 '$case_atom'(T, U, Conv, PI) :-
-	(	(atom(T) ; number(T) ; '$string'(T)) -> true ; throw(error(type_error(string, T), PI)) ),
-	'$text_atom'(T, A, PI),
+	(	(atom(T) ; number(T)) -> '$text_atom'(T, A, PI)
+	;	'$list_text'(T, A) -> true
+	;	throw(error(type_error(string, T), PI))
+	),
 	call(Conv, A, C),
 	(	var(U) -> U = C ; '$text_atom'(U, C, PI) ).
 

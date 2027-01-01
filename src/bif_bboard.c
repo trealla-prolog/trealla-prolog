@@ -294,7 +294,7 @@ static bool bb_make_key(query *q, char *buf, size_t bufsz, const char *mod, cell
 
 static bool bif_bb_b_put_2(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 	GET_NEXT_ARG(p2,any);
 
 	if (is_compound(p1) &&
@@ -416,7 +416,7 @@ static cell *bb_make_value(query *q, cell *p2, pl_ctx p2_ctx, bool *cyclic)
 
 static bool bif_bb_put_2(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 	GET_NEXT_ARG(p2,any);
 
 	if (is_compound(p1) &&
@@ -515,7 +515,7 @@ static cell *bb_import(query *q, cell *val)
 
 static bool bif_bb_get_2(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 
 	if (is_compound(p1) &&
 		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
@@ -590,7 +590,7 @@ static bool bif_bb_get_2(query *q)
 
 static bool bif_sys_bb_delete_3(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 
 	if (is_compound(p1) &&
 		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
@@ -680,7 +680,7 @@ static bool bif_sys_bb_delete_3(query *q)
 
 static bool bif_sys_bb_update_4(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 
 	if (is_compound(p1) &&
 		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))
@@ -780,7 +780,7 @@ static bool bif_sys_bb_update_4(query *q)
 
 static bool bif_sys_bb_is_live_1(query *q)
 {
-	GET_FIRST_ARG(p1,nonvar);
+	GET_FIRST_CHARS(p1,nonvar);
 
 	if (is_compound(p1) &&
 		(!is_named(p1, g_colon_s) || (get_arity(p1) != 2)))

@@ -1082,7 +1082,7 @@ static bool text_list_string(query *q, cell *p, pl_ctx p_ctx, const char *type, 
 
 	char *src = chars_list_to_string(q, p, p_ctx);
 	CHECKED(src);
-	bool ok = make_stringn(tmp, src, strlen(src));
+	bool ok = make_stringn(tmp, src, n);		// not to its first NUL
 	TPL_free(src);
 	return ok;
 }
@@ -1658,11 +1658,11 @@ static char *text_as_bytes(query *q, const cell *c, size_t *len)
 
 static bool do_sub_string_5(query *q, bool nil_is_empty, const char *sub, size_t sub_len)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_CHARS(p1,atom);
 	GET_NEXT_ARG(p2,integer_or_var);		// before
 	GET_NEXT_ARG(p3,integer_or_var);		// len
 	GET_NEXT_ARG(p4,integer_or_var);		// after
-	GET_NEXT_ARG(p5,atom_or_var);
+	GET_NEXT_CHARS(p5,atom_or_var);
 	cell empty;
 	make_atom(&empty, g_empty_s);
 	bool of_string = nil_is_empty && (is_string(p1) || is_nil(p1));	// an empty Sub is "", which is []
@@ -4507,8 +4507,8 @@ static bool bif_split_string_4(query *q)
 
 static bool bif_split_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
+	GET_FIRST_CHARS(p1,atom);
+	GET_NEXT_CHARS(p2,atom);
 	GET_NEXT_ARG(p3,any);
 	GET_NEXT_ARG(p4,any);
 
@@ -7547,7 +7547,7 @@ static bool bif_crypto_password_hash_3(query *q)
 static bool bif_crypto_password_hash_2(query *q)
 {
 	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,any);
+	GET_NEXT_CHARS(p2,any);
 
 	if (is_var(p2))
 		return password_hash(q, p1, p1_ctx, p2, p2_ctx, NULL, 0);
@@ -8277,7 +8277,7 @@ size_t url_decode(const char *src, size_t len, char *dstbuf)
 
 static bool do_urlencode_2(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_CHARS(p1,atom);
 	GET_NEXT_ARG(p2,var);
 	CHECKED(plain_text(q, &p1));
 	const char *str = C_STR(q, p1);
@@ -8301,7 +8301,7 @@ static bool do_urlencode_2(query *q)
 static bool do_urldecode_2(query *q)
 {
 	GET_FIRST_ARG(p1,var);
-	GET_NEXT_ARG(p2,atom);
+	GET_NEXT_CHARS(p2,atom);
 	CHECKED(plain_text(q, &p2));
 	const char *str = C_STR(q, p2);
 	size_t len = C_STRLEN(q, p2);
@@ -8323,8 +8323,8 @@ static bool do_urldecode_2(query *q)
 
 static bool bif_urlenc_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom_or_var);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_FIRST_CHARS(p1,atom_or_var);
+	GET_NEXT_CHARS(p2,atom_or_var);
 
 	if ((is_atom(p1) || is_string(p1)) && is_var(p2))
 		return do_urlencode_2(q);
@@ -8387,8 +8387,8 @@ static bool bif_atom_upper_2(query *q)
 
 static bool do_string_case_2(query *q, bool upper)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_FIRST_CHARS(p1,atom);
+	GET_NEXT_CHARS(p2,atom_or_var);
 	CHECKED(plain_text(q, &p1));
 	const char *src = is_nil(p1) ? "" : C_STR(q, p1);
 	const char *end = src + (is_nil(p1) ? 0 : C_STRLEN(q, p1));
@@ -8478,7 +8478,7 @@ static bool bif_term_hash_2(query *q)
 static bool bif_hex_chars_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer_or_var);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_NEXT_CHARS(p2,atom_or_var);
 
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
@@ -8544,7 +8544,7 @@ static bool bif_hex_chars_2(query *q)
 static bool bif_octal_chars_2(query *q)
 {
 	GET_FIRST_ARG(p1,integer_or_var);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_NEXT_CHARS(p2,atom_or_var);
 
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "atom");
@@ -8641,9 +8641,9 @@ static char *concat_text(query *q, cell *c, pl_ctx c_ctx, size_t *n)
 
 static bool bif_atomic_concat_3(query *q)
 {
-	GET_FIRST_ARG(p1,atomic);
-	GET_NEXT_ARG(p2,atomic);
-	GET_NEXT_ARG(p3,atom_or_var);
+	GET_FIRST_CHARS(p1,atomic);
+	GET_NEXT_CHARS(p2,atomic);
+	GET_NEXT_CHARS(p3,atom_or_var);
 	size_t n1, n2;		// by length: either may hold a NUL
 	char *src1 = concat_text(q, p1, p1_ctx, &n1);
 	CHECKED(src1);
@@ -8743,14 +8743,17 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 			return do_atomic_list_concat_split(q, p1_orig, p1_orig_ctx, p2, p2_ctx, p3, p3_ctx);
 		}
 
+		const pl_ctx h_ctx = q->latest_ctx;
+		pack_text(q, &h, h_ctx);
+
 		if (!is_atomic(h)) {
 			SB_free(pr);
-			return throw_error(q, h, q->latest_ctx, "type_error", "atomic");
+			return throw_error(q, h, h_ctx, "type_error", "atomic");
 		}
 
 		// By length throughout: an element or the separator may hold a NUL.
 		size_t n;
-		char *dst = concat_text(q, h, q->latest_ctx, &n);
+		char *dst = concat_text(q, h, h_ctx, &n);
 		CHECKED(dst, SB_free(pr));
 		SB_strcatn(pr, dst, n);
 		TPL_free(dst);
@@ -8778,7 +8781,7 @@ static bool do_atomic_list_concat_join(query *q, cell *p1, pl_ctx p1_ctx, cell *
 static bool bif_atomic_list_concat_2(query *q)
 {
 	GET_FIRST_ARG(p1,list_or_nil_or_var);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_NEXT_CHARS(p2,atom_or_var);
 	bool is_partial;
 
 	// There's no separator here, so nothing to split on: a list that
@@ -8799,8 +8802,8 @@ static bool bif_atomic_list_concat_2(query *q)
 static bool bif_atomic_list_concat_3(query *q)
 {
 	GET_FIRST_ARG(p1,list_or_nil_or_var);
-	GET_NEXT_ARG(p2,atomic);
-	GET_NEXT_ARG(p3,atom_or_var);
+	GET_NEXT_CHARS(p2,atomic);
+	GET_NEXT_CHARS(p3,atom_or_var);
 	bool is_partial;
 
 	if (!check_list(q, p1, p1_ctx, &is_partial, NULL)) {
@@ -8818,9 +8821,9 @@ static bool bif_atomic_list_concat_3(query *q)
 
 static bool bif_replace_4(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom);
-	GET_NEXT_ARG(p3,atom);
+	GET_FIRST_CHARS(p1,atom);
+	GET_NEXT_CHARS(p2,atom);
+	GET_NEXT_CHARS(p3,atom);
 	GET_NEXT_ARG(p4,var);
 	CHECKED(plain_text(q, &p1) && plain_text(q, &p2) && plain_text(q, &p3));
 	size_t srclen = C_STRLEN(q, p1);
@@ -9562,9 +9565,9 @@ static bool make_string_piece(cell *d, const char *s, size_t len)
 
 static bool bif_string_concat_3(query *q)
 {
-	GET_FIRST_ARG(p1,atomic_or_var);
-	GET_NEXT_ARG(p2,atomic_or_var);
-	GET_NEXT_ARG(p3,atomic_or_var);
+	GET_FIRST_CHARS(p1,atomic_or_var);
+	GET_NEXT_CHARS(p2,atomic_or_var);
+	GET_NEXT_CHARS(p3,atomic_or_var);
 
 	if (is_var(p3) && (is_var(p1) || is_var(p2)))
 		return throw_error(q, is_var(p1) ? p1 : p2, is_var(p1) ? p1_ctx : p2_ctx, "instantiation_error", "atomic");

@@ -5659,7 +5659,7 @@ static bool bif_write_term_to_chars_3(query *q)
 {
 	GET_FIRST_ARG(p_term,any);
 	GET_NEXT_ARG(p2,list_or_nil);
-	GET_NEXT_ARG(p_chars,atom_or_var);
+	GET_NEXT_CHARS(p_chars,atom_or_var);
 	cell *vnames = NULL;
 	pl_ctx vnames_ctx = 0;
 	q->flags = q->st.m->flags;
@@ -6882,7 +6882,7 @@ static char *fixup(const char *src)
 
 static bool bif_is_absolute_file_name_1(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
+	GET_FIRST_CHARS(p1,atom);
 	const char *filename = C_STR(q, p1);
 	return (*filename != '~') && is_absolute_path(filename);	// consult expands ~, but SWI calls it relative
 }
@@ -6891,8 +6891,8 @@ static bool bif_is_absolute_file_name_1(query *q)
 
 static bool bif_prolog_to_os_filename_2(query *q)
 {
-	GET_FIRST_ARG(p1,any);
-	GET_NEXT_ARG(p2,any);
+	GET_FIRST_CHARS(p1,any);
+	GET_NEXT_CHARS(p2,any);
 
 	if (is_var(p1) && is_var(p2))
 		return throw_error(q, p1, p1_ctx, "instantiation_error", "not_sufficiently_instantiated");
@@ -6927,8 +6927,8 @@ static bool bif_prolog_to_os_filename_2(query *q)
 
 static bool bif_absolute_file_name_3(query *q)
 {
-	GET_FIRST_ARG(p1,atom);
-	GET_NEXT_ARG(p2,atom_or_var);
+	GET_FIRST_CHARS(p1,atom);
+	GET_NEXT_CHARS(p2,atom_or_var);
 	GET_NEXT_ARG(p_opts,list_or_nil);
 	bool expand = false;
 	char *filename = NULL;
@@ -6940,17 +6940,7 @@ static bool bif_absolute_file_name_3(query *q)
 	CHECKED(here);
 	char *cwd = here;
 
-	if (is_iso_list(p1)) {
-		size_t len = scan_is_chars_list(q, p1, p1_ctx, true);
-
-		if (!len) {
-			TPL_free(here);
-			return throw_error(q, p1, p1_ctx, "type_error", "atom");
-		}
-
-		filename = chars_list_to_string(q, p1, p1_ctx);
-	} else
-		filename = DUP_STRING(q, p1);
+	filename = DUP_STRING(q, p1);
 
 	PROLOG_LIST_HANDLER(p_opts);
 
