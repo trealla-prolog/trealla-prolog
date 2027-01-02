@@ -877,12 +877,6 @@ typedef struct {
 
 	unsigned in_use;
 
-	// Set when a worker raised an exception during the current leader's
-	// fixpoint. Such a fixpoint may have gathered only part of the
-	// answers, so its tables must NOT be cached as complete.
-
-	bool saw_exception;
-
 	// Item 6 stage B: set once this thread has delayed a literal. Until
 	// then no derivation can be conditional, so the delay list is never
 	// read and a program without tnot/1 pays only this test.
@@ -2354,10 +2348,9 @@ static table *tbl_shared_lookup(query *q, const module *m, cell *c, pl_ctx c_ctx
 //
 // Drop a completed incremental table back to FRESH when anything it
 // depends on has changed since it completed. Invalidation is a full
-// drop, NOT '$tbl_reset_incomplete' (which deliberately keeps answers):
-// with answer subsumption landed, leaf->value in the answer trie points
-// at live tbl_ans structs, so freeing answers without clearing the trie
-// would leave dangling pointers in the dedup path.
+// drop: with answer subsumption landed, leaf->value in the answer trie
+// points at live tbl_ans structs, so freeing answers without clearing
+// the trie would leave dangling pointers in the dedup path.
 
 static void tbl_drop_answers(table *t)
 {
@@ -2368,6 +2361,20 @@ static void tbl_drop_answers(table *t)
 	t->update_head = t->update_tail = NULL;
 	t->n_answers = 0;
 	tbl_free_pending(t);
+}
+
+static void tbl_make_fresh(table *t)
+{
+	tbl_drop_answers(t);
+	tbl_susps_free(t->first_susp);
+	tbl_susps_free(t->first_neg);
+	t->first_susp = t->last_susp = t->unproc_susp = NULL;
+	t->first_neg = t->last_neg = NULL;
+	tbl_depset_release(t->depset);
+	t->depset = NULL;
+	t->in_wl = false;
+	t->stale = t->enumerated = false;
+	t->status = TBL_FRESH;
 }
 
 // A table tbl_deps_changed() has reached, the next of its dependencies to look at, and the table that reached it.
@@ -2645,16 +2652,7 @@ static table *tbl_revalidate(query *q, tbl_state *s, table *t)
 		}
 	}
 
-	tbl_drop_answers(t);
-	tbl_susps_free(t->first_susp);
-	tbl_susps_free(t->first_neg);
-	t->first_susp = t->last_susp = t->unproc_susp = NULL;
-	t->first_neg = t->last_neg = NULL;
-	tbl_depset_release(t->depset);
-	t->depset = NULL;
-	t->in_wl = false;
-	t->stale = t->enumerated = false;
-	t->status = TBL_FRESH;
+	tbl_make_fresh(t);
 	return t;
 }
 
@@ -3557,11 +3555,10 @@ static bool bif_tbl_add_answer_2(query *q)
 
 	// max_answers_for_subgoal: this answer is genuinely new (existed ==
 	// false), so it is the one that would push the table over the
-	// limit. The trie leaf stays marked is_leaf (see trie_insert_) - a
-	// re-derivation after the exception unwinds this table back to
-	// FRESH (run_scc's catch) hits the identical answer at the
-	// identical count and raises the same error again, which is the
-	// point: a breached table stays diagnostic, not silently partial.
+	// limit. The error empties the table (tbl_reset_incomplete()), so a
+	// later call derives the same answers up to the identical count and
+	// raises the same error again, which is the point: a breached table
+	// stays diagnostic, not silently partial.
 	//
 	// For a subsumptive table this bounds the number of DISTINCT KEYS,
 	// not raw answers - an update to an existing key never reaches
@@ -3754,14 +3751,13 @@ static bool bif_tbl_pop_worklist_1(query *q)
 
 	// Item 6 stage B: with no positive work left, the tnot/1 calls still
 	// waiting are the next work, delayed - unless the SCC escaped, whose
-	// parent delays them, or a worker threw, which rolls it back. As work
-	// rather than a step of completion/0, a program without tnot/1 runs
-	// the same driver it did before.
+	// parent delays them. As work rather than a step of completion/0, a
+	// program without tnot/1 runs the same driver it did before.
 
 	if (!t) {
 		tscc *top = s->scc_depth ? &s->scc[s->scc_depth-1] : NULL;
 
-		if (!s->wfs || !top || s->saw_exception || top->dep_min || !tbl_take_negatives(s, top))
+		if (!s->wfs || !top || top->dep_min || !tbl_take_negatives(s, top))
 			return false;
 
 		tbl_intern_atoms(q);
@@ -3841,6 +3837,24 @@ static bool bif_tbl_pop_worklist_1(query *q)
 	return unify(q, p1, p1_ctx, &tmp, q->st.cur_ctx);
 }
 
+// Is the table a suspension's answers go to, the last argument of its dep/4, gone? An error caught in an outer table's
+// worker takes it, leaving the suspension on the outer table, and running that would raise the error again.
+
+static bool tbl_susp_gone(tbl_state *s, const tbl_susp *sp)
+{
+	const cell *c = sp->image;
+
+	if (!is_compound(c) || (get_arity(c) != 4))
+		return false;
+
+	c = FIRST_ARG(c);
+
+	for (unsigned i = 0; i < 3; i++)
+		c = NEXT_ARG(c);
+
+	return is_integer(c) && (c->flags & FLAG_INT_TABLE) && !tbl_resolve(s, NULL, c->val_uint);
+}
+
 // '$tbl_wkl_work'(+Handle, -Answer, -Dependency) - nondet over the
 // materialized pairs; each solution gets fresh copies.
 
@@ -3867,6 +3881,9 @@ static bool bif_tbl_wkl_work_3(query *q)
 		return false;
 
 	tbl_pair *p = q->retry ? (tbl_pair*)(size_t)q->st.v1 : t->pending;
+
+	while (p && tbl_susp_gone(s, p->s))
+		p = p->next;
 
 	if (!p)
 		return false;
@@ -3947,6 +3964,9 @@ static bool tbl_neg_work(query *q, tbl_state *s, cell *p1, pl_ctx p1_ctx)
 		return false;
 
 	tbl_susp *sp = q->retry ? (tbl_susp*)(size_t)q->st.v1 : s->scc[s->scc_depth-1].negs;
+
+	while (sp && tbl_susp_gone(s, sp))
+		sp = sp->next;
 
 	if (!sp)
 		return false;
@@ -4508,10 +4528,9 @@ static bool bif_tbl_mark_all_complete_0(query *q)
 		}
 
 		// Item 4: publish. The table is complete and will never be
-		// written again, so hand it to the registry. Only a CLEAN
-		// completion qualifies - saw_exception is checked by the
-		// caller, and an incremental table is refused at declaration
-		// time because invalidation would mutate it under readers.
+		// written again, so hand it to the registry. An incremental
+		// table is refused at declaration time because invalidation
+		// would mutate it under readers.
 
 		// Item 6: a table left holding conditional answers stays private:
 		// its delays name this thread's tables by this thread's handles.
@@ -4527,31 +4546,12 @@ static bool bif_tbl_mark_all_complete_0(query *q)
 	top->deps = top->deps_tail = top->pdeps = NULL;
 	top->deps_incomplete = false;
 	top->fresh_head = top->fresh_tail = NULL;
-	s->saw_exception = false;
 	return true;
 }
 
-// Roll back tables left ACTIVE by an aborted leader so a later call
-// re-computes them instead of suspending on a table nobody will finish.
-
-static bool bif_tbl_note_exception_0(query *q)
-{
-	tbl_state *s = tbl(q);
-	CHECKED(s);
-
-	(void)q;
-	s->saw_exception = true;
-	return true;
-}
-
-static bool bif_tbl_saw_exception_0(query *q)
-{
-	tbl_state *s = tbl(q);
-	CHECKED(s);
-
-	(void)q;
-	return s->saw_exception;
-}
+// Empty the tables an aborted leader left ACTIVE, so a later call computes them again rather than suspend on a table nobody
+// will finish. The answers go too: what they came from may have changed by then. A new serial makes the old handles stale,
+// for tbl_susp_gone() and an incremental table's dependencies, and with no suspension left to run the SCC depends on no other.
 
 static void tbl_reset_incomplete(tbl_state *s)
 {
@@ -4561,29 +4561,8 @@ static void tbl_reset_incomplete(tbl_state *s)
 		table *next = t->fresh_next;
 
 		if (t->status != TBL_COMPLETE) {
-			t->status = TBL_FRESH;
-			tbl_free_pending(t);
-
-			tbl_susps_free(t->first_susp);
-			tbl_susps_free(t->first_neg);
-			t->first_susp = t->last_susp = t->unproc_susp = NULL;
-			t->first_neg = t->last_neg = NULL;
-			t->unproc_ans = t->first_ans;
-			t->in_wl = false;
-
-			// Recomputation restarts from scratch, so every existing
-			// answer is "new" again for pairing purposes (matches
-			// unproc_ans above) - and any pending subsumption update is
-			// moot, since the recompute will re-derive and re-queue
-			// whatever still needs it.
-
-			for (tbl_ans *a = t->first_ans; a; a = a->next) {
-				a->is_new = true;
-				a->in_update_queue = false;
-				a->update_next = NULL;
-			}
-
-			t->update_head = t->update_tail = NULL;
+			tbl_make_fresh(t);
+			s->slots[t->slot].serial++;
 		}
 
 		t->fresh_next = NULL;
@@ -4591,6 +4570,7 @@ static void tbl_reset_incomplete(tbl_state *s)
 	}
 
 	rtop->fresh_head = rtop->fresh_tail = NULL;
+	rtop->dep_min = 0;
 	tbl_susps_free(rtop->negs);		// item 6
 	rtop->negs = NULL;
 
@@ -4605,8 +4585,6 @@ static void tbl_reset_incomplete(tbl_state *s)
 		} else
 			pp = &(*pp)->wl_next;
 	}
-
-	s->saw_exception = false;
 }
 
 static bool bif_tbl_reset_incomplete_0(query *q)
@@ -4707,7 +4685,6 @@ static void tbl_reset(tbl_state *s)
 	TPL_free(s->scc);
 	s->scc = NULL;
 	s->scc_max = 0;
-	s->saw_exception = false;
 }
 
 // Free every table, retired ones too, at thread or instance teardown.
@@ -4874,7 +4851,8 @@ static bool bif_tbl_abolish_table_1(query *q)
 	return true;
 }
 
-// '$tbl_handles'(-List) snapshots this thread's tables plus published ones, for current_table/2.
+// '$tbl_handles'(-List) snapshots this thread's tables plus published ones, for current_table/2. One that an error
+// emptied isn't listed.
 
 static bool bif_tbl_handles_1(query *q)
 {
@@ -4887,7 +4865,7 @@ static bool bif_tbl_handles_1(query *q)
 	cell tmp;
 
 	for (table *t = s->all_tables; t; t = t->all_next) {
-		if (!t->leaf)
+		if (!t->leaf || (t->status == TBL_FRESH))
 			continue;
 
 		make_tbl_handle(s, &tmp, t);
@@ -4994,8 +4972,6 @@ builtins g_tabling_bifs[] =
 	{"$tbl_scc_escaped", 0, bif_tbl_scc_escaped_0, "", false, false, BLAH},
 	{"$tbl_mark_all_complete", 0, bif_tbl_mark_all_complete_0, "", false, false, BLAH},
 	{"$tbl_reset_incomplete", 0, bif_tbl_reset_incomplete_0, "", false, false, BLAH},
-	{"$tbl_note_exception", 0, bif_tbl_note_exception_0, "", false, false, BLAH},
-	{"$tbl_saw_exception", 0, bif_tbl_saw_exception_0, "", false, false, BLAH},
 	{"$tbl_abolish", 3, bif_tbl_abolish_3, "+atom,+atom,+integer", false, false, BLAH},
 	{"$tbl_abolish_all_tables", 0, bif_tbl_abolish_all_tables_0, "", false, false, BLAH},
 	{"$tbl_abolish_table", 1, bif_tbl_abolish_table_1, "+integer", false, false, BLAH},

@@ -568,6 +568,10 @@ in SWI and XSB: the rest of its clauses are not run, so a tabled
 *reach(a,z)* stops at its first proof, and a ground goal whose later
 clauses would never end still answers.
 
+An error raised inside a tabled predicate goes to its caller, as in SWI
+and XSB. The tables it interrupts are emptied, so the next call starts
+them again; those already complete are kept.
+
 Negation of a tabled goal is *tnot/1*, as in SWI and XSB, with the
 well-founded semantics: it completes the goal's table when it can, then
 fails on an answer and succeeds on none (existentially, for a goal that

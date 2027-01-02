@@ -192,9 +192,8 @@ test_dependency_refreshed_first :-
 	nl.
 
 % ---------------------------------------------------------------------
-% 8. A dependency rolled back. A worker that throws fails its branch,
-% and the fixpoint's tables go back to fresh rather than complete; a
-% fresh dependency used to be skipped.
+% 8. A dependency rolled back: the throw leaves flaky/1's table fresh
+% rather than complete, and a fresh dependency used to be skipped.
 
 :- dynamic(feed/1).
 :- incremental(feed/1).
@@ -209,7 +208,7 @@ over_flaky(X) :- flaky(X).
 test_dependency_rolled_back :-
 	findall(X, over_flaky(X), B),
 	assertz(feed(2)),
-	findall(X, flaky(X), _),
+	catch(findall(X, flaky(X), _), boom, true),
 	findall(X, over_flaky(X), A), msort(A, As),
 	(	B == [1], As == [1,2] ->
 		write('dependency rolled back: ok')

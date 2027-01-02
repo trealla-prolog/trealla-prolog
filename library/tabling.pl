@@ -251,9 +251,10 @@ start_tabling_(active, T, Wrapper, _Worker) :-
 % Inside findall/3 or with_output_to/2 that shift raises
 % existence_error(reset, _), as SWI's.
 %
-% On an exception escaping, tables created under this SCC are left
-% half-built and marked active; without a rollback a later call would
-% suspend on a table nobody is going to complete (and silently fail).
+% An error a worker raises goes to the caller, as in SWI and XSB. The
+% tables created under this SCC are left half-built and marked active
+% by it, so they are emptied and made fresh again: a later call would
+% otherwise suspend on a table nobody is going to complete.
 % '$call_cleanup'/3 takes the rollback's ball as catch/3 would, and also
 % the abort that catch/3 passes by: an abort/0 a catch/3 inside has
 % recovered from, or a task actor's kill.
@@ -261,7 +262,7 @@ start_tabling_(active, T, Wrapper, _Worker) :-
 start_tabling_(fresh, T, Wrapper, Worker) :-
 	'$tbl_push_scc'(T),
 	'$call_cleanup'(( '$tbl_set_status'(T, active),
-	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
+	        (  reset(Worker, Ball0, Cont),
 	           delim_(Cont, Ball0, T, Wrapper),
 	           !
 	        ;  true
@@ -287,49 +288,11 @@ run_scc_(false, T, Wrapper) :-
 % sharing variables through the image copy. A tnot/1 that has to wait
 % shifts neg_call/1 instead, a negative suspension resumed only at the
 % fixpoint (item 6) but kept in the same shape.
-%
-% Exceptions raised by a worker fail that producer branch, as in the
-% reference (Desouter) library. Eg. a worker calling setof/3 with its
-% output argument bound to a non-list: Trealla's ISO-strict setof
-% throws where lenient systems fail, and tabling must not surface a
-% difference. tnot/1's own errors are the exception, and so are a moded
-% argument bound at call, a suspension from inside findall/3 or
-% with_output_to/2, and a refused update to an incremental predicate a
-% table being computed has called: failing the branch would turn a
-% misuse into a wrong answer, as SWI does not. Running out of memory
-% goes on for the same reason. An unwind (abort/0,
-% task_cancel/1) goes on too, so the '$call_cleanup'/3 above resets the tables.
 
 delim(T, Wrapper, Worker) :-
-	catch(reset(Worker, Ball, Cont), E, worker_error(E)),
+	reset(Worker, Ball, Cont),
 	delim_(Cont, Ball, T, Wrapper),
 	!.
-
-worker_error(E) :-
-	(  ( misuse_error(E) ; E = error(unwind(_), _) ) ->
-	   throw(E)
-	;  '$tbl_note_exception',
-	   fail
-	).
-
-misuse_error(E) :-
-	(  subsumes_term(error(permission_error((tnot), _, _), (tnot)/1), E)
-	;  subsumes_term(error(instantiation_error, (tnot)/1), E)
-	;  subsumes_term(error(type_error(callable, _), (tnot)/1), E)
-	;  subsumes_term(error(existence_error(reset, _), shift/1), E)
-	;  subsumes_term(error(permission_error(update, variant, _), _), E)
-	;  subsumes_term(error(resource_error(memory), _), E)
-	;  subsumes_term(error(uninstantiation_error(_), _/_), E),
-	   E = error(_, Name/Arity),
-	   moded_predicate(Name, Arity)
-	), !.
-
-moded_predicate(Name, Arity) :-
-	atom(Name), integer(Arity),
-	functor(Head, Name, Arity),
-	current_module(M),
-	'$tbl_specs'(M, Head, M, specs(_, _, Mask, _, _)),
-	Mask =\= 0.
 
 delim_(none, _, T, Wrapper) :-
 	'$tbl_add_answer'(T, Wrapper).
@@ -353,21 +316,14 @@ completion :-
 	   ;  true
 	   ),
 	   completion
-	;  % A fixpoint in which some worker threw may have collected only
-	   % part of the answers; caching that as complete would make the
-	   % error permanent. Roll those tables back so a later call
-	   % recomputes instead.
-	   (  '$tbl_saw_exception' ->
-	      '$tbl_reset_incomplete'
-	   ;  '$tbl_scc_escaped' ->
-	      % This SCC depends on an outer one, so this fixpoint saw only
-	      % part of the answers. Leave the tables active for
-	      % '$tbl_pop_scc' to merge into the parent, which completes
-	      % them once it has seen the rest. Marking them complete here
-	      % caches a partial table permanently.
-	      true
-	   ;  '$tbl_mark_all_complete'
-	   )
+	;  '$tbl_scc_escaped' ->
+	   % This SCC depends on an outer one, so this fixpoint saw only
+	   % part of the answers. Leave the tables active for
+	   % '$tbl_pop_scc' to merge into the parent, which completes
+	   % them once it has seen the rest. Marking them complete here
+	   % caches a partial table permanently.
+	   true
+	;  '$tbl_mark_all_complete'
 	).
 
 % --- tnot/1: tabled negation, well-founded semantics ---
@@ -428,7 +384,7 @@ tnot_status_(fresh, T, G, M, Specs) :-
 	Worker = M:Worker0,
 	'$tbl_push_scc'(T),
 	'$call_cleanup'(( '$tbl_set_status'(T, active),
-	        (  catch(reset(Worker, Ball0, Cont), E, worker_error(E)),
+	        (  reset(Worker, Ball0, Cont),
 	           delim_(Cont, Ball0, T, G),
 	           !
 	        ;  true
