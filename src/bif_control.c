@@ -1406,7 +1406,8 @@ static bool is_cut_left(const cell *c)
 		&& is_interned(c+2) && (c[2].val_off == g_sys_cut_left_s);
 }
 
-// How many cells to step into or over to go from goal to goal of a body, without the conditions as a ! there is their own
+// How many cells to step into or over to go from goal to goal of a body, M:G's too, without the conditions as a ! there is
+// their own
 
 static pl_idx next_goal(const cell *c)
 {
@@ -1416,7 +1417,7 @@ static pl_idx next_goal(const cell *c)
 		if ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s))
 			return 1;
 
-		if ((c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))
+		if ((c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s) || (c->val_off == g_colon_s))
 			return 1 + c[1].num_cells;
 	}
 

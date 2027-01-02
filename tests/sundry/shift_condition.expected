@@ -64,6 +64,18 @@ body: a 1 yes a 2 yes
 catch_cut: a 1 yes a b 2 yes 
 run: a 1 yes a b 2 yes 
 body: a 1 yes a b 2 yes 
+module_cut: 1 1 yes 
+run: 1 1 yes 
+body: 1 1 yes 
+module_cut_fail: 1 1 
+run: 1 1 
+body: 1 1 
+module_cut_branch: a 1 yes a b 2 yes 
+run: a 1 yes a b 2 yes 
+body: a 1 yes a b 2 yes 
+module_condition: 1 2 2 yes 
+run: 1 2 2 yes 
+body: 1 2 2 yes 
 choose: 2 yes 
 run: 2 yes 
 body: 2 yes 

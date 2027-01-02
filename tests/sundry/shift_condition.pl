@@ -2,7 +2,7 @@
 % when the condition succeeds that cuts the else and the choices left, as if the goal had not been interrupted. The else ran
 % as well, \+ \+ failed, and forall/2 went on with one answer. Each goal is run as a term and as a clause's body, and
 % must print what it does with the shifts answered in place. SWI-Prolog's differ in once/1 and ignore/1, which give every
-% answer left, and where the handler has a construct open.
+% answer left, and where the handler has a construct open. A ! inside user:(...) didn't cut what was left before the shift.
 
 :- use_module(library(lists)).
 :- initialization(main).
@@ -47,6 +47,10 @@ g(call_cut, (call((q(X), shift(X), !, q(Y))), w(X-Y))).
 g(call_cut_twice, (call((q(X), shift(a), q(Y), shift(b), !)), w(X-Y))).
 g(call_cut_branch, (call((q(X), shift(a), ( X >= 2 -> ! ; true ))), w(X))).
 g(catch_cut, (catch((q(X), shift(a), ( X >= 2 -> shift(b), ! ; true )), _, true), w(X))).
+g(module_cut, (call((q(X), shift(X), user:!)), w(X))).
+g(module_cut_fail, call(( q(X), shift(X), w(X), user:(!, fail) ; w(else) ))).
+g(module_cut_branch, (call((q(X), shift(a), lists:user:( X >= 2 -> shift(b), ! ; true ))), w(X))).
+g(module_condition, ( q(X), shift(X), user:(X >= 2, !) -> w(X) ; w(else) )).
 g(choose, ( shift(ch(X)), X > 1 -> w(X) ; w(else) )).
 g(choose_none, ( shift(ch(X)), X > 3 -> w(X) ; w(else) )).
 g(choose_soft, ( shift(ch(X)), X > 1 *-> w(X) ; w(else) )).

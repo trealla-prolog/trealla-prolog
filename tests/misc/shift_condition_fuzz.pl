@@ -34,7 +34,7 @@ p(6, G) :- member(X, [1,2]), note(X), G.
 % gen(Depth, Cut, Vars, G): Cut is cut where a ! is local to a construct, as a clause's own cuts only from where it went on
 
 gen(0, Cut, Vs, G) :- !, rnd(13, K), rnd(3, N), rnd(3, I), nth0(I, Vs, V), leaf(K, Cut, N, V, G).
-gen(D0, Cut, Vs, G) :- D is D0-1, rnd(18, K), node(K, D, Cut, Vs, G).
+gen(D0, Cut, Vs, G) :- D is D0-1, rnd(20, K), node(K, D, Cut, Vs, G).
 
 leaf(K, _, N, _, shift(n(N))) :- K < 2, !.
 leaf(K, _, _, V, shift(ch(V))) :- K < 4, !.
@@ -62,6 +62,8 @@ node(14, D, _, Vs, call(A)) :- gen(D, cut, Vs, A).
 node(15, D, Cut, Vs, (A ; B)) :- gen(D, Cut, Vs, A), gen(D, Cut, Vs, B).
 node(16, D, _, Vs, p(N, A)) :- rnd(6, N0), N is N0+1, gen(D, cut, Vs, A).
 node(17, D, _, Vs, catch(A, none, true)) :- gen(D, cut, Vs, A).
+node(18, D, Cut, Vs, user:A) :- gen(D, Cut, Vs, A).
+node(19, D, Cut, Vs, (lists:user:A, user:B)) :- gen(D, Cut, Vs, A), gen(D, Cut, Vs, B).
 
 % The same goal with its shifts answered in place
 
