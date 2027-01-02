@@ -852,7 +852,10 @@ bool bif_sys_block_catcher_1(query *q)
 		return false;
 	}
 
-	if (drop_barrier(q, cp))
+	const bool is_det = (q->st.cp-1) == cp;
+	CHECKED(drop_barrier(q, cp));
+
+	if (is_det)
 		return true;
 
 	ch->block_catcher = true;
@@ -1012,7 +1015,7 @@ bool bif_sys_catch_exit_1(query *q)
 	pl_idx cp = v < 0 ? -v-1 : v;
 	q->total_inferences--;
 
-	drop_barrier(q, cp);
+	CHECKED(drop_barrier(q, cp));
 	return v < 0 ? bif_sys_abort_0(q) : true;
 }
 
@@ -1090,6 +1093,7 @@ static void drop_left_choices(query *q, pl_idx from)
 		if (!ch->fail_on_retry && !((ch->catchme_retry || ch->catchme_exception) && is_catch(ch->st.instr)))
 			break;
 
+		GET_FRAME(ch->st.cur_ctx)->chgen = ch->chgen;		// as leaving it would, for what is gone back into in that frame
 		drop_choice(q);
 	}
 }
@@ -1148,7 +1152,7 @@ static bool return_to_reset(query *q, pl_idx cp, cell *ball, pl_ctx ball_ctx)
 	// Its reset flag stays set, so backtracking into those choices can shift to it again.
 
 	drop_left_choices(q, cp);
-	drop_barrier(q, cp);
+	CHECKED(drop_barrier(q, cp));
 	CHECKED(block_catchers(q, cp));
 	return true;
 }
@@ -1734,7 +1738,7 @@ bool bif_sys_drop_barrier_1(query *q)
 {
 	GET_FIRST_ARG(p1,integer)
 	q->total_inferences--;
-	drop_barrier(q, get_smalluint(p1));
+	CHECKED(drop_barrier(q, get_smalluint(p1)));
 	return true;
 }
 

@@ -2013,10 +2013,10 @@ static void trim_trail(query *q, bool reused)
 
 		// A dead entry stops it too, as one may lie below this frame's tp, where its later entries would then go.
 
-		if ((tr->val_ctx != q->st.cur_ctx) || is_frame_layout(tr))
+		if ((tr->val_ctx != q->st.cur_ctx) || (is_frame_layout(tr) && !is_frame_chgen(tr)))
 			break;
 
-		if (!reused) {
+		if (!reused && !is_frame_layout(tr)) {
 			const frame *f = GET_FRAME(tr->val_ctx);
 
 			if (f->no_recov) {
@@ -2263,6 +2263,18 @@ void undo_me(query *q)
 				continue;
 
 			frame *fl = GET_FRAME(tr->val_ctx);
+
+			// A choice older than the call the frame was in then, being of an older generation, has nothing to go back to in it.
+
+			if (is_frame_chgen(tr)) {
+				const uint64_t was = ((uint64_t)(tr->var_num & (TRAIL_FRAME_CHGEN-1)) << 32) | (uint32_t)(uintptr_t)tr->attrs;
+
+				if (was <= ch->gen)
+					fl->chgen = was;
+
+				continue;
+			}
+
 			fl->actual_slots = tr->var_num & ~TRAIL_FRAME_LAYOUT;
 			fl->ovf = tr->attrs ? (slot*)tr->attrs : q->slot_pages->slots;
 
@@ -2410,7 +2422,7 @@ static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new
 			if (is_dead_trail(tr))
 				continue;
 
-			if (!is_frame_layout(tr) && ((tr->val_ctx == c1) || (tr->val_ctx == c2)))
+			if ((!is_frame_layout(tr) || is_frame_chgen(tr)) && ((tr->val_ctx == c1) || (tr->val_ctx == c2)))
 				continue;
 
 			if (w != r)
@@ -2445,7 +2457,7 @@ static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new
 			if (left && ((tr->val_ctx == c1) || (r >= q->try_tp)))
 				left--;
 
-			if (!is_frame_layout(tr))
+			if (!is_frame_layout(tr) || is_frame_chgen(tr))
 				continue;
 		}
 
@@ -2466,7 +2478,7 @@ static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new
 			if ((tr->val_ctx == c1) || (r >= q->try_tp))
 				left--;
 
-			if (!is_frame_layout(tr))
+			if (!is_frame_layout(tr) || is_frame_chgen(tr))
 				kill_trail(tr);
 		}
 
@@ -2480,7 +2492,7 @@ static void drop_reused_entries(query *q, const frame *f_cur, const frame *f_new
 			if ((tr->val_ctx == c1) || (r >= q->try_tp))
 				left--;
 
-			if (!is_frame_layout(tr))
+			if (!is_frame_layout(tr) || is_frame_chgen(tr))
 				kill_trail(tr);
 		}
 	}
@@ -3051,19 +3063,32 @@ bool push_catcher(query *q, enum q_retry retry)
 	return true;
 }
 
-// If the call is det then the barrier can be dropped...
+// Have backtracking put back how far a cut in this frame reached, for the choices made since the call that set it
+
+bool trail_chgen(query *q, pl_ctx ctx, uint64_t was)
+{
+	return add_trail(q, ctx, TRAIL_FRAME_LAYOUT | TRAIL_FRAME_CHGEN | (uint32_t)(was >> 32), (cell*)(uintptr_t)(uint32_t)was);
+}
+
+// If the call is det then the barrier can be dropped. False if out of memory.
 
 bool drop_barrier(query *q, pl_idx cp)
 {
 	if ((q->st.cp-1) != cp) {
-		// The call's choices still need the barrier, but a cut after the call must reach the caller's.
+		if (cp >= q->st.cp)
+			return true;
 
-		if (cp < q->st.cp) {
-			frame *f = GET_CURR_FRAME();
-			f->chgen = GET_CHOICE(cp)->chgen;
-		}
+		// The call's choices still need the barrier, but a cut after the call must reach the caller's. Going back into one
+		// has to undo that, for a cut still to come in the call: a choice does so for the frame it was made in alone.
 
-		return false;
+		frame *f = GET_CURR_FRAME();
+		const uint64_t was = f->chgen;
+		f->chgen = GET_CHOICE(cp)->chgen;
+
+		if ((was == f->chgen) || ((q->st.cp == (cp+2)) && (GET_CURR_CHOICE()->st.cur_ctx == q->st.cur_ctx)))
+			return true;
+
+		return trail_chgen(q, q->st.cur_ctx, was);
 	}
 
 	const choice *ch = GET_CURR_CHOICE();

@@ -696,6 +696,10 @@ struct trail_ {
 #define TRAIL_FRAME_LAYOUT (1U << 31)
 #define is_frame_layout(tr) ((tr)->var_num & TRAIL_FRAME_LAYOUT)
 
+// With this one too it is instead how far a cut in the frame reached: the top of that generation in the other bits, the rest in attrs.
+#define TRAIL_FRAME_CHGEN (1U << 30)
+#define is_frame_chgen(tr) (((tr)->var_num >> 30) == 3)
+
 // A dead entry, blanked in place as removing it moves the rest: a layout naming no frame, which walkers pass over.
 // An entry whose attrs carry this bit records an attributed variable moving to a global slot, not a binding:
 // backtracking restores the variable and its attributes, but hooks pass it over.

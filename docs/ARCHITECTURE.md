@@ -404,6 +404,10 @@ points with a generation more recent than the frame it originated in.
 
 A barrier temporarily creates a choice to block cuts, this is used by
 call/n and friends. When a barrier is dropped the choice is dropped.
+If the call left choices above it the barrier stays, and only the frame
+goes back to the generation it had before the call, so that a cut after
+the call is the caller's. The trail notes the one it had in the call, as
+backtracking into one of those choices also goes back into the call.
 
 
 Trail

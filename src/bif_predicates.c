@@ -9206,7 +9206,7 @@ static bool bif_sys_lt_3(query *q)
 
 	if (num < get_smallint(p2)) {
 		set_smallint(p1, num+1);
-		drop_barrier(q, cp);
+		CHECKED(drop_barrier(q, cp));
 		return true;
 	}
 
@@ -9219,7 +9219,7 @@ static bool bif_sys_lt_3(query *q)
 	if (!ok || q->did_throw)
 		return ok;
 
-	drop_barrier(q, cp);
+	CHECKED(drop_barrier(q, cp));
 	return true;
 }
 
@@ -9270,7 +9270,7 @@ static bool bif_sys_gt_3(query *q)
 		return false;
 	}
 
-	drop_barrier(q, get_smalluint(p3));
+	CHECKED(drop_barrier(q, get_smalluint(p3)));
 	return true;
 }
 
