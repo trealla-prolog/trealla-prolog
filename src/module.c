@@ -3248,6 +3248,44 @@ void mark_tail_positions(cell *body)
 	}
 }
 
+// Is c a construct whose arguments are all goals, and compiled in place as such?
+
+static bool is_goals_construct(const cell *c)
+{
+	switch (get_arity(c)) {
+	case 1:
+		return is_named(c, g_call_s) || is_named(c, g_negation_s) || is_named(c, g_once_s) || is_named(c, g_ignore_s);
+	case 2:
+		return is_named(c, g_conjunction_s) || is_named(c, g_disjunction_s) || is_named(c, g_if_then_s)
+			|| is_named(c, g_soft_cut_s) || is_named(c, g_forall_s);
+	case 3:
+		return is_named(c, g_if_s);
+	default:
+		return false;
+	}
+}
+
+// A goal asserted into another module than it was bound in is found again there. Only goals: a list made at run time leaves
+// match unset in its cells. What a library bound to its own is left, as in match_in_view().
+
+static void unbind_goals(const module *m, clause *cl)
+{
+	cell *c = get_body(cl->cells);
+
+	for (const cell *end = c ? c + c->num_cells : NULL; c < end;) {
+		if (is_interned(c) && is_goals_construct(c)) {
+			c++;
+			continue;
+		}
+
+		if (is_interned(c) && !is_builtin(c) && !is_evaluable(c) && (c->val_off != g_dot_s)
+			&& c->match && (c->match->m != m) && !c->match->is_builtin && !c->match->is_tbl_worker)
+			c->match = NULL;
+
+		c += c->num_cells;
+	}
+}
+
 // The tail calls process_cell() and mark_tail_positions() mark, for a clause entering the database with its marks
 // cleared: asserted, it is not processed again unless it has text goals. The cells that reach the clause's end are
 // the body and each last argument down from it.
@@ -3933,6 +3971,7 @@ static rule *assert_begin(module *m, module *lm, unsigned num_vars, cell *p1, bo
 	r->cl.cells[p1->num_cells].owner = r;
 	r->cl.num_vars = num_vars;
 	reset_clause_marks(&r->cl);
+	unbind_goals(m, &r->cl);
 	mark_tail_cells(&r->cl);
 	mark_clause_cuts(&r->cl);
 	r->cl.is_fact = !get_logical_body(r->cl.cells);

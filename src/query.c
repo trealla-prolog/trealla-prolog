@@ -4129,16 +4129,20 @@ static bool find_key(query *q, predicate *pr, cell *key, pl_ctx key_ctx)
 
 // A predicate cached from a module destroy_module/1 emptied may since have
 // been revived in a module that took its place (see module_empty()), so
-// such a one is only good when its module is the one running. Others are
-// left alone: library code runs in its caller's module and relies on what
-// it cached from its own. So is a table's worker, called from module
-// tabling, as the wrapper that names it went with its module. pr->m is only
-// compared, never followed: a builtin's cell holds its bif here, which the
-// caller searches past anyway.
+// such a one is only good when its module is the one running. So is any
+// other in a goal that was data, as in a fact of user's run as M:Goal: it
+// was cached where it was read. A builtin is left alone, as library code
+// runs in its caller's module and relies on what it cached from its own.
+// So is a table's worker, called from module tabling, as the wrapper that
+// names it went with its module. pr is only compared, never followed: a
+// builtin's cell holds its bif here, which the caller searches past anyway.
 
 static inline bool match_in_view(query *q, const predicate *pr)
 {
-	return !pr->is_revived || (pr->m == running_module(q)) || pr->is_tbl_worker;
+	if (!pr->is_revived)
+		return (pr->m == q->st.m) || pr->is_builtin || pr->is_tbl_worker;
+
+	return (pr->m == running_module(q)) || pr->is_tbl_worker;
 }
 
 // search_predicate(), kept with the goals bind_goal() looked up
@@ -4158,6 +4162,15 @@ static predicate *search_cached(query *q, cell *c)
 		*e = (lookup_entry){ .m = q->st.m, .match = pr, .gen = gen, .arity = arity, .val_off = c->val_off };
 
 	return pr;
+}
+
+// For one out of view, what the running module has of that name. If nothing, the goal was handed over by a module that
+// has it, to a predicate not declared to take one, so what it cached is kept. It isn't put in c, maybe another's too.
+
+static predicate *search_in_view(query *q, cell *c, predicate *pr)
+{
+	predicate *own = search_cached(q, c);
+	return own || pr->is_revived ? own : pr;
 }
 
 // The predicate clause/retract act on. An explicit module, from M:Head,
@@ -4191,8 +4204,10 @@ static predicate *find_db_predicate(query *q, module *m, cell *c, bool inherit)
 
 	// What is found isn't kept in c, which can be in a clause run in other modules too
 
-	if (!pr || is_evaluable(c) || is_builtin(c) || pr->is_abolished || !match_in_view(q, pr))
+	if (!pr || is_evaluable(c) || is_builtin(c) || pr->is_abolished)
 		pr = search_cached(q, c);
+	else if (!match_in_view(q, pr))
+		pr = search_in_view(q, c, pr);
 
 	return pr ? db_predicate(pr) : NULL;
 }
@@ -4513,8 +4528,8 @@ bool match_head(query *q)
 		if (pr && pr->is_abolished) {
 			if ((pr = search_predicate(pr->is_tbl_worker ? pr->m : running_module(q), c)) != NULL)
 				c->match = pr;
-		} else if (pr && !match_in_view(q, pr))
-			pr = search_predicate(q->st.m, c);
+		} else if (pr && !match_in_view(q, pr) && !is_builtin(c) && !is_evaluable(c))
+			pr = search_in_view(q, c, pr);
 
 		if (!pr || is_evaluable(c) || is_builtin(c)) {
 			pr = search_cached(q, c);
