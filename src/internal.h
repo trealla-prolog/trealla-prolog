@@ -340,6 +340,7 @@ enum {
 	FLAG_INTERNED_EVALUABLE=1<<3,
 	FLAG_INTERNED_GROUND=1<<4,
 	FLAG_INTERNED_CYCLES=1<<5,			// the image of a cyclic term, see cyclic_to_tmp()
+	FLAG_INTERNED_CLAUSE_CUT=1<<6,		// a continuation's !/0 that was a clause's own, see close_cont_cuts()
 
 	FLAG_LIVE=1<<10,					// used by bb_b_put/2
 	FLAG_MANAGED=1<<11,					// any ref-counted object
@@ -856,6 +857,7 @@ struct choice_ {
 	bool reset:1;
 	bool owns_pr:1;						// pushed by a clause matcher, so it holds st.pr's reference
 	bool rerun_on_retry:1;				// a task preempted at this goal: run it afresh, see do_yield_before()
+	bool is_cut:1;						// cut by a continuation, with newer choices on top: see bif_sys_cut_left_4()
 	uint8_t residue_depth;				// q->residue_depth here, restored on retry
 	uint8_t capture_depth;				// q's open captures at a reset/3, see bif_shift_1()
 	pl_idx hook_tp;						// q->hook_tp here, restored on retry
@@ -876,6 +878,13 @@ struct slot_page_ {
 };
 
 enum { eof_action_eof_code, eof_action_error, eof_action_reset };
+
+// A run of shift/1s, by the push clock at each: see mark_shift()
+
+typedef struct {
+	uint64_t from, to;
+	bool is_closed;
+} shift_mark;
 
 // A with_output_to/2 buffer, on the query that began it so other threads' and tasks' writes stay out (#1174).
 
@@ -1362,6 +1371,8 @@ struct query_ {
 	pl_ctx collapse_ctx;				// a cut on the heap left this frame's collapse to proceed(), or 0
 	uint64_t step, qid, tmo_msecs, chgen, cycle_error;
 	uint64_t push_clock;				// ticks with every choicepoint pushed
+	shift_mark *marks;					// see mark_shift()
+	unsigned num_marks, max_marks;
 	uint8_t residue_depth;				// marks set and not yet listed: their trail entries may be read back by frame index
 	uint64_t task_id;
 	thread *task_owner;					// the thread it registered on

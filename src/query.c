@@ -2857,6 +2857,9 @@ int retry_choice(query *q)
 		if (ch->undo)
 			undo_list_drain(ch->undo);
 
+		if (q->num_marks)
+			unmark_shifts(q, ch->pushgen);
+
 		q->st = ch->st;
 		running_module(q);
 		q->residue_depth = ch->residue_depth;
@@ -2971,7 +2974,7 @@ bool push_choice(query *q)
 	ch->catchme_retry =
 		ch->catchme_exception = ch->barrier = ch->register_cleanup =
 		ch->block_catcher = ch->fail_on_retry =
-		ch->succeed_on_retry = ch->reset = ch->owns_pr = ch->rerun_on_retry = false;
+		ch->succeed_on_retry = ch->reset = ch->owns_pr = ch->rerun_on_retry = ch->is_cut = false;
 
 	return true;
 }
@@ -5591,6 +5594,7 @@ void query_destroy(query *q)
 #endif
 
 	TPL_free(q->names);
+	TPL_free(q->marks);
 	TPL_free(q->ignores);
 	mp_int_clear(&q->tmp_ival);
 	mp_rat_clear(&q->tmp_irat);

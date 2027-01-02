@@ -205,6 +205,7 @@ void release_slots(query *q);
 void raise_cleanup_ball(query *q);
 bool trail_chgen(query *q, pl_ctx ctx, uint64_t was);
 bool drop_barrier(query *q, pl_idx cp);
+void unmark_shifts(query *q, uint64_t pushed);
 bool collect_vars(query *q, cell *p1, pl_ctx p1_ctx);
 void collect_vars_begin(query *q);
 void collect_vars_add(query *q, cell *p1, pl_ctx p1_ctx);

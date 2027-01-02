@@ -60,6 +60,13 @@ static void set_block_length(cell *start, const cell *end)
 	make_uint(start + start->num_cells - 1, end - start);			// Real length
 }
 
+// That of the \+ Action inside forall(Cond, Action), which is no term of the source's: it is known by being negative
+
+static void set_action_length(cell *start, const cell *end)
+{
+	make_int(start + start->num_cells - 1, start - end);
+}
+
 static void compile_term(predicate *pr, clause *cl, cell **dst, cell **src);
 
 // Whether a goal's predicate is lists:member/2, itself or through the alias an import makes
@@ -563,7 +570,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_instr((*dst)++, g_fail_s, bif_iso_fail_0, 0, 0);
 		make_uint(save_dst2+2, *dst - save_dst2);					// Real value
 		make_instr((*dst)++, g_true_s, bif_iso_true_0, 0, 0);		// Landing: Action failed
-		set_block_length(save_dst2, *dst);
+		set_action_length(save_dst2, *dst);
 
 		// Which makes it a counterexample, so the whole thing fails.
 

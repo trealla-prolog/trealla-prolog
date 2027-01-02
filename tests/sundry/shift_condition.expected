@@ -1,0 +1,97 @@
+ite_det: a then yes 
+run: a then yes 
+body: a then yes 
+ite_fail: a else yes 
+run: a else yes 
+body: a else yes 
+ite_left: 1 2 2 yes 
+run: 1 2 2 yes 
+body: 1 2 2 yes 
+ite_after: a 1 yes 
+run: a 1 yes 
+body: a 1 yes 
+ite_nested: a b then yes 
+run: a b then yes 
+body: a b then yes 
+ite_outer: a 1-1 yes a 2-1 yes a 3-1 yes 
+run: a 1-1 yes a 2-1 yes a 3-1 yes 
+body: a 1-1 yes a 2-1 yes a 3-1 yes 
+two: a 1 2 1-2 yes 
+run: a 1 2 1-2 yes 
+body: a 1 2 1-2 yes 
+three: a b c c 1-2 yes 
+run: a b c c 1-2 yes 
+body: a b c c 1-2 yes 
+soft: 1 2 2 yes 3 3 yes 
+run: 1 2 2 yes 3 3 yes 
+body: 1 2 2 yes 3 3 yes 
+soft_fail: a else yes 
+run: a else yes 
+body: a else yes 
+soft_again: a 1 yes 1 yes a 2 yes 2 yes a 3 yes 3 yes a _ yes _ yes 
+run: a 1 yes 1 yes a 2 yes 2 yes a 3 yes 3 yes a _ yes _ yes 
+body: a 1 yes 1 yes a 2 yes 2 yes a 3 yes 3 yes a _ yes _ yes 
+not: a 
+run: a 
+body: a 
+not_not: a 1 yes 
+run: a 1 yes 
+body: a 1 yes 
+forall: a 1 2 3 yes 
+run: a 1 2 3 yes 
+body: a 1 2 3 yes 
+forall_action: 1 1 2 1 2 3 1 2 3 yes 
+run: 1 1 2 1 2 3 1 2 3 yes 
+body: 1 1 2 1 2 3 1 2 3 yes 
+forall_fails: 1 2 
+run: 1 2 
+body: 1 2 
+once: 1 2 2 yes 
+run: 1 2 2 yes 
+body: 1 2 2 yes 
+ignore: a 1 yes 
+run: a 1 yes 
+body: a 1 yes 
+call_cut: 1 1-1 yes 1-2 yes 1-3 yes 
+run: 1 1-1 yes 1-2 yes 1-3 yes 
+body: 1 1-1 yes 1-2 yes 1-3 yes 
+call_cut_twice: a b 1-1 yes 
+run: a b 1-1 yes 
+body: a b 1-1 yes 
+call_cut_branch: a 1 yes a 2 yes 
+run: a 1 yes a 2 yes 
+body: a 1 yes a 2 yes 
+catch_cut: a 1 yes a b 2 yes 
+run: a 1 yes a b 2 yes 
+body: a 1 yes a b 2 yes 
+choose: 2 yes 
+run: 2 yes 
+body: 2 yes 
+choose_none: else yes 
+run: else yes 
+body: else yes 
+choose_soft: 2 yes 3 yes 
+run: 2 yes 3 yes 
+body: 2 yes 3 yes 
+choose_two: 2-3 yes 
+run: 2-3 yes 
+body: 2-3 yes 
+choose_forall: 1 2 3 yes 
+run: 1 2 3 yes 
+body: 1 2 3 yes 
+choose_then: 2-1 yes 2-2 yes 2-3 yes 
+run: 2-1 yes 2-2 yes 2-3 yes 
+body: 2-1 yes 2-2 yes 2-3 yes 
+choose_fail: 2 
+run: 2 
+body: 2 
+again: 1 yes 2 yes 
+run: 1 yes 2 yes 
+body: 1 yes 2 yes 
+open-choose: - 2 yes 
+open-choose_fail: - 2 - 
+open-not: a - 
+all-choose: [] yes 2 [x] yes 
+all-two: a 1 [] 2 1-2 [x] [x,x] yes 
+caught-choose: 2 yes 
+throw: caught yes 

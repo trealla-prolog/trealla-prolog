@@ -25,9 +25,11 @@ bool bif_sys_cut_1(query *q)
 	GET_FIRST_ARG(p1,integer)
 	choice *ch = GET_CHOICE(get_smalluint(p1));
 
-	// The same flag as a reset/3 barrier: see is_reset_handler().
+	// The same flag as a reset/3 barrier: see is_reset_handler(). One a continuation cut already fails as it is.
 
-	ch->reset = true;
+	if (!ch->fail_on_retry)
+		ch->reset = true;
+
 	return true;
 }
 
@@ -1082,20 +1084,45 @@ static bool is_reset_handler(const choice *ch)
 // A shift leaves each construct it is inside of, up to the reset/3 at from. If its goal left no choices then a catch/3, or the
 // barrier of a call, would only fail if backtracked into, so it goes: a loop of shifts inside one would keep them all.
 
-static void drop_left_choices(query *q, pl_idx from)
+static pl_idx left_choices(const query *q, pl_idx from)
 {
-	while (q->st.cp-1 > from) {
-		const choice *ch = GET_CURR_CHOICE();
+	pl_idx cp = q->st.cp;
+
+	for (; cp-1 > from; cp--) {
+		const choice *ch = GET_CHOICE(cp-1);
 
 		if (ch->reset || ch->owns_pr || ch->register_cleanup)
 			break;
 
 		if (!ch->fail_on_retry && !((ch->catchme_retry || ch->catchme_exception) && is_catch(ch->st.instr)))
 			break;
-
-		GET_FRAME(ch->st.cur_ctx)->chgen = ch->chgen;		// as leaving it would, for what is gone back into in that frame
-		drop_choice(q);
 	}
+
+	return cp;
+}
+
+// Those a continuation cut go for good once nothing newer is on top. False if out of memory.
+
+static bool drop_cut_choices(query *q)
+{
+	while (q->st.cp) {
+		choice *ch = GET_CURR_CHOICE();
+
+		if (!ch->is_cut)
+			break;
+
+		if (ch->owns_pr)
+			leave_predicate(q, ch->st.pr, ch->st.pr_dbgen, false);
+
+		drop_choice(q);
+
+		// Failing into a barrier would put back what its frame had before it, for a choice older than that in the frame's goal
+
+		if (ch->barrier && q->st.cp && (ch->st.cur_ctx < GET_CURR_CHOICE()->st.fp) && !trail_chgen(q, ch->st.cur_ctx, ch->chgen))
+			return false;
+	}
+
+	return true;
 }
 
 // Any catch/3 still there may not take a later ball. Each is blocked as when its goal exits with choices left: backtracking
@@ -1151,15 +1178,28 @@ static bool return_to_reset(query *q, pl_idx cp, cell *ball, pl_ctx ball_ctx)
 	// As when reset/3's goal exits: restore the cut generation, and drop the barrier unless the goal left choices.
 	// Its reset flag stays set, so backtracking into those choices can shift to it again.
 
-	drop_left_choices(q, cp);
+	for (const pl_idx left = left_choices(q, cp); q->st.cp > left;) {
+		const choice *top = GET_CURR_CHOICE();
+		GET_FRAME(top->st.cur_ctx)->chgen = top->chgen;		// as leaving it would, for what is gone back into in that frame
+		drop_choice(q);
+	}
+
+	const bool is_det = (q->st.cp-1) == cp;
 	CHECKED(drop_barrier(q, cp));
+
+	if (is_det) {
+		CHECKED(drop_cut_choices(q));
+		return true;
+	}
+
 	CHECKED(block_catchers(q, cp));
 	return true;
 }
 
 // A compiled control construct starts here if its first instruction carries its source term and length: see compile.c.
+// The length is negative for forall/2's action, the source then being that of the whole.
 
-static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
+static bool is_compiled_block(const cell *c, const cell **src, pl_int *len)
 {
 	if (!is_builtin(c))
 		return false;
@@ -1173,37 +1213,87 @@ static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
 
 	const cell *tail = c + c->num_cells;
 	*src = tail[-2].val_ptr;
-	*len = get_smalluint(tail-1);
+	*len = get_smallint(tail-1);
 	return true;
 }
 
 // A goal of a continuation, or with no c the $module/1 that the next ones run in m. With is_catch it is a catch/3 that all
 // the ones before it, inner cells of them, go on in: c is its Catcher, its Recovery comes next, run in m if that is set.
+// With is_not it is \+ c. Its ncuts !/0s are a clause's own, or cut the choices from cp up too. With is_else only that goes.
 
 typedef struct {
 	const cell *c;
 	const module *m;
 	pl_ctx ctx;
-	pl_idx inner;
-	bool is_catch;
+	pl_idx inner, cp;
+	unsigned ncuts;
+	bool is_catch:1, is_not:1, is_else:1, is_clause_cut:1;
 } cont_goal;
+
+enum { CUT_CELLS = 7, ELSE_CELLS = 4 };			// (!, '$cut_left'/4) and '$cut_else'/3
+
+static bool is_cut_left(const cell *c)
+{
+	return is_interned(c) && (c->val_off == g_conjunction_s) && (get_arity(c) == 2) && is_interned(c+1) && (c[1].val_off == g_cut_s)
+		&& is_interned(c+2) && (c[2].val_off == g_sys_cut_left_s);
+}
+
+// How many cells to step into or over to go from goal to goal of a body, without the conditions as a ! there is their own
+
+static pl_idx next_goal(const cell *c)
+{
+	const unsigned arity = is_interned(c) ? get_arity(c) : 0;
+
+	if ((arity == 2) && !is_cut_left(c)) {
+		if ((c->val_off == g_conjunction_s) || (c->val_off == g_disjunction_s))
+			return 1;
+
+		if ((c->val_off == g_if_then_s) || (c->val_off == g_soft_cut_s))
+			return 1 + c[1].num_cells;
+	}
+
+	return (arity == 3) && (c->val_off == g_if_s) ? 1 + c[1].num_cells : c->num_cells;
+}
+
+// Is it a !/0 that isn't known to be a clause's own?
+
+static bool is_open_cut(const cell *c)
+{
+	return is_interned(c) && (c->val_off == g_cut_s) && !get_arity(c) && !(c->flags & FLAG_INTERNED_CLAUSE_CUT);
+}
+
+static unsigned count_cuts(const cell *c)
+{
+	unsigned n = 0;
+
+	for (pl_idx i = 0; i < c->num_cells; i += next_goal(c+i))
+		n += is_open_cut(c+i);
+
+	return n;
+}
 
 // Collect every pending goal from the shift point up to (but excluding)
 // the reset barrier. Two passes: without goals it just counts (goals +
 // total goal cells), with it fills the array. m is the module the goals
 // being scanned run in, first that of the first one taken, and cur the one
-// the last leaves (NULL if that isn't known yet).
+// the last leaves (NULL if that isn't known yet). None after a fail/0 is
+// taken, unless a catch/3 round it may go on.
 
 typedef struct {
 	cont_goal *goals;
 	const module *m, *first, *cur;
 	unsigned n, ncatch, total;
-	pl_idx reset_cp;
-	bool hit, collector;
+	unsigned ncuts, open_cuts;				// the !/0s to cut what the shift left, and those since open_from not known to yet
+	unsigned open_from;
+	pl_idx reset_cp, left_cp;
+	bool hit, collector, fails;
 } cont_scan;
 
-static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
+static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx, bool is_not)
 {
+	if (cs->fails)
+		return;
+
 	const bool is_module = is_named(c, g_sys_module_s) && (get_arity(c) == 1) && is_builtin(c);
 	const cell *arg = is_module ? deref(q, (cell*)c+1, ctx) : NULL;
 	const bool sets = arg && is_atom(arg);
@@ -1218,8 +1308,11 @@ static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 		cs->cur = cs->m;
 	}
 
-	if (cs->goals) cs->goals[cs->n] = (cont_goal){ .c = c, .ctx = ctx };
-	cs->total += c->num_cells;
+	const unsigned ncuts = is_not ? 0 : count_cuts(c);
+	cs->open_cuts += ncuts;
+	cs->fails = is_interned(c) && (c->val_off == g_fail_s) && !get_arity(c) && !is_not;
+	if (cs->goals) cs->goals[cs->n] = (cont_goal){ .c = c, .ctx = ctx, .is_not = is_not, .ncuts = ncuts };
+	cs->total += (is_not ? 1 : 0) + c->num_cells;
 	cs->n++;
 
 	// It goes on in the one a M:Goal is compiled to set, or to go back to
@@ -1228,6 +1321,51 @@ static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 		cs->cur = sets ? find_module_of(q->pl, arg) : NULL;
 		cs->m = NULL;
 	}
+}
+
+// Each !/0 since the last of these is in the goal of the construct that ends here, which the shift is inside of: a
+// condition, a \+, a call/N... In the continuation it can't reach the choices that goal left from cp up, so these are cut
+// as well. With none they are a clause's own, which cut only what has been left since the clause went on, as in SWI.
+
+static void close_cont_cuts(cont_scan *cs, pl_idx cp, bool is_clause)
+{
+	for (unsigned i = cs->open_from; cs->goals && cs->open_cuts && (i < cs->n); i++) {
+		cs->goals[i].is_clause_cut = is_clause;
+		cs->goals[i].cp = cs->goals[i].is_else ? cs->goals[i].cp : cp;
+	}
+
+	if (!is_clause) {
+		cs->total += cs->open_cuts * (CUT_CELLS - 1);
+		cs->ncuts += cs->open_cuts;
+	}
+
+	cs->open_cuts = 0;
+	cs->open_from = cs->n;
+}
+
+// The choice that a construct the shift is inside of began with, or the next one to be pushed if that isn't known
+
+static pl_idx construct_choice(query *q, const cont_scan *cs, const cell *c, pl_ctx ctx)
+{
+	const cell *arg = get_arity(c) == 1 ? deref(q, (cell*)c+1, ctx) : NULL;
+	return arg && is_smallint(arg) && (get_smallint(arg) > (pl_int)cs->reset_cp) ? get_smalluint(arg) : cs->left_cp;
+}
+
+// The shift is inside the condition of a soft-cut, which ends here: when it succeeds, the else is still there to be cut
+
+static void add_cont_else(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
+{
+	const pl_idx cp = construct_choice(q, cs, c, ctx);
+
+	if (cs->fails || (cp >= cs->left_cp))
+		return;
+
+	if (!cs->n)
+		cs->first = cs->cur = cs->m;
+
+	if (cs->goals) cs->goals[cs->n] = (cont_goal){ .cp = cp, .is_else = true };
+	cs->total += ELSE_CELLS;
+	cs->n++;
 }
 
 // The shift is inside the goal of the catch/3 that this $block_catcher/1 ends, so what is left of that goal goes on in one.
@@ -1242,7 +1380,7 @@ static void add_cont_catch(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 
 	const choice *ch = GET_CHOICE(get_smalluint(arg));
 	const cell *src = ch->st.instr;
-	pl_idx len;
+	pl_int len;
 
 	if (!ch->catchme_retry || !is_catch(src))
 		return;
@@ -1265,6 +1403,7 @@ static void add_cont_catch(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 	cs->n++;
 	cs->ncatch++;
 	cs->cur = cs->first;
+	cs->fails = false;
 }
 
 // Scan a run of goals starting at c (in ctx cc), appending each until the
@@ -1274,8 +1413,14 @@ static void add_cont_catch(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc, const module *m)
 {
 	cs->m = m;
+	cs->open_cuts = 0;
+	cs->open_from = cs->n;
+	bool is_cut = false;
 
 	while (c) {
+		const bool is_own_cut = is_cut && !cs->fails;		// the ! just before this
+		is_cut = false;
+
 		// A heap-built call (call/1, once/1, a soft-cut, catch/3...) ends by returning to its caller's next goal.
 
 		if (is_end(c)) {
@@ -1289,24 +1434,46 @@ static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc,
 		// A compiled construct still to come goes in whole, as its source term: its instructions only work in place.
 
 		const cell *src;
-		pl_idx len;
+		pl_int len;
 
 		if (is_compiled_block(c, &src, &len)) {
-			add_cont_goal(q, cs, src, cc);
-			c += len;
+			const bool is_action = len < 0;
+			add_cont_goal(q, cs, is_action ? NEXT_ARG(FIRST_ARG(src)) : src, cc, is_action);
+			c += is_action ? -len : len;
 			continue;
 		}
 
 		// These close off a construct the shift is inside, and only work in place too.
 
 		if (is_interned(c) && (c->val_off == g_sys_block_catcher_s)) {
+			close_cont_cuts(cs, construct_choice(q, cs, c, cc) + 1, false);
 			add_cont_catch(q, cs, c, cc);
 			c += c->num_cells;
 			continue;
 		}
 
-		if (is_interned(c) && (is_named(c, g_sys_catch_exit_s) || is_named(c, g_sys_cut_s))) {
+		if (is_interned(c) && is_named(c, g_sys_cut_s)) {
+			close_cont_cuts(cs, construct_choice(q, cs, c, cc) + 1, false);
+			add_cont_else(q, cs, c, cc);
 			c += c->num_cells;
+			continue;
+		}
+
+		if (is_interned(c) && is_named(c, g_sys_catch_exit_s)) {
+			close_cont_cuts(cs, construct_choice(q, cs, c, cc) + 1, false);
+			c += c->num_cells;
+			continue;
+		}
+
+		// A call's goal is run as its own cells, but a cut already made to reach further back stays as it is
+
+		if (is_interned(c) && (c->val_off == g_conjunction_s) && (get_arity(c) == 2) && is_builtin(c)) {
+			if (is_cut_left(c)) {
+				add_cont_goal(q, cs, c, cc, false);
+				c += c->num_cells;
+			} else
+				c++;
+
 			continue;
 		}
 
@@ -1327,9 +1494,23 @@ static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc,
 		if (is_interned(c) && (c->val_off == g_sys_drop_barrier_s)) {
 			if ((get_arity(c) == 1) && is_smallint(c+1)
 				&& (get_smallint(c+1) == (pl_int)cs->reset_cp)) {
+				close_cont_cuts(cs, cs->reset_cp + 1, false);
 				cs->hit = true;
 				return;
 			}
+
+			// The ! that ends a condition takes the barrier, and so the else, with it. One in it leaves them.
+
+			const pl_idx cp = construct_choice(q, cs, c, cc);
+
+			if (is_own_cut) {
+				cs->open_cuts--;
+				close_cont_cuts(cs, cp + 1, false);
+				cs->open_cuts = 1;
+				cs->open_from = cs->n - 1;
+				close_cont_cuts(cs, cp, false);
+			} else
+				close_cont_cuts(cs, cp + 1, false);
 
 			c += c->num_cells;
 			continue;
@@ -1353,9 +1534,12 @@ static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc,
 			continue;
 		}
 
-		add_cont_goal(q, cs, c, cc);
+		is_cut = is_open_cut(c);
+		add_cont_goal(q, cs, c, cc, false);
 		c += c->num_cells;
 	}
+
+	close_cont_cuts(cs, 0, true);
 }
 
 // The barrier is recognised by the $drop_barrier instruction that
@@ -1363,7 +1547,7 @@ static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc,
 
 static void collect_cont_goals(query *q, cont_scan *cs, pl_idx reset_cp, cont_goal *goals)
 {
-	*cs = (cont_scan){ .goals = goals, .reset_cp = reset_cp };
+	*cs = (cont_scan){ .goals = goals, .reset_cp = reset_cp, .left_cp = left_choices(q, reset_cp) };
 
 	// Segment 0: the rest of the shift's own clause body.
 	scan_cont_segment(q, cs, q->st.instr + q->st.instr->num_cells, q->st.cur_ctx, q->st.m);
@@ -1393,7 +1577,164 @@ static pl_idx cont_goal_cells(const cont_goal *g)
 	if (g->is_catch)
 		return 1 + g->inner + g->c->num_cells + (g->m ? 2 : 0) + NEXT_ARG(g->c)->num_cells;
 
-	return g->c ? g->c->num_cells : 2;
+	if (g->is_else)
+		return ELSE_CELLS;
+
+	return g->c ? (g->is_not ? 1 : 0) + g->c->num_cells + (g->is_clause_cut ? 0 : g->ncuts * (CUT_CELLS - 1)) : 2;
+}
+
+// What is there to go on working for whatever opened it, and fails or takes the else if come to, unlike a choice of answers
+
+static bool is_construct(const choice *ch)
+{
+	return ch->barrier || ch->catchme_retry || ch->catchme_exception || ch->register_cleanup || ch->reset || ch->rerun_on_retry;
+}
+
+// Only those at the top can go at once: until then a cut one fails if retried. Not a cleanup's, to be run when come to.
+
+static void cut_choice(choice *ch)
+{
+	if (ch->register_cleanup)
+		return;
+
+	if (!ch->reset)								// with both it would be a reset/3's, see is_reset_handler()
+		ch->fail_on_retry = true;
+
+	ch->is_cut = true;
+}
+
+// Is this the choice that was pushed as this query's nth?
+
+static bool is_same_choice(const query *q, const cell *qid, const cell *cp, const cell *pushed)
+{
+	return is_smallint(qid) && is_smallint(cp) && is_smallint(pushed) && ((uint64_t)get_smalluint(qid) == q->qid)
+		&& (get_smalluint(cp) < q->st.cp) && (GET_CHOICE(get_smalluint(cp))->pushgen == (uint64_t)get_smalluint(pushed));
+}
+
+// The shifts there are on the way to here, each as what the push clock was: going back to a choice older than one takes it
+// off, so a copy of its continuation can tell. Those with no choice left between them are one run, or a loop would add
+// each, unless another has come off since.
+
+static bool mark_shift(query *q, pl_idx top)
+{
+	const uint64_t now = q->push_clock;
+	shift_mark *last = q->num_marks ? q->marks + (q->num_marks - 1) : NULL;
+
+	if (last && !last->is_closed && (!top || (GET_CHOICE(top-1)->pushgen <= last->from))) {
+		last->to = now;
+		return true;
+	}
+
+	if (q->num_marks == q->max_marks) {
+		const unsigned max = q->max_marks ? q->max_marks * 2 : 16;
+		shift_mark *marks = TPL_realloc(q->marks, sizeof(shift_mark) * max);
+
+		if (!marks)
+			return false;
+
+		q->marks = marks;
+		q->max_marks = max;
+	}
+
+	q->marks[q->num_marks++] = (shift_mark){ .from = now, .to = now };
+	return true;
+}
+
+void unmark_shifts(query *q, uint64_t pushed)
+{
+	const unsigned was = q->num_marks;
+
+	while (q->num_marks && (q->marks[q->num_marks-1].to >= pushed))
+		q->num_marks--;
+
+	if (q->num_marks && (q->num_marks < was))
+		q->marks[q->num_marks-1].is_closed = true;
+}
+
+static bool is_shift_marked(const query *q, uint64_t at)
+{
+	unsigned lo = 0, hi = q->num_marks;
+
+	while (lo < hi) {
+		const unsigned mid = lo + (hi - lo) / 2;
+
+		if (q->marks[mid].to < at)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+
+	return (lo < q->num_marks) && (q->marks[lo].from <= at);
+}
+
+// '$cut_left'(Query, Choice, Pushed, Newest), after a ! whose construct a shift/1 left. The choices its goal made before
+// the shift go, those from Choice, pushed as Pushed (or 0 if there were none), up to the one pushed as Newest. So do the
+// choices of answers made since, in the handler or before another shift, as in SWI, but not what is open round us: its
+// barriers, catchers and cleanups. If this query has gone back to before the shift, they are nothing to do with it.
+
+static bool bif_sys_cut_left_4(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,integer);
+	GET_NEXT_ARG(p4,integer);
+	q->total_inferences--;
+
+	if (!is_smallint(p1) || !is_smallint(p4) || ((uint64_t)get_smalluint(p1) != q->qid))
+		return true;
+
+	const uint64_t newest = get_smalluint(p4);
+	const bool is_there = is_same_choice(q, p1, p2, p3);
+
+	if (!is_there && !is_shift_marked(q, newest))
+		return true;
+
+	pl_idx from = is_there ? (pl_idx)get_smalluint(p2) : q->st.cp;
+
+	while (!is_there && from && (GET_CHOICE(from-1)->pushgen > newest))
+		from--;
+
+	for (pl_idx cp = from; cp < q->st.cp; cp++) {
+		choice *ch = GET_CHOICE(cp);
+
+		if (ch->pushgen > newest) {
+			if (is_construct(ch))
+				continue;
+
+			// What unblocks a catch/3 when its goal is gone back into is done with only if the catch/3 is
+
+			const cell *c = ch->st.instr;
+
+			if (is_interned(c) && (c->val_off == g_sys_block_catcher_s)) {
+				c = deref(q, (cell*)FIRST_ARG(c), ch->st.cur_ctx);
+
+				if (!is_smallint(c) || (get_smalluint(c) >= cp) || !GET_CHOICE(get_smalluint(c))->is_cut)
+					continue;
+			}
+		}
+
+		cut_choice(ch);
+	}
+
+	CHECKED(drop_cut_choices(q));
+	return true;
+}
+
+// '$cut_else'(Query, Choice, Pushed), after a soft-cut's condition that a shift/1 left: that choice has the else
+
+static bool bif_sys_cut_else_3(query *q)
+{
+	GET_FIRST_ARG(p1,integer);
+	GET_NEXT_ARG(p2,integer);
+	GET_NEXT_ARG(p3,integer);
+	q->total_inferences--;
+
+	if (is_same_choice(q, p1, p2, p3)) {
+		cut_choice(GET_CHOICE(get_smalluint(p2)));
+		CHECKED(drop_cut_choices(q));
+	}
+
+	return true;
 }
 
 // The cells of the conjunction that goes in each catch/3
@@ -1411,10 +1752,59 @@ static void set_cont_inner(cont_goal *goals, unsigned n)
 	}
 }
 
+// Writes a goal with the !/0s in it that cut the choices from g->cp up too, or marks them as the clause's own. Those from the
+// shift or before are known by what the push clock was, and if there were none there is no first one.
+
+static cell *write_cuts(const query *q, const cont_scan *cs, cell *dst, const cont_goal *g)
+{
+	const bool is_left = g->cp < cs->left_cp;
+	cell *start = dst;
+
+	for (pl_idx i = 0, n; i < g->c->num_cells; i += n) {
+		const cell *c = g->c + i;
+		n = next_goal(c);
+
+		if (!is_open_cut(c) || g->is_clause_cut) {
+			dup_cells_by_ref(dst, c, g->ctx, n);
+
+			if (is_open_cut(c) || (n < c->num_cells))
+				dst->flags |= FLAG_INTERNED_CLAUSE_CUT;		// on one gone into, to fix its size below
+
+			dst += n;
+			continue;
+		}
+
+		make_instr(dst, g_conjunction_s, bif_iso_conjunction_2, 2, CUT_CELLS-1);
+		SET_OP(dst, OP_XFY);
+		dst++;
+		make_instr(dst++, g_cut_s, bif_iso_cut_0, 0, 0);
+		make_instr(dst++, g_sys_cut_left_s, bif_sys_cut_left_4, 4, 4);
+		make_uint(dst++, q->qid);
+		make_uint(dst++, is_left ? g->cp : 0);
+		make_uint(dst++, is_left ? GET_CHOICE(g->cp)->pushgen : 0);
+		make_uint(dst++, q->push_clock);
+	}
+
+	for (cell *c = dst; c-- > start;) {
+		if (!get_arity(c) || !is_interned(c) || !(c->flags & FLAG_INTERNED_CLAUSE_CUT))
+			continue;
+
+		c->flags &= ~FLAG_INTERNED_CLAUSE_CUT;
+		pl_idx n = 1;
+
+		for (unsigned arity = get_arity(c); arity--;)
+			n += c[n].num_cells;
+
+		c->num_cells = n;
+	}
+
+	return dst;
+}
+
 // Writes the goals as a conjunction of that many cells, from the outermost catch/3 in, as a loop for there can be many. The
 // heap releases what it trims, so take a reference to each cell, as everything else that writes the heap does.
 
-static void write_cont_goals(cell *dst, const cont_goal *goals, unsigned n, pl_idx cells)
+static void write_cont_goals(const query *q, const cont_scan *cs, cell *dst, const cont_goal *goals, unsigned n, pl_idx cells)
 {
 	while (n) {
 		unsigned from = n - 1;
@@ -1449,12 +1839,24 @@ static void write_cont_goals(cell *dst, const cont_goal *goals, unsigned n, pl_i
 				}
 
 				dst += dup_cells_by_ref(dst, recovery, g->ctx, recovery->num_cells);
+			} else if (g->is_else) {
+				make_instr(dst++, g_sys_cut_else_s, bif_sys_cut_else_3, 3, 3);
+				make_uint(dst++, q->qid);
+				make_uint(dst++, g->cp);
+				make_uint(dst++, GET_CHOICE(g->cp)->pushgen);
 			} else if (!g->c) {
 				make_instr(dst, g_sys_module_s, bif_sys_module_1, 1, 1);
 				make_atom(dst+1, g->m->name_idx);
 				dst += 2;
-			} else
-				dst += dup_cells_by_ref(dst, g->c, g->ctx, g->c->num_cells);
+			} else {
+				if (g->is_not)
+					make_instr(dst++, g_negation_s, bif_iso_negation_1, 1, g->c->num_cells);
+
+				if (g->ncuts)
+					dst = write_cuts(q, cs, dst, g);
+				else
+					dst += dup_cells_by_ref(dst, g->c, g->ctx, g->c->num_cells);
+			}
 		}
 
 		if (!inner)
@@ -1529,6 +1931,11 @@ static bool bif_shift_1(query *q)
 
 	CHECKED(tmp2, TPL_free(goals));
 
+	if (cs.ncuts) {
+		const pl_idx top = cs.left_cp-1 > reset_cp ? cs.left_cp : reset_cp;		// the reset's goes too if nothing is left
+		CHECKED(mark_shift(q, top), TPL_free(goals));
+	}
+
 	make_instr(tmp2, g_cont_s, NULL, 1, (qualify ? 2 : 0) + conj_cells);
 	cell *dst = tmp2 + 1;
 
@@ -1540,7 +1947,7 @@ static bool bif_shift_1(query *q)
 	}
 
 	set_cont_inner(goals, n);
-	write_cont_goals(dst, goals, n, conj_cells);
+	write_cont_goals(q, &cs, dst, goals, n, conj_cells);
 	TPL_free(goals);
 	q->cont = tmp2;
 	q->cont_ctx = q->st.cur_ctx;
@@ -3127,6 +3534,8 @@ builtins g_control_bifs[] =
 	{"$block_catcher", 1, bif_sys_block_catcher_1, NULL, false, false, BLAH},
 	{"$catch", 5, bif_sys_catch_3, NULL, false, false, BLAH},
 	{"$catch_exit", 1, bif_sys_catch_exit_1, NULL, false, false, BLAH},
+	{"$cut_left", 4, bif_sys_cut_left_4, NULL, false, false, BLAH},
+	{"$cut_else", 3, bif_sys_cut_else_3, NULL, false, false, BLAH},
 	{"$set_if_var", 2, bif_sys_set_if_var_2, "?term,+term", false, false, BLAH},
 	{"$cleanup_if_det", 1, bif_sys_cleanup_if_det_1, NULL, false, false, BLAH},
 	{"$call_check", 1, bif_sys_call_check_1, "+callable", false, false, BLAH},
