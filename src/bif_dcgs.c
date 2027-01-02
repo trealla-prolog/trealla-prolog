@@ -1555,7 +1555,7 @@ static bool bif_dcg_string_prefix_3(query *q)
 		sh = deref(q, sh, s_ctx);
 		pl_ctx sh_ctx = q->latest_ctx;
 
-		if (!unify(q, lh, l_ctx, sh, sh_ctx))
+		if (!unify(q, lh, l_ctx, sh, sh_ctx) || q->did_throw)
 			return false;
 
 		l = PROLOG_LIST_TAIL(l);

@@ -3326,7 +3326,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			CHECKED(tmp);
 			dup_cells(tmp, save, idx);
 			tmp->num_cells = idx;
-			if (!unify(q, vars, vars_ctx, tmp, q->st.cur_ctx))
+			if (!unify(q, vars, vars_ctx, tmp, q->st.cur_ctx) || q->did_throw)
 				return false;
 		} else {
 			if (!unify(q, vars, vars_ctx, make_nil(), q->st.cur_ctx))
@@ -3379,7 +3379,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			CHECKED(tmp);
 			dup_cells(tmp, save, idx);
 			tmp->num_cells = idx;
-			if (!unify(q, varnames, varnames_ctx, tmp, q->st.cur_ctx))
+			if (!unify(q, varnames, varnames_ctx, tmp, q->st.cur_ctx) || q->did_throw)
 				return false;
 		} else {
 			if (!unify(q, varnames, varnames_ctx, make_nil(), q->st.cur_ctx))
@@ -3438,7 +3438,7 @@ bool do_read_term(query *q, stream *str, cell *p1, pl_ctx p1_ctx, cell *p2, pl_c
 			CHECKED(tmp);
 			dup_cells(tmp, save, idx);
 			tmp->num_cells = idx;
-			if (!unify(q, sings, sings_ctx, tmp, q->st.cur_ctx))
+			if (!unify(q, sings, sings_ctx, tmp, q->st.cur_ctx) || q->did_throw)
 				return false;
 		} else {
 			if (!unify(q, sings, sings_ctx, make_nil(), q->st.cur_ctx))

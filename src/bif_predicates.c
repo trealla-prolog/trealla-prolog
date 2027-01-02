@@ -461,7 +461,12 @@ static bool bif_sys_unifiable_3(query *q)
 	CHECKED(push_choice(q));
 	pl_idx save_tp = q->st.tp;
 
-	if (!unify(q, p1, p1_ctx, p2, p2_ctx) && !q->cycle_error) {
+	const bool ok = unify(q, p1, p1_ctx, p2, p2_ctx);
+
+	if (q->did_throw)								// which took this choice too
+		return false;
+
+	if (!ok && !q->cycle_error) {
 		drop_choice(q);
 		return false;
 	}
@@ -2388,7 +2393,7 @@ static bool bif_sys_free_variable_set_3(query *q)
 	CHECKED(tmp2);
 	dup_cells(tmp2, tmp, tmp->num_cells);
 
-	if (!unify(q, p2, p2_ctx, p1, p1_ctx))
+	if (!unify(q, p2, p2_ctx, p1, p1_ctx) || q->did_throw)
 		return false;
 
 	return unify(q, p3, p3_ctx, tmp2, q->st.cur_ctx);
@@ -5194,7 +5199,7 @@ static bool bif_sys_skip_max_list_4(query *q)
 	const bool ok = unify(q, p4, p4_ctx, c, c_ctx);
 	unshare_cell(&tmp);
 
-	if (!ok)
+	if (!ok || q->did_throw)
 		return false;
 
 	if (no_list) {
@@ -10095,7 +10100,7 @@ static bool bif_strip_module_3(query *q)
 			ct_ctx = q->latest_ctx;
 		}
 
-		if (!unify(q, p2, p2_ctx, cm, cm_ctx))
+		if (!unify(q, p2, p2_ctx, cm, cm_ctx) || q->did_throw)
 			return false;
 
 		return unify(q, p3, p3_ctx, ct, ct_ctx);
@@ -10239,7 +10244,7 @@ static bool bif_sys_memberchk_3(query *q)
 
 		const bool ok = unify(q, p1, p1_ctx, h, h_ctx);
 
-		if (q->walk_oom)
+		if (q->did_throw || q->walk_oom)
 			return false;
 
 		if (ok) {

@@ -2950,7 +2950,7 @@ static bool bif_task_recv_1(query *q)
 
 		const bool ok = unify(q, p1, p1_ctx, tmp, q->st.cur_ctx);
 
-		if (q->walk_oom) {				// an error, so the message stays
+		if (q->did_throw || q->walk_oom) {				// an error, so the message stays
 			if (s) sched_unlock(s);
 			return false;
 		}
@@ -3015,11 +3015,12 @@ static bool bif_task_recv_1(query *q)
 // re-entry - stops it being recomputed there.
 
 // Whether a message matches task_recv/2's first argument and, with any(Patterns), the first pattern to unify with it,
-// and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of memory.
+// and with from(F) whether F unifies with its sender. Bindings are left for the caller's choice to keep or undo; -1 is out of
+// memory, and q->did_throw is set if matching raised an error.
 
 static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid, bool actor)
 {
-	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx))
+	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx) || q->did_throw)
 		return q->walk_oom ? -1 : 0;
 
 	if (from) {
@@ -3035,7 +3036,7 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 		if (!sender)
 			return -1;
 
-		if (!unify(q, f, f_ctx, sender, q->st.cur_ctx))
+		if (!unify(q, f, f_ctx, sender, q->st.cur_ctx) || q->did_throw)
 			return q->walk_oom ? -1 : 0;
 	}
 
@@ -3054,8 +3055,8 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 
 		const bool ok = unify(q, h, h_ctx, msg, q->st.cur_ctx);
 
-		if (q->walk_oom)
-			return -1;
+		if (q->did_throw || q->walk_oom)
+			return q->walk_oom ? -1 : 0;
 
 		if (ok) {
 			drop_choice(q);
@@ -3188,6 +3189,11 @@ static bool do_task_recv(query *q, bool actor)
 			CHECKED(tmp, if (s) sched_unlock(s));
 			int ok = match_task_msg(q, p1, p1_ctx, any, any_ctx, from, from_ctx, tmp, m->from_qid, actor);
 			CHECKED(ok >= 0, if (s) sched_unlock(s));
+
+			if (q->did_throw) {
+				if (s) sched_unlock(s);
+				return false;
+			}
 
 			if (ok) {
 				q->cur_task_qid = m->from_qid;

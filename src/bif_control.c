@@ -1340,7 +1340,7 @@ static bool return_to_reset(query *q, pl_idx cp, cell *ball, pl_ctx ball_ctx)
 	GET_NEXT_ARG(p2, any);
 	GET_NEXT_ARG(p3, any);
 
-	if (!unify(q, p2, p2_ctx, ball, ball_ctx) || !unify(q, p3, p3_ctx, q->cont, q->cont_ctx))
+	if (!unify(q, p2, p2_ctx, ball, ball_ctx) || q->did_throw || !unify(q, p3, p3_ctx, q->cont, q->cont_ctx) || q->did_throw)
 		return false;
 
 	// As when reset/3's goal exits: restore the cut generation, and drop the barrier unless the goal left choices.

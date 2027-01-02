@@ -1173,7 +1173,7 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 
 			const bool ok = unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
 
-			if (q->walk_oom) {			// an error, so the message stays
+			if (q->did_throw || q->walk_oom) {			// an error, so the message stays
 				release_lock(&t->guard);
 				return false;
 			}

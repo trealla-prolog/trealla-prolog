@@ -3910,7 +3910,7 @@ static bool bif_tbl_wkl_work_3(query *q)
 	CHECKED(ta);
 	tbl_pin_answer_frame(q, ta);
 
-	if (!unify(q, p2, p2_ctx, ta, q->st.cur_ctx))
+	if (!unify(q, p2, p2_ctx, ta, q->st.cur_ctx) || q->did_throw)
 		return false;
 
 	cell *td = import_term(q, p->s->image, q->st.cur_ctx);

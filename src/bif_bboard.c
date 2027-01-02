@@ -666,7 +666,7 @@ static bool bif_sys_bb_delete_3(query *q)
 
 	if (DO_DUMP) DUMP_TERM2("bb_delete", tmpbuf, tmp, q->st.cur_ctx, 1);
 
-	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
+	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx) || q->did_throw) {
 		prolog_unlock(q->pl);
 		return false;
 	}
@@ -758,7 +758,7 @@ static bool bif_sys_bb_update_4(query *q)
 	GET_NEXT_ARG(p3,any);
 	GET_NEXT_ARG(p4,any);
 
-	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
+	if (!unify(q, p2, p2_ctx, tmp, q->st.cur_ctx) || q->did_throw) {
 		prolog_unlock(q->pl);
 		TPL_free(key2);
 		return false;
