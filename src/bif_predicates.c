@@ -216,6 +216,11 @@ static bool bif_findnsols_4(query *q)
 		if (is_cyclic_goal(q, p2, p2_ctx))
 			return throw_cyclic_goal(q, p2, p2_ctx);
 
+		bool status;
+
+		if (body_has_goal_var(p2) && !rebuild_goal(q, &p2, &p2_ctx, &status))
+			return status;
+
 		// Rename template and goal together so the goal's bindings don't show between chunks.
 		// A variable bound to a ground compound is shared instead: the copy keeps an indirect as it is.
 
@@ -9229,7 +9234,7 @@ static bool bif_limit_2(query *q)
 	GET_NEXT_ARG(p2,callable);
 	bool status;
 
-	if (!goal_arg_ok(q, p2, p2_ctx, &status))
+	if (!goal_arg_ok(q, p2, p2_ctx, &status) || !expand_goal(q, &p2, &p2_ctx, &status))
 		return status;
 
 	if (is_bigint(p1))
@@ -9280,7 +9285,7 @@ static bool bif_offset_2(query *q)
 	GET_NEXT_ARG(p2,callable);
 	bool status;
 
-	if (!goal_arg_ok(q, p2, p2_ctx, &status))
+	if (!goal_arg_ok(q, p2, p2_ctx, &status) || !expand_goal(q, &p2, &p2_ctx, &status))
 		return status;
 
 	if (is_bigint(p1))
@@ -9356,6 +9361,11 @@ static bool bif_call_nth_2(query *q)
 	// Check the goal only after Nth, so call_nth(_, 0) fails, re issue #1155
 	if (!is_callable(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
+
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	if (is_var(p2)) {
 		cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 6);
@@ -9636,6 +9646,9 @@ bool bif_iso_qualify_2(query *q)
 	const cell *raw = q->st.instr + 1;
 	raw += raw->num_cells;
 	const bool opaque = is_var(raw);
+
+	if (opaque && !expand_goal(q, &p2, &p2_ctx, &status))
+		return status;
 
 	if (is_control_pair(p2) && (opaque || control_has_var(p2)) && is_cyclic_goal(q, p2, p2_ctx))
 		return throw_cyclic_goal(q, p2, p2_ctx);

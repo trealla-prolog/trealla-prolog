@@ -103,11 +103,44 @@ static bool body_needs_call_check(const cell *c)
 	return false;
 }
 
-// A builtin, or a control construct by its functor: one asserted from data built by functor/3, say, has no flag.
+// The check of a goal about to be compiled in place: see bif_sys_call_check_1(), and _2() for one with a variable in it,
+// which needs to know where the compiled goal ends. Returns where to put that, if so.
 
-static bool is_builtin_goal(const cell *c)
+static cell *compile_call_check(cell **dst, const cell *src)
 {
-	return is_builtin(c) || is_control_pair(c);
+	const bool has_var = body_has_goal_var(src);
+
+	if (!has_var && !body_needs_call_check(src))
+		return NULL;
+
+	cell *save_dst = *dst;
+
+	if (has_var) {
+		make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_2, 2, src->num_cells+1);
+	} else {
+		make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, src->num_cells);
+	}
+
+	*dst += copy_cells(*dst, src, src->num_cells);
+
+	if (!has_var)
+		return NULL;
+
+	make_uint((*dst)++, 0);											// Dummy length
+	return save_dst;
+}
+
+static void set_checked_length(cell *check, const cell *end)
+{
+	if (check)
+		make_uint(check + check->num_cells - 1, end - check);		// Real length
+}
+
+static void compile_called_term(predicate *pr, clause *cl, cell **dst, cell **src)
+{
+	cell *check = compile_call_check(dst, *src);
+	compile_term(pr, cl, dst, src);
+	set_checked_length(check, *dst);
 }
 
 // A var, call(Var) or non-callable: a goal only known at run time.
@@ -134,12 +167,7 @@ static void compile_catch_goal(predicate *pr, clause *cl, cell **dst, cell **src
 		return;
 	}
 
-	if (is_builtin_goal(c)) {
-		make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, c->num_cells);
-		*dst += copy_cells(*dst, c, c->num_cells);
-	}
-
-	compile_term(pr, cl, dst, src);
+	compile_called_term(pr, cl, dst, src);
 }
 
 // What a branching construct still has to emit once its last branch is compiled
@@ -360,6 +388,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_instr((*dst)++, g_sys_fail_on_retry_s, bif_sys_fail_on_retry_1, 3, 3);
 		make_var((*dst)++, g_anon_s, var_num);
 		make_block_info(dst, src0);
+		cell *check = *dst;
 		make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, save_num_cells-1);
 		cell *save_dst = *dst;
 		copy_term(dst, src);										// Functor
@@ -393,8 +422,18 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 
 		if (target == save_dst)
 			calln_check(pr->m, save_dst);
+
+		const bool has_var = body_has_goal_var(save_dst);
+
+		if (has_var) {												// as in compile_call_check()
+			make_instr(check, g_sys_call_check_s, bif_sys_call_check_2, 2, save_dst->num_cells+1);
+			make_uint((*dst)++, 0);
+		}
+
 		cell *goal = *dst + (target - save_dst);
 		*dst += copy_cells(*dst, save_dst, save_dst->num_cells);
+		if (has_var)
+			set_checked_length(check, *dst);
 		if (is_interned(goal)) {
 			goal->flags &= ~FLAG_INTERNED_TAIL_CALL;
 			goal->flags |= src0->flags & FLAG_INTERNED_TAIL_CALL;	// built from the closure: the call's own mark
@@ -414,12 +453,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_var((*dst)++, g_anon_s, var_num);
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);								// Arg1
+		compile_called_term(pr, cl, dst, src);							// Arg1
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
 		set_block_length(save_dst1, *dst);
@@ -435,12 +469,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_var((*dst)++, g_anon_s, var_num);
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);								// Arg1
+		compile_called_term(pr, cl, dst, src);							// Arg1
 		make_instr((*dst)++, g_cut_s, bif_iso_cut_0, 0, 0);
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
@@ -490,12 +519,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);								// Arg1
+		compile_called_term(pr, cl, dst, src);							// Arg1
 		make_instr((*dst)++, g_cut_s, bif_iso_cut_0, 0, 0);
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
@@ -515,12 +539,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || body_needs_call_check(*src)) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);
+		compile_called_term(pr, cl, dst, src);
 		make_instr((*dst)++, g_cut_s, bif_iso_cut_0, 0, 0);
 		make_instr((*dst)++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 		make_var((*dst)++, g_anon_s, var_num);
@@ -542,12 +561,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);								// Cond
+		compile_called_term(pr, cl, dst, src);							// Cond
 
 		cell *save_dst2 = *dst;
 		make_instr((*dst)++, g_sys_succeed_on_retry_s, bif_sys_succeed_on_retry_2, 4, 4);
@@ -555,12 +569,7 @@ static void compile_goal(predicate *pr, clause *cl, cell **dst, cell **src)
 		make_uint((*dst)++, 0);										// Dummy value
 		make_block_info(dst, src0);
 
-		if (is_var(*src) || (is_builtin_goal(*src) && body_needs_call_check(*src))) {
-			make_instr((*dst)++, g_sys_call_check_s, bif_sys_call_check_1, 1, (*src)->num_cells);
-			*dst += copy_cells(*dst, *src, (*src)->num_cells);		// Arg2
-		}
-
-		compile_term(pr, cl, dst, src);								// Action
+		compile_called_term(pr, cl, dst, src);							// Action
 
 		// Action held, so this solution of Cond is no counterexample: fail back into Cond for the next.
 

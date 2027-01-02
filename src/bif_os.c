@@ -723,7 +723,7 @@ static bool bif_time_1(query *q)
 	GET_FIRST_ARG(p1,callable);
 	bool status;
 
-	if (!goal_arg_ok(q, p1, p1_ctx, &status))
+	if (!goal_arg_ok(q, p1, p1_ctx, &status) || !expand_goal(q, &p1, &p1_ctx, &status))
 		return status;
 
 	bif_sys_timer_0(q);

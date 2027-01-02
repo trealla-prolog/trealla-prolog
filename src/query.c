@@ -970,6 +970,21 @@ bool is_control_pair(const cell *c)
 	return is_interned(c) && is_control_functor(c->val_off, get_arity(c));
 }
 
+// What a body can have goals inside of. In M:G only G is one.
+
+bool is_goal_construct(const cell *c)
+{
+	return is_control_pair(c) || (is_named(c, g_negation_s) && (get_arity(c) == 1))
+		|| (is_named(c, g_colon_s) && (get_arity(c) == 2));
+}
+
+// The first goal inside a construct. From there the next one follows each, in or after it.
+
+const cell *first_goal(const cell *c)
+{
+	return is_named(c, g_colon_s) ? c + 1 + c[1].num_cells : c + 1;
+}
+
 // A term built as data, by unifying a clause head (A;B) say, carries no
 // builtin: run as it is, a ,/2 there was a call, and the cut inside it
 // cut only that call. Give it the builtin, as call_check() does on top.
@@ -1035,7 +1050,7 @@ static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
 		o = deref(q, o, o_ctx);
 		o_ctx = q->latest_ctx;
 
-		if (is_control_pair(cl) && is_control_pair(o) && (o->val_off == cl->val_off)) {
+		if (is_goal_construct(cl) && is_goal_construct(o) && (o->val_off == cl->val_off)) {
 			if (((ngoals == max_goals) && !grow_stack((void**)&goals, goals_local, &max_goals, sizeof(body_goal)))
 				|| ((nheaders == max_headers) && !grow_stack((void**)&headers, headers_local, &max_headers, sizeof(body_header)))) {
 				n = 0;
@@ -1048,8 +1063,11 @@ static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
 			}
 
 			cell *cl1 = cl + 1, *o1 = o + 1;
-			goals[ngoals++] = (body_goal){cl1 + cl1->num_cells, o1 + o1->num_cells, o_ctx};
-			headers[nheaders++] = (body_header){n, 2};
+
+			if (get_arity(cl) == 2)
+				goals[ngoals++] = (body_goal){cl1 + cl1->num_cells, o1 + o1->num_cells, o_ctx};
+
+			headers[nheaders++] = (body_header){n, get_arity(cl)};
 			n++;
 			cl = cl1;
 			o = o1;
@@ -1065,7 +1083,7 @@ static pl_idx body_cells(query *q, cell *cl, cell *o, pl_ctx o_ctx, cell *dst)
 
 		n += o->num_cells;
 
-		// A header spans from itself to the end of its second goal
+		// A header spans from itself to the end of its last goal
 
 		while (nheaders && !--headers[nheaders-1].left) {
 			if (dst)

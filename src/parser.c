@@ -4127,7 +4127,10 @@ static cell *insert_call_here(parser *p, cell *c, cell *p1)
 // Where the outermost term_to_body() began on this thread's stack
 static pl_thread_local char *g_body_base;
 
-static cell *term_to_body_conversion(parser *p, cell *c)
+// A clause's own variable goals become call/1 (ISO 7.6.2). One in an argument is left: what runs that body converts it, by
+// when a ! the variable is bound to is part of it.
+
+static cell *term_to_body_conversion(parser *p, cell *c, bool is_arg)
 {
 	//printf("*** term_to_body_conversion %s/%u, p->is_command=%d\n", C_STR(p, c), get_arity(c), p->is_command);
 
@@ -4163,7 +4166,9 @@ next:;
 			int extra = 0;
 
 			if (is_var(lhs)) {
-				c = insert_call_here(p, c, lhs);
+				if (!is_arg)
+					c = insert_call_here(p, c, lhs);
+
 				lhs = c + 1;
 			} else {
 				set_arity(lhs, get_arity(lhs) + extra);
@@ -4172,7 +4177,7 @@ next:;
 					lhs = goal_expansion(p, lhs);
 
 				if (!is_head)
-					lhs = term_to_body_conversion(p, lhs);
+					lhs = term_to_body_conversion(p, lhs, is_arg);
 
 				set_arity(lhs, get_arity(lhs) - extra);
 			}
@@ -4189,7 +4194,7 @@ next:;
 
 				const pl_idx lhs_idx = lhs - p->cl->cells;
 				const pl_idx rhs_idx = rhs - p->cl->cells;
-				c = insert_call_here(p, c, rhs);
+				if (!is_arg) c = insert_call_here(p, c, rhs);
 				lhs = p->cl->cells + lhs_idx;
 				rhs = p->cl->cells + rhs_idx;
 			} else {
@@ -4209,7 +4214,7 @@ next:;
 				rhs = c + 1;
 			} else {
 				rhs = goal_expansion(p, rhs);
-				rhs = term_to_body_conversion(p, rhs);
+				rhs = term_to_body_conversion(p, rhs, is_arg);
 				c = p->cl->cells + c_idx;	// may have moved
 			}
 
@@ -4288,7 +4293,7 @@ next:;
 				arg = goal_expansion(p, arg);
 
 			if (control || meta)
-				arg = term_to_body_conversion(p, arg);
+				arg = term_to_body_conversion(p, arg, true);
 
 			set_arity(arg, get_arity(arg) - extra);
 			c = p->cl->cells + c_idx;	// may have moved
@@ -4322,7 +4327,7 @@ void term_to_body(parser *p)
 {
 	char *save_base = g_body_base;
 	if (!save_base) g_body_base = __builtin_frame_address(0);
-	term_to_body_conversion(p, p->cl->cells);
+	term_to_body_conversion(p, p->cl->cells, false);
 	g_body_base = save_base;
 	p->cl->cells->num_cells = p->cl->cidx - 1;	// Drops TAG_END
 }

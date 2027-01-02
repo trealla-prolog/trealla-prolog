@@ -1,7 +1,7 @@
 domain_error(stream_property,mode)
-domain_error(stream_property,foo(_26))
+domain_error(stream_property,foo(_25))
 domain_error(stream_property,mode)
-domain_error(stream_property,put(_26))
+domain_error(stream_property,put(_25))
 yes(stream_property('$stream'(0),input))
 yes(stream_property('$stream'(0),mode(read)))
 no

@@ -102,6 +102,140 @@ bool control_has_var(const cell *c)
 	return false;
 }
 
+// The part of a goal where a variable matters to the rest, or NULL if there is none: one alone, as in call(M:G), doesn't.
+
+static const cell *goal_conjunction(const cell *c)
+{
+	while (is_goal_construct(c) && !is_control_pair(c))
+		c = first_goal(c);
+
+	return is_control_pair(c) ? c : NULL;
+}
+
+// Whether a goal has a variable beside others, which call/1 is to replace by what it is bound to then (ISO 7.6.2)
+
+bool body_has_goal_var(const cell *c)
+{
+	if (!(c = goal_conjunction(c)))
+		return false;
+
+	for (const cell *end = c + c->num_cells; c < end;) {
+		if (is_var(c))
+			return true;
+
+		c = is_goal_construct(c) ? first_goal(c) : c + c->num_cells;
+	}
+
+	return false;
+}
+
+// Whether a goal has a ! in it or in what its variables are bound to, or with hidden only in those, where an if-then counts
+// too: it has its else beside it. The last goal's variable is looped into and the others' recursed, to depth, and with left
+// of them followed the answer is yes: it may have no end.
+
+static bool goal_cuts(query *q, const cell *c, pl_ctx c_ctx, bool hidden, unsigned depth, unsigned *left)
+{
+	for (const cell *end = c + c->num_cells; c < end;) {
+		if (is_goal_construct(c)) {
+			c = first_goal(c);
+			continue;
+		}
+
+		if (!is_var(c)) {
+			if (!hidden && is_interned(c) && (c->val_off == g_cut_s) && !get_arity(c))
+				return true;
+
+			c += c->num_cells;
+			continue;
+		}
+
+		const cell *v = deref(q, (cell*)c, c_ctx);
+		const pl_ctx v_ctx = q->latest_ctx;
+		c += c->num_cells;
+
+		if (!is_interned(v) || !(is_goal_construct(v) || ((v->val_off == g_cut_s) && !get_arity(v))))
+			continue;
+
+		if (!depth || !*left || is_named(v, g_if_then_s) || is_named(v, g_soft_cut_s))
+			return true;
+
+		--*left;
+
+		if (c == end) {
+			c = v;
+			c_ctx = v_ctx;
+			end = c + c->num_cells;
+			hidden = false;
+		} else if (goal_cuts(q, v, v_ctx, false, depth-1, left))
+			return true;
+	}
+
+	return false;
+}
+
+static bool hides_control(query *q, const cell *p1, pl_ctx p1_ctx)
+{
+	unsigned left = 1000;
+	return (p1 = goal_conjunction(p1)) && goal_cuts(q, p1, p1_ctx, true, 32, &left);
+}
+
+// Whether a goal's variables are each bound to a predicate's goal, and no goal in it is a number or the like: nothing to check
+
+static bool has_plain_goals(query *q, const cell *c, pl_ctx c_ctx)
+{
+	for (const cell *end = c + c->num_cells; c < end;) {
+		if (is_goal_construct(c)) {
+			c = first_goal(c);
+			continue;
+		}
+
+		const cell *v = is_var(c) ? deref(q, (cell*)c, c_ctx) : c;
+
+		if (!is_interned(v) || ((v != c) && (is_goal_construct(v) || ((v->val_off == g_cut_s) && !get_arity(v)))))
+			return false;
+
+		c += c->num_cells;
+	}
+
+	return true;
+}
+
+// Makes *p1 the goal with every variable goal in it replaced by what that is bound to. False when the caller returns *status.
+
+bool rebuild_goal(query *q, cell **p1, pl_ctx *p1_ctx, bool *status)
+{
+	*status = true;
+	cell *clone = init_tmp_heap(q) ? clone_term_to_tmp(q, *p1, *p1_ctx) : NULL;
+
+	if (clone && !cyclic_goal_ok(q, *p1, *p1_ctx, status))
+		return false;
+
+	if (clone && check_body_callable(clone)) {
+		*status = throw_error(q, *p1, *p1_ctx, "type_error", "callable");
+		return false;
+	}
+
+	cell *body = clone ? prepare_call_body(q, q->noskip, clone, *p1, *p1_ctx, 0) : NULL;
+
+	if (!body) {
+		*status = throw_error(q, *p1, *p1_ctx, "resource_error", "memory");
+		return false;
+	}
+
+	*p1 = body;
+	*p1_ctx = q->st.cur_ctx;
+	return true;
+}
+
+// The same for a goal about to be called, if it matters: a ! in one of them cuts as if it were written there, and an if-then
+// left of a ; is an if-then-else, as it is the term it is when called that is converted to a body (ISO 7.8.3, 7.6.2)
+
+bool expand_goal(query *q, cell **p1, pl_ctx *p1_ctx, bool *status)
+{
+	*status = true;
+	return !hides_control(q, *p1, *p1_ctx) || rebuild_goal(q, p1, p1_ctx, status);
+}
+
 // Binds p1, a goal's first cell, to what m has for it. Not a cell of a clause, which other modules and threads run.
 
 void bind_goal(query *q, module *m, cell *p1)
@@ -235,10 +369,17 @@ bool goal_arg_ok(query *q, cell *p, pl_ctx p_ctx, bool *status)
 	return true;
 }
 
-bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
+// Calls p1 and goes on at next. noskip as in prepare_call().
+
+static bool call_goal(query *q, bool noskip, cell *p1, pl_ctx p1_ctx, cell *next)
 {
 	if (!is_callable(p1))
 		return throw_error(q, p1, p1_ctx, "type_error", "callable");
+
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	// A text atom's characters overlay match; match_head() interns it. What the goal is bound to here goes in the copy
 	// run below, as p1 can be in a clause: another module's call of it, or another thread's, would take it for its own.
@@ -264,7 +405,6 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		CHECKED(init_tmp_heap(q));
 		cell *p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
-		bool status;
 
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status))
 			return status;
@@ -272,11 +412,11 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 		if (is_unbound && check_body_callable(p1_clone))
 			return throw_error(q, p1, p1_ctx, "type_error", "callable");
 
-		tmp = prepare_call_body(q, CALL_SKIP, p1_clone, p1, p1_ctx, 3);
+		tmp = prepare_call_body(q, noskip, p1_clone, p1, p1_ctx, 3);
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;
 	} else {
-		tmp = prepare_goal(q, CALL_SKIP, p1, p1_ctx, 3);
+		tmp = prepare_goal(q, noskip, p1, p1_ctx, 3);
 		CHECKED(tmp);
 		num_cells = tmp->num_cells;
 
@@ -292,15 +432,21 @@ bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
 	if (is_interned(tmp))
 		tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
 
-	if (leads_to_frame_end(q->st.instr + q->st.instr->num_cells, NULL))
+	if (leads_to_frame_end(next, NULL))
 		mark_tail_positions(tmp);
 
 	make_instr(tmp+num_cells++, g_sys_drop_barrier_s, bif_sys_drop_barrier_1, 1, 1);
 	make_uint(tmp+num_cells++, q->st.cp);
 	make_call(q, tmp+num_cells);
+	tmp[num_cells].ret_instr = next;
 	CHECKED(push_fail_on_retry_with_barrier(q));
 	q->st.instr = tmp;
 	return true;
+}
+
+bool bif_call_0(query *q, cell *p1, pl_ctx p1_ctx)
+{
+	return call_goal(q, CALL_SKIP, p1, p1_ctx, q->st.instr + q->st.instr->num_cells);
 }
 
 static bool bif_iso_call_n(query *q)
@@ -397,6 +543,15 @@ static bool bif_iso_call_n(query *q)
 	if (is_control_pair(tmp2) && is_cyclic_goal(q, tmp2, q->st.cur_ctx))
 		return throw_cyclic_goal(q, tmp2, q->st.cur_ctx);
 
+	if (hides_control(q, tmp2, q->st.cur_ctx)) {
+		pl_ctx tmp2_ctx = q->st.cur_ctx;
+		tmp2 = prepare_call(q, CALL_NOSKIP, tmp2, tmp2_ctx, 0);		// off the tmp heap, which this uses
+		CHECKED(tmp2);
+
+		if (!expand_goal(q, &tmp2, &tmp2_ctx, &status))
+			return status;
+	}
+
 	cell *tmp = prepare_call(q, CALL_NOSKIP, tmp2, q->st.cur_ctx, 3);
 	CHECKED(tmp);
 	tmp->flags &= ~FLAG_INTERNED_TAIL_CALL;
@@ -467,12 +622,15 @@ bool bif_iso_call_1(query *q)
 	// takes each leaf goal from the original rather than the clone's copy.
 
 	cell *p1_clone = NULL;
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
 		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
-		bool status;
 
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
@@ -528,12 +686,15 @@ static bool bif_iso_once_1(query *q)
 	// takes each leaf goal from the original rather than the clone's copy.
 
 	cell *p1_clone = NULL;
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
 		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
-		bool status;
 
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
@@ -588,12 +749,15 @@ static bool bif_ignore_1(query *q)
 	// ignore(user:(1,true)) ran on to 1 and named it, from dummy/0.
 
 	cell *p1_clone = NULL;
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
 		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
-		bool status;
 
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
@@ -755,12 +919,15 @@ static bool bif_iso_negation_1(query *q)
 		return throw_cyclic_goal(q, p1, p1_ctx);
 
 	cell *p1_clone = NULL;
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
 
 	if ((is_builtin(p1) && (get_arity(p1) == 2)) || is_control_pair(p1) || !get_arity(p1)) {
 		CHECKED(init_tmp_heap(q));
 		p1_clone = clone_term_to_tmp(q, p1, p1_ctx);
 		CHECKED(p1_clone);
-		bool status;
 
 		if (!cyclic_goal_ok(q, p1, p1_ctx, &status) || !call_check(q, p1_clone, &status, false))
 			return status;
@@ -788,7 +955,8 @@ static bool bif_forall_2(query *q)
 	GET_NEXT_ARG(p2,callable);
 	bool status;
 
-	if (!goal_arg_ok(q, p1, p1_ctx, &status) || !goal_arg_ok(q, p2, p2_ctx, &status))
+	if (!goal_arg_ok(q, p1, p1_ctx, &status) || !goal_arg_ok(q, p2, p2_ctx, &status)
+		|| !expand_goal(q, &p1, &p1_ctx, &status) || !expand_goal(q, &p2, &p2_ctx, &status))
 		return status;
 
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 1 + p2->num_cells + 5);
@@ -1039,7 +1207,7 @@ static bool bif_reset_3(query *q)
 	GET_NEXT_ARG(p3,any);
 	bool status;
 
-	if (!goal_arg_ok(q, p1, p1_ctx, &status))
+	if (!goal_arg_ok(q, p1, p1_ctx, &status) || !expand_goal(q, &p1, &p1_ctx, &status))
 		return status;
 
 	// A continuation's M:Goal is run in M from here, as ':'/2 would copy it again and look its predicate up each time.
@@ -2041,6 +2209,11 @@ bool bif_sys_call_cleanup_3(query *q)
 
 	// First time through? Try the primary goal...
 
+	bool status;
+
+	if (!expand_goal(q, &p1, &p1_ctx, &status))
+		return status;
+
 	cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3);
 	CHECKED(tmp);
 	pl_idx num_cells = p1->num_cells;
@@ -2070,10 +2243,32 @@ bool bif_sys_call_check_1(query *q)
 	return true;
 }
 
+// '$call_check'(Goal, Len), where Goal is compiled in place from here on, Len cells in all. Each variable in it then runs as
+// a call of its own, which is wrong for one that hides a ! or an if-then now: see expand_goal(). That goal is called as it is,
+// and its cells skipped.
+
+bool bif_sys_call_check_2(query *q)
+{
+	GET_FIRST_ARG(p1,callable);
+
+	if (has_plain_goals(q, p1, p1_ctx))
+		return true;
+
+	if (!hides_control(q, p1, p1_ctx))
+		return bif_sys_call_check_1(q);
+
+	return call_goal(q, CALL_NOSKIP, p1, p1_ctx, q->st.instr + get_smalluint(q->st.instr + q->st.instr->num_cells - 1));
+}
+
 static bool bif_sys_register_cleanup_1(query *q)
 {
 	if (q->retry) {
 		GET_FIRST_ARG(p1,callable);
+		bool status;
+
+		if (!expand_goal(q, &p1, &p1_ctx, &status))
+			return status;
+
 		cell *tmp = prepare_call(q, CALL_NOSKIP, p1, p1_ctx, 3);
 		CHECKED(tmp);									// out of memory it was written through
 		pl_idx num_cells = p1->num_cells;
@@ -3539,6 +3734,7 @@ builtins g_control_bifs[] =
 	{"$set_if_var", 2, bif_sys_set_if_var_2, "?term,+term", false, false, BLAH},
 	{"$cleanup_if_det", 1, bif_sys_cleanup_if_det_1, NULL, false, false, BLAH},
 	{"$call_check", 1, bif_sys_call_check_1, "+callable", false, false, BLAH},
+	{"$call_check", 2, bif_sys_call_check_2, "+callable,+integer", false, false, BLAH},
 	{"$drop_barrier", 1, bif_sys_drop_barrier_1, "+integer", false, false, BLAH},
 	{"$get_level", 1, bif_sys_get_level_1, "?integer", false, false, BLAH},
 	{"$sig_block", 1, bif_sys_sig_block_1, "-integer", false, false, BLAH},

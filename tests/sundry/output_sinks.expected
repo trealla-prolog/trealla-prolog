@@ -19,9 +19,9 @@ format_chars_bound: format(chars([a,b]),[a,b],[])
 format_codes_bound: format(codes([97,98]),[a,b],[])
 format_codes_bound_wrong: failed
 format_var_sink: instantiation_error
-format_bad_sink: type_error(structure,foo(_57))
-format_bad_arity: type_error(structure,codes(_57,_58,_59))
-format_bad_atom_arity: type_error(structure,atom(_57,_58))
+format_bad_sink: type_error(structure,foo(_56))
+format_bad_arity: type_error(structure,codes(_56,_57,_58))
+format_bad_atom_arity: type_error(structure,atom(_56,_57))
 wot_chars_tail: with_output_to(chars([a,b,x],[x]),write(ab))
 wot_codes_tail: with_output_to(codes([97,98,120],[120]),write(ab))
 wot_codes_tail_var: with_output_to(codes([97,98|_G5],_G5),write(ab))
@@ -34,7 +34,7 @@ wot_chars_bound: with_output_to(chars([a,b]),write(ab))
 wot_string_bound_wrong: failed
 wot_codes: with_output_to(codes([97,98]),write(ab))
 wot_var_sink: instantiation_error
-wot_bad_sink: type_error(structure,foo(_57))
-wot_bad_arity: type_error(structure,codes(_57,_58,_59))
+wot_bad_sink: type_error(structure,foo(_56))
+wot_bad_arity: type_error(structure,codes(_56,_57,_58))
 wot_once: with_output_to(chars([]),member(a,[a,b])),a==a,[]==[]
 wot_error: catch(with_output_to(chars(_48),(write(x),throw(oops))),oops,true)

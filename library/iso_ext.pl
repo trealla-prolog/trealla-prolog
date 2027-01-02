@@ -332,8 +332,12 @@ goal_expansion(phrase(GRBody, S0, S), Goal) :-
 dcg_inline(GRBody, M, B, S0, S, G) :-
     (   '$dcg_body'(GRBody, S0, S, GM, G0) ->
         (   var(GM) ->
-            G = G0
-        ;   G = GM:G0
+            G1 = G0
+        ;   G1 = GM:G0
+        ),
+        (   '$may_cut'(G0) ->
+            G = call(G1)
+        ;   G = G1
         )
     ;   extend(B, [S0,S], G0),
         (   GRBody = (_:_) ->
@@ -341,6 +345,16 @@ dcg_inline(GRBody, M, B, S0, S, G) :-
         ;   G = G0
         )
     ).
+
+% A ! in the body, or in a goal not known yet, is local to phrase/3, so it can't go into the clause as it is.
+
+'$may_cut'(G) :- var(G), !.
+'$may_cut'(!).
+'$may_cut'((A,B)) :- ( '$may_cut'(A) -> true ; '$may_cut'(B) ).
+'$may_cut'((A;B)) :- ( '$may_cut'(A) -> true ; '$may_cut'(B) ).
+'$may_cut'((A->B)) :- ( '$may_cut'(A) -> true ; '$may_cut'(B) ).
+'$may_cut'((A*->B)) :- ( '$may_cut'(A) -> true ; '$may_cut'(B) ).
+'$may_cut'(_:G) :- '$may_cut'(G).
 
 goal_expansion(phrase(GRBody, S0), phrase(GRBody, S0, [])).
 
