@@ -2948,7 +2948,14 @@ static bool bif_task_recv_1(query *q)
 		cell *tmp = import_term_to_heap(q, m->c, q->st.cur_ctx);
 		CHECKED(tmp, if (s) sched_unlock(s));
 
-		if (unify(q, p1, p1_ctx, tmp, q->st.cur_ctx)) {
+		const bool ok = unify(q, p1, p1_ctx, tmp, q->st.cur_ctx);
+
+		if (q->walk_oom) {				// an error, so the message stays
+			if (s) sched_unlock(s);
+			return false;
+		}
+
+		if (ok) {
 			q->cur_task_qid = m->from_qid;
 
 			if (q->run_hook) {
@@ -3013,7 +3020,7 @@ static bool bif_task_recv_1(query *q)
 static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx any_ctx, cell *from, pl_ctx from_ctx, cell *msg, uint64_t from_qid, bool actor)
 {
 	if (!unify(q, p1, p1_ctx, msg, q->st.cur_ctx))
-		return 0;
+		return q->walk_oom ? -1 : 0;
 
 	if (from) {
 		cell *f = deref(q, from, from_ctx);			// again: matching the message may have bound it
@@ -3029,7 +3036,7 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 			return -1;
 
 		if (!unify(q, f, f_ctx, sender, q->st.cur_ctx))
-			return 0;
+			return q->walk_oom ? -1 : 0;
 	}
 
 	if (!any)
@@ -3045,7 +3052,12 @@ static int match_task_msg(query *q, cell *p1, pl_ctx p1_ctx, cell *any, pl_ctx a
 		if (!push_choice(q))
 			return -1;
 
-		if (unify(q, h, h_ctx, msg, q->st.cur_ctx)) {
+		const bool ok = unify(q, h, h_ctx, msg, q->st.cur_ctx);
+
+		if (q->walk_oom)
+			return -1;
+
+		if (ok) {
 			drop_choice(q);
 			return 1;
 		}

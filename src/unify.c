@@ -1360,6 +1360,15 @@ static bool unify_structs(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2
 	return unify_args(q, p1, p1_ctx, p2, p2_ctx, arity, depth);
 }
 
+// No memory to bind a variable, so nothing matches. The error waits for the built-in to be done with that, see
+// walk_failed(): raised here it would unwind what the walk, and the built-in, still use.
+
+static bool no_room_to_bind(query *q)
+{
+	q->oom = q->error = q->walk_oom = q->deferred_frees = true;
+	return false;
+}
+
 static bool unify_var(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx, unsigned depth)
 {
 	bool occurs = q->flags.occurs_check != OCCURS_CHECK_FALSE;
@@ -1367,7 +1376,7 @@ static bool unify_var(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx
 	bool was_cyclic = check && is_cyclic_term(q, p2, p2_ctx);
 
 	if (!set_var(q, p1, p1_ctx, p2, p2_ctx))
-		return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+		return no_room_to_bind(q);
 
 	if (check && !was_cyclic && is_cyclic_term(q, p2, p2_ctx)) {
 		if (q->sto_watch)
@@ -1469,9 +1478,7 @@ static bool unify_deep(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ct
 				continue;
 
 			if (!push_pair_frame(&stack, &cnt, &max, p1, p1_ctx, p2, p2_ctx, arity)) {
-				q->cycle_error++;
-				q->unify_too_deep = true;
-				ok = false;
+				ok = no_room_to_bind(q);
 				break;
 			}
 		} else if (!unify_internal(q, p1, p1_ctx, p2, p2_ctx, 2)) {
@@ -1527,17 +1534,11 @@ static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 		bool a2 = !is_ref(&e2->c) && e2->c.val_attrs != NULL;
 
 		if (a1 && !a2) {
-			if (!set_var(q, p2, p2_ctx, p1, p1_ctx))
-				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-			return true;
+			return set_var(q, p2, p2_ctx, p1, p1_ctx) || no_room_to_bind(q);
 		}
 
 		if (a2 && !a1) {
-			if (!set_var(q, p1, p1_ctx, p2, p2_ctx))
-				return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-			return true;
+			return set_var(q, p1, p1_ctx, p2, p2_ctx) || no_room_to_bind(q);
 		}
 
 		bool ok;
@@ -1553,10 +1554,7 @@ static bool unify_internal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p
 		else
 			ok = true;
 
-		if (!ok)
-			return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
-
-		return true;
+		return ok || no_room_to_bind(q);
 	}
 
 	if (is_var(p2)) {
@@ -1624,23 +1622,12 @@ static inline void unify_start(query *q)
 
 static inline bool unify_finish(query *q, bool ok, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 {
-	if (q->cycle_error) {
-		if (q->unify_too_deep) {
-			q->unify_too_deep = false;
-			q->run_hook = false;
-			return throw_error(q, p1, p1_ctx, "resource_error", "stack");
-		}
-
-		if (q->flags.occurs_check == OCCURS_CHECK_ERROR) {
-			q->run_hook = false;
-			return throw_error(q, p2, p2_ctx, "representation_error", "term");
-		}
+	if (q->cycle_error && (q->flags.occurs_check == OCCURS_CHECK_ERROR)) {
+		q->run_hook = false;
+		return throw_error(q, p2, p2_ctx, "representation_error", "term");
 	}
 
-	if (!ok)
-		return false;
-
-	return true;
+	return ok;
 }
 
 bool unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
@@ -1654,6 +1641,18 @@ bool unify(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 		ok = unify_internal(q, p1, p1_ctx, p2, p2_ctx, 0);
 
 	return unify_finish(q, ok, p1, p1_ctx, p2, p2_ctx);
+}
+
+// For a caller that would go on to another clause, or change the database: no memory to match this one is raised at once
+
+static bool raise_no_room(query *q, bool ok)
+{
+	return q->walk_oom ? throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory") : ok;
+}
+
+bool unify_clause(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
+{
+	return raise_no_room(q, unify(q, p1, p1_ctx, p2, p2_ctx));
 }
 
 // A variable at its first occurrence, met at its own place in the clause: nothing can hold it yet, so it takes
@@ -1692,7 +1691,7 @@ static bool unify_lit(query *q, cell *p1, pl_ctx p1_ctx, bool lit1, cell *p2, pl
 			took = take_first(q, p1, p1_ctx, p2, p2_ctx);
 
 		if (took)
-			return took > 0 ? true : throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+			return (took > 0) || no_room_to_bind(q);
 
 		cell *c1 = deref(q, p1, p1_ctx);
 		pl_ctx c1_ctx = q->latest_ctx;
@@ -1740,7 +1739,7 @@ bool unify_literal(query *q, cell *p1, pl_ctx p1_ctx, cell *p2, pl_ctx p2_ctx)
 
 // A goal against a clause head: a void head argument is a singleton at depth 1, so nothing reads it and it is left unbound.
 
-bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_ctx)
+static bool unify_head_(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_ctx)
 {
 	const uint32_t arity = get_arity(goal);
 
@@ -1765,7 +1764,7 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 				cell *v = deref(q, p1, goal_ctx);
 
 				if (!set_var(q, p2, head_ctx, v, q->latest_ctx))
-					return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+					return no_room_to_bind(q);
 
 				continue;
 			}
@@ -1802,7 +1801,7 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 
 					if (is_empty(&e->c) && !e->c.val_attrs) {
 						if (!set_var(q, a2, head_ctx, d1, d1_ctx))
-							return throw_error(q, q->st.instr, q->st.cur_ctx, "resource_error", "memory");
+							return no_room_to_bind(q);
 
 						continue;
 					}
@@ -1835,4 +1834,9 @@ bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_c
 	}
 
 	return unify_finish(q, true, goal, goal_ctx, head, head_ctx);
+}
+
+bool unify_head(query *q, cell *goal, pl_ctx goal_ctx, cell *head, pl_ctx head_ctx)
+{
+	return raise_no_room(q, unify_head_(q, goal, goal_ctx, head, head_ctx));
 }

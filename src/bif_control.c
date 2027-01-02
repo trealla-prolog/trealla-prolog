@@ -1063,7 +1063,7 @@ static bool bif_iso_catch_3(query *q)
 		if (unify(q, p2, p2_ctx, q->ball, q->ball_ctx))
 			return true;
 
-		if (is_var(p2) && (q->oom || q->error || q->in_throw)) {
+		if (is_var(p2) && !q->walk_oom && (q->oom || q->error || q->in_throw)) {
 			reset_var(q, p2, p2_ctx, q->ball, q->ball_ctx);
 			return true;
 		}
@@ -1131,7 +1131,7 @@ bool bif_sys_catch_3(query *q)
 		if (unify(q, p2, p2_ctx, q->ball, q->ball_ctx))
 			return true;
 
-		if (is_var(p2) && (q->oom || q->error || q->in_throw)) {
+		if (is_var(p2) && !q->walk_oom && (q->oom || q->error || q->in_throw)) {
 			reset_var(q, p2, p2_ctx, q->ball, q->ball_ctx);
 			return true;
 		}
@@ -2922,6 +2922,8 @@ static bool prints_ball(const query *q)
 	return !q->thread_ptr || (q->thread_ptr == q->pl->main_thread) || (!q->is_thread && !q->parent);
 }
 
+static bool throw_no_room(query *q, cell *instr, cell *goal, bool is_memory_error);
+
 // Called through find_exception_handler() in query.c, which holds back the frees an unwind would make
 
 bool find_exception_handler_(query *q, cell *ball)
@@ -3024,8 +3026,15 @@ bool find_exception_handler_(query *q, cell *ball)
 		}
 
 		if (!fn(q)) {
+			const bool no_room = q->walk_oom;
 			q->ball = NULL;
 			trace_to_catcher(q, &trace);
+
+			// With no memory to match the ball this catcher is passed by, and it is a memory error that goes on
+
+			if (no_room)
+				return throw_no_room(q, q->st.instr, q->st.instr, false);
+
 			continue;
 		}
 
@@ -3244,7 +3253,7 @@ static pl_idx make_expected(cell *tmp, const char *expected, bool *made)
 
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 
-// A memory error is about to be raised instead, and that the query was to end for want of room to walk a term goes with it
+// A memory error is about to be raised instead, and that the query was to end for want of room to walk or bind goes with it
 
 static void clear_oom(query *q)
 {

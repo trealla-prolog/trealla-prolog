@@ -499,6 +499,7 @@ static bool bif_sys_unifiable_3(query *q)
 	drop_choice(q);
 
 	cell *l = end_list(q);
+	CHECKED(l);
 	return unify(q, p3, p3_ctx, l, q->st.cur_ctx);
 }
 
@@ -2951,7 +2952,9 @@ static bool bif_sys_current_prolog_flag_2(query *q)
 		make_instr(tmp+0, new_atom(q->pl, "double_quotes"), NULL, 1, 1);
 		make_atom(tmp+1, q->pl->def_double_quotes?g_true_s:g_false_s);
 		append_list(q, tmp);
-		return unify(q, p2, p2_ctx, end_list(q), q->st.cur_ctx);
+		cell *l = end_list(q);
+		CHECKED(l);
+		return unify(q, p2, p2_ctx, l, q->st.cur_ctx);
 	} else if (!CMP_STRING_TO_CSTR(q, p1, "char_conversion")) {
 		cell tmp;
 
@@ -10234,7 +10237,12 @@ static bool bif_sys_memberchk_3(query *q)
 		h = deref(q, h, p2_ctx);
 		pl_ctx h_ctx = q->latest_ctx;
 
-		if (unify(q, p1, p1_ctx, h, h_ctx)) {
+		const bool ok = unify(q, p1, p1_ctx, h, h_ctx);
+
+		if (q->walk_oom)
+			return false;
+
+		if (ok) {
 			if (q->run_hook)
 				return memberchk_hooked(q, p2, p2_ctx, p3, p3_ctx);
 

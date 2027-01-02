@@ -1448,7 +1448,7 @@ struct query_ {
 	int held_streams[8];					// the streams the builtin running holds, see stream_hold()
 	unsigned held_cnt;
 	bool oom:1;
-	bool walk_oom:1;					// and only for want of room to walk a term: see no_walk_room()
+	bool walk_oom:1;					// and only for want of room to walk a term or bind a variable: see no_walk_room() and no_room_to_bind()
 	bool in_throw:1;
 	bool done:1;
 	bool noskip:1;
@@ -1510,7 +1510,6 @@ struct query_ {
 	bool waiting_io:1;
 	bool did_unhandled_exception:1;
 	bool is_rethrow:1;					// '$rethrow'/1 is throwing
-	bool unify_too_deep:1;				// unify_deep() ran out of memory; unify() turns it into an error
 	lookup_entry lookup_cache[LOOKUP_CACHE_SIZE];
 };
 

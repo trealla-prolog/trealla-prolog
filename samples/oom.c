@@ -274,6 +274,19 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 	"g(52, V) :- vars(T), vars(T2), ( T == T2 -> V = same ; T = T2, T == T2 -> V = unified ; V = no ).\n" \
 	"g(53, V) :- vars(T), T = f(L), ( member(99, L) -> true ; true ), ( is_list(L), ground(L) -> V = ground ; V = no ).\n" \
 	"g(54, V) :- T = f(X, Y, T), vars(f(L)), X = Y, Y = L, duplicate_term(T, T2), ( T2 = f(A, B, _), A == B -> length(A, V) ; V = no ).\n" \
+	"g(55, V) :- two(L, M), kept(L = M, free(L), V).\n" \
+	"g(56, V) :- two(L, M), task_self(Me), ( task_recv(_) -> true ; true ), task_send(Me, M), kept(task_recv(L), ( task_recv(_), free(L) ), V).\n" \
+	"g(57, V) :- two(L, M), bb_put(oom_key, M), kept(bb_update(oom_key, L, new), ( \\+ bb_get(oom_key, new), free(L) ), V).\n" \
+	"g(58, V) :- two(L, M), kept(memberchk(f(L), [a,f(b),f(M)]), free(L), V).\n" \
+	"g(59, V) :- two(L, M), kept(catch(throw(ball(M)), ball(L), true), free(L), V).\n" \
+	"g(60, V) :- length(L, 40), length(M, 40), unifiable(L, M, U), length(U, N), current_prolog_flag(answer_write_options, F), length(F, K), V = N-K.\n" \
+	"g(61, V) :- two(L, M), kept(same(f(L,A,A), M, x), free(L), V).\n" \
+	"same(f(M,x,A), M, A).\n" \
+	"two(L, M) :- off, mk(1100, L, M), member(_, [a,b]), on.\n" \
+	"mk(0, [], []) :- !.\n" \
+	"mk(N, [_|L], [X|M]) :- ( N > 20 -> X = N ; X = g(_) ), N1 is N-1, mk(N1, L, M).\n" \
+	"kept(G, K, V) :- catch(( G -> V = yes ; V = no ), E, true), ( var(E) -> true ; off, call(K) -> throw(E) ; V = lost ).\n" \
+	"free(L) :- term_variables(L, Vs), length(Vs, N), length(L, N).\n" \
 	"vars(f(L)) :- length(L, 300), fill(L).\n" \
 	"fill([]).\n" \
 	"fill([X|L]) :- ( X = g(Y), Y = a ; true ), !, fill(L).\n" \
@@ -281,7 +294,7 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 	"t(I) :- catch(( on, g(I, V), off, w(I, W), ( V == W -> write(y) ; write(wrong) ) ), error(E, _),\n" \
 	"  ( off, ( E == resource_error(memory) -> write(m) ; write(E) ) )).\n"
 
-#define KTH_GOALS 54
+#define KTH_GOALS 61
 #define KTH_SMALL 44		// from this goal on an allocation of any size fails
 
 static bool each_fails(int goal)

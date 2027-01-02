@@ -4382,7 +4382,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 			c = get_head(c);
 		}
 
-		const bool matched = unify(q, want, want_ctx, c, q->st.cur_ctx);
+		const bool matched = unify_clause(q, want, want_ctx, c, q->st.cur_ctx);
 
 		if (q->did_throw)				// the unwind has popped our choice and more
 			return matched;
@@ -4395,7 +4395,7 @@ bool match_rule(query *q, module *m, cell *p1, pl_ctx p1_ctx, enum clause_type i
 				pl_ctx p1_body_ctx = q->latest_ctx;
 				cell tmp;
 				make_instr(&tmp, g_true_s, bif_iso_true_0, 0, 0);
-				ok = unify(q, p1_body, p1_body_ctx, &tmp, q->st.cur_ctx);
+				ok = unify_clause(q, p1_body, p1_body_ctx, &tmp, q->st.cur_ctx);
 				if (q->did_throw)
 					return true;
 			} else
@@ -4511,7 +4511,7 @@ bool match_clause(query *q, module *m, cell *p1, pl_ctx p1_ctx, cell **ret_body,
 		if (renamed)
 			head->val_off = q->st.key->val_off;
 
-		const bool matched = unify(q, p1, p1_ctx, head, q->st.cur_ctx);
+		const bool matched = unify_clause(q, p1, p1_ctx, head, q->st.cur_ctx);
 
 		if (q->did_throw)
 			return matched;
@@ -5023,8 +5023,8 @@ static bool slice_up(query *q)
 	return (monotonic_time_in_usec() / 1000) > q->yield_at;
 }
 
-// The built-in c walked a term with no room to, so what it made of that doesn't count: raise it, as any other built-in
-// short of memory does. If more than the walk had no room, or it threw or gave way, the query ends.
+// The built-in c walked a term or bound a variable with no room to, so what it made of that doesn't count: raise it, as any
+// other built-in short of memory does. If more than that had no room, or it threw or gave way, the query ends.
 
 static void walk_failed(query *q, cell *c, pl_ctx c_ctx)
 {

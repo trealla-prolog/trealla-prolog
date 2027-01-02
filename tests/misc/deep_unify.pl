@@ -1,7 +1,7 @@
 % Two terms that agree down to a depth and differ below it must not unify. Recursion past
 % MAX_UNIFY_DEPTH used to return true, so they unified: x matched y under 1000 levels of f/1.
 %
-% Failing and throwing resource_error(stack) are both fine here - the limit depends on the C
+% Failing and throwing resource_error(memory) are both fine here - the limit depends on the C
 % stack a build has, and a WASM build has far less. Succeeding is not.
 
 :- initialization(main).
@@ -11,7 +11,7 @@ mk(N, Leaf, f(T)) :- M is N - 1, mk(M, Leaf, T).
 
 unifies(D, R) :-
 	mk(D, x, A), mk(D, y, B),
-	(	catch(A = B, error(resource_error(stack), _), (R = too_deep, fail)) -> R = yes
+	(	catch(A = B, error(resource_error(memory), _), (R = too_deep, fail)) -> R = yes
 	;	( var(R) -> R = no ; true )
 	).
 

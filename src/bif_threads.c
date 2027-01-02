@@ -1171,7 +1171,14 @@ static bool do_match_message_(query *q, unsigned chan, bool is_peek, double time
 			GET_FIRST_ARG(p1,queue);
 			GET_NEXT_ARG(p2,any);
 
-			if (unify(q, p2, p2_ctx, tmp, q->st.cur_ctx)) {
+			const bool ok = unify(q, p2, p2_ctx, tmp, q->st.cur_ctx);
+
+			if (q->walk_oom) {			// an error, so the message stays
+				release_lock(&t->guard);
+				return false;
+			}
+
+			if (ok) {
 				q->cur_chan = m->from_chan;
 
 				// A hook the match woke may refuse it, as in SWI: the message stays, for '$thread_take_message'/3
