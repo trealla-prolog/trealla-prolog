@@ -27,6 +27,7 @@ size_t alloc_grow(query *q, void **addr, size_t elem_size, size_t min_elements, 
 		if (max_elements > capped) {
 			if (capped < min_elements) {
 				q->oom = true;
+				q->walk_oom = false;
 				return 0;
 			}
 
@@ -46,6 +47,7 @@ size_t alloc_grow(query *q, void **addr, size_t elem_size, size_t min_elements, 
 
 	if (!mem) {
 		q->oom = true;
+		q->walk_oom = false;
 		return 0;
 	}
 
@@ -531,8 +533,7 @@ cell *clone_term_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)
 	if (++q->vgen == 0) q->vgen = 1;
 	q->has_vars = false;
 	cell *rec = clone_term_to_tmp_internal(q, p1, p1_ctx);
-	if (!rec) return NULL;
-	return rec;
+	return q->walk_oom ? NULL : rec;			// it can't tell a cycle without them
 }
 
 cell *append_to_tmp(query *q, cell *p1, pl_ctx p1_ctx)

@@ -414,6 +414,7 @@ static void out_of_memory(query *q)
 #endif
 
 	q->oom = q->error = true;
+	q->walk_oom = false;
 }
 
 // What bounds this query: its own limit, or else the stack_limit flag, which any thread may set.
@@ -624,13 +625,24 @@ static bool vgens_grow(query *q)
 	return true;
 }
 
+// A walk of a term has no room for its marks or to go deeper, so what it finds is worth nothing. The query ends, unless it
+// is a built-in's: nothing else is the worse for it, so that raises, see walk_failed().
+
+void no_walk_room(query *q)
+{
+	const bool others = q->oom && !q->walk_oom;
+	out_of_memory(q);
+	q->walk_oom = q->oom && !others;
+	q->deferred_frees |= q->walk_oom;			// for the run loop to look
+}
+
 // The out-of-line half of set_vgen(): e has no entry this generation yet, and val is not 0.
 
 void add_vgen(query *q, const slot *e, uint32_t val)
 {
 	if (((q->vgens_used + 1) * 2) > q->vgens_size) {
 		if (!vgens_grow(q)) {
-			out_of_memory(q);
+			no_walk_room(q);
 			return;
 		}
 	}
@@ -5011,6 +5023,19 @@ static bool slice_up(query *q)
 	return (monotonic_time_in_usec() / 1000) > q->yield_at;
 }
 
+// The built-in c walked a term with no room to, so what it made of that doesn't count: raise it, as any other built-in
+// short of memory does. If more than the walk had no room, or it threw or gave way, the query ends.
+
+static void walk_failed(query *q, cell *c, pl_ctx c_ctx)
+{
+	if (q->did_throw || q->yielded || q->abort)
+		return;
+
+	q->retry = QUERY_OK;
+	q->st.instr = c;
+	throw_error(q, c, c_ctx, "resource_error", "memory");
+}
+
 // What a query allocates is charged to its account, if it has one, while it runs, and its bigint work to its budget:
 // one without a budget, run inside one with, isn't held to the other's.
 
@@ -5217,8 +5242,12 @@ static bool start_(query *q)
 #endif
 				status = q->st.instr->bif_ptr->fn(q);
 
-			if (q->deferred_frees)
+			if (q->deferred_frees) {
+				if (q->walk_oom)
+					walk_failed(q, save_cell, save_ctx);
+
 				release_deferred(q);
+			}
 
 			if (q->retry == QUERY_NOOP) {
 				q->retry = QUERY_OK;

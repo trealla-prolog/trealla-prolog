@@ -191,13 +191,15 @@ static bool has_vars_internal(query *q, cell *p1, pl_ctx p1_ctx, unsigned depth)
 
 	// Transform recursion into stack iteration...
 
-	// Out of memory it reports variables, so ground/1 fails rather than wrongly succeeding
+	// Out of memory it reports variables, to stop: every caller is a built-in, which then raises
 
 	list stack = {0};
 	snode *n = TPL_malloc(sizeof(snode));
 
-	if (!n)
+	if (!n) {
+		no_walk_room(q);
 		return true;
+	}
 
 	n->c = p1;
 	n->c_ctx = p1_ctx;
@@ -246,6 +248,7 @@ static bool has_vars_internal(query *q, cell *p1, pl_ctx p1_ctx, unsigned depth)
 					while ((n = (snode*)list_pop_front(&stack)) != NULL)
 						TPL_free(n);
 
+					no_walk_room(q);
 					return true;
 				}
 
@@ -337,10 +340,11 @@ static inline bool cyclic_walk(query *q, cell *p1, pl_ctx p1_ctx, walk_kind kind
 
 		if (is_compound(c) && !is_ground(c) && walk_into(c, kind)) {
 			if (top == cap) {
-				cnode *grown = stack == local ? TPL_malloc(sizeof(cnode) * cap * 2) : TPL_realloc(stack, sizeof(cnode) * cap * 2);
+				cnode *grown = q->walk_oom ? NULL : stack == local ? TPL_malloc(sizeof(cnode) * cap * 2) : TPL_realloc(stack, sizeof(cnode) * cap * 2);
 
 				if (!grown) {
-					cyclic = true;			// as before: no memory to look further answers cyclic
+					no_walk_room(q);
+					cyclic = true;			// to stop, as it may have no end
 					break;
 				}
 

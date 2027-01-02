@@ -448,6 +448,7 @@ inline static cell *get_raw_arg(query *q, int n)
 // Visit stamps for the walk in progress, in a table beside the slots so a slot is just its cell. An entry counts only
 // while q->vgen is its generation, so a bump empties the table as it used to retire every slot's stamp.
 
+void no_walk_room(query *q);
 void add_vgen(query *q, const slot *e, uint32_t val);
 
 inline static unsigned vgen_hash(const slot *e, unsigned mask)

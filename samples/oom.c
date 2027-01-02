@@ -268,11 +268,20 @@ static const struct { const char *goal; size_t lo, hi; int err; const char *righ
 	"g(46, A-B) :- engine_create(X, member(X, [1,2]), E), engine_next(E, A), engine_next(E, B), engine_destroy(E).\n" \
 	"g(47, V) :- bb_put(oom_key, one), bb_put(oom_key, two), bb_get(oom_key, V).\n" \
 	"g(48, V) :- findall(X, catch(member(X, [a,b]), _, fail), L), length(L, N), V = N-L.\n" \
+	"g(49, V) :- vars(T), ( acyclic_term(T), \\+ cyclic_term(T) -> V = yes ; V = no ).\n" \
+	"g(50, V) :- T = f(_, T, _), ( cyclic_term(T), \\+ acyclic_term(T), \\+ ground(T) -> V = yes ; V = no ).\n" \
+	"g(51, V) :- vars(T), copy_term(T, T2), term_variables(T2, Vs), length(Vs, V).\n" \
+	"g(52, V) :- vars(T), vars(T2), ( T == T2 -> V = same ; T = T2, T == T2 -> V = unified ; V = no ).\n" \
+	"g(53, V) :- vars(T), T = f(L), ( member(99, L) -> true ; true ), ( is_list(L), ground(L) -> V = ground ; V = no ).\n" \
+	"g(54, V) :- T = f(X, Y, T), vars(f(L)), X = Y, Y = L, duplicate_term(T, T2), ( T2 = f(A, B, _), A == B -> length(A, V) ; V = no ).\n" \
+	"vars(f(L)) :- length(L, 300), fill(L).\n" \
+	"fill([]).\n" \
+	"fill([X|L]) :- ( X = g(Y), Y = a ; true ), !, fill(L).\n" \
 	"right(I) :- g(I, V), assertz(w(I, V)).\n" \
 	"t(I) :- catch(( on, g(I, V), off, w(I, W), ( V == W -> write(y) ; write(wrong) ) ), error(E, _),\n" \
 	"  ( off, ( E == resource_error(memory) -> write(m) ; write(E) ) )).\n"
 
-#define KTH_GOALS 48
+#define KTH_GOALS 54
 #define KTH_SMALL 44		// from this goal on an allocation of any size fails
 
 static bool each_fails(int goal)

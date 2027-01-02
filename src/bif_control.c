@@ -3244,6 +3244,16 @@ static pl_idx make_expected(cell *tmp, const char *expected, bool *made)
 
 static bool throw_error3_(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const char *expected, cell *goal);
 
+// A memory error is about to be raised instead, and that the query was to end for want of room to walk a term goes with it
+
+static void clear_oom(query *q)
+{
+	if (q->walk_oom)
+		q->error = false;
+
+	q->oom = q->walk_oom = false;
+}
+
 // With no memory to make an error, that is the error, which the reserve has room for; the query ends if it has not
 
 static bool throw_no_room(query *q, cell *instr, cell *goal, bool is_memory_error)
@@ -3254,7 +3264,7 @@ static bool throw_no_room(query *q, cell *instr, cell *goal, bool is_memory_erro
 		return find_exception_handler(q, NULL);
 
 	release_oom_reserve(q);
-	q->oom = false;
+	clear_oom(q);
 	return throw_error3_(q, instr, q->st.cur_ctx, "resource_error", "memory", goal);
 }
 
@@ -3662,7 +3672,7 @@ bool throw_error(query *q, cell *c, pl_ctx c_ctx, const char *err_type, const ch
 	// which is right: that one really is unrecoverable.
 
 	if (is_memory_error)
-		q->oom = false;
+		clear_oom(q);
 
 	return throw_error3(q, c, c_ctx, err_type, expected, q->st.instr);
 }

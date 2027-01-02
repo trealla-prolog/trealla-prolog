@@ -1448,6 +1448,7 @@ struct query_ {
 	int held_streams[8];					// the streams the builtin running holds, see stream_hold()
 	unsigned held_cnt;
 	bool oom:1;
+	bool walk_oom:1;					// and only for want of room to walk a term: see no_walk_room()
 	bool in_throw:1;
 	bool done:1;
 	bool noskip:1;
