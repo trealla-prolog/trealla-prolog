@@ -1064,11 +1064,68 @@ static bool bif_reset_3(query *q)
 	return true;
 }
 
+static bool is_catch(const cell *c)
+{
+	return is_builtin(c) && c->bif_ptr && ((c->bif_ptr->fn == bif_iso_catch_3) || (c->bif_ptr->fn == bif_sys_catch_3));
+}
+
 // A soft-cut's $cut also sets reset, but only reset/3's barrier is fail-on-retry as well.
 
 static bool is_reset_handler(const choice *ch)
 {
 	return ch->reset && ch->fail_on_retry;
+}
+
+// A shift leaves each construct it is inside of, up to the reset/3 at from. If its goal left no choices then a catch/3, or the
+// barrier of a call, would only fail if backtracked into, so it goes: a loop of shifts inside one would keep them all.
+
+static void drop_left_choices(query *q, pl_idx from)
+{
+	while (q->st.cp-1 > from) {
+		const choice *ch = GET_CURR_CHOICE();
+
+		if (ch->reset || ch->owns_pr || ch->register_cleanup)
+			break;
+
+		if (!ch->fail_on_retry && !((ch->catchme_retry || ch->catchme_exception) && is_catch(ch->st.instr)))
+			break;
+
+		drop_choice(q);
+	}
+}
+
+// Any catch/3 still there may not take a later ball. Each is blocked as when its goal exits with choices left: backtracking
+// into the goal unblocks it.
+
+static bool block_catchers(query *q, pl_idx from)
+{
+	const pl_idx to = q->st.cp;
+
+	for (pl_idx cp = from+1; cp < to; cp++) {
+		choice *ch = GET_CHOICE(cp);
+
+		if (!ch->catchme_retry || ch->block_catcher || !is_catch(ch->st.instr))
+			continue;
+
+		cell *tmp = alloc_heap(q, 2);
+
+		if (!tmp)
+			return false;
+
+		make_instr(tmp, g_sys_block_catcher_s, bif_sys_block_catcher_1, 1, 1);
+		make_uint(tmp+1, cp);
+		cell *save = q->st.instr;
+		q->st.instr = tmp;
+		const bool ok = push_choice(q);
+		q->st.instr = save;
+
+		if (!ok)
+			return false;
+
+		GET_CHOICE(cp)->block_catcher = true;
+	}
+
+	return true;
 }
 
 // Return to the reset/3 at cp: if its Ball or Cont doesn't unify, shift/1 fails, as in Scryer.
@@ -1090,7 +1147,9 @@ static bool return_to_reset(query *q, pl_idx cp, cell *ball, pl_ctx ball_ctx)
 	// As when reset/3's goal exits: restore the cut generation, and drop the barrier unless the goal left choices.
 	// Its reset flag stays set, so backtracking into those choices can shift to it again.
 
+	drop_left_choices(q, cp);
 	drop_barrier(q, cp);
+	CHECKED(block_catchers(q, cp));
 	return true;
 }
 
@@ -1114,12 +1173,15 @@ static bool is_compiled_block(const cell *c, const cell **src, pl_idx *len)
 	return true;
 }
 
-// A goal of a continuation, or with no c the $module/1 that the next ones run in m
+// A goal of a continuation, or with no c the $module/1 that the next ones run in m. With is_catch it is a catch/3 that all
+// the ones before it, inner cells of them, go on in: c is its Catcher, its Recovery comes next, run in m if that is set.
 
 typedef struct {
 	const cell *c;
 	const module *m;
 	pl_ctx ctx;
+	pl_idx inner;
+	bool is_catch;
 } cont_goal;
 
 // Collect every pending goal from the shift point up to (but excluding)
@@ -1131,7 +1193,7 @@ typedef struct {
 typedef struct {
 	cont_goal *goals;
 	const module *m, *first, *cur;
-	unsigned n, total;
+	unsigned n, ncatch, total;
 	pl_idx reset_cp;
 	bool hit, collector;
 } cont_scan;
@@ -1162,6 +1224,43 @@ static void add_cont_goal(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
 		cs->cur = sets ? find_module_of(q->pl, arg) : NULL;
 		cs->m = NULL;
 	}
+}
+
+// The shift is inside the goal of the catch/3 that this $block_catcher/1 ends, so what is left of that goal goes on in one.
+// What follows is run in the module the catch/3 was called in, and a new one goes back to that the continuation starts in.
+
+static void add_cont_catch(query *q, cont_scan *cs, const cell *c, pl_ctx ctx)
+{
+	const cell *arg = deref(q, (cell*)c+1, ctx);
+
+	if (!is_smallint(arg) || (get_smallint(arg) < 0) || (get_smallint(arg) >= (pl_int)q->st.cp))
+		return;
+
+	const choice *ch = GET_CHOICE(get_smalluint(arg));
+	const cell *src = ch->st.instr;
+	pl_idx len;
+
+	if (!ch->catchme_retry || !is_catch(src))
+		return;
+
+	const module *m = module_by_id(q->pl, ch->st.mid);
+	cs->m = m;
+
+	if (!cs->n)
+		return;
+
+	is_compiled_block(src, &src, &len);
+	const cell *catcher = NEXT_ARG(FIRST_ARG(src));
+	const cell *recovery = NEXT_ARG(catcher);
+
+	if (m == cs->first)
+		m = NULL;
+
+	if (cs->goals) cs->goals[cs->n] = (cont_goal){ .c = catcher, .m = m, .ctx = ch->st.cur_ctx, .is_catch = true };
+	cs->total += 1 + catcher->num_cells + (m ? 2 : 0) + recovery->num_cells;
+	cs->n++;
+	cs->ncatch++;
+	cs->cur = cs->first;
 }
 
 // Scan a run of goals starting at c (in ctx cc), appending each until the
@@ -1196,8 +1295,13 @@ static void scan_cont_segment(query *q, cont_scan *cs, const cell *c, pl_ctx cc,
 
 		// These close off a construct the shift is inside, and only work in place too.
 
-		if (is_interned(c) && ((c->val_off == g_sys_block_catcher_s)
-			|| is_named(c, g_sys_catch_exit_s) || is_named(c, g_sys_cut_s))) {
+		if (is_interned(c) && (c->val_off == g_sys_block_catcher_s)) {
+			add_cont_catch(q, cs, c, cc);
+			c += c->num_cells;
+			continue;
+		}
+
+		if (is_interned(c) && (is_named(c, g_sys_catch_exit_s) || is_named(c, g_sys_cut_s))) {
 			c += c->num_cells;
 			continue;
 		}
@@ -1280,6 +1384,84 @@ static void collect_cont_goals(query *q, cont_scan *cs, pl_idx reset_cp, cont_go
 	}
 }
 
+static pl_idx cont_goal_cells(const cont_goal *g)
+{
+	if (g->is_catch)
+		return 1 + g->inner + g->c->num_cells + (g->m ? 2 : 0) + NEXT_ARG(g->c)->num_cells;
+
+	return g->c ? g->c->num_cells : 2;
+}
+
+// The cells of the conjunction that goes in each catch/3
+
+static void set_cont_inner(cont_goal *goals, unsigned n)
+{
+	pl_idx cells = 0;
+
+	for (unsigned i = 0; i < n; i++) {
+		if (goals[i].is_catch) {
+			goals[i].inner = cells;
+			cells = cont_goal_cells(goals+i);
+		} else
+			cells += (cells ? 1 : 0) + cont_goal_cells(goals+i);
+	}
+}
+
+// Writes the goals as a conjunction of that many cells, from the outermost catch/3 in, as a loop for there can be many. The
+// heap releases what it trims, so take a reference to each cell, as everything else that writes the heap does.
+
+static void write_cont_goals(cell *dst, const cont_goal *goals, unsigned n, pl_idx cells)
+{
+	while (n) {
+		unsigned from = n - 1;
+
+		while (from && !goals[from].is_catch)
+			from--;
+
+		cell *inner = NULL;
+
+		for (unsigned i = from; i < n; i++) {
+			const cont_goal *g = goals + i;
+
+			if (i < n - 1) {
+				make_instr(dst, g_conjunction_s, bif_iso_conjunction_2, 2, cells-1);
+				SET_OP(dst, OP_XFY);
+				dst++;
+				cells -= 1 + cont_goal_cells(g);
+			}
+
+			if (g->is_catch) {
+				make_instr(dst, g_catch_s, bif_iso_catch_3, 3, cont_goal_cells(g)-1);
+				inner = ++dst;
+				dst += g->inner;
+				dst += dup_cells_by_ref(dst, g->c, g->ctx, g->c->num_cells);
+				const cell *recovery = NEXT_ARG(g->c);
+
+				if (g->m) {
+					make_instr(dst, g_colon_s, bif_iso_qualify_2, 2, 1 + recovery->num_cells);
+					SET_OP(dst, OP_XFY);
+					dst++;
+					make_atom(dst++, g->m->name_idx);
+				}
+
+				dst += dup_cells_by_ref(dst, recovery, g->ctx, recovery->num_cells);
+			} else if (!g->c) {
+				make_instr(dst, g_sys_module_s, bif_sys_module_1, 1, 1);
+				make_atom(dst+1, g->m->name_idx);
+				dst += 2;
+			} else
+				dst += dup_cells_by_ref(dst, g->c, g->ctx, g->c->num_cells);
+		}
+
+		if (!inner)
+			break;
+
+		dst = inner;
+		cells = goals[from].inner;
+		n = from;
+	}
+}
+
 static bool bif_shift_1(query *q)
 {
 	GET_FIRST_ARG(p1,nonvar);
@@ -1332,11 +1514,11 @@ static bool bif_shift_1(query *q)
 
 	collect_cont_goals(q, &cs, reset_cp, goals);
 
-	// Right-nested conjunction: (n-1) comma cells + total goal cells,
-	// wrapped in cont(...). If n==1 there are no commas.
+	// Right-nested conjunctions, one in each catch/3 and the outermost: a comma cell for each goal but one + total goal
+	// cells, wrapped in cont(...). If there is one goal there are no commas.
 	// It is First:(...) unless all of user and for user, to go on in the
 	// modules its goals are of and then come back to the one it was called in.
-	unsigned conj_cells = total_cells + (n - 1);
+	const unsigned conj_cells = total_cells + (n - cs.ncatch - 1);
 	const module *user_m = q->pl->user_m;
 	const bool qualify = (cs.first != user_m) || (cs.cur != user_m) || (GET_CHOICE(reset_cp)->st.m != user_m);
 	cell *tmp2 = alloc_heap(q, 1 + (qualify ? 2 : 0) + conj_cells);
@@ -1353,30 +1535,8 @@ static bool bif_shift_1(query *q)
 		make_atom(dst++, cs.first->name_idx);
 	}
 
-	for (unsigned i = 0; i < n; i++) {
-		if (i < n - 1) {
-			// Cells after this comma header: the goals from here on, and the commas after this one
-			unsigned rest = 0;
-			for (unsigned j = i; j < n; j++) rest += goals[j].c ? goals[j].c->num_cells : 2;
-			rest += n - 2 - i;
-			make_instr(dst, g_conjunction_s, bif_iso_conjunction_2, 2, rest);
-			SET_OP(dst, OP_XFY);
-			dst++;
-		}
-
-		if (!goals[i].c) {
-			make_instr(dst, g_sys_module_s, bif_sys_module_1, 1, 1);
-			make_atom(dst+1, goals[i].m->name_idx);
-			dst += 2;
-			continue;
-		}
-
-		// The heap releases what it trims, so take a reference to each
-		// cell, as everything else that writes the heap does.
-
-		dst += dup_cells_by_ref(dst, goals[i].c, goals[i].ctx, goals[i].c->num_cells);
-	}
-
+	set_cont_inner(goals, n);
+	write_cont_goals(dst, goals, n, conj_cells);
 	TPL_free(goals);
 	q->cont = tmp2;
 	q->cont_ctx = q->st.cur_ctx;

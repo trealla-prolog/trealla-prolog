@@ -1,0 +1,63 @@
+goal: shift(a) goes_on caught rest yes 
+  once: shift(a) goes_on caught rest yes 
+called: shift(a) deepest deeper caught(z) rest yes 
+  once: shift(a) deepest deeper caught(z) rest yes 
+run_time: shift(a) caught yes 
+  once: shift(a) caught yes 
+no_ball: shift(a) goes_on rest yes 
+  once: shift(a) goes_on rest yes 
+answers: shift(a) 1 yes 2 yes c(3) yes 
+  once: shift(a) 1 yes 
+other_ball: shift(a) thrown(b) 
+  once: shift(a) thrown(b) 
+ball_bound: shift(a) caught(b(2)) yes 
+  once: shift(a) caught(b(2)) yes 
+ball_late: shift(a) caught(2) yes 
+  once: shift(a) caught(2) yes 
+bound_before: shift(a) 1 unbound yes 
+  once: shift(a) 1 unbound yes 
+error: shift(a) instantiation_error yes 
+  once: shift(a) instantiation_error yes 
+outer: shift(a) outer rest yes 
+  once: shift(a) outer rest yes 
+rethrown: shift(a) outer rest yes 
+  once: shift(a) outer rest yes 
+twice: shift(a) shift(b) caught yes 
+  once: shift(a) shift(b) caught yes 
+in_turn: shift(a) one shift(b) second yes 
+  once: shift(a) one shift(b) second yes 
+recovery: shift(a) thrown(b) 
+  once: shift(a) thrown(b) 
+recovery_within: shift(a) outer yes 
+  once: shift(a) outer yes 
+left: shift(a) goes_on thrown(b) 
+  once: shift(a) goes_on thrown(b) 
+before: shift(a) thrown(b) 
+  once: shift(a) thrown(b) 
+left_choices: shift(1) 1 shift(2) 2 thrown(b) 
+  once: shift(1) 1 
+back: shift(a) 1 yes c(2) yes 
+  once: shift(a) 1 yes 
+back_twice: shift(1) 1 yes shift(2) shift(3) 3 yes 
+  once: shift(1) 1 yes 
+cut: shift(a) 1 yes 
+  once: shift(a) 1 yes 
+cut_back: shift(a) 1 2 rest yes 
+  once: shift(a) 1 2 rest yes 
+module: shift(a) m(1) m(after) user(2) yes 
+  once: shift(a) m(1) m(after) user(2) yes 
+module_ball: shift(a) m(3) m(three) m(after) user(4) yes 
+  once: shift(a) m(3) m(three) m(after) user(4) yes 
+module_goal: shift(a) m(1) user(2) user(3) yes 
+  once: shift(a) m(1) user(2) user(3) yes 
+module_catch: shift(a) m(1) m(2) user(3) yes 
+  once: shift(a) m(1) m(2) user(3) yes 
+module_outer: shift(a) m(1) m(after) user(2) user(3) user(4) yes 
+  once: shift(a) m(1) m(after) user(2) user(3) user(4) yes 
+ta-[1,2,3,10]
+tb-[raised(three)]
+tc-[1,2,3,4,big(5)]
+td-[1,2,3,4]
+te-[1,2,done]
+count: caught yes 
+nest: caught(300) yes 
